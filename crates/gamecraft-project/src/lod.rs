@@ -95,6 +95,8 @@ const COVERS_KEY: &str = "covers";
 /// The key, in a collider node's `extras.gamecraft`, of the material its part is made of
 /// ([`node_material`]).
 pub(crate) const MATERIAL_KEY: &str = "material";
+/// The key of the hold on any node of the scene ([`held`]).
+const HOLD_KEY: &str = "hold";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
 /// Most objects with one level only that one sentence names by name; the rest it counts.
@@ -1459,6 +1461,7 @@ fn read_declaration(
     node: &str,
     index: usize,
     socket: &mut gamecraft_world::Socket,
+    unread: &mut BTreeMap<String, Vec<String>>,
     warnings: &mut Vec<String>,
 ) {
     let Some(settings) = extras.and_then(|e| e.get(SETTINGS_KEY)) else {
@@ -1474,23 +1477,70 @@ fn read_declaration(
     };
     for (key, value) in fields {
         // A reticle is read on every node, a socket's included, and so is the material of a
-        // part (a socket node may be a collider node).
-        if key == crate::reticle::RETICLE_KEY || key == MATERIAL_KEY {
+        // part (a socket node may be a collider node) and the hold (any node of the scene may
+        // declare it, [`held`]).
+        if key == crate::reticle::RETICLE_KEY || key == MATERIAL_KEY || key == HOLD_KEY {
             continue;
         }
         let (kind, names) = match key.as_str() {
             HIDES_KEY => (HIDES, &mut socket.hides),
             COVERS_KEY => (COVERS, &mut socket.covers),
+            // A key the engine does not read is a pack's own note beside its data
+            // (2026-12-04, a game's request): kept, said once by `model check` under the
+            // node, and nobody's problem in a picture. A key that looks like a misspelling
+            // of one that is read still warns, with the nearest name.
             other => {
-                warnings.push(format!(
-                    "node {index} (`{node}`): `extras.{SETTINGS_KEY}.{other}` is not known; \
-                     `{HIDES_KEY}` and `{COVERS_KEY}` are read"
-                ));
+                if let Some(nearest) = nearest_read_key(other) {
+                    warnings.push(format!(
+                        "node {index} (`{node}`): `extras.{SETTINGS_KEY}.{other}` is not read; \
+                         did you mean `{nearest}`?"
+                    ));
+                } else {
+                    unread
+                        .entry(node.to_string())
+                        .or_default()
+                        .push(other.to_string());
+                }
                 continue;
             }
         };
         read_names(value, node, index, kind, names, warnings);
     }
+}
+
+/// The key a socket's declaration reads that `key` looks like a misspelling of: `hides` or
+/// `covers` within one edit (a letter put in, left out or changed), whatever its case; `None`
+/// for any other key.
+fn nearest_read_key(key: &str) -> Option<&'static str> {
+    let key = key.to_ascii_lowercase();
+    [HIDES_KEY, COVERS_KEY]
+        .into_iter()
+        .find(|read| edit_distance(&key, read) <= 1)
+}
+
+/// The Levenshtein distance between two short words: how many letters put in, left out or
+/// changed turn `a` into `b`. Bounded by the lengths; a word past 32 letters counts as far.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len() > 32 || b.len() > 32 {
+        return usize::MAX;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut next = vec![i + 1];
+        let mut left = i + 1;
+        for (window, cb) in row.windows(2).zip(&b) {
+            let cost = usize::from(ca != cb);
+            let [above, aside] = window else {
+                continue;
+            };
+            let best = (above + cost).min(aside + 1).min(left + 1);
+            next.push(best);
+            left = best;
+        }
+        row = next;
+    }
+    row.last().copied().unwrap_or(0)
 }
 
 /// One kind of names a socket node's declaration lists: the nodes a mount hides
@@ -1644,6 +1694,10 @@ pub struct Declared {
     /// [`crate::reticle::MAX_RETICLES`]. The first of them is the model's lens
     /// ([`gamecraft_world::HeldModel::lens_m`]).
     pub reticles: Vec<crate::reticle::Reticle>,
+    /// The keys of a socket node's `extras.gamecraft` the engine does not read, by the
+    /// node's name, in the file's order: a pack's own notes beside its data (2026-12-04, a
+    /// game's request). Said once by `model check`, under the node, and nowhere else.
+    pub unread: BTreeMap<String, Vec<String>>,
 }
 
 /// What the nodes of the model's scene declare in their `extras.gamecraft`: its sockets,
@@ -1741,7 +1795,7 @@ pub fn declared(
                     warnings,
                 );
             }
-            read_declaration(extras, name, index, &mut socket, warnings);
+            read_declaration(extras, name, index, &mut socket, &mut out.unread, warnings);
             found.push((index, plain.to_string(), name.to_string(), socket));
         }
         // A reticle is declared on any node, a socket's included: its lens's radius as the
@@ -1770,6 +1824,7 @@ pub fn declared(
                     aperture_m: setting.aperture_m,
                     frame: world,
                     focus: setting.focus,
+                    lens: setting.lens,
                 });
             }
         };
@@ -1924,8 +1979,13 @@ pub(crate) fn held(
             .first()
             .map(crate::reticle::Reticle::centre)
             .filter(|centre| centre.iter().all(|v| v.is_finite())),
-        // The focus through the lens is the reticle's, the one that is the lens.
+        // The focus through the lens is the reticle's, the one that is the lens, and so is
+        // what it is as a telescope (nothing declared: none).
         lens_focus: reticles.first().map(|r| r.focus),
+        lens: reticles
+            .first()
+            .map(|r| r.lens.clone())
+            .filter(gamecraft_world::held::Lens::is_declared),
         ..gamecraft_world::HeldModel::default()
     };
     let mut sight: Option<String> = None;
@@ -1940,7 +2000,7 @@ pub(crate) fn held(
             continue;
         };
         if out.hold.is_none()
-            && let Some(value) = fields.get("hold")
+            && let Some(value) = fields.get(HOLD_KEY)
         {
             let (hold, named) = read_hold(value, index, node.name().unwrap_or(""), warnings);
             out.hold = Some(hold);

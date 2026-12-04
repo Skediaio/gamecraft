@@ -22,7 +22,7 @@
 
 use gamecraft_math::{DMat4, DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::held::{
-    AIM_EYE_FOLLOW, AIM_FOV_SHARE, Held, carried as what_it_carries, eye_follow, fov_deg,
+    AIM_EYE_FOLLOW, AIM_FOV_SHARE, Held, Mount, carried as what_it_carries, eye_follow, fov_deg,
     root_frame,
 };
 use gamecraft_render::obstruct::{Obstruction, target};
@@ -188,6 +188,38 @@ fn rifle_cheek() -> Vec<u8> {
     glb(&parts)
 }
 
+/// The rifle at a weld, its aperture sight as it is: the hold puts the eye 7 cm behind the
+/// rear sight's point, and the rear sight is the test rifle's block of one, 40 mm under the
+/// point and 15 mm over it. Aimed from there the block is within the near plane of the view
+/// ([`gamecraft_render::held::sight_near_m`]: the relief and 2 cm), so the sight is drawn
+/// around the view, not over it (`docs/design/held-weapon.md`, *An aperture sight*); at arm's
+/// length the same block covers the middle of the view.
+fn rifle_weld() -> Vec<u8> {
+    glb(&rifle_parts(json!({
+        "hip_deg": [0.0, 2.0, 4.0],
+        "sight": "rear_sight_point",
+        "eye_relief_m": 0.07,
+    })))
+}
+
+/// The repository's example weapon (`examples/models/example-weapon.glb`: its rear sight a
+/// block 30 x 40 x 20 mm whose top, `socket_sight`, is the sight point; its front sight a post
+/// on the barrel's end) declaring a hold that names `socket_sight` and puts the eye `relief`
+/// behind it: a real weld at 7 cm, arm's length at the default. Its file declares no hold, so
+/// the declaration is written into the root node of a copy.
+fn example_weapon(relief: f64) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/models/example-weapon.glb");
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let mut doc: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
+    doc["nodes"][0]["extras"] = json!({"gamecraft": {"hold": {
+        "sight": "socket_sight", "eye_relief_m": relief
+    }}});
+    let bin = &bytes[20 + json_len + 8..];
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(bin)).unwrap()
+}
+
 /// The same rifle declaring how the view focuses with it in hand: at the hip, and through its
 /// own sights, the view narrows to 0.5 of its field and the weapon's sway is 0.6 of itself.
 fn rifle_focus() -> Vec<u8> {
@@ -252,6 +284,90 @@ fn optic_focus() -> Vec<u8> {
                    "focus_zoom": 1.0, "focus_steady": 0.25}),
         )],
     )
+}
+
+/// The clear optic as a telescopic sight: its lens magnifies 4x, the image of its reticle is
+/// [`RETICLE_IMAGE`] and its eyepiece is 40 mm across (`docs/design/held-weapon.md`,
+/// *Magnification*). Aimed through, the optic's own model is left out and the eyepiece is
+/// drawn over the picture.
+fn optic_scope() -> Vec<u8> {
+    optic_of(
+        [0.55, 0.7, 0.85],
+        Some((0.12, 60.0)),
+        &[(
+            "lens",
+            [0.0, 0.034, -0.039],
+            json!({
+                "shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M,
+                "magnification": 4, "reticle_image": RETICLE_IMAGE, "eyepiece_diameter_m": 0.04,
+            }),
+        )],
+    )
+}
+
+/// The telescopic sight with an eye relief of its own, 9 cm: the weapon it is mounted on is
+/// aimed from there, not from its hold's relief.
+fn optic_scope_relief() -> Vec<u8> {
+    optic_of(
+        [0.55, 0.7, 0.85],
+        Some((0.12, 60.0)),
+        &[(
+            "lens",
+            [0.0, 0.034, -0.039],
+            json!({
+                "shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M,
+                "magnification": 4, "eyepiece_diameter_m": 0.04, "eye_relief_m": 0.09,
+            }),
+        )],
+    )
+}
+
+/// The telescopic sight of the owner's example, 2.7x: the image of its reticle and a 40 mm
+/// eyepiece, seen from the rifle's relief.
+fn optic_scope_27() -> Vec<u8> {
+    optic_of(
+        [0.55, 0.7, 0.85],
+        Some((0.12, 60.0)),
+        &[(
+            "lens",
+            [0.0, 0.034, -0.039],
+            json!({
+                "shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M,
+                "magnification": 2.7, "reticle_image": RETICLE_IMAGE, "eyepiece_diameter_m": 0.04,
+            }),
+        )],
+    )
+}
+
+/// The path of the test's reticle image, as the scope's lens names it (inside `assets/`).
+const RETICLE_IMAGE: &str = "ui/reticles/crosshair.png";
+
+/// The test's reticle image: 64 x 64 pixels, a black cross two pixels wide whose crossing is
+/// the image's centre (the corner the four middle pixels share), a gap of 16 pixels (of 64)
+/// around it, transparent elsewhere, and a green marker of the four middle pixels: where the
+/// marker lands is where the sight line is (a PNG with alpha).
+fn reticle_image() -> Vec<u8> {
+    let mut rgba = vec![0u8; 64 * 64 * 4];
+    let mut paint = |x: usize, y: usize, rgb: [u8; 3]| {
+        let i = (y * 64 + x) * 4;
+        rgba[i..i + 3].copy_from_slice(&rgb);
+        rgba[i + 3] = 255;
+    };
+    for k in 0..64 {
+        if (24..40).contains(&k) {
+            continue;
+        }
+        for arm in [31, 32] {
+            paint(k, arm, [0, 0, 0]);
+            paint(arm, k, [0, 0, 0]);
+        }
+    }
+    for x in [31, 32] {
+        for y in [31, 32] {
+            paint(x, y, [0, 255, 0]);
+        }
+    }
+    encode_png(&rgba, 64, 64).unwrap()
 }
 
 /// The optic of the red window whose only reticle cannot be drawn (an aperture out of
@@ -448,15 +564,19 @@ fn glb(parts: &[Part]) -> Vec<u8> {
 type ModelFile = (&'static str, fn() -> Vec<u8>);
 
 /// The files of the models.
-const FILES: [ModelFile; 8] = [
+const FILES: [ModelFile; 12] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/rifle_default.glb", rifle_default),
     ("models/rifle_cheek.glb", rifle_cheek),
+    ("models/rifle_weld.glb", rifle_weld),
     ("models/rifle_focus.glb", rifle_focus),
     ("models/optic.glb", optic),
     ("models/optic_clear.glb", optic_clear),
     ("models/optic_focus.glb", optic_focus),
+    ("models/optic_scope.glb", optic_scope),
+    ("models/optic_scope_relief.glb", optic_scope_relief),
+    ("models/optic_scope_27.glb", optic_scope_27),
 ];
 
 /// The optics with a reticle the reader of the reticles refuses: what the host measures of
@@ -529,6 +649,13 @@ enum Weapon {
     RifleClearOptic,
     /// The rifle on the default sight line, its receiver under it.
     DefaultSight,
+    /// The rifle at a weld of 7 cm, its rear sight the block of the test rifle.
+    RifleWeld,
+    /// The repository's example weapon at a weld of 7 cm behind `socket_sight`, or at the
+    /// default relief (`weld` false).
+    Example {
+        weld: bool,
+    },
     /// The rifle at a cheek weld: its rear sight 2 cm from the eye, its receiver's rear
     /// face 6 cm from it, with the orange plate on that face.
     CheekWeld,
@@ -543,12 +670,31 @@ enum Weapon {
     RifleFocus {
         optic: bool,
     },
+    /// The rifle with the telescopic sight: 4x, the image of its reticle, a 40 mm eyepiece.
+    RifleScope,
+    /// The rifle with the telescopic sight that declares its own eye relief.
+    RifleScopeRelief,
+    /// The rifle with the 2.7x telescopic sight.
+    RifleScope27,
 }
 
 /// A world with one character at the origin carrying `weapon`, and the ground it stands on.
 fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
     let (mut world, hf) = flat();
     let (sockets, held) = measure();
+    let (sockets, held) = match weapon {
+        Weapon::Example { weld } => {
+            let bytes = example_weapon(if weld { 0.07 } else { 0.2 });
+            let summary = gamecraft_project::inspect(&bytes, &|_: &str| None).unwrap();
+            let mut sockets = sockets;
+            let mut held = held;
+            sockets.insert("models/example-weapon.glb".into(), summary.sockets.clone());
+            assert!(summary.held.hold.is_some(), "the copy declares a hold");
+            held.insert("models/example-weapon.glb".into(), summary.held);
+            (sockets, held)
+        }
+        _ => (sockets, held),
+    };
     world.set_model_sockets(sockets);
     world.set_model_holds(held);
     let (asset, optic) = match weapon {
@@ -556,6 +702,8 @@ fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
         Weapon::Rifle { optic } => ("models/rifle.glb", optic.then_some("models/optic.glb")),
         Weapon::RifleClearOptic => ("models/rifle.glb", Some("models/optic_clear.glb")),
         Weapon::DefaultSight => ("models/rifle_default.glb", None),
+        Weapon::RifleWeld => ("models/rifle_weld.glb", None),
+        Weapon::Example { .. } => ("models/example-weapon.glb", None),
         Weapon::CheekWeld => ("models/rifle_cheek.glb", None),
         Weapon::RifleBrokenOptic => ("models/rifle_default.glb", Some("models/optic_broken.glb")),
         Weapon::RifleTwoReticles => ("models/rifle_default.glb", Some("models/optic_two.glb")),
@@ -563,6 +711,9 @@ fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
             "models/rifle_focus.glb",
             optic.then_some("models/optic_focus.glb"),
         ),
+        Weapon::RifleScope => ("models/rifle.glb", Some("models/optic_scope.glb")),
+        Weapon::RifleScopeRelief => ("models/rifle.glb", Some("models/optic_scope_relief.glb")),
+        Weapon::RifleScope27 => ("models/rifle.glb", Some("models/optic_scope_27.glb")),
     };
     let model = Model {
         attachments: if weapon == Weapon::None {
@@ -2027,5 +2178,532 @@ fn the_dot_drifts_by_the_sway_the_eye_did_not_follow() {
     assert!(
         (spent - 1.6 * plain).abs() <= 2.0,
         "{spent} against {plain}"
+    );
+}
+
+/// The colour of the target of the telescopic sight: blue, which nothing else in the test's
+/// world is (the sky is pale, the ground green, the weapon grey).
+const TARGET: [f64; 3] = [0.05, 0.15, 0.95];
+
+fn is_target(c: [f64; 3]) -> bool {
+    c[2] > c[0] + 0.4 && c[2] > c[1] + 0.3
+}
+
+/// From the first to the last pixel of the column `x` that `is` says is the target, plus one.
+fn column_span(p: &Picture, x: u32, is: fn([f64; 3]) -> bool) -> u32 {
+    let rows: Vec<u32> = (0..p.height).filter(|&y| is(pixel(p, x, y))).collect();
+    rows.last().zip(rows.first()).map_or(0, |(l, f)| l - f + 1)
+}
+
+/// From the first to the last pixel of the row `y` that `is` says is the target, plus one.
+fn row_span(p: &Picture, y: u32, is: fn([f64; 3]) -> bool) -> u32 {
+    let columns: Vec<u32> = (0..p.width).filter(|&x| is(pixel(p, x, y))).collect();
+    columns
+        .last()
+        .zip(columns.first())
+        .map_or(0, |(l, f)| l - f + 1)
+}
+
+fn is_black(c: [f64; 3]) -> bool {
+    c.iter().all(|v| *v <= 0.02)
+}
+
+/// The scene of `weapon` with a blue cube of 1 m standing 10 m ahead, its centre at the
+/// eye's height (a shape stands on its position).
+fn with_target(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
+    let (mut world, hf) = world(weapon);
+    world
+        .add_entity(EntityDraft {
+            name: "Target".into(),
+            position: [0.0, 1.15, -10.0],
+            components: vec![Component::Shape(Shape {
+                visible: true,
+                kind: ShapeKind::Box,
+                size: [1.0, 1.0, 1.0],
+                color: TARGET.map(|v| v as f32),
+                solid: false,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf)
+}
+
+/// The pixels of `p` that are the green of the reticle's centre marker, and their centre.
+fn green_centre(p: &Picture) -> Option<(f64, f64, u32)> {
+    let is_green = |c: [f64; 3]| c[1] > c[0] + 0.3 && c[1] > c[2] + 0.3;
+    let mut n = 0;
+    let mut x = 0.0;
+    let mut y = 0.0;
+    for row in 0..p.height {
+        for column in 0..p.width {
+            if is_green(pixel(p, column, row)) {
+                n += 1;
+                x += f64::from(column);
+                y += f64::from(row);
+            }
+        }
+    }
+    (n > 0).then_some((x / f64::from(n), y / f64::from(n), n))
+}
+
+/// Shows `weapon`'s scene with the target through the character's eyes, held as `held` says,
+/// with a view of `fov_y_deg`.
+fn show_target(
+    r: &mut WorldRenderer,
+    weapon: Weapon,
+    held: Option<Held>,
+    fov_y_deg: f64,
+) -> Picture {
+    let (world, hf) = with_target(weapon);
+    let walker = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(walker));
+    r.set_hidden_character(Some(walker));
+    r.sync(&world, Some(&hf));
+    r.set_held(held);
+    shoot(
+        r,
+        Camera {
+            position: [0.0, 1.65, 0.0],
+            target: [0.0, 1.65, -10.0],
+            fov_y_deg,
+        },
+    )
+}
+
+/// Aimed through a telescopic sight the view is magnified (`docs/design/held-weapon.md`,
+/// *Magnification*): a 4x lens shows the target four times as many pixels as the same aimed
+/// view through the 1x optic, the tangent of half the field over four; the optic's own model
+/// is left out of the first person, and what the eye sees is drawn over the picture: the
+/// image of the reticle, its centre on the sight line and its height the lens's true field,
+/// and the dark round edge of the eyepiece seen from the eye relief, black outside it. At the
+/// hip the optic is drawn as any other. Writes `out/render-held-scope-*.png`.
+#[test]
+fn a_telescopic_sight_magnifies_the_aimed_view_and_shows_its_eyepiece() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    r.provide_asset(RETICLE_IMAGE, reticle_image());
+    let (_, held) = measure();
+    let scope = held
+        .get("models/optic_scope.glb")
+        .unwrap()
+        .lens
+        .clone()
+        .expect("the scope's lens declares its telescope");
+    assert_eq!(scope.magnification, 4.0);
+    assert_eq!(scope.eyepiece_diameter_m, Some(0.04));
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let plain = Focus::default();
+    let tangent = |deg: f64| deg_to_rad(deg / 2.0).tan();
+
+    // The same aimed view at 1x, with nothing in hand (the 1x optic's tube would stand in
+    // front of the target), and at 4x through the scope.
+    let one = show_target(&mut r, Weapon::None, None, fov_deg(70.0, 1.0));
+    save("render-held-scope-1x.png", &one);
+    let one_dot = show_target(
+        &mut r,
+        Weapon::RifleClearOptic,
+        Some(Held::settled(true)),
+        fov_deg(70.0, 1.0),
+    );
+    save("render-held-scope-1x-dot.png", &one_dot);
+    let fov_4x = gamecraft_render::held::fov_lens_deg(70.0, 1.0, 0.0, plain, plain, Some(&scope));
+    let four = show_target(
+        &mut r,
+        Weapon::RifleScope,
+        Some(Held::settled(true)),
+        fov_4x,
+    );
+    save("render-held-scope-4x.png", &four);
+    // A 1 m cube 10 m ahead: its front face spans tan(atan(0.5 / 10)) of the tangent of half
+    // the field, 30 pixels at 1x and 121 at 4x over 360 lines.
+    let face = (0.5 / 10.0_f64).atan();
+    let expected = |fov: f64| f64::from(HEIGHT) * face.tan() / tangent(fov);
+    let (want_one, want_four) = (expected(fov_deg(70.0, 1.0)), expected(fov_4x));
+    assert!(
+        (want_one - 30.2).abs() < 0.5 && (want_four - 120.7).abs() < 0.5,
+        "{want_one}, {want_four}"
+    );
+    let (h_one, w_one) = (
+        column_span(&one, cx, is_target),
+        row_span(&one, cy, is_target),
+    );
+    // Through the scope the reticle's arms, 11 pixels of black, lie on the target's middle
+    // row and column: the target is measured beside them, from edge to edge.
+    let (h_four, w_four) = (
+        column_span(&four, cx + 20, is_target),
+        row_span(&four, cy - 20, is_target),
+    );
+    assert!(
+        (f64::from(h_one) - want_one).abs() <= 2.5 && (f64::from(w_one) - want_one).abs() <= 2.5,
+        "at 1x the target is {want_one} pixels, counted {h_one} by {w_one}"
+    );
+    assert!(
+        (f64::from(h_four) - want_four).abs() <= 6.0
+            && (f64::from(w_four) - want_four).abs() <= 6.0,
+        "at 4x the target is {want_four} pixels, counted {h_four} by {w_four}"
+    );
+    let ratio = f64::from(h_four) / f64::from(h_one);
+    assert!(
+        (3.6..4.4).contains(&ratio),
+        "the magnification is {ratio}, not 4"
+    );
+
+    // The eyepiece: 40 mm across from the eye relief of the hold (20 cm), a disc of
+    // tan(atan(0.02 / 0.2)) / tan(half the field) x 180 lines = 121 pixels of radius; black
+    // outside it, the world inside.
+    let relief = held.get("models/rifle.glb").unwrap().hold().eye_relief_m;
+    let radius = f64::from(HEIGHT / 2) * (0.02 / relief).atan().tan() / tangent(fov_4x);
+    assert!((radius - 121.0).abs() < 1.0, "{radius}");
+    for (x, y) in [
+        (2, 2),
+        (WIDTH - 3, 2),
+        (2, HEIGHT - 3),
+        (WIDTH - 3, HEIGHT - 3),
+    ] {
+        assert!(
+            is_black(pixel(&four, x, y)),
+            "the corner {x}, {y} is black outside the eyepiece: {:?}",
+            pixel(&four, x, y)
+        );
+    }
+    // Up and left along the diagonal: the world until the edge of the eyepiece, then black.
+    let mut first_black = None;
+    for d in 0..200 {
+        let (x, y) = (cx - d, cy - d);
+        if is_black(pixel(&four, x, y)) {
+            first_black = Some(f64::from(d) * 2.0_f64.sqrt());
+            break;
+        }
+    }
+    let found = first_black.expect("the edge of the eyepiece is on the diagonal");
+    assert!(
+        (found - radius).abs() <= 6.0,
+        "the eyepiece's edge is {radius} pixels from the middle, found at {found}"
+    );
+    // The optic's own model is not drawn: where its tube's walls would stand inside the
+    // eyepiece (72 to 91 pixels from the middle: 13 to 15 mm at 20 cm) there is the world
+    // (looked beside the reticle's arms, which lie on the middle row and column).
+    for (x, y, name) in [
+        (cx - 82, cy + 20, "the left wall"),
+        (cx + 82, cy + 20, "the right wall"),
+        (cx + 20, cy - 84, "the top wall"),
+    ] {
+        let c = pixel(&four, x, y);
+        assert!(
+            !is_gun(c) && !is_black(c),
+            "{name} is not drawn at {x}, {y}: {c:?}"
+        );
+    }
+    // The image of the reticle: 360 pixels tall and wide, its centre on the sight line (the
+    // green marker is looked for at 2.7x, below); its arms two pixels of 64, so 11 pixels
+    // here, black over the target; a gap of 16 pixels of 64, so 90 here, around the centre,
+    // where the target shows.
+    assert!(
+        is_target(pixel(&four, cx + 30, cy + 30)),
+        "inside the gap of the reticle, the target shows: {:?}",
+        pixel(&four, cx + 30, cy + 30)
+    );
+    for (x, y, name) in [
+        (cx + 60, cy, "the right arm over the target"),
+        (cx - 60, cy, "the left arm over the target"),
+        (cx, cy + 60, "the lower arm over the target"),
+        (cx, cy - 60, "the upper arm over the target"),
+    ] {
+        assert!(
+            is_black(pixel(&four, x, y)),
+            "{name} is black at {x}, {y}: {:?}",
+            pixel(&four, x, y)
+        );
+    }
+    // Beside the arms, inside the eyepiece: the world, not the reticle.
+    assert!(
+        !is_black(pixel(&four, cx + 80, cy - 80)),
+        "{:?}",
+        pixel(&four, cx + 80, cy - 80)
+    );
+    assert!(
+        !is_black(pixel(&four, cx + 30, cy - 30)),
+        "{:?}",
+        pixel(&four, cx + 30, cy - 30)
+    );
+
+    // At the hip the eye is not on the sight line: nothing is drawn over the picture and the
+    // optic's model is where it is, as the clear optic's is (the two differ only in what
+    // their lens declares).
+    let hip = show_target(&mut r, Weapon::RifleScope, Some(Held::HIP), 70.0);
+    save("render-held-scope-hip.png", &hip);
+    assert!(!is_black(pixel(&hip, 2, 2)) && !is_black(pixel(&hip, WIDTH - 3, HEIGHT - 3)));
+    let clear_hip = show_target(&mut r, Weapon::RifleClearOptic, Some(Held::HIP), 70.0);
+    let differ = changed(&hip, &clear_hip, 0, 0, WIDTH, HEIGHT);
+    assert_eq!(
+        differ, 0,
+        "the scope at the hip is drawn as the 1x optic is"
+    );
+
+    // The owner's example, 2.7x: the same target is 2.7 times the pixels of the 1x view, and
+    // the centre of the reticle is on the sight line, within a pixel, still and with the
+    // weapon lagging beside a turn.
+    let scope27 = held
+        .get("models/optic_scope_27.glb")
+        .unwrap()
+        .lens
+        .clone()
+        .expect("the 2.7x scope's lens");
+    let fov_27 = gamecraft_render::held::fov_lens_deg(70.0, 1.0, 0.0, plain, plain, Some(&scope27));
+    let eye = DVec3::new(0.0, 1.65, 0.0);
+    let view = Camera {
+        position: eye.to_array(),
+        target: [0.0, 1.65, -10.0],
+        fov_y_deg: fov_27,
+    };
+    let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
+    let rifle = held.get("models/rifle.glb").unwrap().hold();
+    // The weapon lagging 1.5 degrees beside a turn: the eye is still within 7.5 mm of the
+    // sight line (the sight point is 20 cm ahead), so the scope is still looked through and
+    // its reticle follows the weapon.
+    let lagging = Held {
+        lag_deg: [0.0, -1.5],
+        ..Held::settled(true)
+    };
+    for (pose, name) in [(Held::settled(true), "27x"), (lagging, "27x-lag")] {
+        let picture = show_target(&mut r, Weapon::RifleScope27, Some(pose), fov_27);
+        save(&format!("render-held-scope-{name}.png"), &picture);
+        let h_27 = column_span(&picture, cx + 20, is_target);
+        let want_27 = expected(fov_27);
+        assert!(
+            (f64::from(h_27) - want_27).abs() <= 6.0,
+            "at 2.7x the target is {want_27} pixels, counted {h_27}"
+        );
+        let ratio = f64::from(h_27) / f64::from(h_one);
+        assert!(
+            (2.7 - ratio).abs() <= 2.7 * 0.03,
+            "the 2.7x magnification is {ratio}"
+        );
+        // Where the sight line meets the picture: the lens's centre on the frame the weapon
+        // is held on, as the camera projects it.
+        let carried = {
+            let scene = followed(Weapon::RifleScope27, |_| {});
+            let entity = scene.world.entity(scene.walker).unwrap();
+            what_it_carries(&scene.world, entity).expect("it carries a weapon")
+        };
+        let sight_hold = Hold {
+            sight_m: carried.sight_m,
+            ..rifle
+        };
+        let root = root_frame(eye, DVec3::new(0.0, 0.0, -1.0), pose, &sight_hold).unwrap();
+        let sight = root.transform_point3(DVec3::from_array(carried.sight_m));
+        let [x, y] = view.project(sight.to_array(), aspect).unwrap();
+        let (want_x, want_y) = (
+            (x + 1.0) * 0.5 * f64::from(WIDTH),
+            (1.0 - y) * 0.5 * f64::from(HEIGHT),
+        );
+        let (found_x, found_y, n) = green_centre(&picture).expect("the reticle's marker is drawn");
+        assert!(
+            (found_x - want_x).abs() <= 1.0 && (found_y - want_y).abs() <= 1.0,
+            "{name}: the reticle's centre is at ({found_x}, {found_y}), the sight line at ({want_x}, {want_y}); {n} pixels"
+        );
+    }
+
+    // A telescopic sight with an eye relief of its own: the weapon is aimed from it, in place
+    // of the hold's relief; the lens and where its model is mounted are what the renderer
+    // is told.
+    let scene = followed(Weapon::RifleScopeRelief, |_| {});
+    let entity = scene.world.entity(scene.walker).unwrap();
+    let carried = what_it_carries(&scene.world, entity).expect("it carries a weapon");
+    assert!(carried.sight_is_lens);
+    assert!(
+        (carried.hold.eye_relief_m - 0.09).abs() < 1e-9,
+        "{:?}",
+        carried.hold
+    );
+    let lens = carried.lens.clone().expect("the scope's lens");
+    assert_eq!(lens.magnification, 4.0);
+    assert_eq!(lens.eye_relief_m, Some(0.09));
+    assert_eq!(
+        carried.lens_model,
+        Some(Mount::Attached(vec!["rifle".into(), "rail_top".into()]))
+    );
+    let plain = followed(Weapon::RifleClearOptic, |_| {});
+    let entity = plain.world.entity(plain.walker).unwrap();
+    let carried = what_it_carries(&plain.world, entity).expect("it carries a weapon");
+    assert_eq!(carried.lens, None, "a red dot is no telescope");
+    // Its lens is a lens still: the dot is drawn from where its model is mounted.
+    assert_eq!(
+        carried.lens_model,
+        Some(Mount::Attached(vec!["rifle".into(), "rail_top".into()]))
+    );
+    assert!((carried.hold.eye_relief_m - gamecraft_world::held::DEFAULT_EYE_RELIEF_M).abs() < 1e-9);
+}
+
+/// A sight without a lens, aimed from a weld (`docs/design/held-weapon.md`, *An aperture
+/// sight*): the eye relief is the hold's, 7 cm here against the 20 cm of the default, and the
+/// near plane of the view goes past the rear sight (the relief and 2 cm,
+/// [`gamecraft_render::held::sight_near_m`]), so the block of the test rifle's rear sight, 15
+/// mm over its sight point, is not drawn over the view: the middle of the picture is the
+/// target, while the receiver's top, 11 cm from the eye, still is. At arm's length the same
+/// block covers the middle. Writes `out/render-held-weld-*.png`.
+#[test]
+fn an_aperture_sight_at_a_weld_is_drawn_around_the_view_not_over_it() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (_, held) = measure();
+    assert_eq!(
+        held.get("models/rifle_weld.glb")
+            .unwrap()
+            .hold()
+            .eye_relief_m,
+        0.07,
+        "the weld is the hold's"
+    );
+    assert_eq!(
+        held.get("models/rifle.glb").unwrap().hold().eye_relief_m,
+        gamecraft_world::held::DEFAULT_EYE_RELIEF_M
+    );
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    // The eye is 7 cm behind the sight point, on its line.
+    let hold = held.get("models/rifle_weld.glb").unwrap().hold();
+    let forward = DVec3::new(0.0, 0.0, -1.0);
+    let root = root_frame(
+        DVec3::new(0.0, 1.65, 0.0),
+        forward,
+        Held::settled(true),
+        &hold,
+    )
+    .unwrap();
+    let sight = root.transform_point3(DVec3::from_array(hold.sight_m));
+    assert!(
+        (sight - DVec3::new(0.0, 1.65, -0.07)).length() < 1e-9,
+        "the sight point is 7 cm ahead of the eye: {sight}"
+    );
+
+    // At arm's length: the rear sight's block covers the middle of the view.
+    let far = show_target(
+        &mut r,
+        Weapon::Rifle { optic: false },
+        Some(Held::settled(true)),
+        fov_deg(70.0, 1.0),
+    );
+    save("render-held-weld-arm.png", &far);
+    assert!(
+        is_gun(pixel(&far, cx, cy)),
+        "at 20 cm the rear sight is over the middle of the view: {:?}",
+        pixel(&far, cx, cy)
+    );
+    // At the weld: the target's centre is clear, and the near end of the weapon is drawn.
+    let weld = show_target(
+        &mut r,
+        Weapon::RifleWeld,
+        Some(Held::settled(true)),
+        fov_deg(70.0, 1.0),
+    );
+    save("render-held-weld.png", &weld);
+    assert!(
+        is_target(pixel(&weld, cx, cy)),
+        "at 7 cm the middle of the view is the target: {:?}",
+        pixel(&weld, cx, cy)
+    );
+    // (the front post stands under the line, in the middle column).
+    assert!(
+        is_gun(pixel(&weld, cx, cy + 10)),
+        "the front post stands under the sight line: {:?}",
+        pixel(&weld, cx, cy + 10)
+    );
+    for (x, y) in [
+        (cx - 10, cy),
+        (cx + 10, cy),
+        (cx, cy - 10),
+        (cx - 12, cy + 4),
+        (cx + 12, cy + 4),
+    ] {
+        assert!(
+            is_target(pixel(&weld, x, y)),
+            "the target shows around the middle at {x}, {y}: {:?}",
+            pixel(&weld, x, y)
+        );
+    }
+    // The receiver's top, under the line: from some 10 pixels under the middle downwards,
+    // the weapon is in the picture, and above that nothing of it is over the target.
+    let drawn = gun_pixels(&weld, cx - 40, cy + 20, cx + 40, cy + 80);
+    assert!(
+        drawn > 1500,
+        "the near end of the weapon is drawn: {drawn} pixels"
+    );
+    assert_eq!(
+        gun_pixels(&weld, cx - 40, cy - 40, cx + 40, cy + 4),
+        0,
+        "nothing of the weapon over the target"
+    );
+    // The repository's example weapon, at a weld of 7 cm behind `socket_sight`: the sight
+    // point is 7 cm ahead of the eye on its line, and the block of its rear sight, whose top
+    // is that point, is 6 to 8 cm from the eye: within the near plane (9 cm), so the
+    // middle of the view is the target, but for the front post, 2 pixels wide at 84 cm.
+    let bytes = example_weapon(0.07);
+    let summary = gamecraft_project::inspect(&bytes, &|_: &str| None).unwrap();
+    assert!(summary.warnings().is_empty(), "{:?}", summary.warnings());
+    let hold = summary.held.hold();
+    assert!((hold.eye_relief_m - 0.07).abs() < 1e-9);
+    assert!(
+        hold.sight_m[0].abs() < 1e-6
+            && (hold.sight_m[1] - 0.18).abs() < 1e-6
+            && (hold.sight_m[2] - 0.05).abs() < 1e-6,
+        "{:?}",
+        hold.sight_m
+    );
+    let root = root_frame(
+        DVec3::new(0.0, 1.65, 0.0),
+        forward,
+        Held::settled(true),
+        &hold,
+    )
+    .unwrap();
+    let sight = root.transform_point3(DVec3::from_array(hold.sight_m));
+    assert!(
+        (sight - DVec3::new(0.0, 1.65, -0.07)).length() < 1e-9,
+        "the eye is 7 cm behind `socket_sight`, on its line: {sight}"
+    );
+    r.provide_asset("models/example-weapon.glb", bytes);
+    let example = show_target(
+        &mut r,
+        Weapon::Example { weld: true },
+        Some(Held::settled(true)),
+        fov_deg(70.0, 1.0),
+    );
+    save("render-held-weld-example.png", &example);
+    let target_around = |p: &Picture| {
+        (cy - 10..=cy + 10)
+            .flat_map(|y| (cx - 10..=cx + 10).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_target(pixel(p, x, y)))
+            .count()
+    };
+    let clear = target_around(&example);
+    assert!(
+        clear >= 380,
+        "the target shows in the middle through the iron sight: {clear} of 441 pixels"
+    );
+    // At arm's length the block's rear face, 19 cm from the eye, is drawn and covers the
+    // lower half of the middle.
+    r.provide_asset("models/example-weapon.glb", example_weapon(0.2));
+    let arm = show_target(
+        &mut r,
+        Weapon::Example { weld: false },
+        Some(Held::settled(true)),
+        fov_deg(70.0, 1.0),
+    );
+    save("render-held-weld-example-arm.png", &arm);
+    let covered = target_around(&arm);
+    assert!(
+        covered <= 260,
+        "at 20 cm the rear sight covers the middle of the view: {covered} of 441 pixels"
     );
 }

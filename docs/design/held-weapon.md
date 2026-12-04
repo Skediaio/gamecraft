@@ -32,7 +32,7 @@ picture (a rifle baked into the body's mesh leaves the picture with the body).
 |---|---|---|
 | `hip_m` | where the model's origin sits at the hip, metres in the view's axes (+X right, +Y up, -Z forward: the glTF axes) | `[0.14, -0.2, -0.2]`: 14 cm right, 20 cm below, 20 cm ahead of the eye |
 | `hip_deg` | its turn there, `[pitch, yaw, roll]` about the view's X, Y and Z, applied as yaw, then pitch, then roll; up, to the left and with the top to the left are positive | `[0, 2, 4]`: level, the muzzle converging 2 degrees, the top tilted 4 degrees towards the eye |
-| `eye_relief_m` | aimed, how far the eye is behind the sight point | `0.2`: a comfortable weld; the near plane of a view through the eyes is 1 cm since 2026-12-01, so the rear of a sight is in the picture at any real relief (5 cm and more) |
+| `eye_relief_m` | aimed, how far the eye is behind the sight point: the weapon's own, per weapon (2026-12-04, *An aperture sight*) | `0.2`: at arm's length; the near plane of a view through the eyes is 1 cm since 2026-12-01, so the rear of a sight is in the picture at any real relief (5 cm and more). Through an optic whose reticle declares its own `eye_relief_m` (*Magnification*), that one is used |
 | `sight` | the name of the node whose origin is the model's sight point | none: the default sight line |
 | `focus_zoom` | while the aim button is held past a click (*Focus*), the share of the view's field of view that is left, 0.3 to 1.0 (1: no zoom): at the hip, and through the model's own sights when no optic is mounted | `FOCUS_ZOOM_DEFAULT` 0.67: an estimate, to be matched by a play test |
 | `focus_steady` | then, the share of the weapon's sway that is left, 0 to 1 | `1.0`: no change |
@@ -227,6 +227,93 @@ is held or not. The sway's lag is scaled by `1 - (1 - steady) * Focusing::amount
 (one that goes on while the simulation is paused), frame by frame, like `Aim`. The third person
 never narrows; a picture (`view.render`) is settled and never focuses (nobody holds a button
 there).
+
+## Magnification
+
+Built 2026-12-04 for a game's request (its ACOG drew as a window with a red dot at 1x):
+a telescopic sight magnifies the view aimed through it, and is looked through.
+
+**Where it is declared:** in the lens's reticle, `extras.gamecraft.reticle` on the reticle
+node (`attachments.md`, *A reticle*), where `focus_zoom` and `focus_steady` of the optic
+already are. Not in the hold: the hold is the weapon's, a lens is the optic's, and a weapon
+carries whatever optic is mounted on it; the reader of the reticle already refuses a field out
+of its range there, and `asset.list` lists it under the lens. Every field is optional; one out
+of its range or not a number is refused like the focus: said in the model's warnings, and left
+out.
+
+| Field | Means | Range, default |
+|---|---|---|
+| `magnification` | how many times as many pixels an object spans aimed through the lens as in the same aimed view at 1x | 1 to 50; left out, 1 (a red dot magnifies nothing) |
+| `field_of_view_deg` | the true vertical field of the lens: when it is declared, the view aimed through the lens has exactly that field | 1 to 120 degrees; left out, the field comes from the magnification |
+| `reticle_image` | the image of the reticle, a PNG with alpha, its path inside the pack's `assets/`: drawn fixed in the sight, its centre on the sight line; then the dot is not drawn | left out: the dot |
+| `eyepiece_diameter_m` | the clear diameter of the eyepiece: the view ends in a dark round edge of that diameter seen from the eye relief | 0.002 to 0.1 m; left out, no edge |
+| `eye_relief_m` | the optic's own eye relief, in place of the hold's while it is aimed through | 0.01 to 1 m; left out, the hold's |
+
+**The field of view** aimed through the lens is the aimed field narrowed through the tangent
+(`gamecraft_render::held::fov_lens_deg`), so an object spans `magnification` times the pixels
+of the same aimed view at 1x, whatever its distance:
+
+- the aimed field as before, `fov_deg(base, aim)`, 61.6 degrees on the sights from the base 70;
+- the tangent of half of it over the magnification met along the aim's way, `1 + (m - 1) x
+  Aim::amount` (nothing at the hip, the whole of it on the sights): `2 atan(tan(half) / m)`. A
+  4x lens gives 16.95 degrees, a 2.7x lens 24.9;
+- then the focus's share of what is left, as it narrows the plain view: `x (1 - (1 - zoom) x
+  Focusing::amount)`: 11.36 degrees with the default focus on the 4x lens;
+- a lens that declares `field_of_view_deg` shows exactly that field on the sights, and its
+  magnification is what that field comes to against the aimed one (`tan(30.8) / tan(half the
+  true field)`): a 13 degree lens on the 70 degree base is 5.2x. A true field as wide as the
+  aimed view or wider magnifies nothing.
+
+A lens that magnifies nothing leaves the field exactly as `fov_focused_deg` gives it. The third
+person never magnifies. The window and `view.render` report the field they drew
+(`camera.fov_y_deg`), so a headless proof reads the magnification off the picture's answer.
+
+**Looking through the eyepiece.** A lens with a `reticle_image` or an `eyepiece_diameter_m` is
+a telescope, and while the eye is on its sight line (the sight point within `LOOK_THROUGH_OFFSET_M`
+7.5 mm of the view's axis: on the sights, not at the hip nor with the weapon lagging beside a
+fast turn) the first person does not draw the optic's own model: the eye would be inside its
+eyepiece. Over the picture, as sprites like a held view's (`gamecraft-render/src/scope.rs`),
+in a window and in a still alike, it draws what the eye sees:
+
+1. the world at the lens's field of view (above);
+2. the image of the reticle, in the first focal plane: its height is the lens's true field
+   against the field of the picture, so it scales with the view (a focus held through a 4x
+   lens grows it by 1 / 0.67); its centre is the sight line, so it follows the hold, the sway,
+   the bob and the kick, like the dot did;
+3. the **eyecup**: outside the disc of the eyepiece, `atan(diameter / 2 / eye relief)` around
+   the sight line, the picture is black. Black, not blurred: a blur would cost a pass over
+   the whole picture and show nothing the black does not, and the black is what an eye at the
+   eyepiece sees. The HUD and a held view stay on top of it.
+
+A telescope that declares no `reticle_image` keeps the dot as its reticle: it is drawn on the
+sight line from where the optic's model would stand, though that model is out of the picture.
+The engine ships no reticle image; each telescopic sight of a pack brings its own (recorded
+like any asset of the pack, CC0 or CC-BY). The tests draw one of their own making. Measured
+(`crates/gamecraft-render/tests/held.rs`, `a_telescopic_sight_magnifies_the_aimed_view_and_shows_its_eyepiece`;
+`apps/gamecraft-cli/tests/sights.rs`): a 1 m cube 10 m ahead is 30.2 pixels at 1x and 120.8
+through a 4x lens over 360 lines; the eyepiece's edge is where the formula puts it, within
+the polygon's 48 sides; the corners of the picture are black; the centre of the reticle is the
+target through the gap of the cross.
+
+## An aperture sight
+
+Built 2026-12-04 for the same request (the M249's rear aperture and the RPG-7's leaf were a
+solid face over the middle of the view): the eye relief is the weapon's, in its hold
+(`eye_relief_m`, default `0.2` at arm's length as before, so nothing else moves; an optic may
+declare its own in its reticle). A sight without a lens (an aperture or a leaf: no `reticle`
+node) at a declared weld, an eye relief of `IRON_WELD_MAX_M` 0.10 m or less, is looked through:
+the eye sits at the relief on the sight line, and the near plane of the view goes past the rear
+sight, to the relief and `IRON_NEAR_MARGIN_M` 2 cm (a rear sight's block is a couple of
+centimetres deep around its sight point), met along the aim's way
+(`gamecraft_render::held::sight_near_m`, `Camera::planes_past`). So the rear sight, which
+stands within that of the eye, is not drawn over the middle of the view, and what stands past
+it (the front post, the receiver's top, the sight's ears) still is. The near plane of 1 cm
+stays for everything else: the hip, a lens (the eyepiece is at the relief and must be drawn),
+a relief over 0.10 m, the third person. Measured on the repository's example weapon with a
+hold of 7 cm behind `socket_sight`: the sight point is 7 cm ahead of the eye on its line, and
+the middle of the picture is the target but for the front post, 2 pixels wide; at arm's length
+the rear sight's face covers the lower half of it (`crates/gamecraft-render/tests/held.rs`,
+`an_aperture_sight_at_a_weld_is_drawn_around_the_view_not_over_it`).
 
 ## Out of the walls and off the ground
 
@@ -517,9 +604,14 @@ picture. The window's sound of a shot takes the launcher and model of the slot i
   plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z.~~ Done
   2026-12-01: the near plane is 1 cm and the picture of a rifle at a cheek weld shows its
   receiver whole (`decisions.md`, 2026-11-30 and 2026-12-01).
-- The eye relief per optic: a stated constant until a pack needs an optic with its own. The
+- ~~The eye relief per optic: a stated constant until a pack needs an optic with its own. The
   field of view per optic is the focus's `focus_zoom` (2026-12-01, *Focus*); a true
   magnification (a picture seen through the optic at a narrower field than the eye's view
-  around it, a tube with a view of its own) is not built: the focus narrows the whole view.
+  around it, a tube with a view of its own) is not built: the focus narrows the whole view.~~
+  Done 2026-12-04: the eye relief is the hold's per weapon, an optic's reticle may declare its
+  own (*An aperture sight*), and a lens magnifies the aimed view (*Magnification*).
+- A telescopic sight's eyepiece is a flat disc at one eye relief: the lens's distortion, a
+  depth of field and the parallax of a reticle image are not drawn; the edge of the eyecup
+  is black (*Magnification*).
 - Several things mounted on one character's model are all drawn on the one held frame: a
   sidearm beside a rifle needs a second hold (a name in the declaration) when a pack has both.

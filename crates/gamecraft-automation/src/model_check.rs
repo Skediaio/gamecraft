@@ -130,7 +130,7 @@ impl Host {
         &self,
         given: &str,
     ) -> Result<(Vec<u8>, Vec<(String, Vec<u8>)>, Option<Vec<u8>>, String), String> {
-        use crate::files::{Direction, MAX_ASSET_BYTES, resolve};
+        use crate::files::MAX_ASSET_BYTES;
         let extension = if given.ends_with(".glb") {
             "glb"
         } else if given.ends_with(".gltf") {
@@ -141,7 +141,8 @@ impl Host {
                 shorten(given)
             ));
         };
-        let file = resolve(&self.access, given, Direction::Read, extension)?;
+        // A link inside the read root is followed (a pack's `assets`), as the game reads it.
+        let file = crate::files::resolve_linked(&self.access, given, extension)?;
         let read = |path: &std::path::Path| -> Result<Vec<u8>, String> {
             let size = std::fs::metadata(path)
                 .map_err(|e| format!("`{}` cannot be read: {e}", path.display()))?

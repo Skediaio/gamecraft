@@ -123,6 +123,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "gpu", 286),
     gpu("gamecraft-cli", "guide", 47),
     gpu("gamecraft-cli", "reimport", 74),
+    gpu("gamecraft-cli", "sights", 60),
     gpu("gamecraft-cli", "world_file_pack", 84),
 ];
 

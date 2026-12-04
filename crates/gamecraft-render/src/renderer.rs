@@ -27,6 +27,7 @@ use crate::reticle;
 use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
+use crate::scope::ScopeFrame;
 use crate::shadows::{self, ShadowFilter};
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
@@ -120,6 +121,10 @@ const LYING_DEG: f64 = 90.0;
 /// How far one picture's clock runs a character's locomotion at most, seconds: the time since
 /// the picture before, cut here, so that a pause or a hitch does not make the clips race on.
 const POSE_DT_MAX_S: f64 = 0.25;
+/// How far below the world the model of a telescopic optic is put while the eye looks through
+/// it ([`crate::scope`]), metres: out of every cascade and every frustum, back in place the
+/// frame the eye leaves its line.
+const HELD_LENS_BELOW_M: f32 = 10_000.0;
 
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1877,6 +1882,13 @@ pub struct WorldRenderer {
     /// What the hidden character carries (its weapon, how it is held, its sight), worked out
     /// at the last sync ([`held::carried`]).
     carried: Option<Carried>,
+    /// The eyepiece of a telescopic sight the eye looks through, as the last placing of the
+    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else.
+    scope: Option<ScopeFrame>,
+    /// The optic looked through, where it would be drawn if it were (its group, its place in
+    /// the group's list, its matrix), as the last [`Self::place_held`] left it: the model is
+    /// out of the picture, but its dot is drawn from there, on the sight's line.
+    held_lens_frame: Option<(usize, usize, Mat4)>,
     /// For every model shown on the hidden character's weapon, its frame relative to the
     /// weapon's own ([`attachments::relative`]), by mount, at the last sync: the weapon itself
     /// at the identity, and what is mounted on it. A slot's model has nothing mounted on it.
@@ -2481,6 +2493,8 @@ impl WorldRenderer {
             hidden: None,
             held: None,
             carried: None,
+            scope: None,
+            held_lens_frame: None,
             held_frames: Vec::new(),
             hands: BTreeMap::new(),
             held_groups: Vec::new(),
@@ -2793,7 +2807,23 @@ impl WorldRenderer {
     /// pixels (in the order to draw them) and, from the images' side, what of them cannot be
     /// drawn.
     fn overlays_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
-        let (mut quads, held_problems) = self.held_view_on(width, height);
+        let (mut quads, mut held_problems) = self.held_view_on(width, height);
+        // A telescopic sight the eye looks through: its reticle image and its eyepiece, under
+        // everything else.
+        if let Some(frame) = self.scope.clone() {
+            let (scope_quads, problems) = {
+                let files = &self.asset_files;
+                let textures = &mut self.sprite_textures;
+                let mut size_of = |image: &str| textures.size_of(image, files);
+                frame.quads(width.max(1), height.max(1), &mut size_of)
+            };
+            let unreadable = scope_quads
+                .iter()
+                .find_map(|quad| self.sprite_textures.problem(&quad.image));
+            quads.splice(..0, scope_quads);
+            held_problems.extend(problems);
+            held_problems.extend(unreadable);
+        }
         // The HUD's screen effects, under its widgets (`ui_frame_on` paints those).
         if let Some(frame) = &self.hud {
             quads.extend(crate::hud::effect_quads(
@@ -3327,6 +3357,7 @@ impl WorldRenderer {
             hands,
             ..
         } = self;
+        let lens_frame = self.held_lens_frame;
         let eye = DVec3::from_array(camera.position);
         let kick_of = |entity: EntityId| -> Mat4 {
             playback
@@ -3384,6 +3415,12 @@ impl WorldRenderer {
                             && held_groups.contains(&(g, listed))
                         {
                             if let Some(&frame) = group.instances.get(listed) {
+                                // The optic looked through is drawn far below the world, and
+                                // its dot would be too: it is drawn where the optic would be.
+                                let frame = match lens_frame {
+                                    Some((lg, la, plain)) if lg == g && la == listed => plain,
+                                    _ => frame,
+                                };
                                 frames.push((id, frame, true));
                             }
                             continue;
@@ -3719,14 +3756,21 @@ impl WorldRenderer {
         (view, proj, eye)
     }
 
-    /// The near and far planes of a view from `camera` ([`Camera::planes`]): a view that
+    /// The near and far planes of a view from `camera` ([`Camera::planes_past`]): a view that
     /// leaves a character out is one through its eyes; the scene is the box of the last
     /// build, the endless planes the ground and the sea.
     fn planes(&self, camera: &Camera) -> Planes {
-        camera.planes(
+        // Aimed through an aperture sight held as a weld, the near plane goes past the rear
+        // sight (`held::sight_near_m`); nothing else moves it.
+        let aim = self.held.as_ref().map_or(0.0, |held| held.aim);
+        let past = (self.hidden.is_some())
+            .then(|| held::sight_near_m(aim, self.carried.as_ref()))
+            .filter(|near| *near > held::NEAR_EYE_M);
+        camera.planes_past(
             self.scene,
             [self.ground, self.sea_level].into_iter().flatten(),
             self.hidden.is_some(),
+            past,
         )
     }
 
@@ -4495,6 +4539,7 @@ impl WorldRenderer {
     /// would be, as [`Self::move_characters`] put it.
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
         self.held_groups.clear();
+        self.held_lens_frame = None;
         // Nothing held from here on: the muzzle of what was held the frame before is not
         // where a flash of this frame shows.
         self.held_muzzle = None;
@@ -4509,6 +4554,7 @@ impl WorldRenderer {
             held.lower = held.lower.max(hands.lower());
         }
         let Some(carried) = self.carried.clone() else {
+            self.scope = None;
             return;
         };
         let eye = DVec3::from_array(camera.position);
@@ -4519,8 +4565,13 @@ impl WorldRenderer {
             ..carried.hold
         };
         let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
+            self.scope = None;
             return;
         };
+        // The eyepiece of a telescopic sight the eye is on the line of, if any: what is
+        // looked through is not drawn ([`Self::scope_frame`]).
+        self.scope = self.scope_frame(&carried, camera, eye, root);
+        let looking_through = self.scope.is_some();
         let (pitch, back) = self.playback.recoil_of(hidden, time_s);
         let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
             * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
@@ -4543,7 +4594,10 @@ impl WorldRenderer {
         // weapon itself (the slot in its hands, or the mount on its body), and what is mounted
         // on a mounted one.
         let held_frames = &self.held_frames;
-        let moved: Vec<(usize, usize, Mat4)> = self
+        let left_out: Option<&Mount> = looking_through
+            .then_some(&carried)
+            .and_then(|carried| carried.lens_model.as_ref());
+        let moved: Vec<(usize, usize, Mat4, Option<Mat4>)> = self
             .built
             .characters
             .iter()
@@ -4560,12 +4614,24 @@ impl WorldRenderer {
                             .iter()
                             .find(|(m, _)| m == mount)
                             .map(|(_, f)| *f)?;
-                        Some((g, group.listed_at(at)?, (root * frame).as_mat4() * kick))
+                        let plain = (root * frame).as_mat4() * kick;
+                        // The optic looked through is out of the picture: far below the world.
+                        // Where it would be is kept for its dot.
+                        let matrix = if looking_through && left_out == Some(mount) {
+                            Mat4::from_translation(Vec3::new(0.0, -HELD_LENS_BELOW_M, 0.0)) * plain
+                        } else {
+                            plain
+                        };
+                        let looked_through = (matrix != plain).then_some(plain);
+                        Some((g, group.listed_at(at)?, matrix, looked_through))
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.held_groups = moved.iter().map(|(g, at, _)| (*g, *at)).collect();
+        self.held_groups = moved.iter().map(|(g, at, _, _)| (*g, *at)).collect();
+        self.held_lens_frame = moved
+            .iter()
+            .find_map(|(g, at, _, plain)| plain.map(|plain| (*g, *at, plain)));
         // Where the weapon itself was drawn, for the parts that come loose from it: only when
         // something was drawn on the frame.
         self.held_frame = (!moved.is_empty()).then_some(root * weapon_frame * kick_d);
@@ -4575,7 +4641,7 @@ impl WorldRenderer {
             posed,
             ..
         } = self;
-        for (g, at, matrix) in moved {
+        for (g, at, matrix, _) in moved {
             let Some(group) = built.characters.get_mut(g) else {
                 continue;
             };
@@ -4597,6 +4663,32 @@ impl WorldRenderer {
                 *slot = matrix;
             }
         }
+    }
+
+    /// The eyepiece of the sight of `carried` the eye looks through, for a weapon drawn on
+    /// `root` ([`held::root_frame`]) and a camera at `eye`: a telescopic lens
+    /// ([`Lens::is_telescopic`]) whose sight point is on the view's axis
+    /// ([`held::eye_at_the_eyepiece`]); `None` for anything else.
+    fn scope_frame(
+        &self,
+        carried: &Carried,
+        camera: &Camera,
+        eye: DVec3,
+        root: DMat4,
+    ) -> Option<ScopeFrame> {
+        let lens = carried.lens.as_ref().filter(|lens| lens.is_telescopic())?;
+        let forward = DVec3::from_array(camera.target) - eye;
+        if !held::eye_at_the_eyepiece(eye, forward, root, carried.sight_m) {
+            return None;
+        }
+        let sight = root.transform_point3(DVec3::from_array(carried.sight_m)) - eye;
+        let sight = sight.try_normalize()?;
+        Some(ScopeFrame {
+            lens: lens.clone(),
+            eye_relief_m: carried.hold.eye_relief_m,
+            camera: *camera,
+            sight,
+        })
     }
 
     /// Puts back every instance a play or a kick moved at the frame before.

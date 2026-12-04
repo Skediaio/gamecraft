@@ -34,7 +34,7 @@ use gamecraft_math::{
 };
 use gamecraft_world::ModelBounds;
 use gamecraft_world::attachments::{self, Attachment};
-use gamecraft_world::held::{Focus, HeldModel, Hold};
+use gamecraft_world::held::{Focus, HeldModel, Hold, Lens};
 use gamecraft_world::{Entity, World};
 use glam::EulerRot;
 
@@ -83,6 +83,23 @@ pub const FOCUS_EASE_S: f64 = 0.2;
 pub const LOWER_M: f64 = 0.2;
 /// How far the muzzle drops while the weapon is lowered, degrees.
 pub const LOWER_DEG: f64 = 40.0;
+/// The near plane of a view through the eyes ([`crate::camera::NEAR_EYE_M`]), metres.
+pub const NEAR_EYE_M: f64 = crate::camera::NEAR_EYE_M;
+/// Aimed through a sight without a lens (an aperture or a leaf), how far behind the sight
+/// point the eye of a real weld is, metres, at the most: a hold that declares an eye relief
+/// up to this is looked through as a weld is ([`sight_near_m`]); the default relief (0.2, at
+/// arm's length) is drawn as it always was.
+pub const IRON_WELD_MAX_M: f64 = 0.10;
+/// Through a weld, how far beyond the sight point the near plane goes, metres: a rear
+/// sight's block (an aperture, a leaf) is a couple of centimetres deep around its sight
+/// point, so it is not drawn over the middle of the view; what stands past it (the front
+/// post, the sight's ears, the receiver's top) is.
+pub const IRON_NEAR_MARGIN_M: f64 = 0.02;
+/// While the sight point of a telescopic lens is nearer than this to the view's axis,
+/// metres, the eye looks through the eyepiece ([`eye_at_the_eyepiece`]): half the clear
+/// radius of a 15 mm eyepiece. About 95 % of the way from the hip to the sights with the
+/// default hip pose.
+pub const LOOK_THROUGH_OFFSET_M: f64 = 0.0075;
 
 /// How far something has moved between off (0) and on (1), over time, eased: what is asked
 /// starts a move from wherever it is, and the rest of the way takes the whole time in
@@ -372,6 +389,111 @@ pub fn fov_focused_deg(base_deg: f64, aim: f64, focus: f64, hip: Focus, sight: F
         return aimed;
     }
     aimed * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
+}
+
+/// The magnification of `lens` over the plain aimed view of a base field of `base_deg`:
+/// what it declares, or what its true field of view comes to against the field the aim leaves
+/// (`2 atan(tan(half) / m)`). `None` for a lens that magnifies nothing: no lens, a lens that
+/// declares neither, or one whose true field is as wide as the plain aimed view or wider.
+pub fn lens_magnification(lens: Option<&Lens>, base_deg: f64) -> Option<f64> {
+    let lens = lens?;
+    if !base_deg.is_finite() {
+        return None;
+    }
+    let aimed = deg_to_rad(fov_deg(base_deg, 1.0) / 2.0).tan();
+    let declared = match lens.field_of_view_deg {
+        Some(field) => aimed / deg_to_rad(field / 2.0).tan(),
+        None => lens.magnification,
+    };
+    (declared.is_finite() && declared > 1.0).then_some(declared)
+}
+
+/// The vertical field of view of the view aimed (fully) through `lens` over a base field of
+/// `base_deg`, before the focus: the true field it declares, else the plain aimed field
+/// through [`lens_magnification`] (`2 atan(tan(half) / m)`). The plain aimed field when the
+/// lens magnifies nothing ([`lens_magnification`] is `None`).
+pub fn lens_field_of_view_deg(lens: Option<&Lens>, base_deg: f64) -> f64 {
+    match lens_magnification(lens, base_deg) {
+        Some(m) => 2.0 * rad_to_deg((deg_to_rad(fov_deg(base_deg, 1.0) / 2.0).tan() / m).atan()),
+        None => fov_deg(base_deg, 1.0),
+    }
+}
+
+/// The vertical field of view while the weapon has moved `aim` of the way to the sights, the
+/// view has focused `focus` of the way and the sight is `lens` (0 to 1 each): what
+/// [`fov_focused_deg`] gives for a lens that magnifies nothing, exactly; else the lens
+/// magnifies that picture, through the tangent: the tangent of half the aimed field is divided
+/// by the lens's magnification ([`lens_magnification`]), met along the aim's way (`1 + (m - 1)
+/// x aim`: nothing at the hip, the whole of it on the sights), and the focus's share narrows
+/// what is left as it narrows the plain view. So a 4x lens shows an object four times as many
+/// pixels as the same aimed view at 1x, and a lens that declares its true field shows exactly
+/// that field on the sights (`docs/design/held-weapon.md`, *Magnification*).
+pub fn fov_lens_deg(
+    base_deg: f64,
+    aim: f64,
+    focus: f64,
+    hip: Focus,
+    sight: Focus,
+    lens: Option<&Lens>,
+) -> f64 {
+    let plain = fov_focused_deg(base_deg, aim, focus, hip, sight);
+    let Some(m) = lens_magnification(lens, base_deg) else {
+        return plain;
+    };
+    if !(base_deg.is_finite()
+        && aim.is_finite()
+        && focus.is_finite()
+        && hip.is_valid()
+        && sight.is_valid())
+    {
+        return plain;
+    }
+    let aim = aim.clamp(0.0, 1.0);
+    let magnified = 2.0
+        * rad_to_deg(
+            (deg_to_rad(fov_deg(base_deg, aim) / 2.0).tan() / (1.0 + (m - 1.0) * aim)).atan(),
+        );
+    magnified * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
+}
+
+/// The near plane of a view through the eyes aimed `aim` of the way (0 to 1) through the
+/// sight of `carried`: [`NEAR_EYE_M`] as always, except through a sight without a lens (an
+/// aperture or a leaf) whose hold declares a weld ([`IRON_WELD_MAX_M`] at the most): then the
+/// plane goes to the eye relief plus [`IRON_NEAR_MARGIN_M`], met along the aim's way, so the
+/// rear sight is not drawn over the middle of the view (`docs/design/held-weapon.md`, *An
+/// aperture sight*). Through a lens nothing changes: the lens itself is at the relief.
+pub fn sight_near_m(aim: f64, carried: Option<&Carried>) -> f64 {
+    let Some(carried) = carried.filter(|c| !c.sight_is_lens) else {
+        return NEAR_EYE_M;
+    };
+    if !(aim.is_finite() && carried.hold.eye_relief_m <= IRON_WELD_MAX_M) {
+        return NEAR_EYE_M;
+    }
+    let far = carried.hold.eye_relief_m + IRON_NEAR_MARGIN_M;
+    NEAR_EYE_M + (far - NEAR_EYE_M) * aim.clamp(0.0, 1.0)
+}
+
+/// Whether the eye looks through the eyepiece of the sight point `sight_m` of a weapon drawn
+/// with `root` ([`root_frame`]), seen from `eye` along `forward`: the sight point is ahead
+/// of the eye and nearer than [`LOOK_THROUGH_OFFSET_M`] to the view's axis (the eye is on the
+/// sight line). Numbers that are not finite are not looking through.
+pub fn eye_at_the_eyepiece(eye: DVec3, forward: DVec3, root: DMat4, sight_m: [f64; 3]) -> bool {
+    let Some(axis) = forward.try_normalize() else {
+        return false;
+    };
+    if !root
+        .to_cols_array()
+        .iter()
+        .chain(&sight_m)
+        .all(|v| v.is_finite())
+        || !eye.is_finite()
+    {
+        return false;
+    }
+    let to_sight = root.transform_point3(DVec3::from_array(sight_m)) - eye;
+    let ahead = to_sight.dot(axis);
+    let aside = to_sight - axis * ahead;
+    ahead > 0.0 && aside.length() < LOOK_THROUGH_OFFSET_M
 }
 
 /// The weapon's lag behind a fast turn ([`Sway`]), steadied while the view focuses: scaled
@@ -710,6 +832,14 @@ pub struct Carried {
     /// How the view focuses on its sight: the optic's, when the sight is its lens, else the
     /// weapon's own (its iron sights).
     pub focus_sight: Focus,
+    /// What the lens aimed through declares of itself as a telescope
+    /// ([`gamecraft_world::held::Lens`]: its magnification, its true field, its reticle image,
+    /// its eyepiece): `None` through iron sights and through a lens that declares none of it.
+    pub lens: Option<Lens>,
+    /// Where the model that declares the lens is mounted, when the sight is a lens: it is
+    /// left out of the first person while the eye looks through a telescopic one
+    /// ([`crate::scope`]).
+    pub lens_model: Option<Mount>,
 }
 
 /// What `entity` carries if it has a weapon with a model ([`Carried`]); `None` otherwise, and
@@ -735,8 +865,16 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         let slot = weapons.slots.get(index)?;
         let asset = slot.model.as_deref()?;
         let measured = world.model_held(asset);
-        let hold = measured.map_or_else(Hold::default, HeldModel::hold);
+        let mut hold = measured.map_or_else(Hold::default, HeldModel::hold);
         let lens = measured.and_then(|m| m.lens_m);
+        // An optic that is the weapon itself (a lens its own model declares) may say how far
+        // the eye is behind it.
+        if let Some(relief) = measured
+            .and_then(|m| m.lens.as_ref())
+            .and_then(|lens| lens.eye_relief_m)
+        {
+            hold.eye_relief_m = relief;
+        }
         return Some(Carried {
             weapon: Mount::Slot(index),
             hold,
@@ -747,21 +885,25 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
             focus_sight: measured
                 .and_then(|m| lens.and(m.lens_focus))
                 .unwrap_or(hold.focus),
+            lens: lens.and_then(|_| measured.and_then(|m| m.lens.clone())),
+            lens_model: lens.map(|_| Mount::Slot(index)),
         });
     }
     let shown = attachments::shown(model);
     let weapon = shown.first()?;
     let weapon_path = weapon.path.clone();
     let weapon_root = crate::attachments::relative(world, entity, model, &weapon_path)?;
-    let hold = world
+    let mut hold = world
         .model_held(&weapon.asset)
         .map_or_else(Hold::default, HeldModel::hold);
     // An optic anywhere below the weapon that declares a lens: the first in the file's order.
     let mut sight_m = hold.sight_m;
     let mut sight_is_lens = false;
     // Through its own iron sights the weapon's focus is the hold's; through an optic it is
-    // the optic's.
+    // the optic's, and the optic's lens says what it is as a telescope.
     let mut focus_sight = hold.focus;
+    let mut lens: Option<Lens> = None;
+    let mut lens_model: Option<Mount> = None;
     for below in shown.iter().skip(1) {
         if !below.path.starts_with(&weapon_path) {
             continue;
@@ -769,7 +911,7 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         let Some(measured) = world.model_held(&below.asset) else {
             continue;
         };
-        let Some(lens) = measured.lens_m else {
+        let Some(centre) = measured.lens_m else {
             continue;
         };
         let Some(below_root) = crate::attachments::relative(world, entity, model, &below.path)
@@ -777,11 +919,17 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
             continue;
         };
         sight_m = (weapon_root.inverse() * below_root)
-            .transform_point3(DVec3::from_array(lens))
+            .transform_point3(DVec3::from_array(centre))
             .to_array();
         focus_sight = measured.lens_focus.unwrap_or_default();
         sight_is_lens = true;
+        lens = measured.lens.clone();
+        lens_model = Some(Mount::Attached(below.path.clone()));
         break;
+    }
+    // An optic with an eye relief of its own is aimed from that one, in both persons.
+    if let Some(relief) = lens.as_ref().and_then(|lens| lens.eye_relief_m) {
+        hold.eye_relief_m = relief;
     }
     let muzzle_m = muzzle_of(world, model, &weapon_path, &weapon.asset);
     Some(Carried {
@@ -792,6 +940,8 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         sight_is_lens,
         focus_hip: hold.focus,
         focus_sight,
+        lens,
+        lens_model,
     })
 }
 
@@ -1549,5 +1699,180 @@ mod tests {
             let [pitch, yaw] = walk_sway_deg(9.0, 1.0, f64::from(i) * 0.01);
             assert!(pitch.abs().max(yaw.abs()) <= WALK_SWAY_DEG * BOB_RUN_SHARE + 1e-9);
         }
+    }
+    /// A 4x lens and what a true field of view comes to, over the default base field.
+    fn four_times() -> Lens {
+        Lens {
+            magnification: 4.0,
+            ..Lens::PLAIN
+        }
+    }
+
+    #[test]
+    fn a_lens_magnifies_the_aimed_view_through_the_tangent_and_the_focus_still_narrows_it() {
+        const BASE: f64 = 70.0;
+        let plain = Focus::default();
+        let four = four_times();
+        assert_eq!(lens_magnification(Some(&four), BASE), Some(4.0));
+        assert_eq!(lens_magnification(Some(&Lens::PLAIN), BASE), None);
+        assert_eq!(lens_magnification(None, BASE), None);
+        let tangent = |field: f64| deg_to_rad(field / 2.0).tan();
+        let aimed_plain = fov_deg(BASE, 1.0);
+        // On the sights, nothing focused: the tangent of half the aimed field over four, so
+        // an object spans four times the pixels of the same aimed view at 1x.
+        let aimed = fov_lens_deg(BASE, 1.0, 0.0, plain, plain, Some(&four));
+        assert!(
+            (tangent(aimed) - tangent(aimed_plain) / 4.0).abs() < 1e-12,
+            "{aimed}"
+        );
+        let pixels = |field: f64, object_deg: f64| tangent(object_deg) / tangent(field);
+        let at_one = pixels(fov_focused_deg(BASE, 1.0, 0.0, plain, plain), 0.5);
+        let at_four = pixels(aimed, 0.5);
+        assert!(
+            (at_four / at_one - 4.0).abs() < 1e-9,
+            "{}",
+            at_four / at_one
+        );
+        // Focused on the sights: the lens first, then the focus's share of the field that is
+        // left, as the focus narrows the plain view (a share of the field, not of its
+        // tangent): 11.36 degrees.
+        let both = fov_lens_deg(BASE, 1.0, 1.0, plain, plain, Some(&four));
+        assert!(
+            (both - aimed * FOCUS_ZOOM_DEFAULT).abs() < 1e-12,
+            "{both} against {aimed}"
+        );
+        assert!((both - 11.36).abs() < 0.01, "{both}");
+        // At the hip the lens does nothing, focused or not.
+        assert!((fov_lens_deg(BASE, 0.0, 0.0, plain, plain, Some(&four)) - BASE).abs() < 1e-12);
+        assert!(
+            (fov_lens_deg(BASE, 0.0, 1.0, plain, plain, Some(&four))
+                - fov_focused_deg(BASE, 0.0, 1.0, plain, plain))
+            .abs()
+                < 1e-12
+        );
+        // Half way to the sights the magnification is met along the way: 1 + 3 x 0.5.
+        let half = fov_lens_deg(BASE, 0.5, 0.0, plain, plain, Some(&four));
+        assert!(
+            (tangent(half) - tangent(fov_deg(BASE, 0.5)) / 2.5).abs() < 1e-12,
+            "{half}"
+        );
+        // A lens that magnifies nothing, or no lens: the focused field, exactly.
+        for lens in [Some(&Lens::PLAIN), None] {
+            assert_eq!(
+                fov_lens_deg(BASE, 1.0, 1.0, plain, plain, lens),
+                fov_focused_deg(BASE, 1.0, 1.0, plain, plain)
+            );
+        }
+        // A lens that declares its true field shows exactly that on the sights, and its
+        // magnification is what that field comes to against the aimed one.
+        let true_field = Lens {
+            field_of_view_deg: Some(13.0),
+            ..Lens::PLAIN
+        };
+        assert!((lens_field_of_view_deg(Some(&true_field), BASE) - 13.0).abs() < 1e-9);
+        let m = lens_magnification(Some(&true_field), BASE).unwrap();
+        assert!(
+            (tangent(aimed_plain) / m - tangent(13.0)).abs() < 1e-12,
+            "{m}"
+        );
+        assert_eq!(lens_magnification(Some(&four), BASE), Some(4.0));
+        assert!(
+            (fov_lens_deg(BASE, 1.0, 0.0, plain, plain, Some(&true_field)) - 13.0).abs() < 1e-9
+        );
+        assert!((lens_field_of_view_deg(Some(&four), BASE) - aimed).abs() < 1e-12);
+        // A true field as wide as the aimed view, or wider, magnifies nothing.
+        let wide = Lens {
+            field_of_view_deg: Some(aimed_plain),
+            ..Lens::PLAIN
+        };
+        assert_eq!(lens_magnification(Some(&wide), BASE), None);
+        // Numbers that are not finite: the plain view's own answer (never a field that is
+        // not a number).
+        assert_eq!(
+            fov_lens_deg(BASE, f64::NAN, 0.0, plain, plain, Some(&four)),
+            BASE
+        );
+        assert_eq!(
+            lens_field_of_view_deg(
+                Some(&Lens {
+                    magnification: f64::NAN,
+                    ..Lens::PLAIN
+                }),
+                BASE
+            ),
+            fov_deg(BASE, 1.0)
+        );
+        assert_eq!(
+            lens_magnification(
+                Some(&Lens {
+                    magnification: f64::NAN,
+                    ..Lens::PLAIN
+                }),
+                BASE
+            ),
+            None
+        );
+        assert_eq!(lens_magnification(Some(&four), f64::NAN), None);
+    }
+
+    #[test]
+    fn an_aperture_sight_held_as_a_weld_moves_the_near_plane_past_the_rear_sight() {
+        let iron = Carried {
+            weapon: Mount::Slot(0),
+            hold: Hold {
+                eye_relief_m: 0.07,
+                ..Hold::default()
+            },
+            sight_m: Hold::default().sight_m,
+            muzzle_m: None,
+            sight_is_lens: false,
+            focus_hip: Focus::default(),
+            focus_sight: Focus::default(),
+            lens: None,
+            lens_model: None,
+        };
+        // On the sights: the relief and the margin; met along the aim's way; nothing at the
+        // hip.
+        assert_eq!(sight_near_m(1.0, Some(&iron)), 0.07 + IRON_NEAR_MARGIN_M);
+        let half = NEAR_EYE_M + (0.07 + IRON_NEAR_MARGIN_M - NEAR_EYE_M) * 0.5;
+        assert!((sight_near_m(0.5, Some(&iron)) - half).abs() < 1e-12);
+        assert_eq!(sight_near_m(0.0, Some(&iron)), NEAR_EYE_M);
+        // Not through a lens, not at arm's length (the default relief), not without a
+        // weapon, not for a number that is not finite.
+        let optic = Carried {
+            sight_is_lens: true,
+            ..iron.clone()
+        };
+        assert_eq!(sight_near_m(1.0, Some(&optic)), NEAR_EYE_M);
+        let long = Carried {
+            hold: Hold::default(),
+            ..iron.clone()
+        };
+        assert_eq!(sight_near_m(1.0, Some(&long)), NEAR_EYE_M);
+        assert_eq!(sight_near_m(1.0, None), NEAR_EYE_M);
+        assert_eq!(sight_near_m(f64::NAN, Some(&iron)), NEAR_EYE_M);
+        assert_eq!(sight_near_m(2.0, Some(&iron)), 0.07 + IRON_NEAR_MARGIN_M);
+    }
+
+    #[test]
+    fn the_eye_is_at_the_eyepiece_when_the_sight_point_is_on_the_view_s_axis() {
+        let hold = Hold::default();
+        let forward = look(-140.0, 25.0);
+        let root = root_frame(EYE, forward, Held::settled(true), &hold).unwrap();
+        assert!(eye_at_the_eyepiece(EYE, forward, root, hold.sight_m));
+        // From the hip the sight point is aside and below the axis: the optic is looked at.
+        let hip = root_frame(EYE, forward, Held::HIP, &hold).unwrap();
+        assert!(!eye_at_the_eyepiece(EYE, forward, hip, hold.sight_m));
+        // Looking elsewhere than along the sight line: not.
+        assert!(!eye_at_the_eyepiece(EYE, -forward, root, hold.sight_m));
+        // A view of no direction or numbers that are not finite: not.
+        assert!(!eye_at_the_eyepiece(EYE, DVec3::ZERO, root, hold.sight_m));
+        assert!(!eye_at_the_eyepiece(EYE, forward, DMat4::NAN, hold.sight_m));
+        assert!(!eye_at_the_eyepiece(
+            DVec3::splat(f64::NAN),
+            forward,
+            root,
+            hold.sight_m
+        ));
     }
 }

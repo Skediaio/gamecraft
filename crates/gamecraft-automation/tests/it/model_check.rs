@@ -13,8 +13,9 @@
 
 use crate::common;
 
+use common::models::glb;
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn repo() -> PathBuf {
@@ -158,4 +159,142 @@ fn the_picture_is_drawn_on_a_character_or_skipped() {
     assert!(e.character().is_some());
     assert_eq!(e.model().unwrap().asset, "model-check/mannequin.glb");
     assert!(last.has_heights);
+}
+
+/// A GLB with a box `Body` and two sockets, `socket_hand_r` and `socket_rail`, each carrying
+/// what `extras` says beside its data.
+fn with_sockets(hand: Value, rail: Value) -> Vec<u8> {
+    let mut bin = Vec::new();
+    for v in [
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0,
+        0.0,
+    ] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {"name": "Body", "mesh": 0},
+            {"name": "socket_hand_r", "translation": [0.02, 0.05, 0.0], "extras": hand},
+            {"name": "socket_rail", "translation": [0.0, 0.08, -0.04], "extras": rail},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [{"buffer": 0, "byteLength": bin.len(), "target": 34962}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3",
+                       "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0]}],
+    });
+    glb(&serde_json::to_vec(&doc).unwrap(), &bin)
+}
+
+/// A socket node's key the engine does not read is said once by `model check`, under the
+/// node, as information (2026-12-04, a game's request): not a problem, not a line among the
+/// notes, and the verdict stays `ok`. A misspelling of `hides` or `covers` still warns, with
+/// the nearest name.
+#[test]
+fn a_socket_s_unread_key_is_said_once_under_the_node_and_a_misspelling_warns() {
+    let dir = TempDir::new("model-check-notes");
+    std::fs::write(
+        dir.join("noted.glb"),
+        with_sockets(
+            json!({"gamecraft": {"hand": "right", "source": "m249 v3"}}),
+            json!({"gamecraft": {"hides": ["Body"]}}),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("misspelt.glb"),
+        with_sockets(json!({}), json!({"gamecraft": {"hide": ["Body"]}})),
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    let report = ok(&mut h, "model.check", json!({"path": "noted.glb"}));
+    assert_eq!(report["verdict"], "ok", "{report}");
+    assert_eq!(report["problems"], json!([]), "{report}");
+    assert_eq!(
+        report["notes"],
+        json!([]),
+        "said under the node, not again: {report}"
+    );
+    let nodes = report["nodes"].as_array().unwrap();
+    let hand = nodes.iter().find(|n| n["name"] == "socket_hand_r").unwrap();
+    assert_eq!(
+        hand["notes"],
+        json!([
+            "`extras.gamecraft.hand` is not read by the engine",
+            "`extras.gamecraft.source` is not read by the engine"
+        ]),
+        "{hand}"
+    );
+    let rail = nodes.iter().find(|n| n["name"] == "socket_rail").unwrap();
+    assert!(
+        rail.get("notes").is_none(),
+        "a socket that declares only what is read: {rail}"
+    );
+    let body = nodes.iter().find(|n| n["name"] == "Body").unwrap();
+    assert!(body.get("notes").is_none(), "{body}");
+
+    let report = ok(&mut h, "model.check", json!({"path": "misspelt.glb"}));
+    assert_eq!(report["verdict"], "ok", "{report}");
+    let notes = report["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{report}");
+    let said = notes[0].as_str().unwrap();
+    assert!(
+        said.contains("`socket_rail`")
+            && said.contains("`extras.gamecraft.hide` is not read")
+            && said.contains("did you mean `hides`?"),
+        "{said}"
+    );
+}
+
+/// `model check` reads a model through a link inside the read root (2026-12-04, a game's
+/// request): a pack's `assets` may be a link to a folder elsewhere, as the game reads it; the
+/// model's own folder is its target's. A path out of the root by `..`, by an absolute path
+/// or through a folder that is not a link is still refused. Skipped, saying so, where
+/// symlinks cannot be made.
+#[test]
+fn model_check_reads_a_model_through_a_link_inside_the_root() {
+    let dir = TempDir::new("model-check-link");
+    let elsewhere = TempDir::new("model-check-target");
+    let weapon = std::fs::read(repo().join("examples/models/example-weapon.glb")).unwrap();
+    std::fs::write(elsewhere.join("rifle.glb"), &weapon).unwrap();
+    if std::os::unix::fs::symlink(elsewhere.path(), dir.join("assets")).is_err() {
+        println!("skipped: this platform does not let the test make a symlink");
+        return;
+    }
+    let mut h = host_in(&dir);
+    let report = ok(&mut h, "model.check", json!({"path": "assets/rifle.glb"}));
+    assert_eq!(report["verdict"], "ok", "{report}");
+    assert_eq!(report["file"], "assets/rifle.glb");
+    assert!(report["nodes"].as_array().unwrap().len() > 10, "{report}");
+    // A link to one file, outside the root, from inside it.
+    std::os::unix::fs::symlink(elsewhere.join("rifle.glb"), dir.join("linked.glb")).unwrap();
+    let report = ok(&mut h, "model.check", json!({"path": "linked.glb"}));
+    assert_eq!(report["verdict"], "ok", "{report}");
+    // Out of the root by `..`, by an absolute path, or through a folder that is no link:
+    // refused.
+    let e = err(&mut h, "model.check", json!({"path": "../rifle.glb"}));
+    assert!(e.contains("`..` is not allowed"), "{e}");
+    let e = err(
+        &mut h,
+        "model.check",
+        json!({"path": elsewhere.path().join("rifle.glb").display().to_string()}),
+    );
+    assert!(e.contains("outside the read root"), "{e}");
+    let e = err(&mut h, "model.check", json!({"path": "elsewhere/rifle.glb"}));
+    assert!(
+        e.contains("does not exist") || e.contains("cannot be read"),
+        "{e}"
+    );
+    // A link is no licence to write: `file.save` over a link out of the root is refused as
+    // before.
+    std::os::unix::fs::symlink(elsewhere.join("rifle.glb"), dir.join("linked.gamecraft")).unwrap();
+    let e = err(
+        &mut h,
+        "file.save",
+        json!({"path": "linked.gamecraft", "overwrite": true}),
+    );
+    assert!(e.contains("outside the write root"), "{e}");
 }
