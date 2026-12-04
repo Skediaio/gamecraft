@@ -1424,6 +1424,7 @@ fn hold_kit(
     e: &Entity,
     hands: &BTreeMap<EntityId, Hands>,
     skeleton: &crate::pose::Skeleton,
+    models: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
 ) -> Option<(HoldKit, Option<String>)> {
     let model = e.model()?;
     let carried = held::carried_in(world, e, Some(hands_of(hands, e).held()))?;
@@ -1459,14 +1460,22 @@ fn hold_kit(
             hold::HANDGUARD_SOCKET
         )
     });
+    let sight = sight_of(own, carried.sight_m);
+    // The stock's butt: the centre of the model's rear face (its box as it is resident, the
+    // model's own axes), at half the sight's height.
+    let butt = models
+        .get(asset)
+        .and_then(|m| m.as_ref().ok())
+        .map(|m| Vec3::new(0.0, 0.5 * sight.y, m.bounds.1.z));
     Some((
         HoldKit {
             in_hand: rest.inverse() * rel.as_mat4() * grip.inverse(),
             grip,
             handguard,
             left_socket,
-            sight: sight_of(own, carried.sight_m),
+            sight,
             eye_relief_m: carried.hold.eye_relief_m as f32,
+            butt,
         },
         note,
     ))
@@ -4120,7 +4129,7 @@ impl WorldRenderer {
                 if let Some(w) = world
                     && let Some(e) = w.entity(*id)
                     && !e.is_down()
-                    && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton)
+                    && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton, models)
                 {
                     if let Some(note) = note
                         && !notes.contains(&note)

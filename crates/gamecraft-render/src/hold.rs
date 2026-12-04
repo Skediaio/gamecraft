@@ -62,12 +62,45 @@ pub const LOW_GRIP_M: [f32; 3] = [0.32, -0.15, -0.09];
 /// The nearest the sight comes to the eye when the support hand cannot reach otherwise, metres
 /// (the weapon's own `eye_relief_m` when the arm reaches), and the step between the tries.
 pub const RELIEF_MIN_M: f32 = 0.07;
-/// The furthest the sight is from the eye in the third person, metres: the first person's
-/// comfortable relief (`eye_relief_m`, 0.2) would put the stock behind the head.
-pub const RELIEF_MAX_M: f32 = 0.10;
+/// The furthest the sight is from the eye in the third person, metres: a stock that reaches
+/// further back than the shoulder pocket does (a long one, looked down at) is not pulled
+/// into it; the first person's comfortable relief (`eye_relief_m`, 0.2) is not searched for.
+pub const RELIEF_MAX_M: f32 = 0.18;
 pub const RELIEF_STEP_M: f32 = 0.02;
 /// The share of its length an arm is asked to stretch: further is a stated miss.
 pub const REACH_SHARE: f32 = 0.97;
+/// Aimed, how far the sight is beside the `eyes` joint, metres, along the head's own right:
+/// the right eye looks through it, as a cheek weld has it (the sandbox game's estimate, kept:
+/// 0.032 is half the distance between the pupils on the mannequin).
+pub const WELD_EYE_ASIDE_M: f32 = 0.032;
+/// Aimed, where the stock's butt sits: from the right shoulder joint (`upperarm_r`), in the
+/// posed chest's axes (right, up, forward), metres. Inboard of the joint, a little below and
+/// ahead of it: the shoulder pocket, where the head of the humerus meets the chest (the
+/// sandbox game's estimate, 0.06 m inboard, kept).
+pub const POCKET_M: [f32; 3] = [-0.06, -0.02, 0.02];
+/// Aimed, the right clavicle's shrug, degrees: the shoulder rises towards the stock (7 cm
+/// on the mannequin at 30).
+pub const WELD_SHRUG_DEG: f32 = 30.0;
+/// Aimed, the head's roll towards the stock about the bore through the base of the neck,
+/// degrees (the sandbox game estimated 30; on the mannequin 40 brings the eye over a stock
+/// that sits in the pocket).
+pub const WELD_HEAD_ROLL_DEG: f32 = 40.0;
+/// Aimed, the most the chin tucks, degrees: the head nods over the stock from the base of the
+/// neck and keeps looking along the bore (a stock with a low sight, an M16's, needs it all).
+pub const WELD_TUCK_MAX_DEG: f32 = 45.0;
+/// Aimed, the left clavicle's swing forward, degrees: the support hand reaches a handguard
+/// further ahead with the stock in the pocket (9 cm of reach on the mannequin).
+pub const PROTRACT_DEG: f32 = 30.0;
+/// Aimed, how much further the left clavicle swings when the support hand is still short of
+/// the handguard with the stock in the pocket, at most: the share of a clavicle's length it
+/// is short, as an angle, up to this, before the relief gives way instead.
+pub const PROTRACT_MORE_DEG: f32 = 30.0;
+/// The clavicle's length on the mannequin, metres: how far a swing of the shoulder moves the
+/// support hand's reach.
+pub const CLAVICLE_M: f32 = 0.18;
+/// How far from the pocket the butt of a stock is allowed to end, metres, aimed: the pose is
+/// one pass, and a stock that is not shaped like the example's leaves a few centimetres.
+pub const WELD_TOLERANCE_M: f32 = 0.05;
 /// The share of the hand's turn about the forearm's axis that the forearm takes (the rest
 /// bends the wrist): the wrist never twists through a half turn.
 pub const FOREARM_ROLL_SHARE: f32 = 0.6;
@@ -100,6 +133,10 @@ pub struct HoldKit {
     pub sight: Vec3,
     /// How far the eye is behind the sight point when aimed and the arm reaches, metres.
     pub eye_relief_m: f32,
+    /// The centre of the stock's rear face, in the weapon's own axes: the model's rearmost
+    /// `z` at half the sight's height. `None` without a box: aimed, the relief is the hold's
+    /// own then and the stock is not put in a pocket.
+    pub butt: Option<Vec3>,
 }
 
 /// What a weapon pose did: how far the hands are from where the weapon asks them, in the
@@ -119,8 +156,16 @@ pub struct HoldReport {
     /// The eye relief the aimed weapon took, metres.
     pub relief_m: f32,
     /// Where the eye was: in the body's own axes from `Skeleton::hold`, in the world in a
-    /// [`HeldPose`] (the sight is put on its line).
+    /// [`HeldPose`] (the sight is put on its line). Aimed, the right eye: [`WELD_EYE_ASIDE_M`]
+    /// beside the `eyes` joint.
     pub eye: Vec3,
+    /// Aimed, how far the stock's butt is from the shoulder pocket ([`POCKET_M`]), metres:
+    /// `None` at the hip or for a weapon without a butt.
+    pub butt_miss_m: Option<f32>,
+    /// The head's roll towards the stock, degrees: 0 at the hip.
+    pub roll_deg: f32,
+    /// The chin's tuck, degrees: 0 at the hip.
+    pub tuck_deg: f32,
 }
 
 /// What the last frame or picture did for a character that holds a weapon in its right hand
@@ -131,6 +176,22 @@ pub struct HeldPose {
     pub report: HoldReport,
     /// Where the weapon was drawn: world space from the weapon's own axes.
     pub weapon: Mat4,
+}
+
+/// What the cheek weld did to a body ([`Skeleton::weld`]).
+struct Weld {
+    /// The right eye.
+    eye: Vec3,
+    /// The shoulder pocket, when the body has a chest and a right shoulder.
+    pocket: Option<Vec3>,
+    /// The head's roll, degrees.
+    roll_deg: f32,
+    /// The chin's tuck, degrees.
+    tuck_deg: f32,
+    /// The left clavicle's joint and the chest's up axis: for the support shoulder's further
+    /// swing.
+    left_clavicle: Option<usize>,
+    up: Vec3,
 }
 
 /// An arm's nodes: the shoulder joint, the elbow, the wrist, and the finger joints with the
@@ -219,10 +280,13 @@ impl Skeleton {
     /// the hip, 1 at the shoulder; a lying body is always at the shoulder) says how far the
     /// weapon is raised, `motion` carries the bore's aim (`head_yaw_deg`, `head_pitch_deg`).
     /// In order: the upper body turns (the chest blades away from the bore, the spine bends a
-    /// share of its pitch) and the head keeps looking where it did; the weapon's frame is
-    /// worked out (aimed: its sight [`HoldKit::eye_relief_m`] in front of the eye along the
-    /// bore, nearer, down to [`RELIEF_MIN_M`], until the support hand reaches; at the hip: the
-    /// grip at [`LOW_GRIP_M`] from the shoulders, the muzzle [`LOW_PITCH_DEG`] down and
+    /// share of its pitch) and the head keeps looking where it did; aimed, the body takes the
+    /// cheek weld ([`Skeleton::weld`]: the shoulders, the head's roll and tuck, the right eye
+    /// and the shoulder pocket); the weapon's frame is worked out (aimed: its sight in front
+    /// of the right eye along the bore, the relief that puts the stock's butt in the pocket
+    /// ([`HoldKit::butt`]), else [`HoldKit::eye_relief_m`], nearer, down to [`RELIEF_MIN_M`],
+    /// once the support shoulder has swung forward, until the support hand reaches; at the hip:
+    /// the grip at [`LOW_GRIP_M`] from the shoulders, the muzzle [`LOW_PITCH_DEG`] down and
     /// [`LOW_YAW_DEG`] across); the right arm reaches the hand frame that puts the grip in the fist and the left
     /// the handguard, a forearm taking [`FOREARM_ROLL_SHARE`] of the wrist's turn; the fingers
     /// close. `None` (and `drawn` as it was) for a skeleton without arms, eyes or a pelvis.
@@ -291,6 +355,7 @@ impl Skeleton {
         let eye = self.node(self.roles.eye)?;
         let hips = self.node(self.roles.hips);
         let head = self.node(self.roles.head);
+        let chest = self.node(self.roles.chest);
         let mut pose = drawn.pose.clone();
         let mut globals = self.rig.space(&pose.locals);
         let lie = lying(&globals, hips);
@@ -364,12 +429,32 @@ impl Skeleton {
         let left_target = |w: &Mat4| -> Option<Mat4> {
             Some(rigid(*w * kit.handguard?) * kit.left_socket.inverse())
         };
-        let eye_at = origin(&globals, eye);
-        let shoulder_l = origin(&globals, left.upper);
+        let aimed_turn = aim_turn(yaw, pitch);
+        // The cheek weld, aimed: the shoulders, the head's roll and its tuck, and with them
+        // where the right eye and the shoulder pocket are.
+        let turn = given.map_or(aimed_turn, rotation_of);
+        let dir = turn * Vec3::NEG_Z;
+        let weld = (a > 0.0).then(|| {
+            self.weld(
+                &mut pose.locals,
+                &mut globals,
+                &right,
+                &left,
+                head,
+                chest,
+                eye,
+                kit,
+                turn,
+                dir,
+                a,
+                sk,
+            )
+        });
+        let eye_at = weld.as_ref().map_or(origin(&globals, eye), |w| w.eye);
+        let mut shoulder_l = origin(&globals, left.upper);
         let shoulder_r = origin(&globals, right.upper);
         let l_left = (origin(&globals, left.lower) - shoulder_l).length()
             + (origin(&globals, left.hand) - origin(&globals, left.lower)).length();
-        let aimed_turn = aim_turn(yaw, pitch);
         let aimed = |relief: f32| {
             let dir = aimed_turn * Vec3::NEG_Z;
             frame(
@@ -378,6 +463,40 @@ impl Skeleton {
             )
         };
         let mut relief = kit.eye_relief_m.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
+        // Aimed in the third person, the stock decides the relief: the one that puts its butt
+        // in the pocket, as far as the arm allows.
+        if given.is_none()
+            && let (Some(pocket), Some(butt)) = (weld.as_ref().and_then(|w| w.pocket), kit.butt)
+        {
+            let to_butt = turn * ((butt - kit.sight) * sk);
+            let raw = (pocket - eye_at - to_butt).dot(dir);
+            if raw.is_finite() {
+                relief = raw.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
+            }
+        }
+        // The support shoulder swings further forward, as far as that closes the distance the
+        // support hand is short with the stock in the pocket, before the relief gives way.
+        if given.is_none()
+            && let Some(w) = weld.as_ref()
+            && let (Some(target), Some(cl)) = (left_target(&aimed(relief)), w.left_clavicle)
+        {
+            let short = (target.w_axis.truncate() - shoulder_l).length() - REACH_SHARE * l_left;
+            if short.is_finite() && short > 0.0 {
+                let deg = (short / CLAVICLE_M)
+                    .pasin()
+                    .to_degrees()
+                    .min(PROTRACT_MORE_DEG)
+                    * a;
+                let at = origin(&globals, cl);
+                let nod = Quat::from_axis_angle(w.up, -deg.to_radians());
+                if nod.is_finite()
+                    && rotate_node(&self.rig, &mut pose.locals, &globals, cl, at, nod)
+                {
+                    globals = self.rig.space(&pose.locals);
+                    shoulder_l = origin(&globals, left.upper);
+                }
+            }
+        }
         for _ in 0..32 {
             if given.is_some() {
                 break;
@@ -428,6 +547,13 @@ impl Skeleton {
             return None;
         }
         drawn.pose = pose;
+        // How far the stock's butt is from the pocket, with the weapon as drawn.
+        let butt_miss_m = match (weld.as_ref().and_then(|w| w.pocket), kit.butt) {
+            (Some(pocket), Some(butt)) => {
+                Some((weapon.transform_point3(butt * sk) - pocket).length())
+            }
+            _ => None,
+        };
         Some(HoldReport {
             right_miss_m: right_miss,
             left_miss_m: left_miss,
@@ -436,7 +562,149 @@ impl Skeleton {
             aim: a,
             relief_m: relief,
             eye: eye_at,
+            butt_miss_m,
+            roll_deg: weld.as_ref().map_or(0.0, |w| w.roll_deg),
+            tuck_deg: weld.as_ref().map_or(0.0, |w| w.tuck_deg),
         })
+    }
+
+    /// The cheek weld, aimed, for a weapon raised by `share` (0 to 1) with its bore along
+    /// `dir` and its turn `turn`: the left shoulder swings forward
+    /// ([`PROTRACT_DEG`]) and the right one shrugs ([`WELD_SHRUG_DEG`]); the neck and the head
+    /// roll towards the stock about the bore through the base of the neck
+    /// ([`WELD_HEAD_ROLL_DEG`]); the chin tucks, the head keeping its look, as far as brings
+    /// the right eye ([`WELD_EYE_ASIDE_M`] beside the `eyes` joint) onto the line from the
+    /// shoulder pocket ([`POCKET_M`]) to the stock's butt, at most [`WELD_TUCK_MAX_DEG`]: one
+    /// solve and one correction from where the nod put the eye. Every angle is scaled by
+    /// `share`, so the hip is untouched.
+    #[allow(clippy::too_many_arguments)]
+    fn weld(
+        &self,
+        locals: &mut [Trs],
+        globals: &mut Vec<Mat4>,
+        right: &Arm,
+        left: &Arm,
+        head: Option<usize>,
+        chest: Option<usize>,
+        eye: usize,
+        kit: &HoldKit,
+        turn: Quat,
+        dir: Vec3,
+        share: f32,
+        sk: f32,
+    ) -> Weld {
+        let rest = self.rig.rest_space();
+        let mut out = Weld {
+            eye: origin(globals, eye),
+            pocket: None,
+            roll_deg: 0.0,
+            tuck_deg: 0.0,
+            left_clavicle: None,
+            up: Vec3::Y,
+        };
+        let turn_by =
+            |locals: &mut [Trs], globals: &mut Vec<Mat4>, node: usize, axis: Vec3, deg: f32| {
+                let at = globals
+                    .get(node)
+                    .map_or(Vec3::ZERO, |m| m.w_axis.truncate());
+                let q = Quat::from_axis_angle(axis, deg.to_radians());
+                if q.is_finite() && rotate_node(&self.rig, locals, globals, node, at, q) {
+                    *globals = self.rig.space(locals);
+                }
+            };
+        // The turn of a joint since its rest pose.
+        let since_rest = |globals: &[Mat4], node: usize| -> Quat {
+            match (globals.get(node), rest.get(node)) {
+                (Some(g), Some(r)) => rotation_of(*g) * rotation_of(*r).inverse(),
+                _ => Quat::IDENTITY,
+            }
+        };
+        let chest_rot = chest.map_or(Quat::IDENTITY, |c| since_rest(globals, c));
+        let (rightv, upv, fwdv) = (
+            chest_rot * Vec3::X,
+            chest_rot * Vec3::Y,
+            chest_rot * Vec3::NEG_Z,
+        );
+        let above = |arm: &Arm| self.rig.parents.get(arm.upper).copied().flatten();
+        out.left_clavicle = above(left);
+        out.up = upv;
+        // The support shoulder swings forward; the right one rises towards the stock.
+        if let Some(cl) = above(left) {
+            turn_by(locals, globals, cl, upv, -PROTRACT_DEG * share);
+        }
+        if let Some(cl) = above(right) {
+            turn_by(locals, globals, cl, fwdv, -WELD_SHRUG_DEG * share);
+        }
+        // The base of the neck: the joint of the neck's chain right under the chest.
+        let joint =
+            |node: Option<usize>| node.and_then(|n| self.joints.iter().position(|j| j.node == n));
+        let neck = match (joint(chest), joint(head)) {
+            (Some(c), Some(h)) => self
+                .chain_under(c, h)
+                .last()
+                .and_then(|&j| self.joints.get(j))
+                .map(|j| j.node),
+            _ => None,
+        };
+        let Some(neck) = neck.filter(|&n| globals.get(n).is_some()) else {
+            return out;
+        };
+        turn_by(locals, globals, neck, dir, WELD_HEAD_ROLL_DEG * share);
+        out.roll_deg = WELD_HEAD_ROLL_DEG * share;
+        // The right eye: beside the `eyes` joint, along the head's own right.
+        let right_eye = |globals: &[Mat4]| -> Vec3 {
+            let head_right = head.map_or(Vec3::X, |h| {
+                rotation_of(globals.get(h).copied().unwrap_or(Mat4::IDENTITY)) * Vec3::X
+            });
+            origin(globals, eye) + head_right * (WELD_EYE_ASIDE_M * share)
+        };
+        let neck_right =
+            rotation_of(globals.get(neck).copied().unwrap_or(Mat4::IDENTITY)) * Vec3::X;
+        let shoulder = origin(globals, right.upper);
+        let pocket = shoulder + rightv * POCKET_M[0] + upv * POCKET_M[1] + fwdv * POCKET_M[2];
+        out.pocket = Some(pocket);
+        let to_butt = kit.butt.map(|b| turn * ((b - kit.sight) * sk));
+        if to_butt.is_none() {
+            out.eye = right_eye(globals);
+            return out;
+        }
+        let to_butt = to_butt.unwrap_or(Vec3::ZERO);
+        // The chin's tuck that brings the eye onto the pocket's line, from where the eye is
+        // now: the nod moves the eye along `-neck_right x (eye - neck)`, so the share of what
+        // the eye lacks along that path is the angle, in radians.
+        let solve = |globals: &[Mat4]| -> f32 {
+            let eye = right_eye(globals);
+            let lack = pocket - eye - to_butt;
+            let lack = lack - dir * lack.dot(dir);
+            let neck_at = globals
+                .get(neck)
+                .map_or(Vec3::ZERO, |m| m.w_axis.truncate());
+            let path = -neck_right.cross(eye - neck_at);
+            if path.length_squared() > 1e-8 && lack.is_finite() {
+                (lack.dot(path) / path.length_squared()).to_degrees()
+            } else {
+                0.0
+            }
+        };
+        let nod = |locals: &mut [Trs], globals: &mut Vec<Mat4>, deg: f32| {
+            turn_by(locals, globals, neck, neck_right, -deg);
+            if let Some(h) = head {
+                turn_by(locals, globals, h, neck_right, deg);
+            }
+        };
+        let most = WELD_TUCK_MAX_DEG * share;
+        let first = solve(globals).clamp(0.0, most);
+        if first > 0.0 {
+            nod(locals, globals, first);
+        }
+        // One correction from where the nod put the eye.
+        let total = (first + solve(globals)).clamp(0.0, most);
+        if (total - first).abs() > 1e-4 {
+            nod(locals, globals, total - first);
+        }
+        out.tuck_deg = total;
+        out.eye = right_eye(globals);
+        out
     }
 
     /// Reaches the hand of `arm` to the frame `target` (the hand joint's model-space matrix):

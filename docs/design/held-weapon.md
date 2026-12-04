@@ -132,7 +132,9 @@ then the body was left out and the weapon floated on its own.
   `socket_grip_r`, the support hand on `socket_handguard`, at the hip and aimed (0.0000 m off
   on the mannequin, a CPU test for each; the GPU stills say the same from the renderer's own
   report). At the hip the chest turns towards the grip, at most `FACE_MAX_DEG` 45 degrees, so
-  the support hand reaches; aimed, it turns as it does in the third person.
+  the support hand reaches; aimed, it turns as it does in the third person and takes the
+  cheek weld (*The cheek weld*, 2026-12-04): the shoulders, the roll and the tuck of the head
+  are the model's own, the weapon stays where the held view put it, in front of the eye.
 - **Gear.** Gear skinned on the skeleton is drawn with the body's palette, so a helmet bound
   to the head disappears with it. A rigid item worn on a socket under a hidden joint (a helmet
   on `socket_head`) is left out of the viewer's picture with the joint, and is drawn again

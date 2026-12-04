@@ -868,6 +868,12 @@ through draws its own body without its head and neck, back faces culled, posed b
 the held view drew, both hands on it at the hip and aimed; a helmet, skinned or rigid, draws
 nothing in its own view. The third person's pictures are byte-identical to the commit before.
 
+**Done 2026-12-04: the cheek weld** (the sandbox game's request 60; `design/characters.md`,
+*The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40
+degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is
+the one that puts the stock's butt in the shoulder pocket: within 5 cm standing, measured
+on the mannequin for three stocks; crouched and prone are stated looser.
+
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
 date): (a) gear skinned to the wearer's skeleton by joint name, rigid gear on bone sockets

@@ -58,6 +58,11 @@ fn scene() -> Scene {
     }
 }
 
+/// The rotation of a pose's matrix.
+fn turn_of(m: Mat4) -> Quat {
+    m.to_scale_rotation_translation().1
+}
+
 fn frame(s: &Socket) -> Mat4 {
     let q = s.rotation.map(|v| v as f32);
     let p = s.position.map(|v| v as f32);
@@ -83,23 +88,54 @@ impl Scene {
 
     /// The kit the renderer builds: the weapon mounted on `socket_hand_r` as a slot's model is.
     fn kit(&self, handguard: bool) -> HoldKit {
+        self.weapon_kit(
+            frame(&self.weapon_sockets["grip_r"]),
+            handguard.then(|| frame(&self.weapon_sockets["handguard"])),
+            Vec3::from(self.weapon_sockets["sight"].position.map(|v| v as f32)),
+            // The stock's rear face: the rearmost vertex of the model, as the renderer reads
+            // its box.
+            self.weapon
+                .prims
+                .iter()
+                .flat_map(|p| p.positions.iter().map(|v| v[2]))
+                .fold(f32::NEG_INFINITY, f32::max),
+        )
+    }
+
+    /// A kit for a weapon with its grip, handguard and sight frames in its own axes and its
+    /// stock `behind` its origin: the renderer builds it the same way from a model's sockets
+    /// and its box.
+    fn weapon_kit(&self, grip: Mat4, handguard: Option<Mat4>, sight: Vec3, behind: f32) -> HoldKit {
         let rig = self.rig();
         let hand = rig
             .skeleton
             .node(rig.skeleton.joint("hand_r"))
             .expect("hand_r");
         let rest = rig.skeleton.rig.rest_space()[hand];
-        let grip = frame(&self.weapon_sockets["grip_r"]);
         let rel = frame(&self.body_sockets["hand_r"]);
-        let sight = self.weapon_sockets["sight"].position.map(|v| v as f32);
         HoldKit {
             in_hand: rest.inverse() * rel * grip.inverse(),
             grip,
-            handguard: handguard.then(|| frame(&self.weapon_sockets["handguard"])),
+            handguard,
             left_socket: local(&self.body_sockets["hand_l"]),
-            sight: Vec3::from(sight),
+            sight,
             eye_relief_m: 0.2,
+            butt: Some(Vec3::new(0.0, 0.5 * sight.y, behind)),
         }
+    }
+
+    /// The shoulder pocket of the body in `drawn`: from the right shoulder joint, in the posed
+    /// chest's axes ([`gamecraft_render::hold::POCKET_M`]).
+    fn pocket(&self, drawn: &StancePose) -> Vec3 {
+        let sk = &self.rig().skeleton;
+        let g = sk.rig.space(&drawn.pose.locals);
+        let rest = sk.rig.rest_space();
+        let chest = sk.node(sk.roles.chest).expect("a chest");
+        let upper = sk.node(sk.joint("upperarm_r")).expect("upperarm_r");
+        let since_rest = turn_of(g[chest]) * turn_of(rest[chest]).inverse();
+        let shoulder = g[upper].w_axis.truncate();
+        let [right, up, forward] = gamecraft_render::hold::POCKET_M;
+        shoulder + since_rest * Vec3::new(right, up, -forward)
     }
 
     /// The stance pose of a body in `upright` looking `pitch_deg` up and `yaw_deg` to the left.
@@ -275,8 +311,9 @@ fn the_bore_follows_the_aim_pitch() {
 }
 
 /// The bore follows the aim's yaw within the body's turn, and the weapon's sight is on the
-/// line of the eye: the eye is behind the sight along the bore, within a centimetre of its
-/// line, when aimed (the arm reached the sight).
+/// line of the eye when aimed (the arm reached the sight): over the right eye, which is
+/// [`WELD_EYE_ASIDE_M`] beside the `eyes` joint since the cheek weld (2026-12-04; before, the
+/// sight was on the joint's own line).
 #[test]
 fn the_sight_is_at_the_eye_when_aimed() {
     let scene = scene();
@@ -284,7 +321,7 @@ fn the_sight_is_at_the_eye_when_aimed() {
         for (pitch, yaw) in [(0.0f32, 0.0f32), (15.0, 0.0), (0.0, 30.0)] {
             let (mut drawn, motion) = scene.stance(upright, pitch, yaw, 0.0);
             let kit = scene.kit(true);
-            scene
+            let report = scene
                 .rig()
                 .skeleton
                 .hold(&mut drawn, &motion, &kit, 1.0)
@@ -294,7 +331,18 @@ fn the_sight_is_at_the_eye_when_aimed() {
             let bore = w.transform_vector3(Vec3::NEG_Z).normalize();
             let sk = &scene.rig().skeleton;
             let eye_node = sk.node(sk.roles.eye).unwrap();
-            let eye = sk.rig.space(&drawn.pose.locals)[eye_node].w_axis.truncate();
+            let joint = sk.rig.space(&drawn.pose.locals)[eye_node].w_axis.truncate();
+            // The right eye: the report's, a stated distance beside the joint along the head's
+            // own right.
+            let head = sk.node(sk.roles.head).unwrap();
+            let head_right = sk.rig.space(&drawn.pose.locals)[head].x_axis.truncate();
+            let aside = joint + head_right * gamecraft_render::hold::WELD_EYE_ASIDE_M;
+            assert!(
+                (report.eye - aside).length() < 1e-4,
+                "{name}: the eye is not the right eye: {:?} vs {aside:?}",
+                report.eye
+            );
+            let eye = report.eye;
             let off = sight - eye;
             let across = (off - bore * off.dot(bore)).length();
             println!(
@@ -566,4 +614,193 @@ fn in_the_first_person_the_sight_is_the_relief_ahead_of_the_eye() {
     );
     assert!((ahead - 0.2).abs() < 0.005, "{ahead}");
     assert!(across < 0.005, "{across}");
+}
+
+/// Aimed, the head rolls towards the stock: its up axis leans from the chest's by
+/// [`WELD_HEAD_ROLL_DEG`], towards the chest's right, in every stance and whatever the look;
+/// at the hip it does not.
+#[test]
+fn aimed_the_head_rolls_towards_the_stock() {
+    use gamecraft_render::hold::WELD_HEAD_ROLL_DEG;
+    let scene = scene();
+    for (name, upright) in STANCES {
+        for (pitch, yaw) in [(0.0f32, 0.0f32), (15.0, 0.0), (0.0, 30.0)] {
+            let (mut drawn, motion) = scene.stance(upright, pitch, yaw, 0.0);
+            let kit = scene.kit(true);
+            let report = scene
+                .rig()
+                .skeleton
+                .hold(&mut drawn, &motion, &kit, 1.0)
+                .unwrap();
+            let sk = &scene.rig().skeleton;
+            let g = sk.rig.space(&drawn.pose.locals);
+            let rest = sk.rig.rest_space();
+            let chest = sk.node(sk.roles.chest).unwrap();
+            let head = sk.node(sk.roles.head).unwrap();
+            let chest_up = turn_of(g[chest]) * turn_of(rest[chest]).inverse() * Vec3::Y;
+            let head_up = turn_of(g[head]) * turn_of(rest[head]).inverse() * Vec3::Y;
+            let chest_right = turn_of(g[chest]) * turn_of(rest[chest]).inverse() * Vec3::X;
+            // The lean about the bore: the up axes as the bore sees them (a pitch of the head
+            // is no roll).
+            let bore = scene
+                .weapon_frame(&drawn, &kit)
+                .transform_vector3(Vec3::NEG_Z)
+                .normalize();
+            let across = |v: Vec3| (v - bore * v.dot(bore)).normalize_or_zero();
+            let lean = across(chest_up).angle_between(across(head_up)).to_degrees();
+            println!("{name} pitch {pitch} yaw {yaw}: the head leans {lean:.1} degrees");
+            // A head that also pitches over the chest mixes a few degrees into the lean,
+            // and a chest that leans far forward (crouched, prone) mixes more: standing, the
+            // lean is the roll itself.
+            if upright == 1.0 {
+                let wanted = if pitch == 0.0 { 2.0 } else { 8.0 };
+                assert!(
+                    (lean - WELD_HEAD_ROLL_DEG).abs() <= wanted,
+                    "{name} pitch {pitch} yaw {yaw}: the head leans {lean} degrees"
+                );
+            }
+            assert!(
+                head_up.dot(chest_right) > 0.0,
+                "{name}: the head leans to the left"
+            );
+            assert!((report.roll_deg - WELD_HEAD_ROLL_DEG).abs() < 1e-3);
+            assert!(
+                (0.0..=gamecraft_render::hold::WELD_TUCK_MAX_DEG + 1e-3).contains(&report.tuck_deg),
+                "{name}: the tuck is {}",
+                report.tuck_deg
+            );
+            if upright == 1.0 {
+                assert!(report.tuck_deg > 0.0, "{name}: the chin does not tuck");
+            }
+        }
+        let (drawn, _motion, _kit, report) = hold(&scene, upright, 0.0, 0.0, true);
+        // A lying body is always at the shoulder (`report.aim`), so there the weld is on.
+        if report.aim > 0.0 {
+            continue;
+        }
+        assert_eq!(report.roll_deg, 0.0, "{name}: rolled at the hip");
+        assert_eq!(report.tuck_deg, 0.0, "{name}: tucked at the hip");
+        // The neck, the head and the clavicles are where the stance alone puts them.
+        let sk = &scene.rig().skeleton;
+        let g = sk.rig.space(&drawn.pose.locals);
+        let (stance, _) = scene.stance(upright, 0.0, 0.0, 0.0);
+        let alone = sk.rig.space(&stance.pose.locals);
+        for joint in ["neck_01", "head", "clavicle_l", "clavicle_r"] {
+            let node = sk.node(sk.joint(joint)).unwrap();
+            let moved = g[node]
+                .to_cols_array()
+                .iter()
+                .zip(alone[node].to_cols_array())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(moved < 1e-5, "{name}: {joint} moved at the hip by {moved}");
+        }
+    }
+}
+
+/// Aimed, the stock's butt is in the shoulder pocket: within [`WELD_TOLERANCE_M`] of the
+/// point 6 cm inboard of the right shoulder joint, for the example weapon and for stocks
+/// like the sandbox game's M16A4 and M249 (their sockets, read from their kits), with both
+/// hands on the weapon. The number is measured again here from the pose, not read from the
+/// report.
+#[test]
+fn aimed_the_butt_is_in_the_shoulder_pocket() {
+    use gamecraft_render::hold::{RELIEF_MAX_M, RELIEF_MIN_M, WELD_TOLERANCE_M};
+    let scene = scene();
+    let at = |p: [f64; 3]| Mat4::from_translation(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
+    let kits: [(&str, HoldKit); 3] = [
+        ("example", scene.kit(true)),
+        (
+            "m16a4-like",
+            scene.weapon_kit(
+                at([0.0, -0.051, 0.0309]),
+                Some(at([0.0, -0.009, -0.3095])),
+                Vec3::new(0.0, 0.083, 0.038),
+                0.325,
+            ),
+        ),
+        (
+            "m249-like",
+            scene.weapon_kit(
+                at([0.0, -0.0628, 0.024]),
+                Some(at([0.0, -0.0075, -0.3257])),
+                Vec3::new(0.0, 0.124, 0.036),
+                0.336,
+            ),
+        ),
+    ];
+    // The most each stance leaves (measured, `WELD_TOLERANCE_M` standing): crouched, the
+    // stance leans the chest so far forward that the head is 24 cm ahead of the pocket and
+    // the sight would be behind the eye for a stock in it, so the relief bottoms out and the
+    // butt ends ahead of the pocket; prone, the support arm cannot reach the handguard with
+    // the stock that far back (it was short of it before the weld too).
+    let allowed = |upright: f32| {
+        if upright >= 1.0 {
+            WELD_TOLERANCE_M
+        } else if upright >= 0.5 {
+            0.065
+        } else {
+            0.12
+        }
+    };
+    let mut worst = 0.0f32;
+    for (name, kit) in &kits {
+        for (stance, upright) in STANCES {
+            for (pitch, yaw) in [(0.0f32, 0.0f32), (15.0, 0.0), (0.0, 30.0)] {
+                let (mut drawn, motion) = scene.stance(upright, pitch, yaw, 0.0);
+                let report = scene
+                    .rig()
+                    .skeleton
+                    .hold(&mut drawn, &motion, kit, 1.0)
+                    .unwrap();
+                let w = scene.weapon_frame(&drawn, kit);
+                let butt = w.transform_point3(kit.butt.unwrap());
+                let pocket = scene.pocket(&drawn);
+                let miss = (butt - pocket).length();
+                if upright >= 1.0 {
+                    worst = worst.max(miss);
+                }
+                assert!(
+                    miss <= allowed(upright),
+                    "{name} {stance} pitch {pitch} yaw {yaw}: the butt is {miss:.3} m from the pocket"
+                );
+                println!(
+                    "{name} {stance} pitch {pitch} yaw {yaw}: butt {miss:.3} m from the pocket (reported {:?}), relief {:.3}, tuck {:.1}, hands {:.4}/{:.4} reached {}",
+                    report.butt_miss_m,
+                    report.relief_m,
+                    report.tuck_deg,
+                    report.right_miss_m,
+                    report.left_miss_m,
+                    report.left_reached
+                );
+                let sk = &scene.rig().skeleton;
+                let g = sk.rig.space(&drawn.pose.locals);
+                let at = |joint: &str| g[sk.node(sk.joint(joint)).unwrap()].w_axis.truncate();
+                let (shoulder, elbow, wrist) = (at("upperarm_l"), at("lowerarm_l"), at("hand_l"));
+                let palm = w.transform_point3(kit.handguard.unwrap().w_axis.truncate());
+                println!(
+                    "   support: shoulder {shoulder:?} to the handguard {:.3} m, the arm {:.3}; eye {:?}, pocket {pocket:?}",
+                    (palm - shoulder).length(),
+                    (elbow - shoulder).length() + (wrist - elbow).length(),
+                    report.eye
+                );
+                let reported = report.butt_miss_m.expect("a butt");
+                assert!((reported - miss).abs() < 1e-4);
+                assert!(report.right_miss_m < 0.02, "{name}: the right hand");
+                assert!(
+                    report.relief_m >= RELIEF_MIN_M - 1e-6
+                        && report.relief_m <= RELIEF_MAX_M + 1e-6,
+                    "{name}: relief {}",
+                    report.relief_m
+                );
+                if report.left_reached {
+                    assert!(report.left_miss_m < 0.02, "{name}: the support hand");
+                }
+            }
+        }
+    }
+    assert!(
+        worst <= WELD_TOLERANCE_M,
+        "the worst butt is {worst:.3} m from the pocket"
+    );
 }
