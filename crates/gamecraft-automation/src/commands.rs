@@ -202,7 +202,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      ground within reach) as ui.state reports it, drawn in the window's way with \
                      the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
                      host's controls as ui.state reports it. The answer's `ui` says {screen, \
-                     drawn}. Left out: no screen.",
+                     drawn}: the inventory screen's items, the pause menu's rows (Resume, the \
+                     profiles, the languages, the settings, the controls, the refusal, Quit; \
+                     what fits the picture is the renderer's). Left out: no screen.",
                 )
                 .allowed(&["inventory", "pause"]),
                 param(
@@ -990,7 +992,7 @@ impl Host {
                 pause.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
-                        "drawn": 2 + m.view.profiles.len() + m.view.actions.len(),
+                        "drawn": m.view.rows(),
                     })
                 })
             });

@@ -38,6 +38,29 @@ pub struct ActionRow {
     pub keys: Vec<String>,
 }
 
+/// HUD profiles shown at most, however much room there is: their list is not scrolled.
+pub const MAX_PROFILE_ROWS: usize = 5;
+/// Languages besides the system's, shown at most: their list is not scrolled either.
+pub const MAX_LANGUAGE_ROWS: usize = 5;
+
+/// The languages the menu lists, in the order it shows them: the system's first (`None`),
+/// then the chosen one when it would fall off the end, then the others; `rows` at most in
+/// all, the system's always.
+pub fn languages_shown(
+    languages: &[String],
+    chosen: Option<&String>,
+    rows: usize,
+) -> Vec<Option<String>> {
+    let mut out: Vec<Option<String>> = vec![None];
+    let mut rest: Vec<String> = languages.to_vec();
+    if let Some(chosen) = chosen.filter(|c| rest.contains(c)) {
+        rest.retain(|l| l != chosen);
+        rest.insert(0, chosen.clone());
+    }
+    out.extend(rest.into_iter().take(rows.max(1) - 1).map(Some));
+    out
+}
+
 /// The player's settings as the menu shows them (`docs/design/locale.md`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SettingsView {
@@ -86,6 +109,26 @@ pub struct PauseView {
 }
 
 impl PauseView {
+    /// The rows the menu has: Resume, the HUD profiles (at most [`MAX_PROFILE_ROWS`]), the
+    /// languages ([`languages_shown`]: the system's and at most [`MAX_LANGUAGE_ROWS`]
+    /// others), the three settings, the controls, the refusal when there is one, and Quit.
+    /// What fits the picture is the renderer's (`docs/design/ui.md`): a bigger text size
+    /// leaves room for fewer rows.
+    pub fn rows(&self) -> usize {
+        let languages = languages_shown(
+            &self.settings.languages,
+            self.settings.lang.as_ref(),
+            1 + MAX_LANGUAGE_ROWS,
+        )
+        .len();
+        1 + self.profiles.len().min(MAX_PROFILE_ROWS)
+            + languages
+            + 3
+            + self.actions.len()
+            + usize::from(self.refusal.is_some())
+            + 1
+    }
+
     /// A word of the menu: `key`'s text in the language in use; the key itself when the
     /// engine has no such word.
     pub fn text<'a>(&'a self, key: &'a str) -> &'a str {

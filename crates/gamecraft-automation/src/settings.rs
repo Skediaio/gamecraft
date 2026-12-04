@@ -7,10 +7,15 @@
 //! A file that cannot be used changes nothing: the defaults are taken, and the warning says
 //! why ([`Host::load_user_settings`]).
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::controls::config_dir;
 use crate::host::Host;
-use gamecraft_project::{MAX_SETTINGS_BYTES, SETTINGS_FILE, Settings};
-use std::path::{Path, PathBuf};
+use gamecraft_project::Settings;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_project::{MAX_SETTINGS_BYTES, SETTINGS_FILE};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// The user's settings file inside the config folder: `gamecraft/settings.json`.
 #[cfg(not(target_arch = "wasm32"))]

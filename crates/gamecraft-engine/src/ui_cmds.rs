@@ -777,6 +777,10 @@ fn state_json(session: &Session) -> Value {
     let mut out = screen_json(session);
     if let (Value::Object(screen), Value::Object(locale)) = (&mut out, session.ui_texts()) {
         for (key, value) in locale {
+            // The pause menu's settings are the richer view (the languages, the choices).
+            if key == "settings" && screen.contains_key("settings") {
+                continue;
+            }
             screen.insert(key, value);
         }
     }
@@ -976,15 +980,19 @@ fn act_spec() -> CommandSpec {
          screen's character that an agent would send, recorded in the journal as sent; the \
          screen has no other door. A refusal is kept as the screen's (ui.state's `refusal`). \
          On the pause menu (a host's): `resume` closes it; `hud` with `profile` is hud.set; \
-         `rebind` with `action` makes the menu wait for the key pressed, and with `key` too \
-         (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; `scroll` moves the \
-         controls list `by` rows; `quit` asks the window to close. Each change is the command, \
-         answered under `sent`.",
+         `language` with `lang` (a language tag such as `nl-BE`, or null for the system's), \
+         `text_size` with `ui_scale`, `palette` with `palette` and `reduce_motion` with `on` \
+         are ui.setting; `rebind` with `action` makes the menu wait for the key pressed, and \
+         with `key` too (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; \
+         `scroll` moves the controls list `by` rows; `quit` asks the window to close. Each \
+         change is the command, answered under `sent`.",
         vec![
             param(
                 "op",
                 T::String,
-                "What to do: move, to_pane, activate, take, take_all, drop or scroll.",
+                "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
+                 drop or scroll; on the pause menu resume, hud, language, text_size, palette, \
+                 reduce_motion, rebind, cancel_rebind, scroll or quit.",
             )
             .required()
             .allowed(&[
@@ -997,6 +1005,10 @@ fn act_spec() -> CommandSpec {
                 "scroll",
                 "resume",
                 "hud",
+                "language",
+                "text_size",
+                "palette",
+                "reduce_motion",
                 "rebind",
                 "cancel_rebind",
                 "quit",
@@ -1015,6 +1027,27 @@ fn act_spec() -> CommandSpec {
                 "profile",
                 T::String,
                 "For hud: the id of a profile ui.state lists.",
+            ),
+            param(
+                "lang",
+                T::Any,
+                "For language: the language to use, a tag such as \"nl-BE\", or null for the \
+                 system's (ui.setting's `lang`).",
+            ),
+            param(
+                "ui_scale",
+                T::Number,
+                "For text_size: the size of the interface's text, 0.75 to 2 (ui.setting's).",
+            ),
+            param(
+                "palette",
+                T::String,
+                "For palette: one of ui.state's `palettes` (ui.setting's `palette`).",
+            ),
+            param(
+                "on",
+                T::Boolean,
+                "For reduce_motion: whether to reduce motion (ui.setting's `reduce_motion`).",
             ),
             param(
                 "action",

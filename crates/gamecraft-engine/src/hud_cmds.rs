@@ -16,6 +16,7 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::hud::{
     BINDINGS, BUILTIN_ID, HudCatalog, HudEntry, Profile, Shown, ViewKind, builtin, evaluate,
 };
+use gamecraft_project::locale::Fallback;
 use gamecraft_sim::{Event, EventKind, Shots, TICK_HZ};
 use gamecraft_world::{Entity, EntityId, World};
 use serde_json::{Map, Value, json};
@@ -640,7 +641,12 @@ pub fn shown_json(session: &Session, shown: &HudShown, view: ViewKind) -> Value 
         "profile": shown.profile.id,
         "name": shown.profile.display_name(&texts),
         "lang": session.language(),
-        "missing": session.locale_missing(),
+        "missing": shown
+            .profile
+            .keys()
+            .into_iter()
+            .filter(|key| session.locale_found(key) != Fallback::Language)
+            .collect::<Vec<String>>(),
         "for": shown.who.map(|id| id.0),
         "view": view.name(),
         "widgets": widgets,

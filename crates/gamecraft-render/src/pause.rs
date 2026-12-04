@@ -17,16 +17,14 @@ use crate::theme::Theme;
 use egui::Color32;
 use gamecraft_project::Palette;
 use gamecraft_project::palette::{Chrome, Role};
-use gamecraft_project::pause_ui::PauseView;
+use gamecraft_project::pause_ui::{
+    MAX_LANGUAGE_ROWS, MAX_PROFILE_ROWS, PauseView, languages_shown,
+};
 use std::sync::Arc;
 
 /// The height of the font's capitals over the height of the picture, and a row over it.
 const CAPS: f32 = 0.024;
 const ROW_OVER_CAPS: f32 = 1.9;
-/// Profiles and languages shown at most, however much room there is: their lists are not
-/// scrolled, and a click steps through the palettes instead of listing them.
-const MAX_PROFILE_ROWS: usize = 5;
-const MAX_LANGUAGE_ROWS: usize = 5;
 /// The gaps, in rows: under Resume before the first heading, and a heading over its rows.
 const RESUME_GAP: f32 = 1.4;
 const HEADING: f32 = 0.6;
@@ -140,21 +138,6 @@ pub struct PauseFrame {
     pub pointer: Option<[f32; 2]>,
 }
 
-/// The languages the menu lists, in the order it shows them: the system's first, then the
-/// chosen one when it would fall off the end, then the others; `rows` at most in all.
-fn languages_shown(view: &PauseView, rows: usize) -> Vec<Option<String>> {
-    let all = &view.settings.languages;
-    let mut out: Vec<Option<String>> = vec![None];
-    let chosen = view.settings.lang.as_ref().filter(|c| all.contains(c));
-    let mut rest: Vec<String> = all.clone();
-    if let Some(chosen) = chosen {
-        rest.retain(|l| l != chosen);
-        rest.insert(0, chosen.clone());
-    }
-    out.extend(rest.into_iter().take(rows.max(1) - 1).map(Some));
-    out
-}
-
 /// Lays the menu out on a picture of `size` pixels: the panel, and under its title three
 /// columns of rows as wide as each other. A list longer than its place starts at the menu's
 /// `scroll`. Every row is one [`ROW_OVER_CAPS`] tall over the capitals, which grow with the
@@ -208,14 +191,18 @@ pub fn place(view: &PauseView, size: [f32; 2], theme: &Theme) -> Placed {
     let languages_top = y + row_h * 0.2;
     y = languages_top + row_h * heading_rows;
     let language_rows = (1 + MAX_LANGUAGE_ROWS).min(lists.saturating_sub(profile_rows).max(1));
-    let languages = languages_shown(view, language_rows)
-        .into_iter()
-        .map(|lang| {
-            let area = row(left, y);
-            y += row_h;
-            (lang, area)
-        })
-        .collect();
+    let languages = languages_shown(
+        &view.settings.languages,
+        view.settings.lang.as_ref(),
+        language_rows,
+    )
+    .into_iter()
+    .map(|lang| {
+        let area = row(left, y);
+        y += row_h;
+        (lang, area)
+    })
+    .collect();
 
     // The middle column: the text size, the palette, reduced motion, one row each.
     let middle = column(1);

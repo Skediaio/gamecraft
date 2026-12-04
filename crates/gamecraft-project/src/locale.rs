@@ -133,23 +133,30 @@ pub fn tag_of_file(path: &str) -> Result<String, String> {
 /// reads it; the engine never does (it has no environment).
 pub fn system_language(getenv: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        let Some(value) = getenv(name) else {
-            continue;
-        };
-        let tag = value
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .split('@')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .replace(['_', '@'], "-");
-        if tag != "C" && tag != "POSIX" && is_language_tag(&tag) {
-            return Some(canonical_tag(&tag));
+        if let Some(tag) = getenv(name).and_then(|value| tag_of_env(&value)) {
+            return Some(tag);
         }
     }
     None
+}
+
+/// The tag in what names a locale (`nl_BE.UTF-8`, `nl-BE`, `C`): the part before the `.` or
+/// the `@` with `_` for `-`, canonical, when it is a tag; `None` for `C`, `POSIX` and the rest.
+pub fn tag_of_env(value: &str) -> Option<String> {
+    let tag = value
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .replace(['_', '@'], "-");
+    if tag != "C" && tag != "POSIX" && is_language_tag(&tag) {
+        Some(canonical_tag(&tag))
+    } else {
+        None
+    }
 }
 
 // ------------------------------------------------------------------------- plurals

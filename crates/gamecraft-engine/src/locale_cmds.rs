@@ -106,11 +106,10 @@ impl Session {
         &mut self.locale.settings
     }
 
-    /// What the host read of the system's language (the browser's); `None`: unknown.
+    /// What the host read of the system's language, as a tag (`nl-BE`) or as a locale names
+    /// it (`nl_BE.UTF-8`); `None`: unknown or `C`.
     pub fn set_system_language(&mut self, tag: Option<&str>) {
-        self.locale.system = tag
-            .filter(|t| is_language_tag(t))
-            .map(gamecraft_project::locale::canonical_tag);
+        self.locale.system = tag.and_then(gamecraft_project::locale::tag_of_env);
     }
 
     /// The language in use: the chosen one, else the system's, else `en`.
@@ -175,6 +174,11 @@ impl Session {
             out.extend(layout.keys());
         }
         out
+    }
+
+    /// How the language in use has `key` ([`Fallback`]); nothing is remembered.
+    pub fn locale_found(&self, key: &str) -> Fallback {
+        self.locale.catalog.text(&self.language(), key, &|_| None).1
     }
 
     /// The keys that fell back in the language in use, each once, in order.
@@ -482,7 +486,7 @@ fn setting_spec() -> CommandSpec {
 fn setting(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let settings = &mut session.locale.settings;
     let mut changed: Vec<&str> = Vec::new();
-    if p.has("lang") {
+    if p.has("lang") || p.is_null("lang") {
         let tag = match p.value("lang") {
             Some(Value::Null) | None => None,
             Some(Value::String(tag)) if is_language_tag(tag) => Some(locale::canonical_tag(tag)),
