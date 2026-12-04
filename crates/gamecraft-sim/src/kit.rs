@@ -221,12 +221,9 @@ pub(crate) fn slot_item(container: &Container, name: &str) -> Option<EntityId> {
 }
 
 /// The weapon item held by the character: the item in its `held` slot, when it has a
-/// `launcher`.
+/// launcher ([`World::held_weapon_of`], the one rule).
 pub(crate) fn held_weapon(world: &World, entity: &Entity) -> Option<EntityId> {
-    let container = entity.container().filter(|c| c.has_weapon_slots())?;
-    let item = slot_item(container, container.held.as_deref()?)?;
-    world.entity(item)?.launcher()?;
-    Some(item)
+    world.held_weapon_of(entity.id)
 }
 
 /// The fed view of weapon item `weapon`: its magazine's rounds and its chamber, as the world and
@@ -343,33 +340,11 @@ fn feed_chamber(
     }
 }
 
-/// Every slot called `name` under the container entity `root`: the container's own first, then
-/// those of the items in its slots (a worn vest's pouches), breadth first to the depth of the
-/// nesting limit. As (container entity, slot index).
+/// Every slot called `name` under the container entity `root`, in search order
+/// ([`World::slots_named_in_tree`], the one lookup, shared with `pickup_order`). As
+/// (container entity, slot index).
 fn slots_named(world: &World, root: EntityId, name: &str) -> Vec<(EntityId, usize)> {
-    let mut found = Vec::new();
-    let mut level = vec![root];
-    for _ in 0..gamecraft_world::NESTING_MAX {
-        let mut next = Vec::new();
-        for id in &level {
-            let Some(container) = world.entity(*id).and_then(Entity::container) else {
-                continue;
-            };
-            if let Some(at) = container.slots.iter().position(|s| s.name == name) {
-                found.push((*id, at));
-            }
-            for item in container.items() {
-                if world.entity(item).is_some_and(|e| e.container().is_some()) {
-                    next.push(item);
-                }
-            }
-        }
-        if next.is_empty() {
-            break;
-        }
-        level = next;
-    }
-    found
+    world.slots_named_in_tree(root, name)
 }
 
 /// The magazines in the `reload_from` slots of the character, in search order, each with the

@@ -14,8 +14,9 @@
 //! **The mouse.** A drag of the left button takes an item: let go on a slot (its name, its box
 //! or an item in it) it moves there, on the other pane anywhere else into the first slot that
 //! takes it, outside both panes onto the ground. A double click sends it to the other pane.
-//! Every one of these is a [`ScreenOp`], which the engine turns into the commands an agent
-//! would send: the screen has no other door.
+//! The wheel scrolls the list of the pane under the pointer, three rows a notch, and no
+//! further than its last row. Every one of these is a [`ScreenOp`], which the engine turns into
+//! the commands an agent would send: the screen has no other door.
 
 use super::Game;
 use gamecraft_engine::controls::Input;
@@ -28,6 +29,8 @@ use std::sync::Arc;
 const DRAG_PX: f64 = 4.0;
 /// The most time between the two clicks of a double click, seconds of the window's clock.
 const DOUBLE_CLICK_S: f64 = 0.4;
+/// How far one notch of the wheel scrolls the list under the pointer, in rows.
+pub const WHEEL_ROWS: i64 = 3;
 
 /// An item taken with the pointer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -215,6 +218,28 @@ impl Game {
             self.told.push(format!("The inventory: {why}"));
         }
         self.player_stale = true;
+    }
+
+    /// One notch of the wheel while the screen is open: the list of the pane under the pointer
+    /// moves [`WHEEL_ROWS`] rows (up: towards its top), and no further than the row that puts
+    /// its last row at the bottom of the pane. The pace's axis does not step meanwhile.
+    pub(super) fn inventory_wheel(&mut self, up: bool) {
+        let Some(pane) = self.inventory_pane_under_pointer() else {
+            return;
+        };
+        let Some(window) = self.inventory_placed().and_then(|p| p.list(pane)) else {
+            return;
+        };
+        let now = window.first as i64;
+        let to = if up {
+            now - WHEEL_ROWS
+        } else {
+            now + WHEEL_ROWS
+        }
+        .clamp(0, window.max_scroll() as i64);
+        if to != now {
+            self.inventory_op(&ScreenOp::Scroll { pane, by: to - now });
+        }
     }
 
     /// The screen laid out on the picture as the renderer last drew it; `None` while closed.

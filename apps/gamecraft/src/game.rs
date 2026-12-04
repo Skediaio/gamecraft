@@ -1000,9 +1000,15 @@ impl Game {
     /// One notch of the mouse wheel, up or down: a step of the walking pace by default; with
     /// Ctrl it adjusts the stance where something binds that; a pack or the user may bind
     /// either to something else. It changes the game master's camera speed, or the choice in
-    /// its list, while the mode has the pointer.
+    /// its list, while the mode has the pointer; it scrolls the inventory screen's list under
+    /// the pointer while that screen is open.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
         self.refresh_controls();
+        if self.inventory_open() {
+            // The pane's list under the pointer scrolls; the pace's axis does not step.
+            self.inventory_wheel(up);
+            return self.acted();
+        }
         if self.map_open() {
             // The sheet's zoom: the pace's axis does not step while the map is open.
             self.map_wheel(up);

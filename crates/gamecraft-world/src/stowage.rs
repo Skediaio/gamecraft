@@ -175,6 +175,27 @@ impl World {
         })
     }
 
+    /// The weapon item in the hands of the character `id`: the item in the `held` weapon slot
+    /// of its container, when it has a launcher (`docs/design/inventory.md`, *Weapons*).
+    /// `None` for a character whose launcher is its own component or one of its `weapons`, for
+    /// empty hands, and for anything else. The same rule the simulation's launcher follows.
+    pub fn held_weapon_of(&self, id: EntityId) -> Option<EntityId> {
+        let entity = self.entity(id)?;
+        entity.character()?;
+        let container = entity.container().filter(|c| c.has_weapon_slots())?;
+        let item = *container.slot(container.held.as_deref()?)?.items.first()?;
+        self.entity(item)?.launcher()?;
+        Some(item)
+    }
+
+    /// The magazine item in the well of the fed weapon `weapon` (`Entity::is_fed`): `None` for
+    /// an empty well, a weapon that is not fed or an entity that is gone.
+    pub fn well_magazine_of(&self, weapon: EntityId) -> Option<&Entity> {
+        let entity = self.entity(weapon).filter(|e| e.is_fed())?;
+        let well = *entity.container()?.slot("well")?.items.first()?;
+        self.entity(well).filter(|m| m.magazine().is_some())
+    }
+
     /// Every item in a slot, in id order.
     pub fn stowed_ids(&self) -> Vec<EntityId> {
         self.entities.placement.stowed.keys().copied().collect()
@@ -603,6 +624,25 @@ impl World {
     /// error names the container, the slot and the item.
     pub(crate) fn check_inventory(&self) -> Result<(), crate::WorldError> {
         let placement = &self.entities.placement;
+        // The slot names of the world and of the prefabs, gathered only when a `pickup_order`
+        // names a slot neither its container nor what it wears has.
+        let mut everywhere: Option<BTreeSet<String>> = None;
+        // Every container's `pickup_order`, also one that holds nothing yet (a body written
+        // before anything is put on it).
+        for id in self.inventory_ids() {
+            let Some(component) = self.entity(id).and_then(Entity::container) else {
+                continue;
+            };
+            if component.pickup_order.is_empty() {
+                continue;
+            }
+            self.check_pickup_order(
+                crate::error::Ctx::entity(id),
+                Some(id),
+                component,
+                &mut everywhere,
+            )?;
+        }
         for (&container, items) in &placement.listed {
             let ctx = crate::error::Ctx::entity(container);
             let Some(holder) = self.entity(container) else {
@@ -703,6 +743,116 @@ impl World {
                     ));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The slot names of every container of the world and of the prefabs, sorted.
+    fn slot_names_everywhere(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        for id in self.inventory_ids() {
+            if let Some(container) = self.entity(id).and_then(Entity::container) {
+                out.extend(container.slots.iter().map(|s| s.name.clone()));
+            }
+        }
+        for prefab in &self.prefabs {
+            for component in &prefab.components {
+                if let crate::Component::Container(container) = component {
+                    out.extend(container.slots.iter().map(|s| s.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The names the `pickup_order` of the container entity `root` (or of a prefab's, with no
+    /// `root`) may use (`docs/design/inventory.md`, *Transfer*): each is a slot of the
+    /// container itself or of a container worn in its slots, found as a pick up finds it
+    /// ([`World::slots_named_in_tree`]); a name neither has must be a slot of another
+    /// container of the world or of the prefabs, which lets a body name its pack's `main`
+    /// before the pack is worn and after it is taken off. A typo is refused, naming the field,
+    /// the names there are and the nearest. `everywhere` is the set of those other names,
+    /// gathered on first use.
+    fn check_pickup_order(
+        &self,
+        ctx: crate::error::Ctx,
+        root: Option<EntityId>,
+        container: &crate::inventory::Container,
+        everywhere: &mut Option<BTreeSet<String>>,
+    ) -> Result<(), crate::WorldError> {
+        let own: Vec<&str> = container.slots.iter().map(|s| s.name.as_str()).collect();
+        for (i, name) in container.pickup_order.iter().enumerate() {
+            if container.slot(name).is_some()
+                || root.is_some_and(|root| !self.slots_named_in_tree(root, name).is_empty())
+                || everywhere
+                    .get_or_insert_with(|| self.slot_names_everywhere())
+                    .contains(name)
+            {
+                continue;
+            }
+            // What the container wears: the slots of the containers in the tree under it.
+            let mut worn: Vec<String> = Vec::new();
+            if let Some(root) = root {
+                let mut level: Vec<EntityId> = vec![root];
+                let mut seen: BTreeSet<EntityId> = BTreeSet::from([root]);
+                for _ in 0..NESTING_MAX {
+                    let mut next = Vec::new();
+                    for id in &level {
+                        let Some(above) = self.entity(*id).and_then(Entity::container) else {
+                            continue;
+                        };
+                        for item in above.items() {
+                            if let Some(inner) =
+                                self.entity(item).filter(|e| e.container().is_some())
+                                && seen.insert(item)
+                            {
+                                worn.extend(
+                                    inner
+                                        .container()
+                                        .into_iter()
+                                        .flat_map(|c| c.slots.iter().map(|s| s.name.clone())),
+                                );
+                                next.push(item);
+                            }
+                        }
+                    }
+                    if next.is_empty() {
+                        break;
+                    }
+                    level = next;
+                }
+            }
+            worn.sort();
+            worn.dedup();
+            let worn: Vec<&str> = worn.iter().map(String::as_str).collect();
+            let elsewhere: Vec<&str> = everywhere
+                .get_or_insert_with(|| self.slot_names_everywhere())
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let nearest = nearest_name(name, &own)
+                .or_else(|| nearest_name(name, &worn))
+                .or_else(|| nearest_name(name, &elsewhere))
+                .map(|n| format!("; the nearest is \"{n}\""))
+                .unwrap_or_default();
+            return Err(ctx.invalid(
+                format!("container.pickup_order[{i}]"),
+                format!("{name:?}"),
+                format!(
+                    "the name of a slot of this container ({}), or of a container worn in its \
+                     slots ({}), or of another container of the world or its prefabs{nearest}",
+                    if own.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        own.join(", ")
+                    },
+                    if worn.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        worn.join(", ")
+                    },
+                ),
+            ));
         }
         Ok(())
     }

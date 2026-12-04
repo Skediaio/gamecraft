@@ -13,8 +13,10 @@
 )]
 
 use crate::common;
+use gamecraft_project::inventory_ui::REASONS;
 
 const PROTOCOL: &str = include_str!("../../../../docs/control-protocol.md");
+const SCREEN: &str = include_str!("../../../../docs/design/ui.md");
 
 /// The cells of a markdown table row (an escaped `\|` is part of a cell).
 fn cells(row: &str) -> Vec<String> {
@@ -108,6 +110,42 @@ fn every_command_has_a_row_with_the_params_of_its_spec() {
         "docs/control-protocol.md drifted from the specs:\n{}",
         drift.join("\n")
     );
+}
+
+#[test]
+fn the_screen_document_lists_exactly_the_refusal_reasons_the_layout_parser_takes() {
+    // The bullet that starts with `- `reasons`:` and the lines it wraps on to.
+    let mut text = String::new();
+    for line in SCREEN
+        .lines()
+        .skip_while(|l| !l.starts_with("- `reasons`:"))
+    {
+        if !text.is_empty() && (line.starts_with("- ") || line.trim().is_empty()) {
+            break;
+        }
+        text.push_str(line.trim());
+        text.push(' ');
+    }
+    let open = text
+        .find('(')
+        .expect("the `reasons` bullet names its reasons in parentheses");
+    let close = open
+        + text[open..]
+            .find(')')
+            .expect("the list of reasons ends with a bracket");
+    let listed: Vec<&str> = text[open + 1..close]
+        .split(',')
+        .map(|w| w.trim().trim_matches('`'))
+        .collect();
+    let mut have: Vec<&str> = REASONS.to_vec();
+    have.sort_unstable();
+    let mut sorted = listed.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted, have,
+        "docs/design/ui.md's `reasons` bullet drifted from the parser's REASONS"
+    );
+    assert_eq!(listed.len(), REASONS.len(), "a reason is listed twice");
 }
 
 #[test]

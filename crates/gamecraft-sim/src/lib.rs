@@ -2362,6 +2362,17 @@ impl Sim {
         )
     }
 
+    /// The prompt of the interactable character `id` would reach and face now: the one its
+    /// `interact` acts on ([`Sim::reached_interactable`], the same reach), so the prompt a HUD
+    /// shows is the one the press uses. The `interactable`'s own, an item on the ground's
+    /// `pickup_prompt`, a lootable container's `loot_prompt` ([`events::interaction_prompt`]);
+    /// `None` when there is none or `id` is no character. A read: nothing changes.
+    pub fn reached_prompt(&self, id: EntityId) -> Option<&str> {
+        let target = self.reached_interactable(id)?;
+        events::interaction_prompt(&self.world, self.world.entity(target)?)
+            .filter(|p| !p.is_empty())
+    }
+
     /// The aim point of `entity` in the running world: a character's chest where its posture
     /// puts it ([`aim::aim_point`]).
     pub(crate) fn aim_point(&self, entity: &Entity) -> [f64; 3] {

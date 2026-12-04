@@ -756,7 +756,7 @@ pub(crate) fn inside(who: &Entity, height_m: f64, zone: &Entity) -> bool {
 /// Whether an entity may be an interactable without the component: an item with a
 /// `pickup_prompt`, or a container with a `loot_prompt`
 /// (`docs/design/inventory.md`, *Reach and state*). What a world keeps a list of; whether it
-/// is one now is [`interaction_reach_m`].
+/// is one now is [`implicit_interactable`].
 pub(crate) fn may_interact_implicitly(e: &Entity) -> bool {
     e.item()
         .and_then(|i| i.pickup_prompt.as_deref())
@@ -766,22 +766,32 @@ pub(crate) fn may_interact_implicitly(e: &Entity) -> bool {
             .is_some_and(|p| !p.is_empty())
 }
 
-/// How far from the eye `target` is interacted with, `None` when it is not an interactable now:
-/// an `interactable`'s own `reach_m`; for an item lying on the ground (in no slot) with a
-/// `pickup_prompt`, and for a container with a `loot_prompt` that others may take from now (a
-/// down character's, with `lootable` allowing it; a crate that is always lootable), the
-/// default reach of an `interactable`.
-pub(crate) fn interaction_reach_m(world: &World, target: &Entity) -> Option<f64> {
-    if let Some(interactable) = target.interactable() {
-        return Some(interactable.reach_m);
-    }
+/// An entity that is an interactable without the component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Implicit {
+    /// An item lying on the ground: its `pickup_prompt` is shown and `interact` picks it up.
+    Pickup,
+    /// A container others may take from now (a body that is down, a crate): its `loot_prompt`
+    /// is shown and `interact` opens it.
+    Search,
+}
+
+/// The implicit interactable `target` is now, when it is one: an item with a `pickup_prompt`
+/// that lies on the ground (in no slot), or a container with a `loot_prompt` that others may
+/// take from now (a down character's, with `lootable` allowing it; a crate that is always
+/// lootable). `None` when it is none. The one rule behind [`interaction_reach_m`], which says
+/// how far it is reached, and [`interaction_prompt`], which says what it shows.
+fn implicit_interactable(world: &World, target: &Entity) -> Option<Implicit> {
     if !may_interact_implicitly(target) || world.is_stowed(target.id) {
         return None;
     }
-    let pick_up = target
+    if target
         .item()
         .and_then(|i| i.pickup_prompt.as_deref())
-        .is_some_and(|p| !p.is_empty());
+        .is_some_and(|p| !p.is_empty())
+    {
+        return Some(Implicit::Pickup);
+    }
     let search = target
         .container()
         .and_then(|c| c.loot_prompt.as_deref())
@@ -791,7 +801,32 @@ pub(crate) fn interaction_reach_m(world: &World, target: &Entity) -> Option<f64>
             Some(gamecraft_world::Lootable::Down) => target.is_down(),
             _ => false,
         };
-    (pick_up || search).then(|| gamecraft_world::Interactable::default().reach_m)
+    search.then_some(Implicit::Search)
+}
+
+/// How far from the eye `target` is interacted with, `None` when it is not an interactable now:
+/// an `interactable`'s own `reach_m`; for an implicit one ([`implicit_interactable`]) the
+/// default reach of an `interactable`.
+pub(crate) fn interaction_reach_m(world: &World, target: &Entity) -> Option<f64> {
+    if let Some(interactable) = target.interactable() {
+        return Some(interactable.reach_m);
+    }
+    implicit_interactable(world, target)?;
+    Some(gamecraft_world::Interactable::default().reach_m)
+}
+
+/// The prompt of the interactable `target` is shown for, when it is one now
+/// ([`interaction_reach_m`]): the `interactable`'s own (it wins over anything else the entity
+/// carries), an implicit one's `pickup_prompt` or `loot_prompt`. `None` when it is no
+/// interactable now; an empty prompt draws nothing.
+pub fn interaction_prompt<'a>(world: &World, target: &'a Entity) -> Option<&'a str> {
+    if let Some(interactable) = target.interactable() {
+        return Some(interactable.prompt.as_str());
+    }
+    match implicit_interactable(world, target)? {
+        Implicit::Pickup => target.item().and_then(|i| i.pickup_prompt.as_deref()),
+        Implicit::Search => target.container().and_then(|c| c.loot_prompt.as_deref()),
+    }
 }
 
 /// The interactable `who` (a character in the posture `posture`, which puts its eye and

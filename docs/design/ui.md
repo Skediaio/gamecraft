@@ -27,14 +27,30 @@ profile: "MAGAZINE FULL", "MAGAZINE LIGHT", ...). A profile without bands shows 
 `ui.state` reports all of this as JSON; the renderer draws exactly that (`view.render` with
 `ui: "inventory"`).
 
+**The lists.** A slot's row shows its label at the left and its state at the right, once:
+`empty` for a slot without items, else `n/max` where the slot has a `max_count`; the label keeps
+clear of the state, and a label too long for its room is cut between glyphs and ends in `...`
+(2026-12-04). Every other line that does not fit its room ends the same way; nothing is ever cut
+half a glyph.
+
+**A pane's list scrolls** (2026-12-04). Each pane's list has a scroll offset in rows, the
+window's like the screen (not in the world, the hash or the journal): row `scroll` is the first
+one drawn, and when rows remain below the last one drawn that row says `+N more`. The wheel
+over a pane scrolls its list three rows a notch, no further than the row that puts its last row
+at the bottom of the pane. `ui.act {op: "scroll", pane, by}` scrolls the same way for a test or
+an agent (`by` rows down, negative up), kept to the rows the list has, so its last row can be
+the first one drawn and no further; it sends nothing to the world. `ui.state` reports `scroll:
+{own, other}`, `ui.act` answers it, and a picture of the open screen (`view.render` with `ui`)
+draws the scrolled list.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `ui.open {screen: "inventory", for?, other?}` | Opens the screen. Refused, naming `for` or `other`, for a character that is down or has no container, or another it may not reach or take from |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle |
-| `ui.act {op, item?, to?, pane?}` | What a drag, a double click or a key does on it |
+| `ui.state {}` | What it shows, the oracle; `scroll` says how far each pane's list is scrolled, in rows |
+| `ui.act {op, item?, to?, pane?, by?}` | What a drag, a double click, a key or the wheel does on it (`scroll`: `pane` and `by`) |
 | `view.render {ui: "inventory", for?, other?}` | A picture with the screen over it; the answer's `ui` says `{screen, drawn}` |
 
 The screen is **window state**: it is in neither the document, the state hash nor the journal.
@@ -56,6 +72,8 @@ of these, with `who` = the screen's character:
 | A double click | the item to the other pane, as above |
 | `inventory_take` | the item into the own pane |
 | `inventory_take_all` | each item of the other pane into the own pane, one command each (at most 64) |
+| An item dropped on the own pane, from a slot | `inventory.move` to the first slot that takes it among those the own container's `pickup_order` names: its own slots first, then those of what it wears (`design/inventory.md`) |
+| The wheel over a pane | `ui.act {op: "scroll", pane, by}`: nothing is sent to the world |
 
 Each command runs as if an agent sent it and is journaled as sent; `ui.act` itself is not
 journaled. So a session driven through the screen and one driven by the same commands give the
@@ -91,9 +109,11 @@ Optional. Without it the panes are plain lists of slots and items. With it:
   the boxes.
 - `text_size`: the height of the text as a share of the picture's height (0.008 to 0.06).
 - `colors`: `text`, `dim`, `panel`, `slot`, `highlight`, `refusal`, `progress`, each RGBA 0..1.
-- `reasons`: the words for a refusal's reason (`not_accepted`, `full_count`, `full_volume`,
-  `full_mass`, `out_of_reach`, `not_lootable`, `busy`, `moving`, `down`, `not_found`, `inside`,
-  `cycle`); a reason without words shows the engine's sentence.
+- `reasons`: the words for a refusal's reason: one for each of the twelve the engine names
+  (`not_accepted`, `full_count`, `full_volume`, `full_mass`, `cycle`, `too_deep`, `out_of_reach`,
+  `not_lootable`, `down`, `busy`, `moving`, `missing`); a reason without words shows the
+  engine's sentence. A test in `gamecraft-automation` keeps this list the parser's
+  (`gamecraft_project::inventory_ui::REASONS`).
 
 `gamecraft-project` parses and validates the file when the project loads: unknown keys, bad
 boxes, colours out of range and images that do not exist are errors naming the field. The
@@ -116,5 +136,6 @@ last pack that has one lays the screen out.
 ## Approximations and open points
 
 - The text is egui's default font; a pack font comes later.
-- A slot with more items than fit shows "+N more"; the screen does not scroll.
+- A slot box with more items than fit in the box shows only those that fit; the lists scroll,
+  the boxes do not.
 - A stack is moved whole; splitting a stack on the screen is not built.

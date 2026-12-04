@@ -21,7 +21,7 @@ use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::inventory_ui::{
     ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS, RefusalView, SCREENS,
-    ScreenOp, ScreenView, SlotView,
+    ScreenOp, ScreenView, Scroll, SlotView,
 };
 use gamecraft_sim::{DT, Event, EventKind};
 use gamecraft_world::inventory::NESTING_MAX;
@@ -65,6 +65,8 @@ struct Open {
     refusal: Option<RefusalView>,
     /// When each move under way of the player was first seen, ticks: its progress.
     started: BTreeMap<EntityId, u64>,
+    /// How far each pane's list is scrolled down, in rows.
+    scroll: Scroll,
 }
 
 /// The window's screens: the layout of the inventory screen and the one open. Outside the
@@ -110,6 +112,7 @@ impl Session {
             other,
             refusal: None,
             started: BTreeMap::new(),
+            scroll: Scroll::default(),
         });
         self.ui.closed = None;
         self.ui_note_moves();
@@ -124,7 +127,7 @@ impl Session {
     /// What the open inventory screen shows now; `None` when it is closed.
     pub fn ui_view(&self) -> Option<ScreenView> {
         let open = self.ui.open.as_ref()?;
-        let mut view = screen_view(self, open.who, open.other, &open.started).ok()?;
+        let mut view = screen_view(self, open.who, open.other, &open.started, open.scroll).ok()?;
         view.refusal = open.refusal.clone();
         Some(view)
     }
@@ -144,7 +147,14 @@ impl Session {
             .as_ref()
             .filter(|o| o.who == who && o.other == other);
         let empty = BTreeMap::new();
-        let mut view = screen_view(self, who, other, open.map_or(&empty, |o| &o.started))?;
+        let scroll = open.map_or_else(Scroll::default, |o| o.scroll);
+        let mut view = screen_view(
+            self,
+            who,
+            other,
+            open.map_or(&empty, |o| &o.started),
+            scroll,
+        )?;
         view.refusal = open.and_then(|o| o.refusal.clone());
         Ok(view)
     }
@@ -178,13 +188,18 @@ impl Session {
     /// Does what a person asks of the open inventory screen: the commands an agent would send
     /// for it (`inventory.move`, `inventory.pickup`, `inventory.drop` with `who` = the player),
     /// each recorded in the journal as if sent. Answers each command with its params and its
-    /// result or error; a refusal is kept and shown until an operation goes through. An error
-    /// for a closed screen or an item the screen does not show.
+    /// result or error; a refusal is kept and shown until an operation goes through. A scroll
+    /// moves the list of a pane and sends nothing. An error for a closed screen or an item the
+    /// screen does not show.
     pub fn ui_apply(&mut self, op: &ScreenOp) -> Result<Vec<Value>, String> {
         let Some(open) = self.ui.open.clone() else {
             return Err("no screen is open; open the inventory screen with ui.open".into());
         };
-        let view = screen_view(self, open.who, open.other, &open.started)?;
+        if let ScreenOp::Scroll { pane, by } = op {
+            self.ui_scroll(*pane, *by);
+            return Ok(Vec::new());
+        }
+        let view = screen_view(self, open.who, open.other, &open.started, open.scroll)?;
         let sends = plan(self.current_world(), &view, &open, op)?;
         let mut out = Vec::new();
         for (command, params) in sends {
@@ -213,6 +228,20 @@ impl Session {
         }
         self.ui_note_moves();
         Ok(out)
+    }
+
+    /// Moves the list of `pane` `by` rows down (negative: up): row `scroll` of the list is the
+    /// first one a picture draws. Kept to the rows the list has, so the last row can be the
+    /// first one drawn and never further; what the list has too few rows to fill is left
+    /// blank below them.
+    fn ui_scroll(&mut self, pane: Pane, by: i64) {
+        let rows = self.ui_view().map(|v| v.pane(pane).rows()).unwrap_or(0);
+        let most = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
+        let now = self.ui.open.as_ref().map_or(0, |o| o.scroll.get(pane));
+        let to = i64::from(now).saturating_add(by).clamp(0, i64::from(most));
+        if let Some(open) = self.ui.open.as_mut() {
+            open.scroll.set(pane, u32::try_from(to).unwrap_or(0));
+        }
     }
 
     /// A refusal as the screen shows it: the reason when the error names one, the layout's
@@ -485,6 +514,7 @@ fn screen_view(
     who: EntityId,
     other: Option<EntityId>,
     started: &BTreeMap<EntityId, u64>,
+    scroll: Scroll,
 ) -> Result<ScreenView, String> {
     let world = session.current_world();
     let player = world
@@ -553,26 +583,42 @@ fn screen_view(
         moving,
         refusal: None,
         time_s: session.live().map_or(0.0, gamecraft_sim::Sim::time_s),
+        scroll,
     })
 }
 
-/// The first slot of `container` among `names` that takes `item` now; else the first of them
-/// (its refusal then says why), `None` for no names.
+/// The slot an operation drops `item` on among `names` of the container tree rooted at
+/// `container` (the own pane's `pickup_order`: its own slots first, then those of what it
+/// wears, [`World::slots_named_in_tree`]; the other pane's own slots): the first that takes
+/// `item` now; else the first of them (its refusal then says why); `None` for none.
 fn slot_for(
     world: &World,
     item: EntityId,
     container: EntityId,
     names: &[String],
-) -> Option<String> {
+) -> Option<(EntityId, String)> {
     let units = world
         .entity(item)
         .and_then(Entity::item)
         .map_or(1, |i| i.count);
-    names
+    let candidates: Vec<(EntityId, String)> = names
         .iter()
-        .find(|name| world.check_stow(item, container, name, units).is_ok())
-        .or_else(|| names.first())
-        .cloned()
+        .flat_map(|name| world.slots_named_in_tree(container, name))
+        .filter_map(|(holder, at)| {
+            let slot = world
+                .entity(holder)
+                .and_then(Entity::container)
+                .and_then(|c| c.slots.get(at))?
+                .name
+                .clone();
+            Some((holder, slot))
+        })
+        .collect();
+    let first = candidates.first().cloned();
+    world
+        .first_stowable(item, units, &candidates)
+        .ok()
+        .or(first)
 }
 
 /// The commands an operation comes to: `(command, params)`, in order; nothing for one that
@@ -618,11 +664,11 @@ fn plan(
                 } else {
                     container.pickup_order.clone()
                 };
-                let slot = slot_for(world, id, open.who, &names)
+                let (holder, slot) = slot_for(world, id, open.who, &names)
                     .ok_or("the player's container has no slots to take it")?;
                 Ok(vec![(
                     "inventory.move",
-                    json!({"who": who, "item": item, "to": {"container": who, "slot": slot}}),
+                    json!({"who": who, "item": item, "to": {"container": holder.0, "slot": slot}}),
                 )])
             }
             Pane::Other => {
@@ -643,12 +689,12 @@ fn plan(
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let slot = slot_for(world, id, other, &names)
+                        let (holder, slot) = slot_for(world, id, other, &names)
                             .ok_or("the other container has no slots to put it in")?;
                         Ok(vec![(
                             "inventory.move",
                             json!({"who": who, "item": item,
-                                   "to": {"container": other.0, "slot": slot}}),
+                                   "to": {"container": holder.0, "slot": slot}}),
                         )])
                     }
                 }
@@ -687,6 +733,8 @@ fn plan(
             }
             Ok(out)
         }
+        // Handled before anything is planned (`Session::ui_apply`): nothing is sent.
+        ScreenOp::Scroll { .. } => Ok(Vec::new()),
         ScreenOp::Drop { item } => {
             shown(*item)?;
             if world.inside(EntityId(*item)).is_none() {
@@ -716,6 +764,10 @@ fn state_json(session: &Session) -> Value {
                     );
                     out.insert("moving".into(), json!(view.moving));
                     out.insert("refusal".into(), json!(view.refusal));
+                    out.insert(
+                        "scroll".into(),
+                        json!({"own": view.scroll.own, "other": view.scroll.other}),
+                    );
                     out.insert("time_s".into(), json!(view.time_s));
                 }
                 None => {
@@ -820,7 +872,8 @@ fn state_spec() -> CommandSpec {
          items in it; the ground pane's items), each item with its id, name, icon, count, mass \
          and a magazine's weight by feel in the words of the HUD profile in use (its rounds \
          only where the profile sets `inventory_rounds`), the player's moves under way with \
-         their progress, and the last refusal with the pack's words for its reason. What the \
+         their progress, the last refusal with the pack's words for its reason, and how far \
+         each pane's list is scrolled down (`scroll`, in rows). What the \
          renderer draws is exactly this. Closed: `open` false and, when it closed by itself, \
          why (`out_of_reach`, `down`, `gone`, `not_lootable`).",
         vec![],
@@ -829,7 +882,8 @@ fn state_spec() -> CommandSpec {
          weapon_key, items: [{id, name, prefab, icon, count, mass_kg, feel, rounds, capacity, \
          held}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
          to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
-         null, time_s}, or closed {open: false, screen: null, layout, closed}",
+         null, scroll: {own, other}, time_s}, or closed {open: false, screen: null, layout, \
+         closed}",
         json!({}),
     )
     .query()
@@ -847,7 +901,8 @@ fn act_spec() -> CommandSpec {
          window: `move` (an item dragged onto a slot), `to_pane` (onto a pane: the first slot \
          that takes it, the own container's `pickup_order` first, or the ground for a ground \
          pane), `activate` (a double click: to the other pane), `take` (into the own pane), \
-         `take_all` (everything of the other pane, one move each) and `drop` (onto the ground). \
+         `take_all` (everything of the other pane, one move each), `drop` (onto the ground) and \
+         `scroll` (the list of `pane` moves `by` rows down, negative up; nothing is sent). \
          Each becomes the inventory.move, inventory.pickup or inventory.drop with `who` = the \
          screen's character that an agent would send, recorded in the journal as sent; the \
          screen has no other door. A refusal is kept as the screen's (ui.state's `refusal`).",
@@ -855,10 +910,12 @@ fn act_spec() -> CommandSpec {
             param(
                 "op",
                 T::String,
-                "What to do: move, to_pane, activate, take, take_all or drop.",
+                "What to do: move, to_pane, activate, take, take_all, drop or scroll.",
             )
             .required()
-            .allowed(&["move", "to_pane", "activate", "take", "take_all", "drop"]),
+            .allowed(&[
+                "move", "to_pane", "activate", "take", "take_all", "drop", "scroll",
+            ]),
             param(
                 "item",
                 T::Entity,
@@ -869,11 +926,21 @@ fn act_spec() -> CommandSpec {
                 T::Object,
                 "For move: the slot, {\"container\": id or name, \"slot\": name}.",
             ),
-            param("pane", T::String, "For to_pane: \"own\" or \"other\".")
-                .allowed(&["own", "other"]),
+            param(
+                "pane",
+                T::String,
+                "For to_pane and scroll: \"own\" or \"other\".",
+            )
+            .allowed(&["own", "other"]),
+            param(
+                "by",
+                T::Integer,
+                "For scroll: the rows to move the list down by, a whole number; negative moves \
+                 it up.",
+            ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
-         | null}",
+         | null, scroll: {own, other}}",
         json!({"op": "take_all"}),
     )
     .play()
@@ -903,5 +970,11 @@ fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let op = ScreenOp::from_params(&map).map_err(bad)?;
     let sent = session.ui_apply(&op).map_err(failed)?;
     let refusal = session.ui.open.as_ref().and_then(|o| o.refusal.clone());
-    Ok(json!({"sent": sent, "refusal": refusal}))
+    let scroll = session
+        .ui
+        .open
+        .as_ref()
+        .map_or_else(Scroll::default, |o| o.scroll);
+    Ok(json!({"sent": sent, "refusal": refusal,
+              "scroll": {"own": scroll.own, "other": scroll.other}}))
 }

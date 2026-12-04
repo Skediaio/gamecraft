@@ -93,6 +93,25 @@ pub struct Row {
     pub depth: u32,
 }
 
+/// What the list of a pane shows: the row it is scrolled to (the first one drawn), how many
+/// rows it has, and how many of them the pane holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ListWindow {
+    /// The first row drawn, counting the list's rows from 0.
+    pub first: usize,
+    /// The rows of the list.
+    pub total: usize,
+    /// The rows the pane holds.
+    pub fits: usize,
+}
+
+impl ListWindow {
+    /// How far the list can be scrolled before its last row is the last one drawn.
+    pub fn max_scroll(&self) -> usize {
+        self.total.saturating_sub(self.fits)
+    }
+}
+
 /// A slot box of a layout, placed on its pane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotBox {
@@ -115,6 +134,8 @@ pub struct Placed {
     pub panes: Vec<(Pane, Area, Area)>,
     /// The slot boxes.
     pub boxes: Vec<SlotBox>,
+    /// What the list of each pane shows, in the panes' order.
+    pub lists: Vec<(Pane, ListWindow)>,
     /// The rows: slots' names, items, in the order drawn.
     pub rows: Vec<Row>,
     /// The rows of the moves under way.
@@ -187,6 +208,14 @@ impl Placed {
                     })
                     .map(|r| r.area)
             })
+    }
+
+    /// What the list of `pane` shows.
+    pub fn list(&self, pane: Pane) -> Option<ListWindow> {
+        self.lists
+            .iter()
+            .find(|(p, _)| *p == pane)
+            .map(|(_, window)| *window)
     }
 
     /// The content area of `pane` (under its title).
@@ -283,6 +312,7 @@ pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2]) -> Plac
             layout.pane(pane).slot_boxes.iter(),
             content,
             row_h,
+            view.scroll.get(pane) as usize,
         );
     }
     let band = area_of(size, [OWN_X[0], OTHER_X[1]], MOVING_Y);
@@ -311,6 +341,7 @@ fn place_pane<'a>(
     boxes: impl Iterator<Item = (&'a String, &'a [f64; 4])>,
     content: Area,
     row_h: f32,
+    scroll: usize,
 ) {
     // The boxes of the slots of the pane's top container, on the background.
     let mut boxed: Vec<String> = Vec::new();
@@ -399,13 +430,16 @@ fn place_pane<'a>(
             0,
         ));
     }
+    // The list is scrolled down `scroll` rows: row `scroll` is the first one drawn. When
+    // more remain below the last row that fits, that row says how many.
     let fits = ((content.h / row_h).floor().max(0.0) as usize).min(MAX_ROWS);
     let total = rows.len();
-    for (i, (kind, depth)) in rows.into_iter().enumerate() {
-        if i >= fits {
-            break;
-        }
-        let kind = if i + 1 == fits && total > fits {
+    // A scroll past the end (a list that shrank) still draws the last row.
+    let first = scroll.min(total.saturating_sub(1));
+    let end = first.saturating_add(fits).min(total);
+    out.lists.push((pane, ListWindow { first, total, fits }));
+    for (i, (kind, depth)) in rows.into_iter().enumerate().take(end).skip(first) {
+        let kind = if i + 1 == first + fits && total > i + 1 {
             RowKind::More(total - i)
         } else {
             kind
@@ -413,7 +447,7 @@ fn place_pane<'a>(
         out.rows.push(Row {
             area: Area {
                 x: list_x,
-                y: content.y + row_h * i as f32,
+                y: content.y + row_h * (i - first) as f32,
                 w: list_w,
                 h: row_h,
             },
@@ -434,8 +468,46 @@ fn clipped(text: &str) -> String {
     text.chars().take(MAX_CHARS).collect()
 }
 
+/// The text laid out on one line at capital height `caps`, at most [`MAX_CHARS`] characters.
+fn galley_of(painter: &egui::Painter, text: &str, caps: f32, color: Color32) -> Arc<egui::Galley> {
+    painter.layout_no_wrap(
+        clipped(text),
+        FontId::proportional(caps * EM_OVER_CAPS),
+        color,
+    )
+}
+
+/// A line too wide for `max_w`, cut after a whole glyph so that what stays and a trailing
+/// "..." (one character) fit in `max_w`: never half a glyph. Nothing when not even the ellipsis
+/// fits.
+fn cut_with_ellipsis(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> Arc<egui::Galley> {
+    let ellipsis = galley_of(painter, "\u{2026}", caps, color);
+    let room = max_w - ellipsis.size().x;
+    if room <= 0.0 {
+        return galley_of(painter, "", caps, color);
+    }
+    let whole = galley_of(painter, text, caps, color);
+    let mut kept = String::new();
+    if let Some(row) = whole.rows.first() {
+        for glyph in &row.glyphs {
+            if glyph.pos.x + glyph.advance_width > room {
+                break;
+            }
+            kept.push(glyph.chr);
+        }
+    }
+    kept.push('\u{2026}');
+    galley_of(painter, &kept, caps, color)
+}
+
 /// A line of text at capital height `caps`, its left edge at `x`, centred on `mid_y`; at most
-/// `max_w` wide (cut, never shrunk).
+/// `max_w` wide (cut between glyphs, ending in an ellipsis; never shrunk).
 fn text_at(
     painter: &egui::Painter,
     text: &str,
@@ -447,11 +519,12 @@ fn text_at(
     if max_w <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = painter.layout_no_wrap(
-        clipped(text),
-        FontId::proportional(caps * EM_OVER_CAPS),
-        color,
-    );
+    let galley = galley_of(painter, text, caps, color);
+    let galley = if galley.size().x > max_w {
+        cut_with_ellipsis(painter, text, caps, color, max_w)
+    } else {
+        galley
+    };
     let at = Pos2::new(x, mid_y - galley.size().y * 0.5);
     let width = galley.size().x;
     let clip = Rect::from_min_size(
@@ -698,19 +771,33 @@ pub fn paint(
                     painter.rect_stroke(bar, 2.0, Stroke::new(2.0, highlight), StrokeKind::Inside);
                 }
                 if let Some(slot) = find_slot(&frame.view, target) {
-                    let label = slot_label(slot);
-                    text_at(painter, &label, (x, mid), caps * 0.85, dim, right - x);
-                    if slot.items.is_empty() {
-                        text_right(painter, "empty", (right, mid), caps * 0.8, dim);
+                    // The row's state at its right, once: "empty" for a slot without items,
+                    // else how full it is where it has a limit. The label keeps clear of it.
+                    let state = if slot.items.is_empty() {
+                        "empty".to_owned()
                     } else if let Some(max) = slot.max_count {
-                        text_right(
-                            painter,
-                            &format!("{}/{max}", slot.items.len()),
-                            (right, mid),
-                            caps * 0.8,
-                            dim,
-                        );
-                    }
+                        format!("{}/{}", slot.items.len(), max)
+                    } else {
+                        String::new()
+                    };
+                    let state_galley = galley_of(painter, &state, caps * 0.8, dim);
+                    let gap = if state.is_empty() { 0.0 } else { caps * 0.8 };
+                    painter.galley(
+                        Pos2::new(
+                            right - state_galley.size().x,
+                            mid - state_galley.size().y * 0.5,
+                        ),
+                        state_galley.clone(),
+                        dim,
+                    );
+                    text_at(
+                        painter,
+                        &slot_label(slot),
+                        (x, mid),
+                        caps * 0.85,
+                        dim,
+                        (right - state_galley.size().x - gap - x).max(0.0),
+                    );
                 }
             }
             RowKind::Item { item, .. } => {
@@ -811,22 +898,24 @@ pub fn paint(
             area.w - bar_w - caps * 1.5,
         );
     }
-    // The last refusal.
+    // The last refusal, cut with an ellipsis when it is wider than its band.
     if let Some(refusal) = &frame.view.refusal {
         let r = placed.refusal;
-        let galley = painter.layout_no_wrap(
-            clipped(&refusal.text),
-            FontId::proportional(caps * EM_OVER_CAPS),
-            color32(colors.refusal, 1.0),
-        );
-        let w = galley.size().x.min(r.w);
+        let color = color32(colors.refusal, 1.0);
+        let whole = galley_of(painter, &refusal.text, caps, color);
+        let galley = if whole.size().x > r.w {
+            cut_with_ellipsis(painter, &refusal.text, caps, color, r.w)
+        } else {
+            whole
+        };
+        let w = galley.size().x;
         let at = Pos2::new(r.x + (r.w - w) * 0.5, r.y + (r.h - galley.size().y) * 0.5);
         painter.rect_filled(
             Rect::from_min_size(at, Vec2::new(w, galley.size().y)).expand(caps * 0.4),
             3.0,
             Color32::from_black_alpha(170),
         );
-        painter.galley(at, galley, color32(colors.refusal, 1.0));
+        painter.galley(at, galley, color);
     }
     // What is dragged follows the pointer.
     if let (Some(id), Some(at)) = (frame.dragging, frame.pointer)
@@ -883,7 +972,7 @@ fn draw_icon(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
-    use gamecraft_project::inventory_ui::SlotView;
+    use gamecraft_project::inventory_ui::{Scroll, SlotView};
 
     fn item(id: u64, name: &str) -> ItemView {
         ItemView {
@@ -929,7 +1018,38 @@ mod tests {
             moving: vec![],
             refusal: None,
             time_s: 0.0,
+            scroll: Scroll::default(),
         }
+    }
+
+    /// Paints `frame` headless with egui on a picture of `size`: every text it drew, with the
+    /// width it takes and how far its glyphs reach.
+    fn painted_texts(frame: &InventoryFrame, size: [f32; 2]) -> Vec<(String, f32, f32)> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let painter = ui.painter().clone();
+            let _ = paint(&painter, frame, size, &mut |_| None);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let galley = &text.galley;
+                    let reached = galley
+                        .rows
+                        .first()
+                        .map_or(0.0, |r| r.visuals.mesh_bounds.max.x);
+                    Some((galley.text().to_owned(), galley.size().x, reached))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -1001,6 +1121,160 @@ mod tests {
             other
                 .iter()
                 .all(|r| r.area.y + r.area.h <= content.y + content.h + 0.5)
+        );
+    }
+
+    #[test]
+    fn a_scrolled_list_starts_at_its_scrolled_row_and_says_what_is_left() {
+        let mut v = view();
+        v.other.ground = (0..200).map(|i| item(100 + i, "Thing")).collect();
+        v.scroll.other = 5;
+        let placed = place(&v, None, [640.0, 360.0]);
+        let list = placed.list(Pane::Other).unwrap();
+        assert_eq!((list.first, list.total), (5, 200));
+        assert!(list.fits > 1 && list.fits < 200, "{list:?}");
+        let own = placed.list(Pane::Own).unwrap();
+        assert_eq!(
+            own.first, 0,
+            "the other pane's scroll leaves the own pane alone"
+        );
+        let other: Vec<&Row> = placed
+            .rows
+            .iter()
+            .filter(|r| r.pane == Pane::Other)
+            .collect();
+        assert!(matches!(
+            other.first().unwrap().kind,
+            RowKind::Item { item: 105, .. }
+        ));
+        // The last row drawn counts what is still below it, itself included.
+        let last = other.last().unwrap();
+        assert!(
+            matches!(last.kind, RowKind::More(n) if n == 200 - (5 + list.fits - 1)),
+            "{last:?}"
+        );
+        // Nothing overflows the pane, and the rows start at its top.
+        let content = placed.pane_area(Pane::Other).unwrap();
+        assert!((other[0].area.y - content.y).abs() < 1e-3);
+        assert!(
+            other
+                .iter()
+                .all(|r| r.area.y + r.area.h <= content.y + content.h + 0.5)
+        );
+        assert_eq!(list.max_scroll(), 200 - list.fits);
+        // Scrolled to its end: the last rows, and no more to come.
+        let mut v = view();
+        v.other.ground = (0..30).map(|i| item(100 + i, "Thing")).collect();
+        v.scroll.other = 29;
+        let placed = place(&v, None, [1280.0, 720.0]);
+        let other: Vec<&Row> = placed
+            .rows
+            .iter()
+            .filter(|r| r.pane == Pane::Other)
+            .collect();
+        assert_eq!(other.len(), 1, "one row is left to draw");
+        assert!(matches!(other[0].kind, RowKind::Item { item: 129, .. }));
+        // A scroll past the end draws the list's last rows.
+        v.scroll.other = 500;
+        let placed = place(&v, None, [1280.0, 720.0]);
+        let other: Vec<&Row> = placed
+            .rows
+            .iter()
+            .filter(|r| r.pane == Pane::Other)
+            .collect();
+        assert!(matches!(other[0].kind, RowKind::Item { item: 129, .. }));
+    }
+
+    #[test]
+    fn a_long_name_in_a_narrow_row_ends_in_an_ellipsis_at_a_whole_glyph() {
+        let mut v = view();
+        // The longest name the screen draws (64 characters), in a narrow picture: it does not
+        // fit the row.
+        let name: String = std::iter::repeat_n("STANAG magazine, ", 5).collect();
+        let name = name.chars().take(64).collect::<String>();
+        v.other.ground = vec![item(20, &name)];
+        let frame = InventoryFrame {
+            view: Arc::new(v),
+            layout: None,
+            pointer: None,
+            dragging: None,
+        };
+        let size = [300.0, 200.0];
+        let placed = place(&frame.view, None, size);
+        let row = placed.item_area(20).unwrap();
+        let texts = painted_texts(&frame, size);
+        let drawn: Vec<&(String, f32, f32)> = texts
+            .iter()
+            .filter(|(t, _, _)| t.contains('\u{2026}'))
+            .collect();
+        assert_eq!(drawn.len(), 1, "{texts:?}");
+        let (text, width, took) = drawn[0].clone();
+        assert!(text.starts_with("STANAG magazine"), "{text}");
+        assert!(text.ends_with('\u{2026}'), "{text}");
+        assert!(text.len() < name.len(), "{text}");
+        // The whole line fits the row's room, glyph for glyph: nothing is cut by the clip.
+        assert!(width <= row.w + 0.5, "{text}: {width} > {}", row.w);
+        assert!(
+            took <= width + 0.01,
+            "{text}: glyphs reach {took}, the line is {width}"
+        );
+        // A line that fits is left whole.
+        let mut v = view();
+        v.other.ground = vec![item(20, "Radio")];
+        let frame = InventoryFrame {
+            view: Arc::new(v),
+            layout: None,
+            pointer: None,
+            dragging: None,
+        };
+        let texts = painted_texts(&frame, [1280.0, 720.0]);
+        assert!(texts.iter().any(|(t, _, _)| t == "Radio"), "{texts:?}");
+    }
+
+    #[test]
+    fn an_empty_slot_row_says_empty_once_and_its_label_keeps_clear_of_it() {
+        let mut v = view();
+        // A slot name as long as the screen draws, of wide letters: it does not fit beside
+        // "empty".
+        let long: String = std::iter::repeat_n("www ", 16).collect();
+        let long = long.chars().take(64).collect::<String>();
+        v.own.slots.push(SlotView {
+            container: 1,
+            slot: long.clone(),
+            depth: 0,
+            items: vec![],
+            max_count: Some(2),
+            ..SlotView::default()
+        });
+        let frame = InventoryFrame {
+            view: Arc::new(v),
+            layout: None,
+            pointer: None,
+            dragging: None,
+        };
+        let size = [640.0, 360.0];
+        let placed = place(&frame.view, None, size);
+        let row = placed.slot_area(1, &long).unwrap();
+        let texts = painted_texts(&frame, size);
+        // "empty" is drawn once in the whole screen here (the other empty slot is `hands`).
+        let empty: Vec<&(String, f32, f32)> =
+            texts.iter().filter(|(t, _, _)| t == "empty").collect();
+        assert_eq!(empty.len(), 2, "{texts:?}");
+        // The long label is cut, ends in an ellipsis, and does not reach into the room
+        // `empty` keeps at the right of the row: a gap of almost a character between them.
+        let label: Vec<&(String, f32, f32)> = texts
+            .iter()
+            .filter(|(t, _, _)| t.starts_with("www"))
+            .collect();
+        assert_eq!(label.len(), 1, "{texts:?}");
+        let (text, width, _) = label[0].clone();
+        assert!(text.ends_with('\u{2026}'), "{text}");
+        // Together they fit the row, with the gap (0.8 capitals) between them.
+        let empty_w = empty[0].1;
+        assert!(
+            width + empty_w + 4.0 <= row.w + 0.5,
+            "{text}: {width} + {empty_w} of {}",
+            row.w
         );
     }
 

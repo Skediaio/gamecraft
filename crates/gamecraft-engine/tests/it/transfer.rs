@@ -954,6 +954,159 @@ fn a_pick_up_without_a_target_takes_the_first_slot_in_the_pickup_order() {
     assert!(e.to_string().contains("container.pickup_order[0]"), "{e}");
 }
 
+/// The Marine's container with a `pickup_order`: the pack's `main` first, the hand as the
+/// fallback, as the game built on the engine writes its body.
+/// The Marine's container with the `pickup_order` `["main", "hands"]`, wearing `pack` on its
+/// back (a `set_component` replaces the slots, so the pack is written into its slot).
+pub(crate) fn pickup_order_wearing(s: &mut Session, pack: u64) {
+    run(
+        s,
+        "entity.set_component",
+        json!({"id": "Marine", "component": {"type": "container", "pickup_order": ["main", "hands"],
+            "slots": [
+                {"name": "back", "worn": true, "accepts": {"any": ["worn.back"]}, "max_count": 1,
+                 "items": [pack]},
+                {"name": "hands", "max_count": 1, "access_s": 0.5}]}}),
+    );
+}
+
+/// A radio lying on the ground a step west of the Marine, by id.
+fn loose_radio(s: &mut Session, name: &str, at: [f64; 2]) -> u64 {
+    run(
+        s,
+        "prefab.spawn",
+        json!({"prefab": "radio_a", "at": at, "name": name}),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn a_pick_up_order_name_may_be_a_slot_of_a_worn_container() {
+    let mut s = loot_world();
+    let pack = id_of(&s, "Pack A");
+    let marine = id_of(&s, "Marine");
+    pickup_order_wearing(&mut s, pack);
+    // Into the pack's `main`, the first name, wherever the pack is worn.
+    let radio = loose_radio(&mut s, "Radio 2", [-0.3, 0.2]);
+    let r = run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Marine", "item": radio}),
+    );
+    assert_eq!(r["to"]["container"], json!(pack), "{r}");
+    assert_eq!(r["to"]["slot"], json!("main"), "{r}");
+    // The pack taken off: the name drops out, and the hand takes it.
+    run(
+        &mut s,
+        "inventory.drop",
+        json!({"item": pack, "at": [0.0, 2.0]}),
+    );
+    let radio = loose_radio(&mut s, "Radio 3", [-0.3, 0.1]);
+    let r = run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Marine", "item": radio}),
+    );
+    assert_eq!(r["to"]["container"], json!(marine), "{r}");
+    assert_eq!(r["to"]["slot"], json!("hands"), "{r}");
+    // Worn again: back into the pack.
+    run(
+        &mut s,
+        "inventory.move",
+        json!({"item": pack, "to": {"container": "Marine", "slot": "back"}}),
+    );
+    let radio = loose_radio(&mut s, "Radio 4", [-0.3, 0.0]);
+    let r = run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Marine", "item": radio}),
+    );
+    assert_eq!(r["to"]["container"], json!(pack), "{r}");
+    assert_eq!(r["to"]["slot"], json!("main"), "{r}");
+    // The hand emptied, then the pack's slot full (it holds two, and may hold two): the next
+    // name, the hand.
+    run(
+        &mut s,
+        "inventory.drop",
+        json!({"item": "Radio 3", "at": [0.0, 2.0]}),
+    );
+    let held = [id_of(&s, "Radio 2"), id_of(&s, "Radio 4")];
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": pack, "component": {"type": "container", "slots": [
+            {"name": "main", "max_count": 2, "items": held}]}}),
+    );
+    let radio = loose_radio(&mut s, "Radio 5", [-0.3, -0.1]);
+    let r = run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Marine", "item": radio}),
+    );
+    assert_eq!(r["to"]["container"], json!(marine), "{r}");
+    assert_eq!(r["to"]["slot"], json!("hands"), "{r}");
+    // A name nobody has is a typo: refused, naming the field and the names there are.
+    let e = s
+        .run(
+            "entity.set_component",
+            &json!({"id": "Marine", "component": {"type": "container",
+                "pickup_order": ["mainn", "hands"], "slots": [{"name": "back"}]}}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("container.pickup_order[0]"), "{e}");
+    assert!(
+        e.contains("\"mainn\"") && e.contains("back") && e.contains("\"main\""),
+        "{e}"
+    );
+    // A body may name its pack's slot before any pack is worn: the pack is a prefab.
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Scout", "at": [5, 5], "components": [
+            {"type": "character"},
+            {"type": "container", "pickup_order": ["main", "hands"], "slots": [
+                {"name": "back", "worn": true, "accepts": {"any": ["worn.back"]}, "max_count": 1},
+                {"name": "hands", "max_count": 1}]}]}),
+    );
+    let radio = run(
+        &mut s,
+        "prefab.spawn",
+        json!({"prefab": "radio_a", "at": [4.4, 5], "name": "Radio 6"}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let r = run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Scout", "item": radio}),
+    );
+    assert_eq!(
+        r["to"]["slot"],
+        json!("hands"),
+        "nothing worn has `main`: {r}"
+    );
+    run(
+        &mut s,
+        "inventory.spawn",
+        json!({"prefab": "pack_a", "into": {"container": "Scout", "slot": "back"}}),
+    );
+    let radio = run(
+        &mut s,
+        "prefab.spawn",
+        json!({"prefab": "radio_a", "at": [4.5, 5], "name": "Radio 7"}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let r = run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Scout", "item": radio}),
+    );
+    assert_eq!(r["to"]["slot"], json!("main"), "worn later: {r}");
+}
+
 #[test]
 fn a_down_body_and_an_item_on_the_ground_are_interactable_with_their_prompts() {
     let mut s = loot_world();
