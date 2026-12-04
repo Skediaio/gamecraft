@@ -10,7 +10,8 @@
 )]
 
 use gamecraft_engine::Session;
-use gamecraft_world::{Ammo, Terrain, TerrainSource, World};
+use gamecraft_engine::journal::Journal;
+use gamecraft_world::{Ammo, Entity, EntityId, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 
 fn ammo(id: &str) -> Ammo {
@@ -25,6 +26,13 @@ fn launcher_c(muzzle_velocity_mps: f64, mode: &str) -> Value {
     json!({"type": "launcher", "muzzle_velocity_mps": muzzle_velocity_mps,
         "dispersion_mrad": 0, "rate_s": 0.1, "reload_s": 1.0, "ballistic_coefficient": 200.0,
         "fire_modes": [mode]})
+}
+
+/// [`launcher_c`] with `chamber: true`: a round kept in the chamber besides the magazine's.
+fn chambered(muzzle_velocity_mps: f64, mode: &str) -> Value {
+    let mut launcher = launcher_c(muzzle_velocity_mps, mode);
+    launcher["chamber"] = json!(true);
+    launcher
 }
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
@@ -42,9 +50,23 @@ fn put(s: &mut Session, prefab: &str, container: Value, slot: &str) -> u64 {
         .unwrap()
 }
 
+/// What the rifleman is built with.
+#[derive(Clone, Copy, Default)]
+struct Options {
+    /// The rifle keeps a round in the chamber (`chamber: true`).
+    chamber: bool,
+    /// A third weapon slot, key 5, holding binoculars (an item that is no launcher).
+    gadget: bool,
+}
+
 /// A rifleman: rifle_a on key 1 (a 30-round magazine, 25 ball then 5 tracer), pistol_a on
 /// key 3 (8 rounds), a vest with a 30-round, a 10-round and a 20-round magazine.
 fn rifleman() -> Session {
+    rifleman_with(Options::default())
+}
+
+/// [`rifleman`] as `options` says.
+fn rifleman_with(options: Options) -> Session {
     let mut w = World::new("Kit", 3);
     w.terrain = Some(Terrain {
         size_m: 128.0,
@@ -85,27 +107,49 @@ fn rifleman() -> Session {
             {"type": "container", "slots": [
                 {"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5},
                 {"name": "mag_2", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5}]}]}),
+        json!({"id": "bino_a", "name": "Binoculars A", "components": [
+            {"type": "item", "mass_kg": 0.3, "volume_l": 0.2, "tags": ["gadget"],
+             "hold": {"draw_s": 0.4, "holster_s": 1.0}}]}),
     ] {
         run(&mut s, "prefab.add", p);
+    }
+    let gadget = options.gadget.then(|| {
+        json!({"name": "gadget", "weapon_key": 5, "accepts": {"all": ["gadget"]}, "max_count": 1})
+    });
+    let mut slots = json!([
+        {"name": "armour", "worn": true, "accepts": {"any": ["worn.armour"]}, "max_count": 1},
+        {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]}, "max_count": 1},
+        {"name": "sidearm", "weapon_key": 3, "accepts": {"all": ["weapon.short"]}, "max_count": 1}]);
+    if let Some(gadget) = gadget {
+        slots.as_array_mut().unwrap().push(gadget);
     }
     run(
         &mut s,
         "entity.add",
         json!({"name": "Rifleman", "at": [0, 0], "components": [
             {"type": "character"},
-            {"type": "container", "reload_from": ["mag_1", "mag_2"], "held": "primary", "slots": [
-                {"name": "armour", "worn": true, "accepts": {"any": ["worn.armour"]},
-                 "max_count": 1},
-                {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]},
-                 "max_count": 1},
-                {"name": "sidearm", "weapon_key": 3, "accepts": {"all": ["weapon.short"]},
-                 "max_count": 1}]}]}),
+            {"type": "container", "reload_from": ["mag_1", "mag_2"], "held": "primary",
+             "slots": slots}]}),
     );
     let vest = put(&mut s, "vest_a", json!("Rifleman"), "armour");
-    let rifle = put(&mut s, "rifle_a", json!("Rifleman"), "primary");
+    let rifle = if options.chamber {
+        run(
+            &mut s,
+            "inventory.spawn",
+            json!({"prefab": "rifle_a", "into": {"container": "Rifleman", "slot": "primary"},
+                   "overrides": [chambered(800.0, "auto")]}),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    } else {
+        put(&mut s, "rifle_a", json!("Rifleman"), "primary")
+    };
     put(&mut s, "mag_a_30", json!(rifle), "well");
     let pistol = put(&mut s, "pistol_a", json!("Rifleman"), "sidearm");
     put(&mut s, "mag_p_8", json!(pistol), "well");
+    if options.gadget {
+        put(&mut s, "bino_a", json!("Rifleman"), "gadget");
+    }
     put(&mut s, "mag_a_10", json!(vest), "mag_1");
     put(&mut s, "mag_a_20", json!(vest), "mag_2");
     put(&mut s, "mag_a_30", json!(vest), "mag_2");
@@ -238,7 +282,8 @@ fn key_three_draws_the_pistol_in_whole_ticks_without_a_shot() {
     for tick in 1..=200u32 {
         let step = run(&mut s, "sim.step", json!({"ticks": 1}));
         if let Some(e) = events(&step, "weapon_switched").first() {
-            // The pistol may fire from the tick it is in the hands.
+            // A trigger held through the switch fires nothing on the tick it lands either
+            // (`a_trigger_held_through_a_switch_fires_nothing_until_pressed_again`).
             switched = Some((tick, e.clone()));
             break;
         }
@@ -435,5 +480,584 @@ fn a_reload_stands_still_while_a_transfer_is_under_way() {
         reloaded.len(),
         1,
         "the reload ends once the transfer landed"
+    );
+}
+
+// --- Salvo's request 41 (2026-12-05): a fed weapon's shot replays, and the slice 2 points
+// --- the developer decided with it (`docs/design/inventory.md`, *Weapons*).
+
+/// Steps one tick at a time until an event named `event` comes, at most `limit` ticks: the
+/// events of that tick (none at the limit), the rounds fired on the way, and the ticks stepped.
+fn until(s: &mut Session, event: &str, limit: u32) -> (Vec<Value>, Vec<String>, u32) {
+    let mut fired = Vec::new();
+    for ticks in 1..=limit {
+        let step = run(s, "sim.step", json!({"ticks": 1}));
+        fired.extend(shots_in(&step));
+        let found = events(&step, event);
+        if !found.is_empty() {
+            return (found, fired, ticks);
+        }
+    }
+    (Vec::new(), fired, limit)
+}
+
+/// Fires `rounds` shots with the trigger held from a press of its own (let go first, so the
+/// press starts now), one tick at a time, then lets go: the rounds. A launcher of the kit fires
+/// every 6 ticks at the soonest, so 12 ticks a shot is a cap, never a wait.
+fn fire(s: &mut Session, rounds: usize) -> Vec<String> {
+    run(s, "sim.input", json!({"entity": "Rifleman", "fire": false}));
+    run(s, "sim.step", json!({"ticks": 1}));
+    run(s, "sim.input", json!({"entity": "Rifleman", "fire": true}));
+    let mut fired = Vec::new();
+    for _ in 0..(12 * rounds as u32).max(1) {
+        fired.extend(shots_in(&run(s, "sim.step", json!({"ticks": 1}))));
+        if fired.len() >= rounds {
+            break;
+        }
+    }
+    assert_eq!(fired.len(), rounds, "the shots the press fired");
+    run(s, "sim.input", json!({"entity": "Rifleman", "fire": false}));
+    run(s, "sim.step", json!({"ticks": 1}));
+    fired
+}
+
+/// The ticks left of the switch under way, as `sim.state` says them in seconds.
+fn left_s(s: &mut Session) -> f64 {
+    state(s)["switching"]["left_s"]
+        .as_f64()
+        .expect("a switch under way")
+}
+
+/// Contract 4.4 and Salvo's request 41: a journal with shots from a fed weapon replays from
+/// its file. The rounds of a fed weapon fly with the cards of the catalog the host handed
+/// over, which the world's text does not hold: the journal embeds it (`ammo`), so the bare
+/// replay of `gamecraft-cli replay FILE --check` fires the same shots and ends on the hash.
+#[test]
+fn a_journal_with_shots_from_a_fed_weapon_replays_from_its_file() {
+    let mut s = rifleman();
+    run(&mut s, "sim.start", json!({}));
+    assert_eq!(fire(&mut s, 4), ["ball_a"; 4]);
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "reload": true}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 120}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 120}));
+    assert_eq!(fire(&mut s, 1), ["ball_p"]);
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(state["characters"][0]["magazine"]["left"], 7);
+    let journal = s.journal().expect("a journal while playing");
+    // In memory the journal's world is the copy that kept the catalog.
+    assert_eq!(journal.replay(None).unwrap().divergence, None);
+    // From the file, as `gamecraft-cli replay` reads it: the same, shot for shot.
+    let text = journal.to_json().unwrap();
+    let saved = Journal::from_json(&text).unwrap();
+    let replay = saved.replay(None).unwrap();
+    assert_eq!(
+        replay.divergence, None,
+        "the replay of the saved journal: {:?}",
+        replay.divergence
+    );
+    // Because the file keeps the catalog, on a line of its own; the world's text never does.
+    assert_eq!(saved.ammo.len(), 3, "the catalog of the three rounds");
+    assert!(saved.world.ammo("ball_a").is_none());
+    assert!(
+        text.contains("\n\"ammo\": ["),
+        "the catalog on a line of its own"
+    );
+    assert_eq!(replay.hashes_checked, journal.entries.len() + 1);
+    assert_eq!(
+        (replay.tick, replay.hash.as_str()),
+        (
+            state["tick"].as_u64().unwrap(),
+            state["hash"].as_str().unwrap()
+        )
+    );
+    // The replayed session holds what the recorded one did: the fullest magazine in the
+    // rifle's well with its 30 rounds, the pistol's with 7.
+    let mut again = replay.session;
+    let after = run(&mut again, "sim.state", json!({}));
+    assert_eq!(after["characters"][0]["magazine"]["left"], 7);
+    assert_eq!(after["characters"][0]["held"], "sidearm");
+    let world = again.current_world();
+    let item = |prefab: &str| -> EntityId {
+        world
+            .entities()
+            .find(|e| e.prefab.as_deref() == Some(prefab))
+            .map(|e| e.id)
+            .unwrap_or_else(|| panic!("no {prefab} in the replayed world"))
+    };
+    let in_the_well = |weapon: &str| -> u64 {
+        world
+            .entity(item(weapon))
+            .and_then(Entity::container)
+            .and_then(|c| c.slot("well"))
+            .and_then(|slot| slot.items.first().copied())
+            .and_then(|mag| world.entity(mag))
+            .and_then(Entity::magazine)
+            .map(|m| m.round_count())
+            .unwrap_or_else(|| panic!("no magazine in the well of the {weapon}"))
+    };
+    assert_eq!(in_the_well("rifle_a"), 30, "the fullest one was taken");
+    assert_eq!(in_the_well("pistol_a"), 7);
+}
+
+/// Contract 3.1, decided 2026-12-05: with `chamber: true` the first load chambers the
+/// magazine's first round, so a full 30-round magazine gives 30 shots (25 ball, then the 5
+/// tracers) and no more.
+#[test]
+fn a_chambered_rifle_fires_the_30_rounds_of_a_full_magazine_and_no_more() {
+    let mut s = rifleman_with(Options {
+        chamber: true,
+        ..Options::default()
+    });
+    run(&mut s, "sim.start", json!({}));
+    let c = state(&mut s);
+    assert_eq!(
+        (
+            c["chambered"].clone(),
+            c["magazine"]["left"].clone(),
+            c["magazine"]["round"].clone()
+        ),
+        (json!("ball_a"), json!(30), json!("ball_a"))
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+    );
+    let mut rounds = Vec::new();
+    let mut emptied = 0;
+    for _ in 0..400 {
+        let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+        rounds.extend(shots_in(&step));
+        emptied += events(&step, "emptied").len();
+        if emptied > 0 {
+            break;
+        }
+    }
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": false}),
+    );
+    assert_eq!(emptied, 1, "the last round says emptied");
+    assert_eq!(rounds.len(), 30, "{rounds:?}");
+    assert_eq!(&rounds[..25], &["ball_a"; 25][..]);
+    assert_eq!(&rounds[25..], &["tracer_a"; 5][..]);
+    let c = state(&mut s);
+    assert_eq!(
+        (c["chambered"].clone(), c["magazine"]["left"].clone()),
+        (json!(null), json!(0))
+    );
+}
+
+/// Contract 3.1, decided 2026-12-05: a reload while a round is in the chamber keeps that
+/// round, so a fresh full magazine then gives 30 + 1 = 31 shots.
+#[test]
+fn a_reload_with_a_round_chambered_gives_31_shots() {
+    let mut s = rifleman_with(Options {
+        chamber: true,
+        ..Options::default()
+    });
+    run(&mut s, "sim.start", json!({}));
+    // Five shots: the chamber is fed from the magazine after each; 25 rounds left in all.
+    assert_eq!(fire(&mut s, 5), ["ball_a"; 5]);
+    let c = state(&mut s);
+    assert_eq!(
+        (c["chambered"].clone(), c["magazine"]["left"].clone()),
+        (json!("ball_a"), json!(25))
+    );
+    // A reload while a round is chambered: the fullest magazine of the vest (30) goes into
+    // the well and the round in the chamber stays: 31.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "reload": true}),
+    );
+    let (reloaded, _, ticks) = until(&mut s, "reloaded", 200);
+    assert_eq!(reloaded.len(), 1, "{reloaded:?}");
+    // reload_s 1.0 + the pouch's access_s 0.5 is 90 ticks; the tick after the press takes it.
+    assert_eq!(ticks, 91);
+    let c = state(&mut s);
+    assert_eq!(
+        (
+            c["chambered"].clone(),
+            c["magazine"]["left"].clone(),
+            c["pouch"].clone()
+        ),
+        (json!("ball_a"), json!(31), json!([24, 20, 10])),
+        "the old magazine went back with its 24 rounds"
+    );
+    // All 31 go: the chambered one and the new magazine's 25 ball, then its 5 tracers.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+    );
+    let mut rest = Vec::new();
+    let mut emptied = 0;
+    for _ in 0..400 {
+        let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+        rest.extend(shots_in(&step));
+        emptied += events(&step, "emptied").len();
+        if emptied > 0 {
+            break;
+        }
+    }
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": false}),
+    );
+    assert_eq!(rest.len(), 31, "{rest:?}");
+    assert_eq!(&rest[..26], &["ball_a"; 26][..]);
+    assert_eq!(&rest[26..], &["tracer_a"; 5][..]);
+    let c = state(&mut s);
+    assert_eq!(
+        (c["chambered"].clone(), c["magazine"]["left"].clone()),
+        (json!(null), json!(0))
+    );
+}
+
+/// Contract 3.2, decided 2026-12-05: during a switch, pressing the slot being left or the
+/// slot being drawn does nothing: the switch is not called off, takes no longer, and says
+/// one event when it lands.
+#[test]
+fn pressing_the_slot_left_or_the_slot_drawn_during_a_switch_does_nothing() {
+    let mut s = rifleman();
+    run(&mut s, "sim.start", json!({}));
+    // holster_s 1.0 + draw_s 0.4 = 84 ticks.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert_eq!(state(&mut s)["switching"]["to"], "sidearm");
+    assert_eq!(left_s(&mut s), 55.0 * gamecraft_sim::DT);
+    // The slot being left, pressed: the switch goes on.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 1}),
+    );
+    let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+    let c = state(&mut s);
+    assert_eq!(
+        c["switching"]["to"], "sidearm",
+        "the slot left, pressed during the switch: {c}"
+    );
+    assert_eq!(c["switching"]["left_s"], json!(54.0 * gamecraft_sim::DT));
+    assert_eq!(c["held"], "primary", "the rifle is still in the hands");
+    assert!(events(&step, "weapon_switched").is_empty());
+    // The slot being drawn, pressed again: the switch goes on to its first end.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert!(events(&step, "weapon_switched").is_empty());
+    assert_eq!(left_s(&mut s), 53.0 * gamecraft_sim::DT);
+    let (found, _, ticks) = until(&mut s, "weapon_switched", 60);
+    assert_eq!(found.len(), 1, "one event when it lands: {found:?}");
+    assert_eq!(ticks, 53, "the switch takes no longer than its 84 ticks");
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!("primary"), json!("sidearm"))
+    );
+    let c = state(&mut s);
+    assert_eq!(
+        (c["held"].clone(), c["held_item"].clone()),
+        (json!("sidearm"), json!(found[0]["item"]))
+    );
+    assert!(c.get("switching").is_none(), "{c}");
+}
+
+/// Contract 3.2, decided 2026-12-05: `weapon_previous` during a switch does nothing; after
+/// the switch it goes back to the slot held before.
+#[test]
+fn weapon_previous_during_a_switch_does_nothing() {
+    let mut s = rifleman_with(Options {
+        gadget: true,
+        ..Options::default()
+    });
+    run(&mut s, "sim.start", json!({}));
+    // primary -> sidearm -> gadget: the slot held before is the sidearm.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_switch": true}),
+    );
+    let (found, _, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!("primary"), json!("sidearm"))
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_switch": true}),
+    );
+    let (found, _, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found[0]["to_slot"], "gadget");
+    // The rifle by key: the binoculars' holster_s 1.0 + the rifle's draw_s 1.2 = 132 ticks.
+    // `weapon_previous` while it runs would name the sidearm, neither the slot in the hands
+    // nor the one being drawn: it does nothing all the same.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 1}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert_eq!(state(&mut s)["switching"]["to"], "primary");
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_previous": true}),
+    );
+    let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+    let c = state(&mut s);
+    assert_eq!(
+        c["switching"]["to"], "primary",
+        "weapon_previous during the switch: {c}"
+    );
+    assert!(events(&step, "weapon_switched").is_empty());
+    let (found, _, ticks) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        ticks, 102,
+        "the press tick, 132 ticks of switch, 31 stepped before"
+    );
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!("gadget"), json!("primary"))
+    );
+    // Once it landed, `weapon_previous` goes back to the slot held before: the gadget.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_previous": true}),
+    );
+    let (found, _, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!("primary"), json!("gadget"))
+    );
+}
+
+/// Contract 3.5, decided 2026-12-05: `weapon_switched` names the slot a weapon was held in
+/// before (`from_slot`), whatever was pressed on the way; it is null only from empty hands.
+#[test]
+fn every_switch_of_a_character_that_held_a_weapon_names_the_slot_it_came_from() {
+    let mut s = rifleman_with(Options {
+        gadget: true,
+        ..Options::default()
+    });
+    run(&mut s, "sim.start", json!({}));
+    let mut seen: Vec<(Value, Value)> = Vec::new();
+    // A press, then `ticks` ticks, each `weapon_switched` of them kept as (from, to).
+    fn go(s: &mut Session, input: Value, ticks: u32, seen: &mut Vec<(Value, Value)>) {
+        run(s, "sim.input", input);
+        for _ in 0..ticks {
+            for e in events(&run(s, "sim.step", json!({"ticks": 1})), "weapon_switched") {
+                seen.push((e["from_slot"].clone(), e["to_slot"].clone()));
+            }
+        }
+    }
+    // A switch to the sidearm, the slot left and `weapon_previous` pressed while it runs.
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+        20,
+        &mut seen,
+    );
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_slot": 1}),
+        20,
+        &mut seen,
+    );
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_previous": true}),
+        100,
+        &mut seen,
+    );
+    // The next slot by key, `weapon_previous` pressed while it runs.
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_switch": true}),
+        20,
+        &mut seen,
+    );
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_previous": true}),
+        200,
+        &mut seen,
+    );
+    // Back by `weapon_previous`, by key, and the slot drawn pressed again while it runs.
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_previous": true}),
+        200,
+        &mut seen,
+    );
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_slot": 1}),
+        200,
+        &mut seen,
+    );
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+        20,
+        &mut seen,
+    );
+    go(
+        &mut s,
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+        200,
+        &mut seen,
+    );
+    assert_eq!(
+        seen,
+        [
+            (json!("primary"), json!("sidearm")),
+            (json!("sidearm"), json!("gadget")),
+            (json!("gadget"), json!("sidearm")),
+            (json!("sidearm"), json!("primary")),
+            (json!("primary"), json!("sidearm")),
+        ],
+        "five switches, each from the slot in the hands"
+    );
+}
+
+/// Contract 3.5: from empty hands the first weapon drawn is a switch from no slot
+/// (`from_slot` null); the one after names the slot it came from.
+#[test]
+fn from_empty_hands_the_switch_names_no_slot_it_came_from() {
+    let mut s = rifleman();
+    // The same container without `held`: its items stay where they are.
+    let got = run(&mut s, "entity.get", json!({"id": "Rifleman"}));
+    let mut container = got["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "container")
+        .expect("the Rifleman's container")
+        .clone();
+    container.as_object_mut().unwrap().remove("held");
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Rifleman", "component": container}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    let c = state(&mut s);
+    assert_eq!(
+        (
+            c["held"].clone(),
+            c["held_item"].clone(),
+            c["magazine"].clone()
+        ),
+        (json!(null), json!(null), json!(null))
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 1}),
+    );
+    let (found, _, ticks) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!(null), json!("primary"))
+    );
+    assert_eq!(ticks, 73, "the rifle's draw_s 1.2 alone");
+    assert_eq!(
+        state(&mut s)["magazine"]["left"],
+        30,
+        "the rifle is in the hands"
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    let (found, _, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!("primary"), json!("sidearm"))
+    );
+}
+
+/// Decided 2026-12-05 (Salvo's request 41): a trigger held through a switch does not fire
+/// the weapon drawn when the switch lands: it fires on a press that starts after the switch.
+#[test]
+fn a_trigger_held_through_a_switch_fires_nothing_until_pressed_again() {
+    let mut s = rifleman();
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true, "weapon_slot": 3}),
+    );
+    let (found, fired, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found.len(), 1);
+    assert!(found[0]["from_slot"].is_string());
+    assert!(
+        fired.is_empty(),
+        "nothing fires on the tick the switch lands: {fired:?}"
+    );
+    // The trigger is still held a second later: the semi pistol has fired nothing.
+    let step = run(&mut s, "sim.step", json!({"ticks": 60}));
+    assert!(shots_in(&step).is_empty());
+    assert_eq!(state(&mut s)["magazine"]["left"], 8);
+    // Let go and press: one shot, as a press of a semi weapon does.
+    assert_eq!(fire(&mut s, 1), ["ball_p"]);
+    let step = run(&mut s, "sim.step", json!({"ticks": 12}));
+    assert!(shots_in(&step).is_empty());
+    assert_eq!(state(&mut s)["magazine"]["left"], 7);
+    // Back to the automatic rifle with the trigger held: it waits for a press too.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true, "weapon_slot": 1}),
+    );
+    let (found, fired, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(fired.is_empty(), "{fired:?}");
+    let step = run(&mut s, "sim.step", json!({"ticks": 60}));
+    assert!(shots_in(&step).is_empty());
+    assert_eq!(state(&mut s)["magazine"]["left"], 30);
+    // Let go and hold: the automatic rifle fires from the press.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": false}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+    );
+    let mut fired = Vec::new();
+    for _ in 0..13 {
+        fired.extend(shots_in(&run(&mut s, "sim.step", json!({"ticks": 1}))));
+    }
+    assert!(
+        (2..=4).contains(&fired.len()) && fired.iter().all(|r| r == "ball_a"),
+        "it fires while it is held: {fired:?}"
     );
 }

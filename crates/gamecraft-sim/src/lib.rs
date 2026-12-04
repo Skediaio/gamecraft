@@ -3140,7 +3140,15 @@ impl Sim {
                 && !busy
                 && !transferring
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
-            let held = input.as_ref().is_some_and(|i| i.fire);
+            // A trigger held as the switch that put this weapon in the hands ended was pressed
+            // before it was: nothing fires from that hold, only from a press that starts after
+            // the switch (`kit::Kit::trigger_held_through`).
+            let through = weapon.is_some()
+                && self
+                    .kits
+                    .get(&id)
+                    .is_some_and(|kit| kit.trigger_held_through);
+            let held = !through && input.as_ref().is_some_and(|i| i.fire);
             // A launcher with fire modes has a trigger: what its mode makes of the press and
             // the hold. It is kept (and hashed) from the first tick `fire` is held.
             let mut trigger: Option<(Settings, weapon::Pull, bool)> = None;

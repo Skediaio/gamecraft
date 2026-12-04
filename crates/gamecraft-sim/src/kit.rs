@@ -7,8 +7,14 @@
 //! - **A switch** is asked by the input's `weapon_slot` (a key, 1 to 8), `weapon_switch` (the
 //!   next non-empty weapon slot by key) or `weapon_previous` (the one held before). It takes
 //!   the held item's `holster_s` plus the new item's `draw_s` (the item's `hold`), in whole
-//!   ticks: nothing fires and the weapon is not aimed meanwhile. A new switch replaces the
-//!   target. When it ends the new item is `held` and `weapon_switched` is said.
+//!   ticks: nothing fires and the weapon is not aimed meanwhile. A new `weapon_slot` or
+//!   `weapon_switch` press replaces the target. While a switch runs, the slot still in the
+//!   hands and the slot being drawn do nothing when pressed (no cancel, no event), and so does
+//!   `weapon_previous`. When it ends the new item is `held` and `weapon_switched` is said, its
+//!   `from_slot` the slot that was in the hands (none only from empty hands).
+//! - **A trigger held through a switch fires nothing** ([`Kit::trigger_held_through`]): the
+//!   weapon drawn fires on a press that starts after the switch landed, so the trigger is let
+//!   go and pressed again; a hold that began before is spent.
 //! - **A fed weapon fires the front round of its well's magazine** (`rounds[0]`), flying with
 //!   that round's card; a launcher with a `chamber` keeps one round besides, fired first and fed
 //!   from the magazine again after every shot. The rounds are the world's: the magazine item's
@@ -95,7 +101,7 @@ impl KitReload {
 }
 
 /// What the simulation keeps of a character's weapon slots besides the document's `held`: the
-/// switch and the reload under way, and the slot held before.
+/// switch and the reload under way, the slot held before, and a trigger held through a switch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kit {
     /// The switch under way.
@@ -104,12 +110,19 @@ pub struct Kit {
     pub previous: Option<String>,
     /// The reload under way.
     pub reload: Option<KitReload>,
+    /// The trigger was held as the switch that put the weapon now in the hands ended: it fires
+    /// nothing until the trigger is let go (cleared the tick `fire` is not held).
+    pub trigger_held_through: bool,
 }
 
 impl Kit {
-    /// Whether nothing is kept: no switch, no reload, no slot held before.
+    /// Whether nothing is kept: no switch, no reload, no slot held before, no trigger held
+    /// through.
     pub(crate) fn is_idle(&self) -> bool {
-        self.switching.is_none() && self.reload.is_none() && self.previous.is_none()
+        self.switching.is_none()
+            && self.reload.is_none()
+            && self.previous.is_none()
+            && !self.trigger_held_through
     }
 }
 
@@ -613,8 +626,9 @@ impl Sim {
     }
 
     /// Takes the press `ask` of the character `id`: a switch to another weapon slot. Nothing
-    /// for a slot that is empty, the one in the hands, the one being drawn, or a character that
-    /// is down. A switch under way is replaced, and a reload under way is cancelled.
+    /// for a slot that is empty, the one in the hands, the one being drawn, or a character
+    /// that is down; while a switch runs, `weapon_previous` does nothing too. A switch under
+    /// way is replaced, and a reload under way is cancelled.
     pub(crate) fn kit_switch(&mut self, id: EntityId, ask: Ask) {
         let Some(entity) = self.world.entity(id).filter(|e| !e.is_down() && is_kit(e)) else {
             return;
@@ -627,6 +641,11 @@ impl Sim {
         let drawing = kept
             .and_then(|k| k.switching.as_ref())
             .map(|s| s.to.clone());
+        // The slot held before is the one a switch under way put away, not one to go back
+        // to while it runs: `weapon_previous` waits for the switch to end.
+        if drawing.is_some() && ask == Ask::Previous {
+            return;
+        }
         let current = drawing.clone().or_else(|| held.clone());
         let previous = kept.and_then(|k| k.previous.clone());
         let Some((to, item)) = target_of(
@@ -638,17 +657,14 @@ impl Sim {
         ) else {
             return;
         };
-        if Some(&to) == current.as_ref() {
-            return;
-        }
-        let kit = self.kits.entry(id).or_default();
-        if Some(&to) == held.as_ref() {
-            // Back to the weapon still in the hands: the switch is called off.
-            kit.switching = None;
+        // The slot in the hands and the slot being drawn do nothing when pressed, during a
+        // switch as well: the switch is not called off and takes no longer (contract 3.2).
+        if Some(&to) == held.as_ref() || Some(&to) == drawing.as_ref() {
             return;
         }
         let from_item = held.as_deref().and_then(|name| slot_item(container, name));
         let ticks = switch_total(&self.world, from_item, item);
+        let kit = self.kits.entry(id).or_default();
         kit.switching = Some(KitSwitch {
             from: held,
             to,
@@ -667,10 +683,16 @@ impl Sim {
             // A character with a transfer under way does not reload: the countdown stands
             // still until the transfer lands (`design/inventory.md`, slice 3).
             let transferring = self.world.is_transferring(id);
+            // A trigger let go ends a hold that came through a switch: the next press is a
+            // press that starts after the switch.
+            let trigger = self.inputs.get(&id).is_some_and(|i| i.fire);
             let (switch_done, reload_done) = {
                 let Some(kit) = self.kits.get_mut(&id) else {
                     continue;
                 };
+                if !trigger {
+                    kit.trigger_held_through = false;
+                }
                 let switch_done = kit.switching.as_ref().is_some_and(|s| s.ticks_left <= 1);
                 if let Some(s) = kit.switching.as_mut() {
                     s.ticks_left = s.ticks_left.saturating_sub(1);
@@ -709,8 +731,12 @@ impl Sim {
         if let Some(container) = self.world.entity_mut(id).and_then(Entity::container_mut) {
             container.held = Some(switching.to.clone());
         }
+        // The trigger held as the switch ends was pressed before the weapon drawn was in the
+        // hands: it fires from a press that starts now or later, not from this hold.
+        let trigger = self.inputs.get(&id).is_some_and(|i| i.fire);
         if let Some(kit) = self.kits.get_mut(&id) {
             kit.previous = switching.from.clone();
+            kit.trigger_held_through = trigger;
         }
         self.draw_kit_parts(id, item);
         self.kit_events.push(EventKind::WeaponSwitched {
@@ -1131,6 +1157,21 @@ impl Sim {
             for run in runs {
                 hasher.write_str(&run.ammo);
                 hasher.write_u64(u64::from(run.n));
+            }
+        }
+        // The characters whose trigger came held through a switch ([`Kit::trigger_held_through`]),
+        // written only where one does: the hash of every other world with weapon slots is as
+        // it was before the rule existed.
+        let through = self
+            .kits
+            .iter()
+            .filter(|(_, kit)| kit.trigger_held_through)
+            .map(|(id, _)| id.0)
+            .collect::<Vec<u64>>();
+        if !through.is_empty() {
+            hasher.write_u64(through.len() as u64);
+            for id in through {
+                hasher.write_u64(id);
             }
         }
     }
