@@ -413,8 +413,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "Imports a glTF model (`file`: a .glb, or a .gltf with the buffers and images it \
              refers to beside it), or a PNG or JPEG image, from the read root into the open \
              project's root pack as assets/<to> and writes its licence record \
-             assets/<to>.license.json. Pack assets allow CC0-1.0 and CC-BY-4.0, and bitmap \
-             font images also allow OFL-1.1. The record gives the author and source. The model is read first: a broken file is refused and \
+             assets/<to>.license.json. The licence is any SPDX id, a `LicenseRef-<id>` of the \
+             game's own or `proprietary`, kept as the record writes it; OFL-1.1 is for bitmap \
+             font images only. The record gives the author and source (a proprietary asset may \
+             have no source). The model is read first: a broken file is refused and \
              nothing is written; so is a `to` that exists. A model's images go into the pack's \
              texture store, assets/textures/<content-hash>.<png | jpg>: an image the pack has \
              already is reused (nothing is stored again, its record stays), a new one is written \
@@ -441,9 +443,14 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                      not under textures/, the store of shared images.",
                 )
                 .required(),
-                param("license", T::String, "Its licence.")
-                    .required()
-                    .allowed(&["CC0-1.0", "CC-BY-4.0", "OFL-1.1"]),
+                param(
+                    "license",
+                    T::String,
+                    "Its licence: an SPDX id (`CC0-1.0`, `CC-BY-4.0`, `MIT`, ...), a \
+                     `LicenseRef-<id>` of the game's own, or `proprietary`; `OFL-1.1` is for bitmap \
+                     font images only.",
+                )
+                .required(),
                 param(
                     "author",
                     T::String,
@@ -453,7 +460,7 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                 param(
                     "source_url",
                     T::String,
-                    "Where it was found (`https://...`).",
+                    "Where it was found (`https://...`); a proprietary asset may give an empty one.",
                 )
                 .required(),
                 param("title", T::String, "Its name for people."),
@@ -541,9 +548,13 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "The attribution text a game must show: one line for every CC-BY or OFL asset of the \
              open project, or of the open world file's pack, with its title, author, licence \
              and source, with any supplied copyright notice. CC0 assets need no credit. A \
-             texture of the store is one asset, credited once however many models use it.",
+             texture of the store is one asset, credited once however many models use it. The \
+             assets under any other licence (MIT, a LicenseRef of the game's own, proprietary) \
+             are listed apart in `other`, as written, with the same fields: the engine writes no \
+             line for them, a game shows what their licence asks.",
             vec![],
-            "{text, assets: [{path, kind, title, author, license, source_url, changes, copyright?}]}",
+            "{text, assets: [{path, kind, title, author, license, source_url, changes, copyright?}], \
+             other: [{path, kind, title, author, license, source_url, changes, copyright?}]}",
             json!({}),
         ),
     ]
@@ -979,27 +990,36 @@ impl Host {
     pub(crate) fn asset_credits(&mut self) -> Result<Value, String> {
         let catalog = self.catalog()?;
         let text = credits(catalog.values().map(|a| &a.asset));
+        // One asset of the answer: what a game shows or declares it with.
+        let entry = |a: &HostAsset| {
+            let r = &a.asset.record;
+            let mut credit = json!({
+                "path": a.asset.path,
+                "kind": a.asset.kind(),
+                "title": r.title,
+                "author": r.author,
+                "license": r.license.id(),
+                "source_url": r.source_url,
+                "changes": r.changes,
+            });
+            if let (Some(fields), Some(copyright)) = (credit.as_object_mut(), &r.copyright) {
+                fields.insert("copyright".to_string(), json!(copyright));
+            }
+            credit
+        };
         let assets: Vec<Value> = catalog
             .values()
             .filter(|a| a.asset.record.license.needs_attribution())
-            .map(|a| {
-                let r = &a.asset.record;
-                let mut credit = json!({
-                    "path": a.asset.path,
-                    "kind": a.asset.kind(),
-                    "title": r.title,
-                    "author": r.author,
-                    "license": r.license.id(),
-                    "source_url": r.source_url,
-                    "changes": r.changes,
-                });
-                if let (Some(fields), Some(copyright)) = (credit.as_object_mut(), &r.copyright) {
-                    fields.insert("copyright".to_string(), json!(copyright));
-                }
-                credit
-            })
+            .map(entry)
             .collect();
-        Ok(json!({"text": text, "assets": assets}))
+        // The assets under a licence the engine does not credit, as written, in path order:
+        // a game sees what it ships and shows what each licence asks.
+        let other: Vec<Value> = catalog
+            .values()
+            .filter(|a| !a.asset.record.license.is_free())
+            .map(entry)
+            .collect();
+        Ok(json!({"text": text, "assets": assets, "other": other}))
     }
 
     /// `asset.import` of a PNG or JPEG image (a road material's image, a decal's image): the
@@ -1072,7 +1092,7 @@ impl Host {
             .map(|o| o.project.root().to_string())
             .unwrap_or_default();
         let size = bytes.len() as u64;
-        let license = record.license.id();
+        let license = record.license.id().to_string();
         self.assets.insert(
             to.to_string(),
             HostAsset {
@@ -1102,7 +1122,8 @@ impl Host {
     pub(crate) fn asset_import(&mut self, p: &Fields) -> Result<Value, String> {
         let file = p.required_str("file").map_err(strip_owner)?;
         let to = p.required_str("to").map_err(strip_owner)?;
-        let license = License::parse(p.required_str("license").map_err(strip_owner)?)?;
+        let license = License::parse(p.required_str("license").map_err(strip_owner)?)
+            .map_err(|e| format!("`license`: {e}"))?;
         let record = AssetRecord {
             license,
             author: p.required_str("author").map_err(strip_owner)?.to_string(),
@@ -1115,7 +1136,7 @@ impl Host {
             copyright: p.str("copyright").map_err(strip_owner)?.map(str::to_string),
         };
         record.validate()?;
-        if license == License::Ofl {
+        if record.license == License::Ofl {
             if !is_image_path(to) || is_texture(to) {
                 return Err(font_only_error(to, "asset.import license").to_string());
             }
@@ -1143,8 +1164,8 @@ impl Host {
         .map_err(strip_owner)?;
         let texture_record = AssetRecord {
             license: match t.str("license").map_err(strip_owner)? {
-                Some(id) => License::parse(id)?,
-                None => license,
+                Some(id) => License::parse(id).map_err(|e| format!("`textures.license`: {e}"))?,
+                None => record.license.clone(),
             },
             author: t
                 .str("author")
@@ -1347,7 +1368,7 @@ impl Host {
             "pack": pack,
             "files": written,
             "record": record_file,
-            "license": license.id(),
+            "license": record.license.id(),
             "bytes": total,
             "triangles": summary.triangles,
             "bounds": bounds_json(&summary.bounds),

@@ -70,7 +70,8 @@ pub mod textures;
 
 pub use ammo::{AMMO_FILE, AmmoCatalog, MAX_AMMO_ENTRIES, NamedLoadout};
 pub use assets::{
-    ASSETS_DIR, AssetRecord, License, PackAsset, RECORD_SUFFIX, check_assets, credits, record_path,
+    ASSETS_DIR, AssetRecord, License, MAX_LICENSE_ID_CHARS, PROPRIETARY, PackAsset, RECORD_SUFFIX,
+    check_assets, credits, record_path,
 };
 pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BakeRecord};
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
