@@ -388,7 +388,7 @@ scripts in `fired` and `trigger_errors` carry a `script` id.
 | `component.list` | `{}` | `{components: [{type, summary, fields: [{name, type, unit, default, doc}], example}]}`; every component type with its fields and defaults |
 | `graph.list` | `{}` | `{graphs: [{id, name, pack (null for the engine's own), summary, states, transitions, parameters}]}`; the state machines there are: the packs' `graphs/<id>.json`, layered by id, and the engine's own `locomotion` unless a pack replaced it (`design/state-machines.md`) |
 | `graph.get` | `{id? = "locomotion"}` | `{id, name, pack, machine}`; a graph as its document, in a stable order (what a pack writes) |
-| `graph.check` | `{id? = "locomotion"}` or `{machine}` | `{valid, errors: [sentences], warnings: [sentences]}`; a graph of the project checked again, or a document of one's own before it is written (`machine`, the document itself; not both) |
+| `graph.check` | `{id?, machine?}` | `{valid, errors: [sentences], warnings: [sentences]}`; a graph of the project checked again (`id`, the engine's own `locomotion` when left out), or a document of one's own before it is written (`machine`, the document itself); not both |
 
 `world.inspect` (MCP: `doc_inspect`, and the resource `gamecraft://world`) describes the current
 world, the running world while playing: `{name, seed, revision, playing, tick (null when not

@@ -109,7 +109,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         host_spec(
             "graph.state",
             "Locomotion State",
-            "Says what the pictures play for the locomotion of a character at their last              picture or frame, as the renderer has it: the state machine (the engine's own or              the one the character's model names), the states still playing with their shares              and clocks (the last is the one now), and the parameters it was fed. Needs              pictures (the command line's renderer); the document does not change.",
+            "Says what the pictures play for the locomotion of a character at their last \
+             picture or frame, as the renderer has it: the state machine (the engine's own or \
+             the one the character's model names), the states still playing with their shares \
+             and clocks (the last is the one now), and the parameters it was fed. Needs \
+             pictures (the command line's renderer); the document does not change.",
             vec![param("entity", T::Entity, "The character: its id or name.").required()],
             "{entity, machine, layers: [{id, name, clip, share, time_s, since_s}], parameters: \
              {name: value}, rate, fading, problems}",
@@ -1141,11 +1145,14 @@ impl Host {
         let entity = entity_of("`entity`", value, world)?;
         if world.entity(entity).is_none_or(|e| e.character().is_none()) {
             return Err(format!(
-                "`entity` must be a character; {entity} is not one (entity.add with a                  `character` component makes one)"
+                "`entity` must be a character; {entity} is not one (entity.add with a \
+                 `character` component makes one)"
             ));
         }
         let pictures = self.pictures.as_mut().ok_or_else(|| {
-            "this host has no pictures, so nothing poses a character: the command line's              renderer has (a GPU or a software adapter); a window draws its own frames, and              graph.state there is a later step"
+            "this host has no pictures, so nothing poses a character: the command line's \
+             renderer has (a GPU or a software adapter); a window draws its own frames, and \
+             graph.state there is a later step"
                 .to_string()
         })?;
         pictures.locomotion_state(entity).ok_or_else(|| {
