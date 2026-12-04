@@ -10,9 +10,15 @@
 //! of the slot in the hands: the sidearm's red dot is the middle of the view when it is aimed,
 //! the rifle's iron sights are not, and their muzzles are not at the same place. A character
 //! with a plain `launcher` and the rifle mounted on its model draws exactly as before
-//! (`tests/held.rs`'s numbers). A slot without a `model` draws nothing. The pictures are
-//! written to `out/render-slots-*.png`. The GPU tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test.
+//! (`tests/held.rs`'s numbers). A slot without a `model`, on a model that mounts nothing at
+//! its held socket, draws nothing. A slot's `model` is drawn with its `attachments` (a
+//! launcher and a rifle with a red dot on its rail), first and third person, on the frame and
+//! at the muzzle of the same weapons mounted on a plain `launcher` character; a slot without a
+//! `model` holds what the character's model mounts at its held socket (`hand_r` when it names
+//! none); and over a switch the hold is that of the slot in the hands, lowered. Those stills are
+//! `out/slots-evidence/` at 1280x720, the others `out/render-slots-*.png`. The GPU tests skip
+//! without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the
+//! test.
 
 #![allow(
     clippy::unwrap_used,
@@ -22,7 +28,7 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_math::{DVec3, deg_to_rad};
+use gamecraft_math::{DMat4, DVec3, deg_to_rad};
 use gamecraft_render::held::{AIM_FOV_SHARE, Hands, Held, Switch, fov_deg};
 use gamecraft_render::{
     Camera, HeldPart, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
@@ -137,7 +143,8 @@ const DOWN: [f64; 4] = [
 /// A soldier 1.8 m tall facing -Z, with the sockets its weapons name: `rifle` at its chest
 /// (the frame of `tests/held.rs`'s soldier), `back` between the shoulder blades where a rifle
 /// goes muzzle up, `hip` on its right hip where a sidearm goes muzzle down, and `hands` in
-/// front of its chest, to the right, where a sidearm is held pointing ahead.
+/// front of its chest, to the right, where a sidearm is held pointing ahead; `hand_r`, the
+/// hand a held item is mounted on, at the same place.
 fn soldier() -> Vec<u8> {
     glb(&[
         Part::cube("body", [0.0, 0.0, 0.0], [0.5, 1.8, 0.3], BODY),
@@ -145,6 +152,7 @@ fn soldier() -> Vec<u8> {
         Part::empty("socket_back", [-0.08, 1.55, 0.19]).turned(UP),
         Part::empty("socket_hip", [0.30, 0.95, 0.02]).turned(DOWN),
         Part::empty("socket_hands", [0.12, 1.25, -0.3]),
+        Part::empty("socket_hand_r", [0.12, 1.25, -0.3]),
     ])
 }
 
@@ -160,6 +168,42 @@ fn rifle() -> Vec<u8> {
         Part::cube("barrel", [0.0, 0.042, -0.425], [0.02, 0.02, 0.15], GUN),
         Part::cube("stock", [0.0, 0.02, 0.205], [0.04, 0.05, 0.11], GUN),
         Part::empty("socket_muzzle", [0.0, 0.052, -0.5033]),
+        Part::empty("socket_rail_top", [0.0, 0.052, -0.05]),
+    ])
+}
+
+/// A rocket launcher: a tube 1.1 m long on its bore, a warhead at the front, a wooden grip
+/// under the middle, a sight point 6 cm over the bore behind the grip, and the hold its tube
+/// declares: at the hip it sits 10 cm right, 25 cm under and 15 cm ahead of the eye.
+fn launcher() -> Vec<u8> {
+    glb(&[
+        Part::cube("tube", [0.0, 0.0, 0.0], [0.04, 0.04, 1.1], GUN).extras(json!({
+            "gamecraft": {"hold": {"hip_m": [0.1, -0.25, -0.15], "hip_deg": [0.0, 2.0, 4.0],
+                                    "sight": "sight_point"}}
+        })),
+        Part::cube("warhead", [0.0, 0.0, -0.66], [0.08, 0.08, 0.22], SIDEARM),
+        Part::cube(
+            "grip",
+            [0.0, -0.09, 0.1],
+            [0.03, 0.14, 0.04],
+            [0.4, 0.25, 0.1],
+        ),
+        Part::empty("sight_point", [0.0, 0.06, 0.2]),
+        Part::empty("socket_muzzle", [0.0, 0.0, -0.55]),
+    ])
+}
+
+/// A red dot sight: a housing 3 cm wide and 4 cm tall whose origin meets the rail, a red
+/// window 2 cm square on the sight line 4.5 cm over the rail declaring the reticle (its node
+/// is the lens).
+fn reddot() -> Vec<u8> {
+    glb(&[
+        Part::cube("housing", [0.015, 0.0, 0.0], [0.006, 0.04, 0.05], GUN),
+        Part::cube("housing_l", [-0.015, 0.0, 0.0], [0.006, 0.04, 0.05], GUN),
+        Part::empty("lens", [0.0, 0.045, 0.0]).extras(json!({
+            "gamecraft": {"reticle": {"shape": "dot", "radius_moa": 2, "aperture_m": 0.012}}
+        })),
+        Part::cube("window", [0.0, 0.045, 0.0], [0.024, 0.024, 0.002], LENS),
     ])
 }
 
@@ -356,14 +400,21 @@ fn glb_parented_clips(
 }
 
 type ModelFile = (&'static str, fn() -> Vec<u8>);
-const FILES: [ModelFile; 3] = [
+const FILES: [ModelFile; 5] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/sidearm.glb", sidearm),
+    ("models/launcher.glb", launcher),
+    ("models/reddot.glb", reddot),
 ];
+const SOLDIER_GLB: &str = "models/soldier.glb";
+const RIFLE_GLB: &str = "models/rifle.glb";
+const SIDEARM_GLB: &str = "models/sidearm.glb";
+const LAUNCHER_GLB: &str = "models/launcher.glb";
+const REDDOT_GLB: &str = "models/reddot.glb";
 
-/// What the host measures in the models: their sockets, and what the rifle and the sidearm
-/// declare for the first person.
+/// What the host measures in the models: their sockets, and what they declare for the first
+/// person: the weapons a hold, the optic its lens; the body nothing.
 fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
     let mut sockets = BTreeMap::new();
     let mut held = HeldModels::new();
@@ -375,10 +426,20 @@ fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
             summary.warnings()
         );
         sockets.insert(path.to_string(), summary.sockets.clone());
-        if path.contains("soldier") {
-            assert!(summary.held.is_empty(), "{path}: a body declares no hold");
+        if path == SOLDIER_GLB {
+            assert!(
+                summary.held.is_empty(),
+                "{path} declares no hold and has no lens"
+            );
         } else {
-            assert!(!summary.held.is_empty(), "{path} declares no hold");
+            if path == REDDOT_GLB {
+                assert!(
+                    summary.held.hold.is_none() && summary.held.lens_m.is_some(),
+                    "{path} declares no hold but has a lens"
+                );
+            } else {
+                assert!(summary.held.hold.is_some(), "{path} declares no hold");
+            }
             held.insert(path.to_string(), summary.held);
         }
     }
@@ -394,20 +455,70 @@ enum Carry {
     Slots(usize),
     /// A plain `launcher` with the rifle mounted on its chest, as before slots.
     Mounted,
+    /// A launcher and a rifle with a red dot on its rail, each a slot's model (the rifle's
+    /// red dot through the slot's `attachments`), the slot `active` in its hands: the
+    /// launcher is held at the chest and stowed on the back, the rifle held at the chest and
+    /// stowed on the hip.
+    Loadout(usize),
+    /// A plain `launcher` character with the same two weapons mounted on its model: the one
+    /// `active` at the chest, the other where the loadout stows it; the rifle carries the red
+    /// dot on its rail.
+    LoadoutMounted(usize),
+    /// A launcher that is a slot's model, and a sidearm slot without a model (no `held_socket`
+    /// either): the sidearm is what the soldier's model mounts at `hand_r`.
+    Fallback(usize),
+    /// A plain `launcher` character with the sidearm on its `hand_r` and the launcher mounted
+    /// on its back.
+    FallbackMounted,
 }
 
-/// A world with one soldier at the origin facing -Z carrying `carry`, and the ground.
-fn world(carry: Carry) -> (World, gamecraft_world::HeightField) {
+/// The rifle mounted on `socket`, with the red dot on its rail.
+fn rifle_with_reddot(socket: &str) -> Attachment {
+    Attachment {
+        attachments: vec![Attachment::new("rail_top", REDDOT_GLB)],
+        ..Attachment::new(socket, RIFLE_GLB)
+    }
+}
+
+/// The world of `carry`: a soldier at the origin facing -Z, its `model` and its `weapons`.
+fn carrying(
+    model: Model,
+    weapons: Option<Weapons>,
+    launcher: Option<Launcher>,
+) -> (World, gamecraft_world::HeightField) {
     let (mut world, hf) = flat();
     let (sockets, held) = measure();
     world.set_model_sockets(sockets);
     world.set_model_holds(held);
+    let mut components = vec![
+        Component::Character(gamecraft_world::Character {
+            eye_height_m: 1.65,
+            ..Default::default()
+        }),
+        Component::Model(model),
+    ];
+    components.extend(launcher.map(Component::Launcher));
+    components.extend(weapons.map(Component::Weapons));
+    world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [0.0, 0.0, 0.0],
+            components,
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf)
+}
+
+/// A world with one soldier at the origin facing -Z carrying `carry`, and the ground.
+fn world(carry: Carry) -> (World, gamecraft_world::HeightField) {
     let slot = |name: &str, model: Option<&str>, at: &str, stowed: &str| WeaponSlot {
         name: name.to_owned(),
         launcher: Launcher::default(),
         model: model.map(str::to_owned),
         held_socket: Some(at.to_owned()),
         stowed_socket: Some(stowed.to_owned()),
+        attachments: Vec::new(),
         switch_s: WeaponSlot::DEFAULT_SWITCH_S,
     };
     let (model, weapons, launcher) = match carry {
@@ -435,31 +546,92 @@ fn world(carry: Carry) -> (World, gamecraft_world::HeightField) {
         ),
         Carry::Mounted => (
             Model {
-                attachments: vec![Attachment::new("rifle", "models/rifle.glb")],
-                ..Model::of("models/soldier.glb")
+                attachments: vec![Attachment::new("rifle", RIFLE_GLB)],
+                ..Model::of(SOLDIER_GLB)
             },
             None,
             Some(Launcher::default()),
         ),
+        Carry::Loadout(active) => {
+            let launcher_slot = WeaponSlot {
+                attachments: Vec::new(),
+                ..slot("launcher", Some(LAUNCHER_GLB), "rifle", "back")
+            };
+            let rifle_slot = WeaponSlot {
+                attachments: rifle_with_reddot("rifle").attachments,
+                ..slot("rifle", Some(RIFLE_GLB), "rifle", "hip")
+            };
+            return carrying(
+                Model::of(SOLDIER_GLB),
+                Some(Weapons {
+                    slots: vec![launcher_slot, rifle_slot],
+                    active,
+                }),
+                None,
+            );
+        }
+        Carry::LoadoutMounted(active) => {
+            // The one in the hands at the chest, the other where the loadout stows it.
+            let (held, stowed) = match active {
+                0 => (
+                    Attachment::new("rifle", LAUNCHER_GLB),
+                    rifle_with_reddot("hip"),
+                ),
+                _ => (
+                    rifle_with_reddot("rifle"),
+                    Attachment::new("back", LAUNCHER_GLB),
+                ),
+            };
+            return carrying(
+                Model {
+                    attachments: vec![held, stowed],
+                    ..Model::of(SOLDIER_GLB)
+                },
+                None,
+                Some(Launcher::default()),
+            );
+        }
+        Carry::Fallback(active) => {
+            let launcher_slot = WeaponSlot {
+                attachments: Vec::new(),
+                ..slot("launcher", Some(LAUNCHER_GLB), "rifle", "back")
+            };
+            let sidearm_slot = WeaponSlot {
+                held_socket: None,
+                stowed_socket: None,
+                ..slot("sidearm", None, "", "")
+            };
+            // The soldier's own model mounts the sidearm on its hand: what the slot
+            // without a model holds.
+            return carrying(
+                Model {
+                    attachments: vec![Attachment::new("hand_r", SIDEARM_GLB)],
+                    ..Model::of(SOLDIER_GLB)
+                },
+                Some(Weapons {
+                    slots: vec![launcher_slot, sidearm_slot],
+                    active,
+                }),
+                None,
+            );
+        }
+        Carry::FallbackMounted => {
+            return carrying(
+                Model {
+                    // The held item first: a plain character holds the first model mounted
+                    // on its own model.
+                    attachments: vec![
+                        Attachment::new("hand_r", SIDEARM_GLB),
+                        Attachment::new("back", LAUNCHER_GLB),
+                    ],
+                    ..Model::of(SOLDIER_GLB)
+                },
+                None,
+                Some(Launcher::default()),
+            );
+        }
     };
-    let mut components = vec![
-        Component::Character(gamecraft_world::Character {
-            eye_height_m: 1.65,
-            ..Default::default()
-        }),
-        Component::Model(model),
-    ];
-    components.extend(launcher.map(Component::Launcher));
-    components.extend(weapons.map(Component::Weapons));
-    world
-        .add_entity(EntityDraft {
-            name: "Walker".into(),
-            position: [0.0, 0.0, 0.0],
-            components,
-            ..EntityDraft::default()
-        })
-        .unwrap();
-    (world, hf)
+    carrying(model, weapons, launcher)
 }
 
 /// The view through the soldier's eyes, level, aimed or not.
@@ -510,6 +682,535 @@ fn save(name: &str, p: &Picture) {
     println!("wrote {}", path.display());
 }
 
+/// A picture of WIDTH_EVIDENCE x HEIGHT_EVIDENCE.
+fn still(r: &mut WorldRenderer, camera: Camera) -> Picture {
+    r.render(&PictureRequest {
+        width: WIDTH_EVIDENCE,
+        height: HEIGHT_EVIDENCE,
+        camera,
+        time_s: 0.0,
+        shadow_filter: None,
+        exposure: None,
+    })
+    .unwrap()
+}
+
+const WIDTH_EVIDENCE: u32 = 1280;
+const HEIGHT_EVIDENCE: u32 = 720;
+
+/// Writes an evidence still to `out/slots-evidence/`.
+fn evidence(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR")
+        .map_or_else(
+            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out"),
+            std::path::PathBuf::from,
+        )
+        .join("slots-evidence");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// The first-person picture, the held frame and the muzzle of the soldier of `world` through
+/// its own eyes, with `held` in its hands and `hands` saying its slots.
+fn through_eyes(
+    r: &mut WorldRenderer,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    held: Option<Held>,
+    hands: Hands,
+    camera: Camera,
+) -> (Picture, Option<DMat4>, Option<[f64; 3]>) {
+    let id = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    r.set_hands(BTreeMap::from([(id, hands)]));
+    let problems = r.sync(world, Some(hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.set_held(held);
+    let picture = shoot(r, camera);
+    (picture, r.held_frame(), r.held_muzzle())
+}
+
+/// A picture of the soldier of `world` from `camera`, nobody's eyes, with `hands` saying its
+/// slots.
+fn from_outside(
+    r: &mut WorldRenderer,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    hands: Hands,
+    camera: Camera,
+) -> Picture {
+    let id = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(None);
+    r.set_hands(BTreeMap::from([(id, hands)]));
+    let problems = r.sync(world, Some(hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.set_held(None);
+    shoot(r, camera)
+}
+
+/// [`from_outside`] as a 1280x720 still.
+fn outside_still(
+    r: &mut WorldRenderer,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    hands: Hands,
+    camera: Camera,
+) -> Picture {
+    let id = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(None);
+    r.set_hands(BTreeMap::from([(id, hands)]));
+    let problems = r.sync(world, Some(hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.set_held(None);
+    still(r, camera)
+}
+
+/// What `carried` says of the weapon: its hold, its sight, its muzzle, and whether the sight
+/// is the lens of a red dot.
+fn carried_parts(
+    carried: &gamecraft_render::held::Carried,
+) -> (
+    gamecraft_world::held::Hold,
+    [f64; 3],
+    Option<[f64; 3]>,
+    bool,
+) {
+    (
+        carried.hold,
+        carried.sight_m,
+        carried.muzzle_m,
+        carried.sight_is_lens,
+    )
+}
+
+/// The largest distance between two frames or two points; 0 when both are `None`, infinite
+/// when one is.
+fn frames_apart(a: Option<DMat4>, b: Option<DMat4>) -> f64 {
+    match (a, b) {
+        (Some(a), Some(b)) => a
+            .to_cols_array()
+            .iter()
+            .zip(b.to_cols_array())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max),
+        (None, None) => 0.0,
+        _ => f64::INFINITY,
+    }
+}
+
+fn points_apart(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> f64 {
+    match (a, b) {
+        (Some(a), Some(b)) => DVec3::from_array(a).distance(DVec3::from_array(b)),
+        (None, None) => 0.0,
+        _ => f64::INFINITY,
+    }
+}
+
+/// The same numbers through the same code, so nothing but rounding.
+const SAME_M: f64 = 1e-9;
+
+/// The slot's model is drawn with what is mounted on it, as the same weapon mounted on a plain
+/// `launcher` character is: the hold, the sight through the red dot's lens, the muzzle, the
+/// held frame and the first-person picture, number for number and pixel for pixel, for the
+/// launcher and for the rifle; from outside the red dot is on the rifle at the chest.
+#[test]
+fn a_slots_model_is_drawn_with_its_attachments_as_the_mounted_weapon_is() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    for (slot, weapon) in [(0, LAUNCHER_GLB), (1, RIFLE_GLB)] {
+        let (loadout, hf) = world(Carry::Loadout(slot));
+        let entity = loadout.entities().next().unwrap();
+        let carried = gamecraft_render::held::carried_in(&loadout, entity, Some(slot)).unwrap();
+        let (plain, _) = world(Carry::LoadoutMounted(slot));
+        let mounted = gamecraft_render::held::carried(&plain, plain.entities().next().unwrap());
+        assert!(
+            matches!(carried.weapon, gamecraft_render::held::Mount::Slot(i, _) if i == slot),
+            "{:?}",
+            carried.weapon
+        );
+        assert_eq!(
+            carried_parts(&carried),
+            carried_parts(&mounted.unwrap()),
+            "{weapon}"
+        );
+        assert_eq!(
+            carried.sight_is_lens,
+            slot == 1,
+            "the red dot is the sight of the rifle alone"
+        );
+        // First person: at the hip, and aimed through the red dot.
+        for aiming in [false, true] {
+            let (mine, my_frame, my_muzzle) = through_eyes(
+                &mut r,
+                &loadout,
+                &hf,
+                Some(Held::settled(aiming)),
+                Hands::on_document(slot),
+                eyes(aiming),
+            );
+            let (theirs, their_frame, their_muzzle) = through_eyes(
+                &mut r,
+                &plain,
+                &hf,
+                Some(Held::settled(aiming)),
+                Hands::on_document(slot),
+                eyes(aiming),
+            );
+            assert!(
+                frames_apart(my_frame, their_frame) <= SAME_M,
+                "{weapon} aiming {aiming}: {my_frame:?} against {their_frame:?}"
+            );
+            assert!(points_apart(my_muzzle, their_muzzle) <= SAME_M, "{weapon}");
+            let differing = changed(&mine, &theirs, 0, 0, WIDTH, HEIGHT);
+            assert_eq!(
+                differing, 0,
+                "{weapon} aiming {aiming}: the pictures differ"
+            );
+            if aiming {
+                let dots = r.reticle_dots(
+                    &eyes(true),
+                    f64::from(WIDTH) / f64::from(HEIGHT),
+                    HEIGHT,
+                    0.1,
+                    0.0,
+                );
+                // One dot, however many scenes were built before: the rows that declare
+                // reticles are not counted twice over the rebuilds.
+                assert_eq!(dots.len(), usize::from(slot == 1), "{weapon}");
+                if slot == 1 {
+                    // The red dot is in the middle of the view when it is aimed.
+                    let (x, y) = projected(&eyes(true), dots[0].point);
+                    assert!(
+                        (x - f64::from(WIDTH) / 2.0).abs() < 2.0
+                            && (y - f64::from(HEIGHT) / 2.0).abs() < 2.0,
+                        "the dot is at ({x}, {y})"
+                    );
+                }
+            }
+        }
+        // From outside: the weapon in the hands at the chest, the other stowed, the red dot
+        // on the rifle; the picture is the mounted character's.
+        let mine = from_outside(&mut r, &loadout, &hf, Hands::on_document(slot), side());
+        let theirs = from_outside(&mut r, &plain, &hf, Hands::on_document(slot), side());
+        let differing = changed(&mine, &theirs, 0, 0, WIDTH, HEIGHT);
+        println!("{weapon} from outside: {differing} differing pixels");
+        if differing > 0 {
+            println!(
+                "differing pixels' bounding box: {:?}",
+                bounding_box(&mine, &theirs)
+            );
+            save(&format!("render-slots-loadout-{weapon}-outside.png"), &mine);
+            save(
+                &format!("render-slots-mounted-{weapon}-outside.png"),
+                &theirs,
+            );
+        }
+        assert_eq!(differing, 0, "{weapon} from outside: the pictures differ");
+        if slot == 1 {
+            // The red dot on the rifle at the chest: the picture differs from the same
+            // soldier whose slot mounts nothing, around the chest.
+            let (mut bare, hf_bare) = world(Carry::Loadout(1));
+            if let Some(Component::Weapons(w)) = bare
+                .entity_mut(entity.id)
+                .unwrap()
+                .components
+                .iter_mut()
+                .find(|c| matches!(c, Component::Weapons(_)))
+            {
+                w.slots[1].attachments.clear();
+            }
+            // At the evidence size, where the optic covers enough pixels to count.
+            r.resize(WIDTH_EVIDENCE, HEIGHT_EVIDENCE);
+            let view = side();
+            let with = outside_still(&mut r, &loadout, &hf, Hands::on_document(1), view);
+            evidence("third-person-rifle-with-red-dot.png", &with);
+            let without = outside_still(&mut r, &bare, &hf_bare, Hands::on_document(1), view);
+            // The optic on the rifle's rail at the chest (`projected` speaks 640x360).
+            let (x, y) = projected(&view, [CHEST[0], CHEST[1] + 0.1, CHEST[2] - 0.15]);
+            let (x, y) = (
+                x * f64::from(WIDTH_EVIDENCE) / f64::from(WIDTH),
+                y * f64::from(HEIGHT_EVIDENCE) / f64::from(HEIGHT),
+            );
+            let (x0, y0, x1, y1) = (
+                (x - 40.0).max(0.0) as u32,
+                (y - 40.0).max(0.0) as u32,
+                (x + 40.0).min(f64::from(WIDTH_EVIDENCE)) as u32,
+                (y + 40.0).min(f64::from(HEIGHT_EVIDENCE)) as u32,
+            );
+            let differing = changed(&with, &without, x0, y0, x1, y1);
+            println!("red dot on the rifle: {differing} differing pixels round its place");
+            assert!(differing > 10, "the red dot shows at the chest");
+            assert_eq!(
+                changed(&with, &without, 0, 0, WIDTH_EVIDENCE, HEIGHT_EVIDENCE) - differing,
+                0,
+                "nothing else differs"
+            );
+            r.resize(WIDTH, HEIGHT);
+        }
+    }
+    // Evidence stills at 1280x720: each weapon in the hands, first and third person.
+    r.resize(WIDTH_EVIDENCE, HEIGHT_EVIDENCE);
+    for slot in [0, 1] {
+        let (loadout, hf) = world(Carry::Loadout(slot));
+        let id = loadout.entities().next().unwrap().id;
+        r.set_followed_character(Some(id));
+        r.set_hidden_character(Some(id));
+        r.set_hands(BTreeMap::from([(id, Hands::on_document(slot))]));
+        assert!(r.sync(&loadout, Some(&hf)).is_empty());
+        let name = if slot == 0 { "launcher" } else { "rifle" };
+        r.set_held(Some(Held::HIP));
+        evidence(
+            &format!("first-person-{name}-hip.png"),
+            &still(&mut r, eyes(false)),
+        );
+        r.set_held(Some(Held::settled(true)));
+        evidence(
+            &format!("first-person-{name}-aimed.png"),
+            &still(&mut r, eyes(true)),
+        );
+        r.set_hidden_character(None);
+        r.set_held(None);
+        evidence(&format!("third-person-{name}.png"), &still(&mut r, side()));
+    }
+}
+
+/// A slot without a `model` holds what the character's model mounts at its held socket: the
+/// sidearm on `hand_r` (the slot names no `held_socket`), on the held frame, with its red dot
+/// as the sight, as the same sidearm mounted on a plain `launcher` character's hand is; the
+/// launcher beside it is a slot's model as before. A slot without a model on a model that
+/// mounts nothing there still holds nothing.
+#[test]
+fn a_slot_without_a_model_holds_what_the_model_mounts_at_the_hand() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (loadout, hf) = world(Carry::Fallback(1));
+    let entity = loadout.entities().next().unwrap();
+    let carried = gamecraft_render::held::carried_in(&loadout, entity, Some(1)).unwrap();
+    let (plain, _) = world(Carry::FallbackMounted);
+    let mounted = gamecraft_render::held::carried(&plain, plain.entities().next().unwrap());
+    assert!(
+        matches!(
+            carried.weapon,
+            gamecraft_render::held::Mount::Attached(ref path) if path == &["hand_r".to_string()]
+        ),
+        "{:?}",
+        carried.weapon
+    );
+    assert_eq!(carried_parts(&carried), carried_parts(&mounted.unwrap()));
+    assert!(carried.sight_is_lens, "the sidearm's red dot is the sight");
+    for aiming in [false, true] {
+        let (mine, my_frame, my_muzzle) = through_eyes(
+            &mut r,
+            &loadout,
+            &hf,
+            Some(Held::settled(aiming)),
+            Hands::on_document(1),
+            eyes(aiming),
+        );
+        let (theirs, their_frame, their_muzzle) = through_eyes(
+            &mut r,
+            &plain,
+            &hf,
+            Some(Held::settled(aiming)),
+            Hands::on_document(1),
+            eyes(aiming),
+        );
+        assert!(my_frame.is_some(), "the sidearm is held");
+        assert!(
+            frames_apart(my_frame, their_frame) <= SAME_M,
+            "{my_frame:?}"
+        );
+        assert!(points_apart(my_muzzle, their_muzzle) <= SAME_M);
+        assert_eq!(changed(&mine, &theirs, 0, 0, WIDTH, HEIGHT), 0);
+    }
+    let mine = from_outside(&mut r, &loadout, &hf, Hands::on_document(1), side());
+    let theirs = from_outside(&mut r, &plain, &hf, Hands::on_document(1), side());
+    assert_eq!(changed(&mine, &theirs, 0, 0, WIDTH, HEIGHT), 0);
+    // The other slot's model is held as a slot's model is.
+    let (loadout, hf) = world(Carry::Fallback(0));
+    let carried =
+        gamecraft_render::held::carried_in(&loadout, loadout.entities().next().unwrap(), Some(0))
+            .unwrap();
+    assert!(matches!(
+        carried.weapon,
+        gamecraft_render::held::Mount::Slot(0, _)
+    ));
+    let (mine, my_frame, my_muzzle) = through_eyes(
+        &mut r,
+        &loadout,
+        &hf,
+        Some(Held::HIP),
+        Hands::on_document(0),
+        eyes(false),
+    );
+    let (launcher, hf_launcher) = world(Carry::Loadout(0));
+    let (theirs, their_frame, their_muzzle) = through_eyes(
+        &mut r,
+        &launcher,
+        &hf_launcher,
+        Some(Held::HIP),
+        Hands::on_document(0),
+        eyes(false),
+    );
+    assert!(frames_apart(my_frame, their_frame) <= SAME_M);
+    assert!(points_apart(my_muzzle, their_muzzle) <= SAME_M);
+    assert_eq!(changed(&mine, &theirs, 0, 0, WIDTH, HEIGHT), 0);
+    // Nothing mounted at the held socket: nothing is held.
+    let (bare, hf_bare) = world(Carry::Bare);
+    let (_, frame, muzzle) = through_eyes(
+        &mut r,
+        &bare,
+        &hf_bare,
+        Some(Held::HIP),
+        Hands::on_document(1),
+        eyes(false),
+    );
+    assert!(frame.is_none() && muzzle.is_none());
+    // Evidence: the sidearm in the hands.
+    let (loadout, hf) = world(Carry::Fallback(1));
+    let id = loadout.entities().next().unwrap().id;
+    r.resize(WIDTH_EVIDENCE, HEIGHT_EVIDENCE);
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    r.set_hands(BTreeMap::from([(id, Hands::on_document(1))]));
+    assert!(r.sync(&loadout, Some(&hf)).is_empty());
+    r.set_held(Some(Held::HIP));
+    evidence(
+        "first-person-fallback-sidearm.png",
+        &still(&mut r, eyes(false)),
+    );
+    r.set_hidden_character(None);
+    r.set_held(None);
+    evidence("third-person-fallback-sidearm.png", &still(&mut r, side()));
+}
+
+/// Over a switch the hold is that of the slot in the hands: until the half the launcher's,
+/// lowered, then the rifle's, lowered as far; each is the frame and muzzle the same weapon
+/// has alone, lowered as far. From outside the weapon put away goes to its stowed socket and
+/// the one drawn comes to the chest at the half.
+#[test]
+fn the_hold_follows_the_switch() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (loadout, hf) = world(Carry::Loadout(0));
+    let alone = |r: &mut WorldRenderer, slot: usize, progress: f64| {
+        // The weapon alone in the hands, lowered as far as the switch lowers it.
+        let (loadout, hf) = world(Carry::Loadout(slot));
+        through_eyes(
+            r,
+            &loadout,
+            &hf,
+            Some(Held::HIP),
+            Hands {
+                active: slot,
+                switching: Some(Switch {
+                    from: slot,
+                    to: slot,
+                    progress,
+                }),
+            },
+            eyes(false),
+        )
+    };
+    let (_, rifle_frame, _) = alone(&mut r, 1, 0.0);
+    let (_, launcher_frame, _) = alone(&mut r, 0, 0.0);
+    assert!(
+        frames_apart(rifle_frame, launcher_frame) > 0.01,
+        "the two weapons are held differently"
+    );
+    for (progress, held) in [(0.25, 0), (0.75, 1)] {
+        let id = loadout.entities().next().unwrap().id;
+        r.set_followed_character(Some(id));
+        r.set_hidden_character(Some(id));
+        r.set_hands(BTreeMap::from([(
+            id,
+            Hands {
+                active: 1,
+                switching: Some(Switch {
+                    from: 0,
+                    to: 1,
+                    progress,
+                }),
+            },
+        )]));
+        assert!(r.sync(&loadout, Some(&hf)).is_empty());
+        r.set_held(Some(Held::HIP));
+        let _ = shoot(&mut r, eyes(false));
+        let (my_frame, my_muzzle) = (r.held_frame(), r.held_muzzle());
+        let (_, their_frame, their_muzzle) = alone(&mut r, held, progress);
+        assert!(
+            frames_apart(my_frame, their_frame) <= SAME_M,
+            "at {progress}: the hold is not slot {held}'s: {my_frame:?} against {their_frame:?}"
+        );
+        assert!(
+            points_apart(my_muzzle, their_muzzle) <= SAME_M,
+            "at {progress}"
+        );
+    }
+    // From outside, at the quarter: the rifle still on the hip, the launcher at the chest;
+    // at three quarters: the rifle at the chest, the launcher on the back.
+    let view = side();
+    let quarter = from_outside(
+        &mut r,
+        &loadout,
+        &hf,
+        Hands {
+            active: 1,
+            switching: Some(Switch {
+                from: 0,
+                to: 1,
+                progress: 0.25,
+            }),
+        },
+        view,
+    );
+    let three_quarters = from_outside(
+        &mut r,
+        &loadout,
+        &hf,
+        Hands {
+            active: 1,
+            switching: Some(Switch {
+                from: 0,
+                to: 1,
+                progress: 0.75,
+            }),
+        },
+        view,
+    );
+    let hip = region(&view, HIP, [HIP[0], HIP[1] - 0.5, HIP[2]], 12.0);
+    let back = region(&view, BACK, [BACK[0], BACK[1] + 0.5, BACK[2]], 12.0);
+    println!(
+        "quarter: hip {}, back {}; three quarters: hip {}, back {}",
+        changed(&quarter, &three_quarters, hip.0, hip.1, hip.2, hip.3),
+        changed(&quarter, &three_quarters, back.0, back.1, back.2, back.3),
+        changed(&three_quarters, &quarter, hip.0, hip.1, hip.2, hip.3),
+        changed(&three_quarters, &quarter, back.0, back.1, back.2, back.3)
+    );
+    assert!(changed(&quarter, &three_quarters, hip.0, hip.1, hip.2, hip.3) > 20);
+    assert!(changed(&quarter, &three_quarters, back.0, back.1, back.2, back.3) > 20);
+}
+
 /// The colour of the pixel at (`x`, `y`), 0 to 1.
 fn pixel(p: &Picture, x: u32, y: u32) -> [f64; 3] {
     let i = ((y * p.width + x) * 4) as usize;
@@ -531,6 +1232,23 @@ fn changed(a: &Picture, b: &Picture, x0: u32, y0: u32, x1: u32, y1: u32) -> u32 
         }
     }
     n
+}
+
+/// The rectangle of the pixels that differ between two pictures, `(x0, y0, x1, y1)`; `None`
+/// when none does.
+fn bounding_box(a: &Picture, b: &Picture) -> Option<(u32, u32, u32, u32)> {
+    let mut box_: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            if !close(pixel(a, x, y), pixel(b, x, y), 0.05) {
+                box_ = Some(match box_ {
+                    None => (x, y, x + 1, y + 1),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+                });
+            }
+        }
+    }
+    box_
 }
 
 /// The mean row of the pixels of a rectangle that differ from the other picture, from the top

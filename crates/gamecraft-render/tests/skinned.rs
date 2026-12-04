@@ -519,6 +519,7 @@ fn bone_mounted_slot_keeps_its_authored_animation_and_part_state() {
                             model: Some("models/animated.glb".into()),
                             held_socket: Some("head".into()),
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 1.0,
                         },
                         WeaponSlot {
@@ -527,6 +528,7 @@ fn bone_mounted_slot_keeps_its_authored_animation_and_part_state() {
                             model: None,
                             held_socket: None,
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 1.0,
                         },
                     ],

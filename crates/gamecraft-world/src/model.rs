@@ -345,7 +345,7 @@ impl Model {
 
 /// No two attachments of one list share a socket: `attachment.add` to a mounted socket is
 /// refused, and a file that does it is refused too, so a path names one attachment.
-fn check_siblings(ctx: Ctx, field: &str, list: &[Attachment]) -> Result<(), WorldError> {
+pub(crate) fn check_siblings(ctx: Ctx, field: &str, list: &[Attachment]) -> Result<(), WorldError> {
     for (i, a) in list.iter().enumerate() {
         if list.iter().take(i).any(|b| b.socket == a.socket) {
             return Err(ctx.invalid(

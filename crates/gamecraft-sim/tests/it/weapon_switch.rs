@@ -58,6 +58,7 @@ fn slot(name: &str, launcher: Launcher, switch_s: f64) -> WeaponSlot {
         model: None,
         held_socket: None,
         stowed_socket: None,
+        attachments: Vec::new(),
         switch_s,
     }
 }

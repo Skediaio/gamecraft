@@ -3,6 +3,7 @@
 //! They name no weapon or soldier: a pack fills them in for a rifle, a bow or a mortar
 //! (`docs/design/ballistics.md`).
 
+use crate::attachments::Attachment;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
@@ -231,6 +232,12 @@ pub struct WeaponSlot {
     /// Optional socket used while stowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stowed_socket: Option<String>,
+    /// What is mounted on the slot's model's own sockets, in the order given, exactly as a
+    /// `model` component's `attachments` ([`crate::attachments`]): the slot's model is drawn as
+    /// a model with its attachments, in the hands and stowed. Picture only: nothing of it
+    /// reaches the simulation or the state hash. Default none; written only when there is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     /// How long switching to this slot takes, seconds, above 0 and at most
     /// [`WeaponSlot::SWITCH_S_MAX`]: from the tick the simulation takes a `weapon` input
     /// naming this slot to the tick the slot's launcher can fire, during which the character
@@ -344,11 +351,29 @@ impl Weapons {
             })?;
             let field = format!("weapons.slots[{i}].switch_s");
             above_zero(ctx, &field, slot.switch_s, WeaponSlot::SWITCH_S_MAX, " s")?;
+            // What is mounted on the slot's model, as a model component validates its own.
+            let mut count = 0usize;
+            for (j, a) in slot.attachments.iter().enumerate() {
+                a.validate(
+                    ctx,
+                    SLOT_ATTACHMENT_DEPTH,
+                    &format!("weapons.slots[{i}].attachments[{j}]"),
+                    &mut count,
+                )?;
+            }
+            crate::model::check_siblings(
+                ctx,
+                &format!("weapons.slots[{i}].attachments"),
+                &slot.attachments,
+            )?;
         }
         Ok(())
     }
 }
 
+/// How deep what is mounted on a weapon slot's model may go, below that model: a base with
+/// an optic on it (a suppressor and a sight on a rifle), no more.
+pub const SLOT_ATTACHMENT_DEPTH: usize = 2;
 /// Most fire modes a launcher declares.
 pub const FIRE_MODES_MAX: usize = 4;
 /// Most settings of a zero a launcher declares.

@@ -552,10 +552,12 @@ pub enum Mount {
     /// entity's model, one per step of the mount.
     Attached(Vec<String>),
     /// The model of slot `index` of the entity's `weapons`
-    /// ([`gamecraft_world::WeaponSlot::model`]), at the socket of the entity's model the slot
-    /// is at: its `held_socket` while the slot is the one in the hands, else its
-    /// `stowed_socket`. Nowhere while that socket is not declared.
-    Slot(usize),
+    /// ([`gamecraft_world::WeaponSlot::model`]), or the attachment at `path` below it (each
+    /// name a socket of the model it is mounted on, as [`Mount::Attached`]'s are of the
+    /// entity's model; [`gamecraft_world::WeaponSlot::attachments`]), at the socket of the
+    /// entity's model the slot is at: its `held_socket` while the slot is the one in the hands,
+    /// else its `stowed_socket`. Nowhere while that socket is not declared.
+    Slot(usize, Vec<String>),
     /// Gear the entity wears: item `index` of its model's `wears` ([`gamecraft_world::gear`]),
     /// on the wearer's skeleton or at the socket of the wearer's model the item is mounted on.
     Worn(usize),
@@ -567,12 +569,22 @@ impl Mount {
         matches!(self, Mount::Own)
     }
 
-    /// The attachment's chain of socket names; empty for the entity's own model and for a
-    /// slot's model.
+    /// The attachment's chain of socket names from the entity's model; empty for the entity's
+    /// own model, for gear, and for all a slot shows (a slot's chain is below its model, not
+    /// the entity's: [`Mount::slot_below`]).
     pub fn path(&self) -> &[String] {
         match self {
-            Mount::Own | Mount::Slot(_) | Mount::Worn(_) => &[],
+            Mount::Own | Mount::Slot(..) | Mount::Worn(_) => &[],
             Mount::Attached(path) => path,
+        }
+    }
+
+    /// What a slot shows below its model: the slot's index and the chain of socket names below
+    /// that model (empty for the model itself). `None` for all that is not a slot's.
+    pub fn slot_below(&self) -> Option<(usize, &[String])> {
+        match self {
+            Mount::Slot(index, path) => Some((*index, path)),
+            Mount::Own | Mount::Attached(_) | Mount::Worn(_) => None,
         }
     }
 
@@ -584,10 +596,10 @@ impl Mount {
         }
     }
 
-    /// The slot whose model this shows, if it is a slot's.
+    /// The slot whose model this shows, itself or what is mounted on it, if it is a slot's.
     pub fn slot(&self) -> Option<usize> {
         match self {
-            Mount::Slot(index) => Some(*index),
+            Mount::Slot(index, _) => Some(*index),
             _ => None,
         }
     }
@@ -716,16 +728,22 @@ pub struct Carried {
 /// for a chain whose sockets were not measured (nothing of it is drawn then).
 ///
 /// A character that carries `weapons` holds the model of the slot in its hands (`slot`: its
-/// index; `None`, the document's `active`): nothing mounted on the character's model is held
-/// then, and a slot without a model holds nothing. Any other entity holds the first model
-/// mounted on its own model, in the order of the file, with all that is mounted on it.
+/// index; `None`, the document's `active`), with what is mounted on it: nothing else mounted
+/// on the character's model is held then, and a slot without a model holds what the
+/// character's model mounts at the held socket (`carried_in`). Any other entity holds the
+/// first model mounted on its own model, in the order of the file, with all that is mounted
+/// on it.
 pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
     carried_in(world, entity, None)
 }
 
 /// What `entity` carries in `slot`, or in its document's active slot when `slot` is absent.
 /// A character with weapon slots carries the item in the slot it holds, mounted on its hand
-/// ([`crate::held_item::in_hands`]).
+/// ([`crate::held_item::in_hands`]). A character with `weapons` carries the model of the slot,
+/// with what is mounted on it ([`gamecraft_world::WeaponSlot::attachments`]); a slot without a
+/// model holds what the character's own model mounts at the held socket (the slot's
+/// `held_socket`, else [`crate::held_item::HELD_SOCKET`]), as a `launcher` character's weapon is
+/// held, and nothing when nothing is mounted there.
 pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
     let shown = crate::held_item::in_hands(world, entity);
     let entity = &*shown;
@@ -733,37 +751,96 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
     if let Some(weapons) = entity.weapons() {
         let index = slot.unwrap_or(weapons.active);
         let slot = weapons.slots.get(index)?;
-        let asset = slot.model.as_deref()?;
-        let measured = world.model_held(asset);
-        let hold = measured.map_or_else(Hold::default, HeldModel::hold);
-        let lens = measured.and_then(|m| m.lens_m);
-        return Some(Carried {
-            weapon: Mount::Slot(index),
-            hold,
-            sight_m: lens.unwrap_or(hold.sight_m),
-            muzzle_m: muzzle_of_asset(world, asset),
-            sight_is_lens: lens.is_some(),
-            focus_hip: hold.focus,
-            focus_sight: measured
-                .and_then(|m| lens.and(m.lens_focus))
-                .unwrap_or(hold.focus),
-        });
+        if let Some(asset) = &slot.model {
+            // The slot's model with what is mounted on it, in the model's own axes.
+            let sockets = world.all_model_sockets();
+            let mounts = &slot.attachments;
+            return carried_on(
+                world,
+                Mount::Slot(index, Vec::new()),
+                asset,
+                &attachments::shown_in(mounts),
+                &mut |path| attachments::frame_below(asset, mounts, sockets, path),
+                muzzle_below(world, asset, mounts),
+            );
+        }
+        // A slot without a model: what the character's own model mounts at the held socket.
+        let socket = held_socket_of(slot);
+        if !model.attachments.iter().any(|a| a.socket == socket) {
+            return None;
+        }
+        let root = [socket.to_string()];
+        return carried_attached(world, entity, model, &root);
     }
     let shown = attachments::shown(model);
-    let weapon = shown.first()?;
-    let weapon_path = weapon.path.clone();
-    let weapon_root = crate::attachments::relative(world, entity, model, &weapon_path)?;
-    let hold = world
-        .model_held(&weapon.asset)
-        .map_or_else(Hold::default, HeldModel::hold);
-    // An optic anywhere below the weapon that declares a lens: the first in the file's order.
-    let mut sight_m = hold.sight_m;
-    let mut sight_is_lens = false;
+    let first = shown.first()?;
+    carried_attached(world, entity, model, &first.path)
+}
+
+/// The socket of a character's model a slot's weapon is held at: the slot's `held_socket`,
+/// else the hand ([`crate::held_item::HELD_SOCKET`]).
+pub(crate) fn held_socket_of(slot: &gamecraft_world::WeaponSlot) -> &str {
+    slot.held_socket
+        .as_deref()
+        .unwrap_or(crate::held_item::HELD_SOCKET)
+}
+
+/// The weapon at `root` (a socket of the entity's model, with what is mounted below it): the
+/// first model mounted there, in the order of the file, and all that is mounted on it.
+fn carried_attached(
+    world: &World,
+    entity: &Entity,
+    model: &gamecraft_world::Model,
+    root: &[String],
+) -> Option<Carried> {
+    let shown = attachments::shown(model);
+    let weapon = shown.iter().find(|s| s.path == root)?;
+    let weapon_root = crate::attachments::relative(world, entity, model, &weapon.path)?;
+    carried_on(
+        world,
+        Mount::Attached(weapon.path.clone()),
+        &weapon.asset,
+        &shown,
+        &mut |path| {
+            Some(weapon_root.inverse() * crate::attachments::relative(world, entity, model, path)?)
+        },
+        muzzle_below(world, &weapon.asset, below_of(model, root)),
+    )
+}
+
+/// What is mounted on the attachment at `path` below `model` (the model's own list for an
+/// empty `path`).
+fn below_of<'a>(model: &'a gamecraft_world::Model, path: &[String]) -> &'a [Attachment] {
+    attachments::walk(model, path)
+        .and_then(|chain| chain.last().map(|a| a.attachments.as_slice()))
+        .unwrap_or(&model.attachments)
+}
+
+/// The weapon of asset `asset` shown as `weapon`, with what is mounted below it (`listed`: the
+/// mounts below it, depth first; those under the weapon's own root are looked through for an
+/// optic): `frame_of` gives the frame of a mount below the weapon, in the weapon's own axes
+/// (the weapon itself is the identity); `muzzle` is its muzzle, in its own axes.
+fn carried_on(
+    world: &World,
+    weapon: Mount,
+    asset: &str,
+    listed: &[attachments::Shown],
+    frame_of: &mut dyn FnMut(&[String]) -> Option<DMat4>,
+    muzzle: Option<[f64; 3]>,
+) -> Option<Carried> {
+    let measured = world.model_held(asset);
+    let hold = measured.map_or_else(Hold::default, HeldModel::hold);
+    let lens = measured.and_then(|m| m.lens_m);
+    // The weapon itself, when its file declares a lens, is the sight; else an optic anywhere
+    // below it that declares one: the first in the file's order.
+    let mut sight_m = lens.unwrap_or(hold.sight_m);
+    let mut sight_is_lens = lens.is_some();
     // Through its own iron sights the weapon's focus is the hold's; through an optic it is
     // the optic's.
     let mut focus_sight = hold.focus;
-    for below in shown.iter().skip(1) {
-        if !below.path.starts_with(&weapon_path) {
+    let root = weapon.path();
+    for below in listed {
+        if below.path.len() <= root.len() || !below.path.starts_with(root) {
             continue;
         }
         let Some(measured) = world.model_held(&below.asset) else {
@@ -772,23 +849,21 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         let Some(lens) = measured.lens_m else {
             continue;
         };
-        let Some(below_root) = crate::attachments::relative(world, entity, model, &below.path)
-        else {
+        let Some(below_root) = frame_of(&below.path) else {
             continue;
         };
-        sight_m = (weapon_root.inverse() * below_root)
+        sight_m = below_root
             .transform_point3(DVec3::from_array(lens))
             .to_array();
         focus_sight = measured.lens_focus.unwrap_or_default();
         sight_is_lens = true;
         break;
     }
-    let muzzle_m = muzzle_of(world, model, &weapon_path, &weapon.asset);
     Some(Carried {
-        weapon: Mount::Attached(weapon_path),
+        weapon,
         hold,
         sight_m,
-        muzzle_m,
+        muzzle_m: muzzle,
         sight_is_lens,
         focus_hip: hold.focus,
         focus_sight,
@@ -804,18 +879,12 @@ pub(crate) fn socket_frame(socket: &gamecraft_world::Socket) -> DMat4 {
     )
 }
 
-/// The muzzle of the weapon at `weapon_path` (whose asset is `asset`), in the weapon's own
+/// The muzzle of the weapon of asset `asset` with `below` mounted on it, in the weapon's own
 /// axes: along the `muzzle` sockets from the weapon down through what is mounted on them; the
-/// front of the weapon's box when it has no such socket. `None` when neither is known.
-fn muzzle_of(
-    world: &World,
-    model: &gamecraft_world::Model,
-    weapon_path: &[String],
-    asset: &str,
-) -> Option<[f64; 3]> {
+/// front of the last model's box when it has no such socket. `None` when neither is known.
+fn muzzle_below(world: &World, asset: &str, below: &[Attachment]) -> Option<[f64; 3]> {
     let mut frame = DMat4::IDENTITY;
-    let mut current: Option<&Attachment> =
-        attachments::walk(model, weapon_path).and_then(|c| c.last().copied());
+    let mut current: Option<&Attachment> = below.iter().find(|m| m.socket == "muzzle");
     let mut asset = asset.to_string();
     let mut depth = 0usize;
     loop {
@@ -827,8 +896,7 @@ fn muzzle_of(
             break;
         };
         frame *= socket_frame(muzzle);
-        let Some(next) = current.and_then(|a| a.attachments.iter().find(|m| m.socket == "muzzle"))
-        else {
+        let Some(next) = current else {
             return Some(frame.w_axis.truncate().to_array());
         };
         if depth >= gamecraft_world::MAX_ATTACHMENT_DEPTH {
@@ -839,15 +907,6 @@ fn muzzle_of(
         current = Some(next);
     }
     world.model_bounds(asset.as_str()).and_then(front_of_box)
-}
-
-/// The muzzle of the model asset `asset` on its own, in its own axes: its `muzzle` socket, else
-/// the front of its box. `None` when neither is known.
-fn muzzle_of_asset(world: &World, asset: &str) -> Option<[f64; 3]> {
-    if let Some(muzzle) = world.model_sockets(asset).and_then(|s| s.get("muzzle")) {
-        return Some(socket_frame(muzzle).w_axis.truncate().to_array());
-    }
-    world.model_bounds(asset).and_then(front_of_box)
 }
 
 /// The middle of the front face (the -Z end) of a model's box.

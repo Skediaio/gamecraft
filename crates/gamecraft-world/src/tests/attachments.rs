@@ -4,9 +4,9 @@
 
 use crate::attachments::{
     Attachment, Attachment as A, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
-    MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
-    in_the_way, is_node_name, is_socket_name, list_sockets, place, socket_name_of, visit_assets,
-    walk,
+    MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, entity_frame,
+    frame_below, hidden_nodes, hidden_nodes_in, in_the_way, is_node_name, is_socket_name,
+    list_sockets, place, shown, shown_in, socket_name_of, visit_assets, walk, walk_in,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -220,6 +220,54 @@ fn a_two_deep_chain_lands_at_the_composed_transform() {
             "{optic:?}"
         );
     }
+}
+
+/// Below a model that is not an entity's own (a slot's model, which is no attachment of the
+/// entity's), the frame of a chain is the one `place` composes for the entity's own model
+/// without the entity's frame: the same bits, level for level.
+#[test]
+fn a_chain_below_a_foreign_model_is_place_without_the_entity() {
+    let mut world = World::new("w", 1);
+    let rifle = rifle(&mut world);
+    let model = rifle.model().unwrap();
+    let sockets = world.all_model_sockets();
+    let own = entity_frame(&rifle, model).inverse();
+    let one = ["rail_top".to_string()];
+    let two = ["rail_top".to_string(), "top".to_string()];
+    for path in [&one[..], &two[..]] {
+        let placed = place(&rifle, model, sockets, path).unwrap();
+        let below = frame_below(&model.asset, &model.attachments, sockets, path).unwrap();
+        assert_eq!(
+            below.to_cols_array(),
+            (own * DMat4::from_cols_array(&placed.matrix)).to_cols_array(),
+            "{path:?}"
+        );
+    }
+    // The model itself; a path that names no attachment; a socket nobody measured.
+    assert_eq!(
+        frame_below(&model.asset, &model.attachments, sockets, &[]).unwrap(),
+        DMat4::IDENTITY
+    );
+    assert!(frame_below(&model.asset, &model.attachments, sockets, &["nope".into()]).is_none());
+    let mut unmeasured = sockets.clone();
+    unmeasured.remove("models/adapter.glb");
+    assert!(frame_below(&model.asset, &model.attachments, &unmeasured, &two).is_none());
+    assert_eq!(walk_in(&model.attachments, &two).unwrap().len(), 2);
+    assert!(walk_in(&model.attachments, &["rail_left".into()]).is_none());
+    // What is shown below it, and what is hidden on it, as for an entity's own model.
+    assert_eq!(shown_in(&model.attachments), shown(model));
+    assert_eq!(
+        hidden_nodes_in(&model.asset, &model.attachments, sockets),
+        hidden_nodes(model, sockets, &[])
+    );
+    assert_eq!(
+        hidden_nodes_in(
+            "models/adapter.glb",
+            &model.attachments[0].attachments,
+            sockets
+        ),
+        hidden_nodes(model, sockets, &one)
+    );
 }
 
 #[test]

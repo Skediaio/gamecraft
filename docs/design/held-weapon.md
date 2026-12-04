@@ -487,9 +487,18 @@ that never switched. The document is not changed by a switch: a command that set
 while the world plays is followed again (nothing is kept from then on).
 
 **The picture.** The window and `view.render` draw the selected slot's model in the hands and
-the other slots' models at their `stowed_socket`, if declared. A slot without a model draws
-nothing. In first person the selected model uses its own hold, sight and muzzle, including for
-the reticle, muzzle flash and own tracers; in third person it follows its `held_socket`.
+the other slots' models at their `stowed_socket`, if declared. A slot's `attachments` (the
+`attachments` of a model component, since 2026-12-04) are drawn on its model, by the one code
+path an entity's own mounts go through: an optic on the rifle's rail is the rifle's sight (the
+red dot is looked through), what it hides of the rifle is hidden, and the hold, the sight, the
+muzzle, the held frame and the picture are those of the same weapon mounted on a plain
+`launcher` character, number for number and pixel for pixel. A slot without a model holds what
+the character's own model mounts at its `held_socket` (else `hand_r`), as a `launcher`
+character's weapon is held, and draws nothing when nothing is mounted there. A slot held
+without a `held_socket` is at `hand_r`. In first person the selected model uses its own hold,
+sight and muzzle, including for the reticle, muzzle flash and own tracers; in third person it
+follows its `held_socket`, and on a body with the canonical skeleton the weapon pose (the
+right hand on its grip) is the selected slot's, following the switch.
 During a switch the outgoing model lowers, then the incoming model rises, using authored
 `holster` and `draw` clips when present. The outgoing parts stay visible for the first half,
 then the incoming parts take over. Plain launchers and mounted attachments keep their existing
