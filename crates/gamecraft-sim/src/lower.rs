@@ -5,7 +5,9 @@
 //! - **Nothing fires until the weapon is up.** A `fire` while it is down is a shot asked for:
 //!   it fires once, in the tick the weapon is up, whether the trigger was a click or is still
 //!   held; a trigger still held then goes on at its rate as ever. A lowered weapon never eats
-//!   a shot the player asked for.
+//!   a shot the player asked for, but a run that starts before the weapon is up puts it back
+//!   down and the shot asked for is dropped with the raise: it fires when the weapon comes up,
+//!   not at the end of a run nobody aimed.
 //! - **A press of `raise_held`** lowers the weapon in the hands at once, or raises it over
 //!   `raise_s` when it is lowered; one while it comes up puts it back down.
 //! - **A run** (the input's `run`, a standing body that asks to move) keeps the weapon down
@@ -131,6 +133,10 @@ impl State {
         let ran = self.running.remove(&id);
         if running {
             self.running.insert(id);
+            // Back down by the run: a raise under way ends there, and a shot asked for with
+            // it (the trigger, held or clicked while it runs, is asked for below).
+            self.raising.remove(&id);
+            self.asked.remove(&id);
         } else if ran && !self.lowered.contains(&id) {
             // The run stopped: up over the raise time, unless the toggle keeps it down.
             self.raising
@@ -315,5 +321,48 @@ mod tests {
         );
         let gate = s.gate(id, Some(&Input::default()), &Posture::default(), 3);
         assert!(gate.up && !gate.fires, "once");
+    }
+
+    #[test]
+    fn a_run_before_the_weapon_is_up_puts_it_back_down_and_drops_the_shot_asked_for() {
+        let mut s = State::default();
+        let id = EntityId(2);
+        s.toggle(id, 10);
+        let fire = Input {
+            fire: true,
+            ..Input::default()
+        };
+        let _ = s.gate(id, Some(&fire), &Posture::default(), 10);
+        let still = Input::default();
+        for _ in 0..3 {
+            let _ = s.gate(id, Some(&still), &Posture::default(), 10);
+        }
+        assert!(
+            matches!(s.weapon_down(id), Some((DownBy::Lowered, raising_s, _)) if raising_s > 0.0),
+            "coming up"
+        );
+        // A run starts: the weapon is down by the run, the whole way.
+        let mut run = Input {
+            run: true,
+            forward: 1.0,
+            ..Input::default()
+        };
+        let gate = s.gate(id, Some(&run), &Posture::default(), 10);
+        assert!(!gate.up && !gate.fires);
+        assert_eq!(
+            s.weapon_down(id),
+            Some((DownBy::Run, 0.0, None)),
+            "down by the run"
+        );
+        // The run stops with the trigger let go: the raise starts anew, and nothing fires
+        // once it is up: the shot asked for went with the first raise.
+        run.run = false;
+        run.forward = 0.0;
+        let mut ups = Vec::new();
+        for _ in 0..10 {
+            ups.push(s.gate(id, Some(&run), &Posture::default(), 10));
+        }
+        assert!(ups.iter().all(|g| !g.fires), "no shot asked for is left");
+        assert!(ups[9].up, "up after the whole raise");
     }
 }
