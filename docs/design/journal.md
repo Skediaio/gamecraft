@@ -77,7 +77,7 @@ JSON rather than JSON lines: the world embedded is a document of its own, and on
 read and checked in one go (`Journal::from_json` refuses unknown fields and another version, and
 reads the world with all of its checks). `final` is the tick and hash after the last entry (after
 `sim.start` when there is none). `ammo` is the ammunition catalog the host handed the simulation
-(2026-12-05, *Replay* below): written only when there is one, so a journal of a host that handed
+(2026-12-04, *Replay* below): written only when there is one, so a journal of a host that handed
 none is written as before; an earlier engine refuses a file that has it (an unknown field)
 rather than replaying a shot without its round.
 
@@ -94,7 +94,7 @@ divergence too, never a crash. Without `to_tick` the final tick and hash are com
 it; a step that crosses it is cut short (`sim.step {ticks}` up to it). Bisecting a bug is then:
 replay to the middle, look at `sim.state`, halve.
 
-A journal embeds the document and, since 2026-12-05, the ammunition catalog the host handed
+A journal embeds the document and, since 2026-12-04, the ammunition catalog the host handed
 the simulation (`Session::set_ammo_catalog`), whose cards the rounds of a launcher's magazine
 fly with (`ballistics.md`, *The round in the shot*). A game built on the engine found that a
 journal with one shot from a weapon fed by a magazine (`inventory.md`, *Weapons*) diverged at

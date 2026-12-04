@@ -43,7 +43,7 @@
 //! and magazines in a vest fires a burst, reloads from the vest, switches to the pistol by key,
 //! fires it and back, and empties the rifle so its magazine is dropped, hashing after each.
 //!
-//! The chambered rifle (`weapon-kit-chamber`, 2026-12-05): the same rifleman with `chamber` on
+//! The chambered rifle (`weapon-kit-chamber`, 2026-12-04): the same rifleman with `chamber` on
 //! its rifle. Five shots with the chamber fed after each, a reload that keeps the chambered
 //! round (31 rounds), five more, a switch to the pistol with the trigger held through it
 //! (nothing fires until it is pressed again) and the slot being left pressed while the rifle is

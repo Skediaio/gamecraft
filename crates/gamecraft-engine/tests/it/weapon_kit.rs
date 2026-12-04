@@ -483,7 +483,7 @@ fn a_reload_stands_still_while_a_transfer_is_under_way() {
     );
 }
 
-// --- Request 41 of the game built on the engine (2026-12-05): a fed weapon's shot replays,
+// --- Request 41 of the game built on the engine (2026-12-04): a fed weapon's shot replays,
 // and the slice 2 points
 // --- the developer decided with it (`docs/design/inventory.md`, *Weapons*).
 
@@ -609,7 +609,7 @@ fn a_journal_with_shots_from_a_fed_weapon_replays_from_its_file() {
     assert_eq!(in_the_well("pistol_a"), 7);
 }
 
-/// Contract 3.1, decided 2026-12-05: with `chamber: true` the first load chambers the
+/// Contract 3.1, decided 2026-12-04: with `chamber: true` the first load chambers the
 /// magazine's first round, so a full 30-round magazine gives 30 shots (25 ball, then the 5
 /// tracers) and no more.
 #[test]
@@ -659,7 +659,7 @@ fn a_chambered_rifle_fires_the_30_rounds_of_a_full_magazine_and_no_more() {
     );
 }
 
-/// Contract 3.1, decided 2026-12-05: a reload while a round is in the chamber keeps that
+/// Contract 3.1, decided 2026-12-04: a reload while a round is in the chamber keeps that
 /// round, so a fresh full magazine then gives 30 + 1 = 31 shots.
 #[test]
 fn a_reload_with_a_round_chambered_gives_31_shots() {
@@ -727,7 +727,7 @@ fn a_reload_with_a_round_chambered_gives_31_shots() {
     );
 }
 
-/// Contract 3.2, decided 2026-12-05: during a switch, pressing the slot being left or the
+/// Contract 3.2, decided 2026-12-04: during a switch, pressing the slot being left or the
 /// slot being drawn does nothing: the switch is not called off, takes no longer, and says
 /// one event when it lands.
 #[test]
@@ -782,7 +782,7 @@ fn pressing_the_slot_left_or_the_slot_drawn_during_a_switch_does_nothing() {
     assert!(c.get("switching").is_none(), "{c}");
 }
 
-/// Contract 3.2, decided 2026-12-05: `weapon_previous` during a switch does nothing; after
+/// Contract 3.2, decided 2026-12-04: `weapon_previous` during a switch does nothing; after
 /// the switch it goes back to the slot held before.
 #[test]
 fn weapon_previous_during_a_switch_does_nothing() {
@@ -854,7 +854,7 @@ fn weapon_previous_during_a_switch_does_nothing() {
     );
 }
 
-/// Contract 3.5, decided 2026-12-05: `weapon_switched` names the slot a weapon was held in
+/// Contract 3.5, decided 2026-12-04: `weapon_switched` names the slot a weapon was held in
 /// before (`from_slot`), whatever was pressed on the way; it is null only from empty hands.
 #[test]
 fn every_switch_of_a_character_that_held_a_weapon_names_the_slot_it_came_from() {
@@ -1002,7 +1002,7 @@ fn from_empty_hands_the_switch_names_no_slot_it_came_from() {
     );
 }
 
-/// Decided 2026-12-05 (the game's request 41): a trigger held through a switch does not fire
+/// Decided 2026-12-04 (the game's request 41): a trigger held through a switch does not fire
 /// the weapon drawn when the switch lands: it fires on a press that starts after the switch.
 #[test]
 fn a_trigger_held_through_a_switch_fires_nothing_until_pressed_again() {
@@ -1100,7 +1100,7 @@ fn another_slot_pressed_during_a_switch_still_replaces_its_target() {
     );
 }
 
-/// Decided 2026-12-05: the rule holds for a weapon without fire modes too. Such a launcher
+/// Decided 2026-12-04: the rule holds for a weapon without fire modes too. Such a launcher
 /// fires while `fire` is held; held through the switch that draws it, it fires nothing until
 /// the trigger is let go and pressed again.
 #[test]

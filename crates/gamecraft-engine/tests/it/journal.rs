@@ -348,7 +348,7 @@ fn a_journal_of_a_world_whose_heightmap_has_no_samples_cannot_replay() {
 }
 
 /// A journal embeds the document and the ammunition catalog the host handed over (since
-/// 2026-12-05): the file of `journal.save` replays in a bare session, round for round. A
+/// 2026-12-04): the file of `journal.save` replays in a bare session, round for round. A
 /// journal without the catalog (one written before it was embedded, or by a host that handed
 /// none) diverges where the first shot names a round nobody handed a card of; in a session
 /// the host gave the catalog again ([`Journal::replay_in`]) it ends on the recorded hash.

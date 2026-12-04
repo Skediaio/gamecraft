@@ -2346,7 +2346,7 @@ fn rounds_left(play: &mut Play<'_>) -> Result<u64, String> {
 /// on key 3, magazines of different fullness in a vest. Fire a burst, reload from the vest
 /// (the fullest is taken, the old one goes back), switch to the pistol by key and fire it, then
 /// empty the rifle so its empty magazine is dropped; hashed after each step and the state read
-/// at the end. The trigger held through each switch fires nothing when it lands (2026-12-05):
+/// at the end. The trigger held through each switch fires nothing when it lands (2026-12-04):
 /// each weapon fires from a press after its switch.
 pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
     let session = kit_session("weapon-kit", false)?;
@@ -2451,7 +2451,7 @@ pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
 }
 
 /// A rifleman whose rifle keeps a round in the chamber (`inventory.md`, *Weapons*; the game's
-/// request 41 of 2026-12-05): five shots with the chamber fed after each, a reload that keeps
+/// request 41 of 2026-12-04): five shots with the chamber fed after each, a reload that keeps
 /// the chambered round (31 rounds then), five more; a switch to the pistol with the trigger
 /// held through it (nothing fires until it is pressed again), the slot being left pressed while
 /// the rifle is drawn again (nothing happens), hashed after each and the state read at the end.
