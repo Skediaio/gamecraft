@@ -27,6 +27,7 @@ mod game_master;
 mod hit_zones;
 mod hostile;
 mod index;
+mod lower;
 mod models;
 mod movement;
 mod orientation;

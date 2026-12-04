@@ -37,6 +37,7 @@ mod inventory;
 mod journal;
 mod lantern;
 mod layers;
+mod lower;
 mod models;
 mod nav;
 mod nav_flatten;

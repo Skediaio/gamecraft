@@ -61,8 +61,15 @@ struct Options {
 
 /// A rifleman: rifle_a on key 1 (a 30-round magazine, 25 ball then 5 tracer), pistol_a on
 /// key 3 (8 rounds), a vest with a 30-round, a 10-round and a 20-round magazine.
-fn rifleman() -> Session {
+pub(crate) fn rifleman() -> Session {
     rifleman_with(Options::default())
+}
+
+/// [`rifleman`], playing.
+pub(crate) fn rifleman_playing() -> Session {
+    let mut s = rifleman();
+    run(&mut s, "sim.start", json!({}));
+    s
 }
 
 /// [`rifleman`] as `options` says.

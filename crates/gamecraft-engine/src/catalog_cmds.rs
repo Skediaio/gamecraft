@@ -916,6 +916,14 @@ const LAUNCHER_FIELDS: &[Field] = &[
          chamber), 0 to 3600; a reload with rounds left takes `reload_s`. Only a launcher on an \
          item with a magazine well uses it. Written only when set. Default `reload_s`.",
     ),
+    field(
+        "raise_s",
+        "number",
+        Some("s"),
+        "Seconds the weapon takes to come up, from lowered or from the run's pose: nothing \
+         fires until it is up, and a shot asked meanwhile fires once it is. Above 0 and at \
+         most 3600. Written only when set. Default 0.25.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[

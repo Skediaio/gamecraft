@@ -79,7 +79,10 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      greatest share of its thickness lost anywhere; `plate.set_wear`, `plate.replace`: \
      design/ballistics.md, *Plates wear*), reload?: {done, total_s, left_s, empty} (the reload \
      under way, for the picture: how far it is, 0 to 1, its whole time and whether the weapon \
-     was empty; only while one is: `design/held-weapon.md`, *A visible reload*)]";
+     was empty; only while one is: `design/held-weapon.md`, *A visible reload*), \
+     weapon_down?: {by, raising_s} (its weapon is down: by `lowered` on a toggle or by `run` \
+     while it runs; `raising_s` is the time until it is up, 0 while it stays down; nothing \
+     fires until then; only while it is: `design/held-weapon.md`, *Lowered on a toggle*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -270,6 +273,15 @@ fn characters(sim: &Sim) -> Vec<Value> {
                         "left_s": reload.left_s,
                         "empty": reload.empty,
                     }),
+                );
+            }
+            // Only while its weapon is down or coming up: what put it down, for the picture.
+            if let Some(down) = sim.weapon_down(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert(
+                    "weapon_down".to_owned(),
+                    json!({"by": down.by, "raising_s": down.raising_s}),
                 );
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
@@ -899,6 +911,18 @@ fn input_spec() -> CommandSpec {
                  trigger. Refused for a character without weapon slots.",
             ),
             param(
+                "raise_held",
+                T::Boolean,
+                "True for one tick: a toggle. The weapon in the character's hands is lowered \
+                 against its chest (the muzzle down), or comes up again over the weapon's \
+                 `raise_s` (0.25 s by default). While it is down nothing fires, and a `fire` \
+                 while it is down raises it and fires once it is up, so a lowered weapon never \
+                 eats a shot; `sim.state` lists `weapon_down` while it is. A run keeps the \
+                 weapon down too and it comes up by itself when the run stops. The tick that \
+                 takes it clears the field; nothing for a character without a weapon in its \
+                 hands.",
+            ),
+            param(
                 "actions",
                 T::Object,
                 "The actions a pack declares that are on, by name: `true` or 1 for a button, a \
@@ -972,6 +996,7 @@ fn input_json(id: u64, i: &Input) -> Value {
             ("weapon_switch", i.weapon_switch),
             ("weapon_previous", i.weapon_previous),
             ("reload", i.reload),
+            ("raise_held", i.raise_held),
         ] {
             if on {
                 fields.insert(name.into(), json!(true));
@@ -1243,6 +1268,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.bool("reload")? {
         record.reload = v;
+    }
+    if let Some(v) = p.bool("raise_held")? {
+        record.raise_held = v;
     }
     if let Some(given) = p.value("actions") {
         record.actions = actions_on(given, "actions")?;
