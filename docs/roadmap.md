@@ -66,7 +66,8 @@ found these gaps, now part of the milestones named:
   bitmap fonts) OFL, in every pack, which blocks a game with its own or bought art. Proposed in
   `decisions.md` (*A game's own assets*): the licence record stays required and is listed by
   `asset.credits`, any SPDX id or `proprietary` is accepted, and the CC0/CC-BY rule is checked
-  for this repository's own packs by a test. Open for the developer.
+  for this repository's own packs by a test. Decided by the developer 2026-12-04
+  (`decisions.md`); being built.
 - **2D** (*Versatile engine*): a view camera with an orthographic projection as data (today
   only the shadows use one), sprites in the world and tile maps (today sprites are only quads
   over the screen), drawn by VisionCraft.

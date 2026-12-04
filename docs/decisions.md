@@ -8,6 +8,18 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: A game's own assets may carry any licence; the engine's repository holds only free ones
+
+- **The developer's rule**: GameCraft is the foundation. What people build with it is theirs,
+  but no licensed work goes into the engine itself.
+- **The loader** accepts a licence record with any SPDX id or `proprietary` in any pack. Every
+  asset still needs its record (`assets/<path>.license.json`), and `asset.credits` lists it with
+  its licence, author and source.
+- **This repository** (the engine, its tests, `examples/`) holds only CC0, CC-BY and, for bitmap
+  fonts, OFL. A test over the repository enforces it, no longer the loader.
+- This closes the licence part of the open *A game's own assets*; streaming and attachment points
+  stay open there.
+
 ### 2026-12-03: The HUD and the inventory screen are drawn with egui
 
 The developer's decision: the heads-up display and the inventory screen are drawn with
@@ -4809,10 +4821,8 @@ browsers, and whether determinism is used for more than testing (rollback, locks
 The engine repository holds only the small example packs that test it (rule 16), under CC0 or
 CC-BY (rule 15). A real game lives in a repository of its own, with its own art. Open:
 
-- The loader refuses every asset that is not CC0 or CC-BY, in *every* pack. That is right for
-  this repository but blocks a game that ships its own or bought art. Proposed: the record stays
-  required and `asset.credits` lists it, but the licence is any SPDX id or `proprietary`; the
-  CC0/CC-BY rule is checked for the repository's own examples by a test, not by the loader.
+- ~~The loader refuses every asset that is not CC0 or CC-BY, in *every* pack.~~ Closed
+  2026-12-04 (*A game's own assets may carry any licence*, above).
 - Equipment made of parts (a scope on a rail, a part swapped for another) needs attachment
   points kept from a model's nodes and a slot mechanism in the engine (M5); today the glTF
   reader merges the nodes away.
