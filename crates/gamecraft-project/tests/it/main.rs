@@ -9,6 +9,7 @@ mod held;
 mod hidden_nodes;
 mod lod;
 mod lod_twins;
+mod manifest;
 mod map;
 mod nodes;
 mod project;

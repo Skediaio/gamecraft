@@ -24,7 +24,7 @@ copies of the two files instead.";
 
 /// The architecture of the AppImage: the label of the file, the machine of the binaries and of
 /// the pinned packer and runtime.
-const ARCH: &str = "x86_64";
+pub(crate) const ARCH: &str = "x86_64";
 
 /// The packer, appimagetool 1.9.1 for x86_64 (AppImage/appimagetool, MIT). It is an AppImage
 /// itself, with its own squashfs tools; `file` and `desktop-file-validate` it runs on the system.
@@ -70,20 +70,19 @@ fi
 exec \"$here/usr/bin/gamecraft\" \"$@\"
 ";
 
-/// The desktop entry at the root of the AppDir: what a desktop environment shows and runs.
-const DESKTOP_FILE: &str = "\
-[Desktop Entry]
-Type=Application
-Name=GameCraft
-Comment=Build, walk through and play game worlds
-Exec=gamecraft %F
-Icon=gamecraft
-Terminal=false
-Categories=Game;
-";
+/// The engine's own desktop entry: what a desktop environment shows and runs for the
+/// engine's AppImage.
+#[cfg(test)]
+fn engine_desktop_file() -> String {
+    desktop_file(
+        "gamecraft",
+        "GameCraft",
+        "Build, walk through and play game worlds",
+    )
+}
 
 /// The icon of the window, 256 x 256, drawn for this repository (`apps/gamecraft/icon`).
-const ICON: &[u8] = include_bytes!("../../apps/gamecraft/icon/gamecraft.png");
+pub(crate) const ICON: &[u8] = include_bytes!("../../apps/gamecraft/icon/gamecraft.png");
 
 /// The command line of `appimage`: `--tag <tag> --out <dir>`.
 pub fn main<I: IntoIterator<Item = String>>(args: I) -> Result<(), String> {
@@ -131,16 +130,42 @@ pub fn run(tag: &str, out: &str) -> Result<(), String> {
     }
     let target = crate::wasm_hash::target_dir(&crate::cargo())?;
     let binaries = binaries(&target)?;
-    let scratch = Scratch::new(&target)?;
-    let appdir = scratch.path().join("gamecraft.AppDir");
-    write_appdir(&appdir, &binaries)?;
     let out = absolute(Path::new(out))?;
     create_dir_all(&out)?;
     let output = out.join(file_name(tag));
+    let bytes = pack(&target, &binaries, &engine_desktop(), &output, tag)?;
+    println!(
+        "appimage: wrote {} ({} MB)",
+        output.display(),
+        megabytes(bytes)
+    );
+    Ok(())
+}
+
+/// The AppImage of the AppDir `desktop` describes over the release `binaries`, packed into
+/// `output` (absolute paths; the folder exists): the AppDir is built in a scratch folder of
+/// the target directory and removed once the image is written, which a failed run leaves for
+/// a look. Returns the bytes of the image. The same binaries and files give the same bytes:
+/// every file and folder of the AppDir has a fixed mode, and the image's times are the
+/// fixed epoch ([`export::zip::FIXED_TIME`]) through `SOURCE_DATE_EPOCH`.
+pub(crate) fn pack(
+    target: &Path,
+    binaries: &[PathBuf; 2],
+    desktop: &Desktop,
+    output: &Path,
+    version: &str,
+) -> Result<u64, String> {
+    let scratch = Scratch::new(target, "appimage")?;
+    let appdir = scratch.path().join(format!("{}.AppDir", desktop.id));
+    write_appdir(&appdir, binaries, desktop)?;
     let tool = TOOL.file()?;
     let runtime = RUNTIME.file()?;
     println!("appimage: {} into {}", appdir.display(), output.display());
-    let mut command = pack_command(&tool, &runtime, &appdir, &output, tag);
+    let mut command = pack_command(&tool, &runtime, &appdir, output, version);
+    command.env(
+        "SOURCE_DATE_EPOCH",
+        crate::export::zip::FIXED_EPOCH.to_string(),
+    );
     let status = command
         .status()
         .map_err(|e| format!("Could not start `{}`: {e}.", tool.display()))?;
@@ -150,7 +175,7 @@ pub fn run(tag: &str, out: &str) -> Result<(), String> {
             scratch.path().display()
         ));
     }
-    let bytes = fs::metadata(&output)
+    let bytes = fs::metadata(output)
         .map_err(|e| {
             format!(
                 "appimagetool ended well, but `{}` is not there to read: {e}.",
@@ -158,18 +183,26 @@ pub fn run(tag: &str, out: &str) -> Result<(), String> {
             )
         })?
         .len();
-    println!(
-        "appimage: wrote {} ({} MB)",
-        output.display(),
-        megabytes(bytes)
-    );
     fs::remove_dir_all(scratch.path()).map_err(|e| {
         format!(
             "The AppImage is written, but the AppDir `{}` could not be removed: {e}.",
             scratch.path().display()
         )
     })?;
-    Ok(())
+    Ok(bytes)
+}
+
+/// The engine's own AppImage: the window and the command line, the engine's icon and name,
+/// no game beside them.
+fn engine_desktop() -> Desktop {
+    Desktop {
+        id: "gamecraft".to_string(),
+        name: "GameCraft".to_string(),
+        comment: "Build, walk through and play game worlds".to_string(),
+        icon: ICON.to_vec(),
+        app_run: APPRUN.to_string(),
+        files: Vec::new(),
+    }
 }
 
 /// The tag names the file, so it is kept to what a file name holds: one to sixty-four letters,
@@ -197,7 +230,7 @@ fn file_name(tag: &str) -> String {
 
 /// The release binaries, `gamecraft` and `gamecraft-cli`, where the release build of this
 /// workspace put them.
-fn binaries(target: &Path) -> Result<[PathBuf; 2], String> {
+pub(crate) fn binaries(target: &Path) -> Result<[PathBuf; 2], String> {
     let release = target.join("release");
     let paths = [release.join("gamecraft"), release.join("gamecraft-cli")];
     for path in &paths {
@@ -238,19 +271,72 @@ fn check_x86_64_elf(path: &Path) -> Result<(), String> {
     if is { Ok(()) } else { Err(not()) }
 }
 
+/// What an AppImage shows and starts besides its binaries: the desktop entry and the icon at
+/// the root of the AppDir (both named after `id`), `AppRun`, and the files that lie beside
+/// them (a game an export bundled: `export.rs`).
+pub(crate) struct Desktop {
+    /// The desktop entry's name, `<id>.desktop`, and its icon's, `<id>.png`: ASCII letters,
+    /// digits, `-` and `_`, starting with a letter.
+    pub id: String,
+    /// `Name=` of the desktop entry: the window's, or the game's.
+    pub name: String,
+    /// `Comment=` of the desktop entry.
+    pub comment: String,
+    /// The icon, a PNG.
+    pub icon: Vec<u8>,
+    /// `AppRun`, the script the AppImage starts.
+    pub app_run: String,
+    /// The files at the root of the AppDir beside `AppRun`, in path order: the marker, the
+    /// project folder and the credits of a bundled game.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
 /// Builds the AppDir in `dir`: the window and the CLI in `usr/bin`, `AppRun`, the desktop file,
-/// the icon with its `.DirIcon` link, and the licences of the window and of the runtime.
-fn write_appdir(dir: &Path, binaries: &[PathBuf; 2]) -> Result<(), String> {
+/// the icon with its `.DirIcon` link, [`Desktop::files`] at the root, and the licences of the
+/// window and of the runtime.
+pub(crate) fn write_appdir(
+    dir: &Path,
+    binaries: &[PathBuf; 2],
+    desktop: &Desktop,
+) -> Result<(), String> {
+    let Desktop {
+        id,
+        name,
+        comment,
+        icon,
+        app_run,
+        files,
+    } = desktop;
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || !id.starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        return Err(format!(
+            "`{id}` is not a name for a desktop entry: ASCII letters, digits, `-` and `_`, \
+             starting with a letter"
+        ));
+    }
     let [window, cli] = binaries;
     let bin = dir.join("usr").join("bin");
     create_dir_all(&bin)?;
     copy_binary(window, &bin.join("gamecraft"))?;
     copy_binary(cli, &bin.join("gamecraft-cli"))?;
-    write_file(&dir.join("AppRun"), APPRUN)?;
+    write_file(&dir.join("AppRun"), app_run)?;
     executable(&dir.join("AppRun"))?;
-    write_file(&dir.join("gamecraft.desktop"), DESKTOP_FILE)?;
-    write_file(&dir.join("gamecraft.png"), ICON)?;
-    link(&dir.join(".DirIcon"), "gamecraft.png")?;
+    write_file(
+        &dir.join(format!("{id}.desktop")),
+        desktop_file(id, name, comment),
+    )?;
+    write_file(&dir.join(format!("{id}.png")), icon)?;
+    link(&dir.join(".DirIcon"), &format!("{id}.png"))?;
+    for (path, bytes) in files {
+        let target = dir.join(path);
+        if let Some(folder) = target.parent() {
+            create_dir_all(folder)?;
+        }
+        write_file(&target, bytes)?;
+    }
     let licences = dir.join("usr").join("share").join("licenses");
     create_dir_all(&licences.join("gamecraft"))?;
     create_dir_all(&licences.join("type2-runtime"))?;
@@ -263,6 +349,15 @@ fn write_appdir(dir: &Path, binaries: &[PathBuf; 2]) -> Result<(), String> {
         include_str!("../licenses/type2-runtime.LICENSE"),
     )?;
     Ok(())
+}
+
+/// The desktop entry: `Exec=gamecraft`, the window in `usr/bin`; `%F` gives a world file
+/// dropped on the launcher to the window as its argument.
+fn desktop_file(id: &str, name: &str, comment: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName={name}\nComment={comment}\nExec=gamecraft \
+         %F\nIcon={id}\nTerminal=false\nCategories=Game;\n"
+    )
 }
 
 /// The command that runs appimagetool on the AppDir.
@@ -448,7 +543,7 @@ fn parse_sha256sum(line: &str) -> Result<String, String> {
 }
 
 /// Whether `program` is on `PATH`; the error names the package that holds it.
-fn need(program: &str, package: &str) -> Result<(), String> {
+pub(crate) fn need(program: &str, package: &str) -> Result<(), String> {
     find_program(program).map(|_| ()).ok_or_else(|| {
         format!(
             "`{program}` is not on PATH. Install it (`sudo apt install {package}` on Debian and \
@@ -458,7 +553,7 @@ fn need(program: &str, package: &str) -> Result<(), String> {
 }
 
 /// Where a program is on `PATH`; `None` when it is not there.
-fn find_program(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
@@ -466,7 +561,7 @@ fn find_program(program: &str) -> Option<PathBuf> {
 }
 
 /// Whether `path` is a file that can be run.
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
@@ -486,12 +581,12 @@ fn is_executable(path: &Path) -> bool {
 
 /// The folder the AppDir is built in: `<target>/appimage`, emptied at the start of a run and at
 /// the end of a successful one. A failed run leaves it, to be looked at.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     /// The folder, new and empty, whatever an earlier run left.
-    fn new(target: &Path) -> Result<Self, String> {
-        let dir = target.join("appimage");
+    pub(crate) fn new(target: &Path, name: &str) -> Result<Self, String> {
+        let dir = target.join(name);
         match fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!(
@@ -505,14 +600,14 @@ impl Scratch {
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
 
 /// `path` made absolute: the packer runs from an extraction of its own, and a relative AppDir or
 /// output would then be looked for in the wrong place.
-fn absolute(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path.to_path_buf());
     }
@@ -528,13 +623,13 @@ fn megabytes(bytes: u64) -> String {
 
 /// The mode of a program in an AppImage, of a folder and of a file: fixed, so that the image
 /// does not depend on the umask or the access lists of the machine it is built on.
-const PROGRAM_MODE: u32 = 0o755;
+pub(crate) const PROGRAM_MODE: u32 = 0o755;
 const FOLDER_MODE: u32 = 0o755;
-const FILE_MODE: u32 = 0o644;
+pub(crate) const FILE_MODE: u32 = 0o644;
 
 /// Creates `dir` and the parents it needs, each with [`FOLDER_MODE`]. Folders that are there
 /// already (the build folder, its parents) are left as they are.
-fn create_dir_all(dir: &Path) -> Result<(), String> {
+pub(crate) fn create_dir_all(dir: &Path) -> Result<(), String> {
     if dir.as_os_str().is_empty() || dir.is_dir() {
         return Ok(());
     }
@@ -550,13 +645,13 @@ fn create_dir_all(dir: &Path) -> Result<(), String> {
 }
 
 /// Writes `bytes` to `path`, a read-only file ([`FILE_MODE`]).
-fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+pub(crate) fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("Could not write `{}`: {e}.", path.display()))?;
     set_mode(path, FILE_MODE)
 }
 
 /// Copies a release binary into the AppDir, executable by everyone.
-fn copy_binary(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_binary(from: &Path, to: &Path) -> Result<(), String> {
     fs::copy(from, to).map_err(|e| {
         format!(
             "Could not copy `{}` to `{}`: {e}.",
@@ -569,7 +664,7 @@ fn copy_binary(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Sets the permission bits of `path` to `mode`.
 #[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| {
         format!(
@@ -586,13 +681,13 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
 }
 
 /// Marks `path` a program for everyone ([`PROGRAM_MODE`]).
-fn executable(path: &Path) -> Result<(), String> {
+pub(crate) fn executable(path: &Path) -> Result<(), String> {
     set_mode(path, PROGRAM_MODE)
 }
 
 /// Makes `link` a symbolic link to `target`, a name beside it.
 #[cfg(unix)]
-fn link(link: &Path, target: &str) -> Result<(), String> {
+pub(crate) fn link(link: &Path, target: &str) -> Result<(), String> {
     std::os::unix::fs::symlink(target, link)
         .map_err(|e| format!("Could not link `{}` to `{target}`: {e}.", link.display()))
 }
@@ -693,7 +788,7 @@ mod tests {
         let window = elf(&release.join("gamecraft"), 0x3e, b"window");
         let cli = elf(&release.join("gamecraft-cli"), 0x3e, b"cli");
         let appdir = temp.path().join("gamecraft.AppDir");
-        write_appdir(&appdir, &[window.clone(), cli.clone()]).unwrap();
+        write_appdir(&appdir, &[window.clone(), cli.clone()], &engine_desktop()).unwrap();
 
         assert_eq!(
             fs::read(appdir.join("usr/bin/gamecraft")).unwrap(),
@@ -797,9 +892,10 @@ mod tests {
 
     #[test]
     fn the_desktop_file_passes_desktop_file_validate() {
+        let file = engine_desktop_file();
         assert!(
-            DESKTOP_FILE.starts_with("[Desktop Entry]"),
-            "there is no desktop file: {DESKTOP_FILE:?}"
+            file.starts_with("[Desktop Entry]"),
+            "there is no desktop file: {file:?}"
         );
         let Some(validate) = find_program("desktop-file-validate") else {
             eprintln!("desktop-file-validate is not on PATH: skipped");
@@ -807,7 +903,7 @@ mod tests {
         };
         let temp = Temp::new("validate");
         let path = temp.path().join("gamecraft.desktop");
-        fs::write(&path, DESKTOP_FILE).unwrap();
+        fs::write(&path, &file).unwrap();
         let out = Command::new(validate).arg(&path).output().unwrap();
         assert!(
             out.status.success(),

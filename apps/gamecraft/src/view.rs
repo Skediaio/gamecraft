@@ -183,6 +183,8 @@ impl GameView {
         let mut effects = game.effects();
         effects.tracers.extend(game.gm_markers(&world));
         self.renderer.set_effects(&effects);
+        self.renderer
+            .set_debug_shapes(game.session().debug_shapes());
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
         for shot in game.take_shots() {
             self.renderer

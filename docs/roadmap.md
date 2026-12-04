@@ -48,10 +48,10 @@ What is left, per milestone (the details are in each section):
 | M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
-| M8 Audio | three steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
+| M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done | menus as data (pause, settings, key bindings), interface from scripts |
-| M11 Mods and distribution | format versions done | version keys of the other readers, a game's own assets, the AppImage, a web export and a Windows build per example, the browser place |
+| M11 Mods and distribution | format versions, a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | version keys of the other readers, a Windows build on a runner with its linker, an export of every example in the release workflow, the browser place |
 
 ### Found by comparing with other engines (2026-12-04)
 
@@ -71,15 +71,26 @@ found these gaps, now part of the milestones named:
   fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
   world and tile maps still need VisionCraft support.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
-- **Debug drawing** (M1): lines, boxes, spheres and text in the world, put there by a command
-  and seen in the window and in `view.render`, so an agent can show what it means.
+- **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
+  `view.render`, including optional overlays for raycasts and navigation paths
+  ([design](design/debug-draw.md)).
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
   (M7), both in pack files.
-- **Music and a mixer** (M8): music tracks and buses with volumes, set by commands and scripts.
+- **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
+  five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
+  session plays and crossfades music on its own clock (`music.play`, `music.stop`,
+  `music.state`: in no state hash and no journal, a trigger may run them), the window mixes by
+  the buses through Web Audio and its native mixer, and the pause menu has the player's own
+  volumes (`audio.player.set`), kept in the player's settings
+  (`decisions.md`, *Music is not simulation state*; `design/sound.md`, *Music and the mixer*).
 - **Localisation and accessibility** (M10): text by key in language files, a font size and
   colour-blind palettes for the HUD and the menus.
-- **Exports** (M11): a web export, an AppImage and a Windows build of a game made with
-  GameCraft, not only of the engine's own apps.
+- **Exports** (M11): **done 2026-12-04** as `cargo xtask export --project <dir> --world <id>
+  --target <web|linux|windows> --out <dir>` (`releasing.md`, *Exporting a game*): one checked
+  bundle (a marker that names the game, the credits, only the files the world uses), wrapped
+  as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. Open under M11:
+  the Windows target on a build machine with its linker (the pool has none), and an export of
+  every example in the release workflow.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -939,14 +950,26 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 `walk`, `run`, `crouch_idle`, `crouch_walk`; `tools/characters/README.md`), so a character in it
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
-follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
-first-person body, foot IK, retargeted mocap for the clips, and `anim.*`.
+follow their joint (the palette remap by name is ready), the hidden-under-layer rules, foot
+IK, retargeted mocap for the clips, and `anim.*`.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
 wearer's palette, rigid gear on its socket, layers, `hides`, `covers`, variants,
 `first_person`; a soldier holds his weapon by its grip, low and aimed in every stance, the
 support hand on `socket_handguard`. Left of this paragraph: (b), (c), (d).
+
+**Done 2026-12-04: the first-person body** (asked for by the sandbox game, requests 47 and
+53; `design/held-weapon.md`, *The body in the first person*): the character the view looks
+through draws its own body without its head and neck, back faces culled, posed by the weapon
+the held view drew, both hands on it at the hip and aimed; a helmet, skinned or rigid, draws
+nothing in its own view. The third person's pictures are byte-identical to the commit before.
+
+**Done 2026-12-04: the cheek weld** (the sandbox game's request 60; `design/characters.md`,
+*The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40
+degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is
+the one that puts the stock's butt in the shoulder pocket: within 5 cm standing, measured
+on the mannequin for three stocks; crouched and prone are stated looser.
 
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
@@ -1096,6 +1119,13 @@ hash moves where nobody steers on the mesh). Open: off-mesh links (what they nee
 obstacle; avoidance for a patrol and a player's character; AI teams that act together
 (squads with a leader, bounding overwatch, shared knowledge of threats).
 
+The AI numbers are done (2026-12-04, `design/ai.md`): skill, precision, spot time, settling
+aim, courage, cover search, calm and alertness as optional fields of `behaviour`; knowledge of
+an enemy that builds up, derived alertness, stress from near misses, cover with a hide and peek
+cycle; `ai.set`, `ai.inspect` and `query.cover`; the `ai-skill` scenario. A behaviour that
+sets none of them decides as before, and no hash moved. Open: teams that act together, cover
+from vegetation, alertness that changes what a patrol does.
+
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
 agent outside the engine drives one character by the same input records as a player; the top-down
@@ -1130,6 +1160,15 @@ beyond each layer's design distance, the HDR window and a voice budget, the firs
 shot; the first game's draft loads as it is. Open: the flyby (the simulation has no flyby
 event), ~~sound in the release binaries~~ (done 2026-12-03; development builds opt in), surfaces for steps, bands, ambience that follows
 weather and place, arrival times in `sound.audible`.
+Step 4, music and the mixer, built 2026-12-04 (`design/sound.md`, *Music and the mixer*):
+buses as data of the world (`audio.bus.add/set/remove/list`, beside the engine's `master`,
+`effects`, `music`, `ui` and `voice`), fades, ducks under a bus that sounds (`audio.duck`),
+tracks as data (`music.add/remove`); the session plays music with an equal-power crossfade
+(`music.play/stop/state`) on its own clock, in no state hash and no journal, from a trigger's
+`do` too; the window mixes every voice through its chain of buses up to master (Web Audio in
+the browser, a native mixer behind `cpal`), decodes a track ahead and loops it as one stream,
+applies the ducks, and the pause menu has the player's own volumes (`audio.player.set`), kept
+in the player's settings with the controls.
 
 **Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
 follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival
@@ -1428,6 +1467,21 @@ release workflow only calls it, so a local run and CI build the same file. Proje
 general lives in `xtask`, not in scripts in other languages; the one exception is an offline asset
 generator that wraps a library only Python has (`tools/characters/base_body.py`, over Anny), whose
 output is committed and which neither the engine, the tests nor CI run.
+
+**Exporting a game** (2026-12-04): `cargo xtask export --project <dir> --world <id> --target
+<web|linux|windows> --out <dir>` makes a game of a project as something a player opens
+(`releasing.md`, *Exporting a game*; `decisions.md`, 2026-12-04). The project is opened with
+the checks of `project.open` through the release CLI first; the bundle is the marker
+`game.gamecraft.json` (which the window reads beside its program, or beside the page, and
+which gives the game its name, version and icon from the root pack), `credits.txt` from
+`asset.credits`, and only the files the world uses: natively the packs mirrored under `game/`
+in load order, so a mod's relative paths still resolve; for the Web the world as one file
+with its assets and its ground. The bundle is opened again from inside itself and compared
+with the project before a target wraps it: a static folder (WebGPU in the browser), the
+engine's AppImage with the game in it, or a zip with `gamecraft.exe` cross-built for
+`x86_64-pc-windows-gnu` (which needs that target's linker where the export runs; the pool has
+none, so the Windows target is not exercised there yet). Open under M11: an export of every
+example in the release workflow, and a Windows build on a runner with its linker.
 
 **Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
 export of every example, every reader carries a format version, and a person in the browser

@@ -763,7 +763,7 @@ fn add_once(out: &mut Vec<EntityId>, id: EntityId) {
 
 /// The characters `entity` names, in the order given (a tag adds its characters in id order),
 /// each once: the first leads a formation.
-fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, CommandError> {
+pub(crate) fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, CommandError> {
     let v = p
         .value("entity")
         .ok_or_else(|| bad("missing `entity`: a character, `tag:<tag>` or a list"))?;

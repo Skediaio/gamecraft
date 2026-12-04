@@ -1,6 +1,7 @@
 //! `gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high]
 //! [--invert-look] [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG]`: the
-//! window natively; the same binary built for `wasm32-unknown-unknown` is the page Trunk
+//! window natively, and the game an export put beside it when no world is given
+//! (`src/bundled.rs`); the same binary built for `wasm32-unknown-unknown` is the page Trunk
 //! serves.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,10 +41,25 @@ fn main() -> std::process::ExitCode {
         volume: args.volume,
         muted: args.mute,
     };
-    let game = match &args.world {
-        Some(path) if path.is_dir() => gamecraft::game::Game::from_project(path, &start),
-        Some(path) => gamecraft::game::Game::from_world_file(path, args.pack.as_deref(), &start),
-        None => gamecraft::game::Game::open(gamecraft_engine::example_world(), &start),
+    // A bundled game (`src/bundled.rs`): without a world, the game an export put beside the
+    // program, named by its marker.
+    let bundled = match &args.world {
+        Some(_) => None,
+        None => match gamecraft::bundled::beside_program() {
+            Ok(bundled) => bundled,
+            Err(e) => {
+                eprintln!("gamecraft: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let game = match (&args.world, &bundled) {
+        (Some(path), _) if path.is_dir() => gamecraft::game::Game::from_project(path, &start),
+        (Some(path), _) => {
+            gamecraft::game::Game::from_world_file(path, args.pack.as_deref(), &start)
+        }
+        (None, Some((marker, game))) => gamecraft::game::Game::from_bundle(marker, game, &start),
+        (None, None) => gamecraft::game::Game::open(gamecraft_engine::example_world(), &start),
     };
     let game = match game {
         Ok(game) => game,

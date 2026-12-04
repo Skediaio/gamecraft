@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 16] = [
+pub(crate) const WORLD_KEYS: [&str; 17] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -40,6 +40,7 @@ pub(crate) const WORLD_KEYS: [&str; 16] = [
     "timers",
     "materials",
     "audio_environment",
+    "audio",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -221,6 +222,12 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     // keeps its file.
     if let Some(audio) = &world.audio_environment {
         map.insert("audio_environment".into(), to(serde_json::to_value(audio))?);
+    }
+    // The mixer (buses, music tracks, ducks; `docs/design/sound.md`, *Music and the mixer*)
+    // likewise. A pack's `audio` replaces what a pack below wrote, as its lists replace
+    // theirs: a mod that adds a bus repeats the buses it keeps.
+    if let Some(mixer) = world.audio.as_ref().filter(|a| !a.is_empty()) {
+        map.insert("audio".into(), to(serde_json::to_value(mixer))?);
     }
     Ok(map)
 }

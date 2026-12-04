@@ -323,6 +323,27 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if name == "audio.bus.remove" {
+            // Its example names a bus the example world has not: it gets one first.
+            s.run("audio.bus.add", &json!({"name": example["bus"]}))
+                .unwrap();
+        }
+        if name == "audio.duck.remove" {
+            // Its example names a duck the example world has not: it gets one first.
+            s.run(
+                "audio.duck",
+                &json!({"bus": example["bus"], "under": example["under"], "amount_db": -12,
+                        "attack_s": 0.2, "release_s": 1.0}),
+            )
+            .unwrap();
+        }
+        if name == "music.remove" {
+            s.run(
+                "music.add",
+                &json!({"id": example["id"], "files": ["assets/music/menu.ogg"]}),
+            )
+            .unwrap();
+        }
         if name == "script.remove" {
             s.run(
                 "script.add",

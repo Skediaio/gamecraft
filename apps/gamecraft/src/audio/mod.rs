@@ -26,7 +26,11 @@ pub mod backend;
 pub mod bank;
 pub mod hdr;
 pub mod layers;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mix;
+pub mod music;
 pub mod sample;
+pub mod stream;
 pub mod synth;
 pub mod zones;
 
@@ -42,10 +46,16 @@ use backend::Backend;
 pub use bank::Bank;
 use hdr::Hdr;
 use layers::{Kind, LayerVoice, MixIn};
+pub use music::Loader;
+use music::{BusMix, BusState, Music};
 use sample::Sample;
 
 pub use backend::{Cue, NullBackend};
 pub use zones::Zones;
+
+/// Most sample voices sounding at once; a cue beyond them is left out (the quietest makes
+/// way). A music voice does not count: there are at most a few.
+pub const MAX_VOICES: usize = 48;
 
 /// The level at the ear, decibels, from which a sample plays at its whole amplitude: louder
 /// than a speaker goes.
@@ -206,6 +216,14 @@ pub struct Audio {
     air_db_per_km: f64,
     /// How many voices the HDR window and the budget left out since the last ask.
     culled: usize,
+    /// The buses of the world as the session mixes them now (their chains, with the fades)
+    /// and what sounds on each, for the ducks ([`Audio::set_buses`]).
+    bus_mix: Vec<BusMix>,
+    bus_state: BusState,
+    /// The player's own volumes, 0 to 1, by bus: the pause menu's sliders, never the world's.
+    player: HashMap<String, f32>,
+    /// The music that plays, following the session ([`Audio::music_follow`]).
+    music: Music,
 }
 
 impl Audio {
@@ -225,6 +243,10 @@ impl Audio {
             last_file: HashMap::new(),
             air_db_per_km: AIR_REFERENCE_DB_PER_KM,
             culled: 0,
+            bus_mix: Vec::new(),
+            bus_state: BusState::default(),
+            player: HashMap::new(),
+            music: Music::new(),
         }
     }
 
@@ -443,8 +465,17 @@ impl Audio {
         if gain <= 0.0 {
             return;
         }
+        let bus = self.bus_of(gamecraft_project::DEFAULT_LAYER_BUS);
+        self.sounds_until(&bus, when_s, sample.duration_s());
         self.backend
-            .play(Cue::plain(sample, when_s, gain, sound.pan));
+            .play(Cue::plain(sample, when_s, gain, sound.pan, &bus));
+    }
+
+    /// Notes that something sounds on `bus` from `when_s` for `duration_s`: the ducks of the
+    /// buses it is under hold while it does.
+    fn sounds_until(&mut self, bus: &str, when_s: f64, duration_s: f64) {
+        let until = when_s + duration_s.max(0.0);
+        self.bus_state.sounds_until(bus, until);
     }
 
     /// The layers of an event for a sound: chosen, levelled, let through the HDR window and
@@ -536,6 +567,12 @@ impl Audio {
             }
             self.hdr
                 .sounded(when_s, voice.faded_db(), Arc::clone(&sample));
+            let bus = self.bus_of(&voice.bus);
+            self.sounds_until(
+                &bus,
+                when_s,
+                sample.frames() as f64 / f64::from(sample.rate_hz.max(1)) / f64::from(voice.rate),
+            );
             self.backend.play(Cue {
                 sample,
                 when_s,
@@ -543,6 +580,7 @@ impl Audio {
                 pan: voice.pan,
                 lowpass_hz: voice.lowpass_hz,
                 rate: voice.rate,
+                bus,
             });
         }
     }
@@ -554,7 +592,86 @@ impl Audio {
 
     /// What could not be read of a pack's samples, each once ([`Bank::with_pack`]).
     pub fn take_problems(&mut self) -> Vec<String> {
-        self.bank.take_problems()
+        let mut problems = self.bank.take_problems();
+        problems.extend(self.music.take_problems());
+        problems
+    }
+
+    /// The buses of the world as the session mixes them now, from `audio.bus.list`'s answer:
+    /// each bus's chain up to master with its fade, and the ducks that turn it down. A cue or
+    /// a track on a bus the list has not sounds on `effects`.
+    pub fn set_buses(&mut self, list: &Value) {
+        self.bus_mix = BusMix::from_list(list);
+    }
+
+    /// The player's own volume of `bus`, 0 to 1 (the pause menu's sliders): it multiplies the
+    /// bus's chain. `master` is [`Audio::volume`].
+    pub fn set_player_volume(&mut self, bus: &str, volume: f32) {
+        if bus == "master" {
+            self.set_volume(volume);
+        } else if volume.is_finite() {
+            self.player.insert(bus.to_owned(), volume.clamp(0.0, 1.0));
+        }
+    }
+
+    /// The player's own volume of `bus`, 0 to 1; 1 for one the player never set.
+    pub fn player_volume(&self, bus: &str) -> f32 {
+        if bus == "master" {
+            self.volume
+        } else {
+            self.player.get(bus).copied().unwrap_or(1.0)
+        }
+    }
+
+    /// Reads the files of the music tracks (their paths under `assets/`) through `loader`:
+    /// a pack's folder natively, the page's fetched files in the browser. Without one no
+    /// track plays, and that is told once per track.
+    pub fn set_music_loader(&mut self, loader: Loader) {
+        self.music.set_loader(loader);
+    }
+
+    /// What music plays, following `music.state`: the track that plays is a voice where the
+    /// session says it is, the one a crossfade goes from keeps sounding, nothing else does.
+    /// `world` holds the tracks (`audio.music`). Nothing of it is in any state hash.
+    pub fn music_follow(&mut self, state: &Value, world: &gamecraft_world::World) {
+        self.music.follow(state, world, &mut *self.backend);
+    }
+
+    /// What music sounds now: the tracks, their positions and their gains.
+    pub fn music_sounding(&self) -> Vec<music::Sounding> {
+        self.music.sounding(self.backend.now_s())
+    }
+
+    /// Mixes a frame on: the gains of the buses (the chains, the fades, the ducks by what
+    /// sounds under them, the player's volumes) go to the output, and the music is decoded
+    /// ahead of what plays. The window calls it every frame ([`Game::mix_from_session`]).
+    pub fn poll(&mut self) {
+        let now = self.backend.now_s();
+        let gains = self.bus_state.gains(&self.bus_mix, &self.player, now);
+        for (bus, gain, parent) in gains {
+            self.backend.set_bus(&bus, gain, parent.as_deref());
+        }
+        self.music.poll(&mut *self.backend);
+        // A track holds the ducks of its bus, as a sound would.
+        for sounding in self.music.sounding(now) {
+            let until = now + 0.5;
+            self.bus_state.sounds_until(&sounding.bus, until);
+        }
+    }
+
+    /// Forgets every music voice (another game, another output).
+    pub fn stop_music(&mut self) {
+        self.music.stop_all(&mut *self.backend);
+    }
+
+    /// The bus a cue sounds on: `bus` when the world has it, else `effects`.
+    fn bus_of(&self, bus: &str) -> Arc<str> {
+        let known = self.bus_mix.iter().any(|b| b.name == bus);
+        Arc::from(if known {
+            bus
+        } else {
+            gamecraft_project::DEFAULT_LAYER_BUS
+        })
     }
 
     /// The samples, to choose one as a pack does.

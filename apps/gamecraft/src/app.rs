@@ -645,14 +645,20 @@ impl ApplicationHandler for App {
             wasm_bindgen_futures::spawn_local(async move {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
-                    let mut world = crate::web::load_world().await?;
+                    let (mut world, game_name) = crate::web::load_world().await?;
                     let files = crate::web::load_assets(&mut world).await;
-                    // The samples of `?sounds=` (a pack.json), fetched like the models.
+                    // The world's music tracks, fetched like the models, and the samples of
+                    // `?sounds=` (a pack.json).
+                    let music_files = crate::web::load_music(&world).await;
                     let sounds = crate::web::load_sounds().await;
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
-                    let mut game = Game::new(world);
+                    // A bundled game (`web::bundled_world`): the page is titled with its name.
+                    let mut game = match game_name {
+                        Some(name) => Game::new(world).titled(name),
+                        None => Game::new(world),
+                    };
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.
@@ -663,10 +669,11 @@ impl ApplicationHandler for App {
                         }
                         None => {}
                     }
-                    // The user's own controls the page kept.
+                    // The user's own controls and volumes the page kept.
                     game.read_user_controls(crate::web::local_storage_get(
                         crate::web::CONTROLS_KEY,
                     ));
+                    game.load_player_mix(None);
                     game.persist_controls(true);
                     game.provide_assets(files);
                     // The page's Web Audio; a browser that gives none is told on the console.
@@ -680,13 +687,21 @@ impl ApplicationHandler for App {
                         }),
                         None => Bank::own(),
                     };
-                    let audio = match crate::audio::backend::WebAudio::new() {
+                    let mut audio = match crate::audio::backend::WebAudio::new() {
                         Ok(backend) => Audio::new(bank, Box::new(backend)),
                         Err(why) => {
                             crate::web::console(&format!("sound: {why}"));
                             Audio::silent(bank)
                         }
                     };
+                    // The music is read from the files the page fetched.
+                    audio.set_music_loader(Box::new(move |path: &str| {
+                        music_files
+                            .iter()
+                            .find(|(name, _)| name == path)
+                            .map(|(_, bytes)| bytes.clone())
+                            .ok_or_else(|| format!("{path} was not fetched"))
+                    }));
                     game.set_audio(audio);
                     Ok(Started { game, gpu, ground })
                 }
@@ -846,8 +861,10 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     // The window's frame for `view.screenshot`, kept by the control and read by the host.
     let frame = crate::control::LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
-    // The user's own controls, read now and kept whenever they change.
+    // The user's own controls and volumes, read now and kept whenever they change; `--volume`
+    // over the saved Master volume.
     game.load_user_controls();
+    game.load_player_mix(args.volume);
     game.persist_controls(true);
     let mut app = App::new(
         args.quality,

@@ -15,6 +15,8 @@
     clippy::indexing_slicing
 )]
 
+pub mod glb;
+
 use gamecraft_math::Portable;
 use gamecraft_render::keyframes::{Channel, Clip, Interpolation, Path, Rig, Trs};
 use gamecraft_render::pose::{

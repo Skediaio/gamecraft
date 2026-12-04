@@ -258,8 +258,9 @@ pub struct Start {
     /// The player's own vertical field of view, degrees (`--fov`, `?fov=`), over the world's
     /// `view.fov_y_deg`; `None` is the world's.
     pub fov: Option<f64>,
-    /// The master volume of the sound, 0 to 1. Default 1.
-    pub volume: f32,
+    /// The master volume of the sound, 0 to 1 (`--volume`), over the player's own saved one
+    /// (the pause menu's Master slider); `None` is the saved one, else 1.
+    pub volume: Option<f32>,
     /// Whether nothing sounds. Default false.
     pub muted: bool,
 }
@@ -271,7 +272,7 @@ impl Default for Start {
             view: None,
             follow: None,
             fov: None,
-            volume: 1.0,
+            volume: None,
             muted: false,
         }
     }
@@ -279,6 +280,13 @@ impl Default for Start {
 
 /// Most characters a refused `--follow` names.
 const MAX_LISTED_CHARACTERS: usize = 10;
+/// The player's own volumes of the mixer, in the config folder's `gamecraft` folder
+/// (beside `controls.json`).
+#[cfg(not(target_arch = "wasm32"))]
+const MIXER_FILE: &str = "mixer.json";
+/// Where the page's local storage keeps the player's own volumes of the mixer.
+#[cfg(target_arch = "wasm32")]
+const MIXER_KEY: &str = "gamecraft.mixer";
 
 /// Whom the camera follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -494,6 +502,9 @@ pub struct Game {
     noticed: bool,
     /// Lines for the console, taken by [`Game::take_notices`].
     told: Vec<String>,
+    /// The name of the bundled game the window is titled with ([`Game::titled`]); `None`
+    /// titles it GameCraft.
+    title: Option<String>,
     /// The last error told, so a failing command each frame is told once.
     last_error: Option<String>,
     /// Where projectiles hit lately: (point, normal, simulation time of the hit).
@@ -530,8 +541,12 @@ pub struct Game {
     /// The revision of the host's controls when the user's overrides were last kept
     /// ([`Game::keep_controls`]).
     controls_saved: u64,
-    /// Whether the window keeps the user's overrides when they change ([`Game::persist_controls`]).
+    /// Whether the window keeps the user's own settings when they change
+    /// ([`Game::persist_controls`]): the controls' overrides and the mixer's volumes.
     keeps_controls: bool,
+    /// How many times a player's volume was set when the mixer's settings were last kept
+    /// ([`Game::keep_player_mix`]).
+    mix_saved: u64,
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
@@ -573,6 +588,17 @@ fn pack_sounds(dir: &std::path::Path) -> Bank {
         return Bank::own();
     }
     Bank::with_pack(&manifest.sounds, |path| {
+        std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
+    })
+}
+
+/// Reads the files of the music tracks of the pack in `dir`, by their paths under `assets/`;
+/// without a pack every file is missing, and that is told once per track.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_loader(dir: Option<&std::path::Path>) -> crate::audio::Loader {
+    let dir = dir.map(std::path::Path::to_path_buf);
+    Box::new(move |path: &str| {
+        let dir = dir.as_deref().ok_or_else(|| "no pack is open".to_owned())?;
         std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
     })
 }
@@ -619,6 +645,17 @@ impl Game {
     /// holds the project (where a dependency beside it lies) and write nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_project(dir: &std::path::Path, start: &Start) -> Result<Game, String> {
+        Game::from_project_world(dir, None, start)
+    }
+
+    /// [`Game::from_project`] of the world `world` names (`None`: the project's first, as
+    /// `project.open` chooses it).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_project_world(
+        dir: &std::path::Path,
+        world: Option<&str>,
+        start: &Start,
+    ) -> Result<Game, String> {
         let dir = std::fs::canonicalize(dir)
             .map_err(|e| format!("the project {} cannot be opened: {e}", dir.display()))?;
         let read_root = dir
@@ -634,7 +671,11 @@ impl Game {
             },
         );
         let clock = Instant::now();
-        let opened = host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
+        let mut params = json!({"path": dir.display().to_string()});
+        if let (Some(world), Some(map)) = (world, params.as_object_mut()) {
+            map.insert("world".into(), json!(world));
+        }
+        let opened = host.execute("project.open", &params)?;
         let (follow, asked) = resolve(start, host.session().current_world())?;
         let mut game = Game::with_host(
             host,
@@ -648,9 +689,40 @@ impl Game {
         Ok(game)
     }
 
+    /// The game a bundle names ([`crate::bundled::Game`]), read from the marker at `marker`:
+    /// its project opened with the world it names, or its world file opened as `file.open`
+    /// does; the window is titled with the game's name. Natively, as an export's AppImage or
+    /// zip starts it (`docs/releasing.md`, *Exporting a game*).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_bundle(
+        marker: &std::path::Path,
+        game: &crate::bundled::Game,
+        start: &Start,
+    ) -> Result<Game, String> {
+        let folder = || {
+            marker.parent().map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+        };
+        let opened = match (&game.project, &game.file) {
+            (Some(project), _) => {
+                Game::from_project_world(&folder().join(project), game.world.as_deref(), start)
+            }
+            (None, Some(file)) => Game::from_world_file(&folder().join(file), None, start),
+            (None, None) => {
+                return Err(format!(
+                    "{}: the game bundle names neither a project nor a file",
+                    marker.display()
+                ));
+            }
+        };
+        opened.map(|opened| opened.titled(game.name.clone()))
+    }
+
     /// Gives the game its sound: the samples of the pack in `dir` (its `pack.json`, when it
     /// names any) or the window's own, through this build's output; without one, the reason
-    /// is told and nothing is played.
+    /// is told and nothing is played. The pack's folder reads the music tracks too.
     #[cfg(not(target_arch = "wasm32"))]
     fn sound_from_pack(&mut self, dir: Option<&std::path::Path>) {
         let bank = dir.map_or_else(Bank::own, pack_sounds);
@@ -658,11 +730,15 @@ impl Game {
         match crate::audio::backend::make() {
             Ok(backend) => {
                 let name = backend.name();
-                self.set_audio(Audio::new(bank, backend));
+                let mut audio = Audio::new(bank, backend);
+                audio.set_music_loader(pack_loader(dir));
+                self.set_audio(audio);
                 eprintln!("sound: through {name}");
             }
             Err(why) => {
-                self.set_audio(Audio::silent(bank));
+                let mut audio = Audio::silent(bank);
+                audio.set_music_loader(pack_loader(dir));
+                self.set_audio(audio);
                 eprintln!("sound: {why}");
             }
         }
@@ -802,6 +878,7 @@ impl Game {
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
+            title: None,
             last_error: None,
             hits: Vec::new(),
             hit_materials: Vec::new(),
@@ -828,14 +905,19 @@ impl Game {
             owns_project,
             controls_saved: 0,
             keeps_controls: false,
+            mix_saved: 0,
             gm,
             aspect: Cell::new(16.0 / 9.0),
             audio: Audio::silent(Bank::own()),
             ear: None,
             heard: Vec::new(),
         };
-        game.audio.set_volume(start.volume);
+        game.audio.set_volume(start.volume.unwrap_or(1.0));
         game.audio.set_muted(start.muted);
+        let _ = game.host.execute(
+            "audio.player.set",
+            &json!({"bus": "master", "volume": start.volume.unwrap_or(1.0)}),
+        );
         // The game master's keys are bound as the world's rule says, before the controls hold
         // the host's map (the defaults and the pack's came with the host; the user's own are
         // loaded by the window, see [`Game::load_user_controls`]).
@@ -1170,11 +1252,148 @@ impl Game {
         self.refresh_controls();
     }
 
-    /// From now on the window keeps the user's own overrides whenever they change
-    /// ([`Game::keep_controls`]): natively in the config folder, in the browser in the page's
-    /// local storage. A game that is not a window (a test, a tool) keeps nothing.
+    /// From now on the window keeps the user's own settings whenever they change
+    /// ([`Game::keep_controls`], [`Game::keep_player_mix`]): natively in the config folder,
+    /// in the browser in the page's local storage. A game that is not a window (a test, a
+    /// tool) keeps nothing.
     pub fn persist_controls(&mut self, on: bool) {
         self.keeps_controls = on;
+    }
+
+    /// The session's mixer to the window's sound, every frame: the buses as they sound now
+    /// (the world's chains, the fades), the player's own volumes, and what music plays
+    /// (`music.state`), which the window follows with its voices
+    /// (`design/sound.md`, *Music and the mixer*). Nothing of it is in any state hash.
+    pub fn mix_from_session(&mut self) {
+        let session = self.host.session();
+        let buses = session.buses();
+        let music = session.music();
+        let player: Vec<(String, f32)> = buses
+            .get("buses")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|bus| {
+                        let name = bus.get("name")?.as_str()?;
+                        Some((name.to_owned(), session.player_volume(name) as f32))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.audio.set_buses(&buses);
+        self.audio.music_follow(&music, session.current_world());
+        for (bus, volume) in player {
+            self.audio.set_player_volume(&bus, volume);
+        }
+        self.audio.poll();
+    }
+
+    /// The player's own volumes of the mixer, the pause menu's sliders: natively from their
+    /// file in the config folder, in the browser from the page's local storage. The master
+    /// follows `volume` when the flag gave one, else the saved one, else 1. A file that cannot
+    /// be used is told once, and the defaults stand for it.
+    pub fn load_player_mix(&mut self, volume: Option<f32>) {
+        let text = self.read_player_mix();
+        self.load_player_mix_from(text.as_deref(), volume);
+    }
+
+    /// [`Game::load_player_mix`] over a saved text (the volumes of the four buses as a JSON
+    /// object), `None` for none saved.
+    pub fn load_player_mix_from(&mut self, text: Option<&str>, volume: Option<f32>) {
+        let saved = text.and_then(|text| match serde_json::from_str::<Value>(text) {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.told
+                    .push(format!("GameCraft: the saved volumes are not used: {e}"));
+                None
+            }
+        });
+        for (bus, _) in gamecraft_project::pause_ui::MIXER {
+            let volume = saved
+                .as_ref()
+                .and_then(|v| v.get(bus))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .map_or(1.0, |v| v as f32);
+            let _ = self
+                .host
+                .execute("audio.player.set", &json!({"bus": bus, "volume": volume}));
+        }
+        if let Some(volume) = volume {
+            let _ = self.host.execute(
+                "audio.player.set",
+                &json!({"bus": "master", "volume": volume}),
+            );
+        }
+        self.mix_saved = self.host.session().player_volume_revision();
+    }
+
+    /// The saved volumes as text, natively from the config folder and in the browser from the
+    /// page's local storage; `None` when there are none.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_player_mix(&mut self) -> Option<String> {
+        let path = gamecraft_automation::controls::config_dir()?
+            .join("gamecraft")
+            .join(MIXER_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                self.told.push(format!(
+                    "GameCraft: the saved volumes in {} are not used: {e}",
+                    path.display()
+                ));
+                None
+            }
+        }
+    }
+
+    /// The saved volumes as text from the page's local storage; `None` when there are none.
+    #[cfg(target_arch = "wasm32")]
+    fn read_player_mix(&mut self) -> Option<String> {
+        crate::web::local_storage_get(MIXER_KEY)
+    }
+
+    /// The player's volumes as the settings keep them.
+    pub fn player_mix_text(&self) -> String {
+        let session = self.host.session();
+        let volumes: serde_json::Map<String, Value> = gamecraft_project::pause_ui::MIXER
+            .iter()
+            .map(|(bus, _)| ((*bus).to_owned(), json!(session.player_volume(bus))))
+            .collect();
+        Value::Object(volumes).to_string()
+    }
+
+    /// Keeps the player's own volumes when they changed ([`Game::mix_from_session`] follows
+    /// the session's): natively in the config folder, in the browser in the page's local
+    /// storage. What cannot be kept is told once.
+    fn keep_player_mix(&mut self) {
+        let revision = self.host.session().player_volume_revision();
+        if revision == self.mix_saved || !self.keeps_controls {
+            return;
+        }
+        self.mix_saved = revision;
+        let text = self.player_mix_text();
+        #[cfg(not(target_arch = "wasm32"))]
+        match gamecraft_automation::controls::config_dir() {
+            Some(dir) => {
+                let path = dir.join("gamecraft").join(MIXER_FILE);
+                if let Err(e) = std::fs::create_dir_all(dir.join("gamecraft"))
+                    .and_then(|_| std::fs::write(&path, &text))
+                {
+                    self.error(format!(
+                        "the volumes are changed for this session only: {e}"
+                    ));
+                }
+            }
+            None => self.error(
+                "the volumes are changed for this session only: no config folder".to_owned(),
+            ),
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) = crate::web::local_storage_set(MIXER_KEY, &text) {
+            self.error(e);
+        }
     }
 
     /// Keeps the notes drawn on the map screens in `dir` (a file per project and sheet)
@@ -1806,6 +2025,9 @@ impl Game {
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
+        self.session_mut().advance_debug_wall_time(frame_s);
+        self.mix_from_session();
+        self.keep_player_mix();
         self.gm_begin(frame_s);
         self.refresh_controls();
         // The time of the controls: a hold or a long press that is due turns on, before the
@@ -2480,6 +2702,13 @@ impl Game {
         self.session().current_heights()
     }
 
+    /// Titles the window with the name of the bundled game it opened ([`Game::from_bundle`])
+    /// instead of GameCraft and the world's name.
+    pub fn titled(mut self, name: impl Into<String>) -> Game {
+        self.title = Some(name.into());
+        self
+    }
+
     /// The animation clock for the picture: the simulation's time between its last two ticks,
     /// 0 when stopped.
     pub fn time_s(&self) -> f64 {
@@ -2488,10 +2717,14 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
-    /// The window's title: the world's name, the state, the game master's mode while it is on,
-    /// and the newest message of its player.
+    /// The window's title: the bundled game's name ([`Game::titled`]), else GameCraft's and
+    /// the world's, then the state, the game master's mode while it is on, and the newest
+    /// message of its player.
     pub fn title(&self) -> String {
-        let mut title = format!("GameCraft: {}", self.session().current_world().name);
+        let mut title = self
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
         if !self.session().is_playing() {
             title.push_str(" (stopped; F5 starts)");
         } else if self.paused {

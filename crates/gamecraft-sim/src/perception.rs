@@ -44,6 +44,10 @@
 //! for [`REVEAL_S`] it is seen within [`REVEAL_RANGE_M`] (no farther than the air lets one
 //! see) whatever the light and the leaves, where the line of 3 is clear. What is seen is
 //! computed from the world every time ([`Sight`]): nothing of it is in the state hash.
+//!
+//! What a behaviour knows of the enemy it sees builds up from this ([`crate::ai`]):
+//! [`sight_of`] says with how much visibility (the share the leaves leave of the line it is
+//! seen by) an enemy is seen, which is how fast it is known.
 
 use std::collections::BTreeMap;
 
@@ -217,12 +221,18 @@ impl Sight<'_> {
 /// Whether `a` sees `b` (see the module docs). False when either is not a character or they
 /// are the same.
 pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
+    sight_of(s, a, b).is_some()
+}
+
+/// Whether `a` sees `b`, and with how much visibility: `Some(visibility)` where it does, the
+/// share the leaves leave of the line it is seen by (the eye line, else the chest line: the
+/// first clear one that reaches, 1 with no leaf in the way), `None` where it does not. The
+/// same test as [`sees`], once: what a behaviour's knowledge ([`crate::ai`]) rises by.
+pub(crate) fn sight_of(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
     if a.id == b.id {
-        return false;
+        return None;
     }
-    let Some((eye, their_eye, chest)) = s.points(a, b) else {
-        return false;
-    };
+    let (eye, their_eye, chest) = s.points(a, b)?;
     let (view, fov) = a
         .behaviour()
         .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |bh| {
@@ -241,7 +251,7 @@ pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
     let walk = b.character().map_or(0.0, |c| c.walk_speed_mps);
     let seen_range = range * motion_factor(speed(s, b.id), walk);
     if !(distance.is_finite() && (distance <= seen_range || by_flash)) {
-        return false;
+        return None;
     }
     let horizontal = (dx * dx + dz * dz).sqrt();
     if horizontal > MIN_FACING_DISTANCE_M && fov < 360.0 {
@@ -249,15 +259,15 @@ pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
         let cos = (f.x * dx + f.z * dz) / horizontal;
         let half = (fov / 2.0).to_radians().pcos();
         if cos < half {
-            return false;
+            return None;
         }
     }
-    [their_eye, chest].into_iter().any(|to| {
-        s.clear(a, b, eye, to)
-            && (by_flash
-                || distance
-                    <= seen_range
-                        * vegetation::visibility(s.world, Some(s.index), s.plants, eye, to))
+    [their_eye, chest].into_iter().find_map(|to| {
+        if !s.clear(a, b, eye, to) {
+            return None;
+        }
+        let visibility = vegetation::visibility(s.world, Some(s.index), s.plants, eye, to);
+        (by_flash || distance <= seen_range * visibility).then_some(visibility)
     })
 }
 

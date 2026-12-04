@@ -76,6 +76,7 @@ pub mod camera;
 mod combat;
 mod component;
 pub mod cooked;
+pub mod debug_draw;
 pub mod decal;
 mod entity;
 mod environment;
@@ -92,6 +93,7 @@ mod instance;
 pub mod inventory;
 pub mod limits;
 mod material;
+pub mod mixer;
 mod model;
 mod placement;
 mod prefab;
@@ -133,9 +135,9 @@ pub use body::{
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Behaviour, BehaviourMode, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Launcher,
-    Part, PartRole, PartStates, Parts, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX,
-    WalkStyle, WeaponSlot, Weapons, is_event_name,
+    Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DROPS_ON, Drops, Ejects, FireMode,
+    Fragmentation, Health, Launcher, Part, PartRole, PartStates, Parts, SelectorPart,
+    TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
@@ -171,6 +173,12 @@ pub use inventory::{
 };
 pub use limits::is_action_name;
 pub use material::{MadeOf, Material, Wear, is_material_name};
+pub use mixer::{
+    Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
+    DUCK_TIME_MAX_S, Duck, EMPTY_AUDIO, MAX_BUS_DEPTH, MAX_BUSES, MAX_DUCKS, MAX_NAME_CHARS,
+    MAX_TRACK_FILES, MAX_TRACKS, Track, VOLUME_MAX_DB, VOLUME_MIN_DB, crossfade, fade_db,
+    gain_of_db, is_bus_name, is_sample_path,
+};
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
     MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,

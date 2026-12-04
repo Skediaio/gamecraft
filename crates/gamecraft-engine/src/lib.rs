@@ -39,14 +39,17 @@
 //! `example` must run on [`example_world`] (`tests/examples.rs` checks every one), and the
 //! panic hunt picks the new command up by itself.
 
+mod ai_cmds;
 mod aim_cmds;
 mod attachment_cmds;
+mod audio_cmds;
 mod body_cmds;
 mod camera_cmds;
 mod catalog_cmds;
 mod clock_cmds;
 mod combat_cmds;
 pub mod controls;
+mod debug_cmds;
 mod entity_cmds;
 mod error;
 mod example;
@@ -61,6 +64,8 @@ mod inventory_cmds;
 pub mod journal;
 mod journal_cmds;
 mod marks;
+pub mod mixer;
+mod music_cmds;
 mod nav_cmds;
 mod params;
 mod parts_cmds;

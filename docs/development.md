@@ -48,6 +48,7 @@ cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
+cargo xtask export --project examples/skirmish/project --target linux --out dist/skirmish   # a game exported
 ```
 
 Prebuilt binaries contain absolute paths to fixtures and application executables. Use the same
@@ -145,6 +146,26 @@ open the rest by name when a window opens: `libvulkan` and `libEGL` (wgpu), `lib
 and `libwayland-egl` (Wayland), `libX11`, `libxcb`, `libXi`, `libXcursor`, `libX11-xcb`,
 `libxkbcommon` and `libxkbcommon-x11` (X11). A stock Ubuntu or Fedora desktop has all of them
 under Wayland; `libxkbcommon-x11` is the one a bare X11 desktop may lack.
+
+### Exporting a game
+
+`cargo xtask export` makes a game of this repository as something a player opens: an AppImage
+for Linux, a zip for Windows, a static folder for the Web (`docs/releasing.md`, *Exporting a
+game*). It is Rust in `xtask` too, and needs, over what the AppImage needs:
+
+- **web**: the target `wasm32-unknown-unknown` and the `wasm-bindgen` CLI, the version the
+  workspace pins (as `cargo xtask wasm-hash` checks it; `GAMECRAFT_WASM_BINDGEN` names a copy).
+  `wasm-opt` is used when it is on `PATH`; without it the wasm is bound as it was built.
+- **windows**: the target `x86_64-pc-windows-gnu` and a linker for it (`sudo dnf install
+  mingw64-gcc` on Fedora, `sudo apt install gcc-mingw-w64-x86-64` on Debian and Ubuntu). The
+  error names both when they are missing.
+- the release binaries of `gamecraft-cli` and `gamecraft`: built first, unless `--no-build`
+  says they are in the target directory. The project is opened and checked with the CLI
+  before anything is copied, and the bundle is opened again from inside itself after.
+
+The wasm of a web export is built the way `cargo xtask wasm-hash` builds it, in release, and
+bound with `wasm-bindgen --target web`; a browser check of the folder is the page's own smoke
+script (`node apps/gamecraft/browser-smoke/smoke.mjs --dist dist/skirmish-web --software-gpu`).
 
 ### Several builds at once
 

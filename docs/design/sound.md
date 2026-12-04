@@ -8,11 +8,13 @@ into sound. Status: step 1, sound as data, built 2026-11-29; step 2, the first p
 in the window, the samples a pack gives, softer steps at a slower pace), built 2026-11-30;
 step 3, sound as layers (a pack's sound events mixed at play time: random containers, blend by
 distance, switch by environment and first person, the HDR window, audio zones), built
-2026-12-01 (roadmap M8). Decisions in `decisions.md` (*Sound travels by level, and only a
-world that says so hears it*; *A sound reaches an ear when it does, and a shot is a blast and a
-crack*; *Sound output: Web Audio in the browser, cpal behind a feature natively*; *A launcher
-names its sound event; the crack keeps the shock wave's law; the HDR window judges a sound by
-its loudest layer*).
+2026-12-01; step 4, music and a mixer (buses, ducks and tracks as data of the world, fades,
+crossfades), built 2026-12-04 (roadmap M8). Decisions in `decisions.md` (*Sound travels by
+level, and only a world that says so hears it*; *A sound reaches an ear when it does, and a shot
+is a blast and a crack*; *Sound output: Web Audio in the browser, cpal behind a feature
+natively*; *A launcher names its sound event; the crack keeps the shock wave's law; the HDR
+window judges a sound by its loudest layer*; *Music is not simulation state; buses, ducks and
+tracks are data of the world*).
 
 ## Two rules, and which one a world gets
 
@@ -384,6 +386,75 @@ output is asked (so the schedule is asserted on a null output):
   reflections, the quietest, are what gives. The first cut's one-sample packs play as they
   did, without the window or the budget.
 
+## Music and the mixer
+
+A world mixes through buses, plays music from tracks and ducks one bus under another. All of it
+is data of the world's `audio` entry, changed by commands, and the window mixes by it. Built
+2026-12-04 (roadmap M8, found by comparing with other engines; `decisions.md`, *Music is not
+simulation state; buses, ducks and tracks are data of the world*).
+
+```json
+"audio": {
+  "buses": [{"name": "ambience", "parent": "music", "volume_db": -6}],
+  "music": [{"id": "menu", "files": ["assets/music/menu.ogg"], "loop": true, "volume_db": -3}],
+  "ducks": [{"bus": "music", "under": "voice", "amount_db": -12, "attack_s": 0.2, "release_s": 1.0}]
+}
+```
+
+- **Buses.** Every world has `master`, `effects` (every simulated sound: blasts, cracks, steps,
+  impacts), `music`, `ui` and `voice`; a world adds its own under any of them (`audio.bus.add`),
+  at most 64, each with `volume_db` (-80 to +12, 0 by default) and `muted`. A bus's gain is its
+  chain's: the volumes from it up to `master` added (a bus at -6 dB under one at -6 dB gives
+  -12 dB), and silence when any of them is muted; `master` has no parent. A chain ends at
+  `master` within 16 buses and never loops; a parent that does not exist, a loop and a chain
+  too deep are refused naming the bus. Every sound layer of a pack and every track names its
+  bus (`bus`: `effects` and `music` by default); a layer whose bus the world does not have plays
+  on `effects`. The engine's buses are not in the document until a command sets one: then the
+  document lists it with what was set, and it leaves again when it is back at its defaults.
+- **Fades.** `audio.bus.set {bus, volume_db?, muted?, fade_s}`: the document has the new volume
+  at once, and the window moves from the level that sounds now to the new one, straight in
+  decibels, over `fade_s` (0: at once). A fade under way is where the next one starts; silence
+  (-80 dB and below, or a mute) is the floor, and from a mute the fade rises from it.
+  `audio.bus.list` shows every bus as the document has it and as it sounds now: `level_db` with
+  its fade, `gain_db` of its chain (null while silent), `fade` under way, `ducked_by`.
+- **Ducks.** `audio.duck {bus, under, amount_db, attack_s, release_s}` turns `bus` down by
+  `amount_db` while a sound plays on `under`: down over `attack_s`, back over `release_s` once
+  `under` is silent. The window does it, by what it has scheduled on the buses; the simulation
+  knows nothing of it. A pack's `voice` bus (speech, a radio call) under the music is the use:
+  the music gives 12 dB while someone speaks.
+- **Tracks.** `audio.music` lists tracks (`music.add`): an `id`, `files` under the pack's
+  `assets/` (`.wav` or `.ogg` Vorbis, 1 to 64, in the order they play, each with its licence
+  record as every asset has), `loop` (true by default), `volume_db` and `bus` (`music` by
+  default). The window decodes and plays them whole, however long (a sample for a sound is at
+  most ten seconds; a track is not a sample).
+- **Playing.** `music.play {track, fade_s = 1}` plays a track from its start and crossfades from
+  what plays (equal power: the two gains are the cosine and the sine of the same arc, so half
+  way both are at 0.707); `music.stop {fade_s = 1}` fades out, and a play of the track that
+  plays changes nothing, so a trigger that fires every tick does not restart it. Both run while
+  playing only (a game's music starts with the game), from a trigger's `do`, a script or a game
+  master, as the timer commands do. `music.state` is `{time_s, track, position_s, fade}` on the
+  session's clock, which is the simulation's ticks while playing and the time a host hands over
+  otherwise; `position_s` does not wrap when the window loops a track.
+- **Not simulation state.** What plays is a listener's ears, not the world: the session keeps
+  it beside its debug drawings and its screen, never in the world, so no state hash moves, no
+  journal holds it, undo does not reach it and `sim.stop` keeps it; another document stops it.
+  Buses, ducks and tracks are data and hash with the world, as `sound` does.
+- **The window** mixes by the session's table (`audio.bus.list`, every frame): each bus's
+  own gain (its level with its fade, less the ducks that hold it, times the player's volume)
+  and the bus it feeds, so a voice passes through every gain of its chain up to `master`, where
+  the output is. Natively a mixer of the window sums the voices into the device's blocks (linear
+  resampling, equal-power pan, the air's low-pass, at most 48 sample voices beside the music);
+  in the browser every bus is a gain node wired into the bus it feeds, and master's into the
+  output. A track is decoded ahead of what plays (two seconds, a bounded piece between frames),
+  loops as one stream over its files, and ends when it does not loop.
+- **The player's volumes.** `audio.player.set {bus, volume}` (0 to 1) is the player's own
+  volume of a bus, what the pause menu's four sliders change (master, music, effects, ui); it
+  multiplies the world's volume of the bus. Like what plays, it is the session's mixer's and
+  never the world's; the window keeps it in the player's own settings, with the controls (their
+  file natively, the page's local storage in the browser), and `--volume` over the saved master.
+- Without a sound device, and in every test, the schedule is kept, `audio.bus.list` and
+  `music.state` tell it, and nothing waits on a device.
+
 ## How it travels
 
 ```text
@@ -462,13 +533,16 @@ The flyby (the hiss of a round passing, its own sample by miss distance): a pack
 out: surfaces and materials for steps (a `step` event is one for the world); a blend by the
 angle to the muzzle (a shot is louder ahead of it: the far body's design carries it); the
 interior of a room by its size (two layers tagged alike, `interior`, play together: tag a
-zone `interior_small` or `interior_large` until a zone says its room); reverb sends and
-buses; bands of frequency in the simulation's level, so that the air takes more from a
+zone `interior_small` or `interior_large` until a zone says its room); reverb sends; bands of
+frequency in the simulation's level, so that the air takes more from a
 suppressed shot's highs than from a rifle's lows; wind and weather bending the sound; ear
 protection and a threshold per character; a `heard` trigger that names the kind; a
 head-related transfer function (the pan is left and right only, nothing ahead against behind);
 sample loading from a project in the browser (the page has no pack to read them from yet);
-`sound.audible` by arrival time (it lists what started in the last second). `heard` events for
+`sound.audible` by arrival time (it lists what started in the last second). Music: a position
+within a track (the window's clock only), a track per game state or screen, a seamless join
+between two files of one track (they play one after another), and a stream of a file longer
+than the memory wants (a track is decoded whole). `heard` events for
 steps grow with the walkers times the listeners within earshot: a crowd of thirty runners is
 some thirty events a tick, and each now waits a few ticks on its way. The native mixer's
 low-pass has no ear-checked test on a real device yet (`decisions.md`, *Native sound output:

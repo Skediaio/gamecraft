@@ -377,6 +377,15 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   `gm.overview`'s `steer.blocked` says why. Characters that steer give way to each other and
   never walk through one another (`design/navigation.md`, *Steering towards what moves*).
 
+## Debug drawing
+
+Set `debug: true` on `query.raycast` or `nav.path` to see the hit or route in the window
+and in `view.render`. To point at a location in your own analysis, run `debug.draw` with
+`{"shape":{"kind":"text","position":[0,2,0],"text":"Check here","group":"layout"}}`.
+Use `debug.list` for the geometry and IDs, or `debug.clear {"group":"layout"}` once the
+notes have served their purpose. Use separate groups for annotations you refresh at
+different times. See [Debug drawing](design/debug-draw.md) for all shapes and options.
+
 ## Projects, packs and layers
 
 A game on disk is a **project**: a folder of text files you can read, diff and merge
@@ -433,6 +442,10 @@ drops the earlier layer of its name).
   draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
   entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
   takes one off, which shows the nodes again (`docs/design/attachments.md`).
+  `attachment.list` is the document's view; `attachment.posed {entity, sockets?}` says where
+  the sockets of a character's model are as a picture drawn now would pose them (the right hand
+  on the grip of what it holds, aimed or at the low ready; `weapon` is the frame of what it
+  holds), each beside its `rest` frame; it needs a renderer, and nothing is drawn or kept.
 - `asset.list` says of a model its levels of detail: `lods` (`level`, `triangles`, `until_m`,
   one row per level that draws), `draw_distance_m`, `lod_source` and `lod_warnings`. A glTF node
   (or mesh) named `<object>_LOD<n>` is level `n` of its object, and at a level only that level
@@ -459,6 +472,28 @@ drops the earlier layer of its name).
   opens: `file.open` answers with `heightmap: {tiles: 0, error}` naming the missing tile,
   and `sim.start` is refused until they are back. `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
+
+### Exporting a game
+
+A project is played from its folder; to hand it to a player, export it (`docs/releasing.md`,
+*Exporting a game*). The export is a command of the repository, not of the engine:
+
+```sh
+cargo xtask export --project examples/skirmish/project --world village --target linux --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target web --out dist/skirmish-web
+cargo xtask export --project examples/skirmish/project --world village --target windows --out dist/skirmish
+```
+
+It opens the project with the checks of `project.open` first (a missing licence record or a
+failing pack is an error naming the file, and nothing is copied), copies only what the world
+uses (the packs in load order with their assets and records, `credits.txt` from
+`asset.credits`), opens the bundle again from inside itself and compares it with the project,
+and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
+static folder whose page opens the world file in the browser. The game's name and version are
+its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
+`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page, is what
+makes the window start the game instead of the example world
+(`design/formats.md`, *A bundled game*).
 
 ## Projectiles and behaviour
 
@@ -509,6 +544,14 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
   shooter; none of that changes an event or a hash (`design/sound.md`, *Layers*).
+- **The mixer and music.** A world's `audio` lists buses beside the engine's `master`,
+  `effects`, `music`, `ui` and `voice` (`audio.bus.add`, under one of them), each with a volume
+  and a mute that `audio.bus.set` changes, at once or over a fade, and ducks (`audio.duck`: the
+  music under speech). Tracks are data too (`music.add`: files under `assets/`, with their
+  licences); `music.play {track, fade_s}` crossfades to one and `music.stop` fades out, from a
+  trigger's `do`, a script or you; `music.state` and `audio.bus.list` tell what sounds without
+  a sound device. Music is not simulation state: it changes no hash and is in no journal
+  (`design/sound.md`, *Music and the mixer*).
 - **Seeing.** A character sees another within its view range, its field of view and a clear
   line of sight (the ray maths of `query.line_of_sight`). The range is
   `min(view_range_m * light, 3.912 / extinction)`: `light` is 1 by day and 0.15 at night (sun

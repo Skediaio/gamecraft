@@ -1,7 +1,9 @@
 mod actions;
+mod ai_cmds;
 mod aim;
 mod aiming;
 mod attachments;
+mod audio_mixer;
 mod bleed_out;
 mod bodies;
 mod cables;
@@ -17,6 +19,7 @@ mod combat_cmds;
 )]
 mod common;
 mod concealment;
+mod debug_draw;
 mod decals;
 mod down_after;
 mod entity_cmds;
@@ -39,6 +42,7 @@ mod lantern;
 mod layers;
 mod lower;
 mod models;
+mod music;
 mod nav;
 mod nav_flatten;
 mod orientation;

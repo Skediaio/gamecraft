@@ -124,6 +124,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "environment": crate::world_cmds::environment_json(&world.environment)?,
         "view": crate::view_cmds::view_json(&world.view),
         "sound": crate::sound_cmds::sound_of(world),
+        "audio": crate::audio_cmds::audio_of(world),
         "sun": {
             "azimuth_deg": sun.azimuth_deg,
             "elevation_deg": sun.elevation_deg,
