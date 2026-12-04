@@ -76,6 +76,21 @@ impl Session {
         }
     }
 
+    /// What the open menu remembers: the action whose key is being pressed, the last refusal
+    /// and how far its list is scrolled (all at rest when it is closed).
+    pub fn pause_memory(&self) -> (Option<String>, Option<String>, u32) {
+        self.ui.pause.as_ref().map_or((None, None, 0), |p| {
+            (p.rebinding.clone(), p.refusal.clone(), p.scroll)
+        })
+    }
+
+    /// Asks the game to quit (`ui.act` with `quit`): a window closes at its next frame.
+    pub fn pause_ask_quit(&mut self) {
+        if let Some(pause) = self.ui.pause.as_mut() {
+            pause.quit = true;
+        }
+    }
+
     /// Takes the request to quit the game (`ui.act` with `quit`): `true` once for each.
     pub fn take_quit(&mut self) -> bool {
         self.ui
@@ -103,7 +118,7 @@ impl Session {
 
     /// `ui.state`'s answer for the open pause menu. The controls' rows are a host's, which
     /// owns them: `None` leaves `actions` null.
-    pub(crate) fn pause_json(&self, actions: Option<&[ActionRow]>) -> Value {
+    pub fn pause_json(&self, actions: Option<&[ActionRow]>) -> Value {
         let (profiles, current, default) = self.pause_profiles();
         let pause = self.ui.pause.as_ref();
         json!({

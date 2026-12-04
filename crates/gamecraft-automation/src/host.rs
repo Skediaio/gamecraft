@@ -287,6 +287,17 @@ pub struct RenderRequest {
     /// `None` for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_inventory`.
     pub ui: Option<UiRequest>,
+    /// `view.render`'s `ui: "pause"`: the pause menu over the picture (what it shows with the
+    /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
+    /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
+    pub pause: Option<PauseRequest>,
+}
+
+/// The pause menu over a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PauseRequest {
+    /// What the menu shows.
+    pub view: gamecraft_project::pause_ui::PauseView,
 }
 
 /// The inventory screen over a picture.

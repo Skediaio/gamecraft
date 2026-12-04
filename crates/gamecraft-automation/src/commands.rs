@@ -199,10 +199,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "A screen of the window to draw over the picture: \"inventory\", the \
                      inventory screen of the character `for` with the container `other` (or the \
                      ground within reach) as ui.state reports it, drawn in the window's way with \
-                     the pack's layout (design/ui.md); the answer's `ui` says {screen, drawn}. \
-                     Left out: no screen.",
+                     the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
+                     host's controls as ui.state reports it. The answer's `ui` says {screen, \
+                     drawn}. Left out: no screen.",
                 )
-                .allowed(&["inventory"]),
+                .allowed(&["inventory", "pause"]),
                 param(
                     "for",
                     T::Entity,
@@ -560,7 +561,32 @@ impl Host {
             if command.starts_with("hud.") {
                 self.sync_hud_keys();
             }
-            return self.session.run(command, params).map_err(|e| e.to_string());
+            // The pause menu's operations need the host's controls: a rebind is `input.bind`.
+            if command == "ui.act" && self.session.pause_open() {
+                let checked = self.session.spec(command).map(|spec| spec.check(params));
+                let params = match checked {
+                    Some(Ok(map)) => map.cloned().map_or_else(|| json!({}), Value::Object),
+                    Some(Err(why)) => return Err(format!("{command}: bad parameters: {why}")),
+                    None => json!({}),
+                };
+                return crate::pause::act(self, &params).map_err(|why| format!("{command}: {why}"));
+            }
+            let mut out = self
+                .session
+                .run(command, params)
+                .map_err(|e| e.to_string())?;
+            // The menu's rows of the controls are the host's: the engine's answer leaves them
+            // null.
+            if command == "ui.state"
+                && out.get("screen").and_then(Value::as_str) == Some("pause")
+                && let Some(map) = out.as_object_mut()
+            {
+                map.insert(
+                    "actions".into(),
+                    json!(gamecraft_engine::pause::action_rows(self.controls())),
+                );
+            }
+            return Ok(out);
         }
         Err(unknown_command(command, &self.command_docs()))
     }
@@ -826,8 +852,21 @@ impl Host {
             None => None,
         };
         // The inventory screen over the picture: what the engine says it shows, with the
-        // pack's layout.
-        let ui = match p.str("ui").map_err(strip_owner)? {
+        // pack's layout; or the pause menu, with this host's controls.
+        let screen = p.str("ui").map_err(strip_owner)?;
+        let pause = match screen {
+            Some("pause") => {
+                if p.get("for").is_some() || p.get("other").is_some() {
+                    return Err("`for` and `other` go with `ui`: \"inventory\"".into());
+                }
+                Some(crate::host::PauseRequest {
+                    view: self.pause_view(),
+                })
+            }
+            _ => None,
+        };
+        let ui = match screen {
+            Some("pause") => None,
             Some("inventory") => {
                 let world = self.session.current_world();
                 let entity = |key: &str| -> Result<Option<EntityId>, String> {
@@ -869,7 +908,9 @@ impl Host {
                 })
             }
             Some(other) => {
-                return Err(format!("`ui` is {other:?}; the screens are inventory"));
+                return Err(format!(
+                    "`ui` is {other:?}; the screens are inventory and pause"
+                ));
             }
             None => {
                 if p.get("for").is_some() || p.get("other").is_some() {
@@ -878,15 +919,25 @@ impl Host {
                 None
             }
         };
-        let ui_info = ui.as_ref().map(|u| {
-            let items = |pane: &gamecraft_project::inventory_ui::PaneView| {
-                pane.ground.len() + pane.slots.iter().map(|s| s.items.len()).sum::<usize>()
-            };
-            json!({
-                "screen": u.view.screen,
-                "drawn": items(&u.view.own) + items(&u.view.other) + u.view.moving.len(),
+        let ui_info = ui
+            .as_ref()
+            .map(|u| {
+                let items = |pane: &gamecraft_project::inventory_ui::PaneView| {
+                    pane.ground.len() + pane.slots.iter().map(|s| s.items.len()).sum::<usize>()
+                };
+                json!({
+                    "screen": u.view.screen,
+                    "drawn": items(&u.view.own) + items(&u.view.other) + u.view.moving.len(),
+                })
             })
-        });
+            .or_else(|| {
+                pause.as_ref().map(|m| {
+                    json!({
+                        "screen": m.view.screen,
+                        "drawn": 2 + m.view.profiles.len() + m.view.actions.len(),
+                    })
+                })
+            });
         let hud_info = hud.as_ref().map(|h| {
             json!({
                 "profile": h.shown.profile.id,
@@ -903,6 +954,7 @@ impl Host {
             focus,
             held_view,
             map,
+            pause,
             shadow_filter,
             shadow_radius_m,
             exposure,
