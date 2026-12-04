@@ -96,14 +96,14 @@ replay to the middle, look at `sim.state`, halve.
 
 A journal embeds the document and, since 2026-12-05, the ammunition catalog the host handed
 the simulation (`Session::set_ammo_catalog`), whose cards the rounds of a launcher's magazine
-fly with (`ballistics.md`, *The round in the shot*). Salvo found that a journal with one shot
-from a weapon fed by a magazine (`inventory.md`, *Weapons*) diverged at that step in
-`gamecraft-cli replay --check`, where the same journal with a plain launcher, which names no
-round, replayed: the bare replay had no card for the round, so it fired nothing. The catalog is
-now taken when the journal starts (`Journal::ammo`), written as `ammo` and handed to the bare
-session of `Journal::replay`, which fires the same shots and ends on the recorded hash. A journal
-without `ammo` (written before, or by a host that handed no catalog) still diverges where the
-first shot names a round nobody handed a card of.
+fly with (`ballistics.md`, *The round in the shot*). A game built on the engine found that a
+journal with one shot from a weapon fed by a magazine (`inventory.md`, *Weapons*) diverged at
+that step in `gamecraft-cli replay --check`, where the same journal with a plain launcher, which
+names no round, replayed: the bare replay had no card for the round, so it fired nothing. The
+catalog is now taken when the journal starts (`Journal::ammo`), written as `ammo` and handed to
+the bare session of `Journal::replay`, which fires the same shots and ends on the recorded hash.
+A journal without `ammo` (written before, or by a host that handed no catalog) still diverges
+where the first shot names a round nobody handed a card of.
 
 Still the host's to hand again: the measured models and sockets (`Session::set_model_nodes`),
 which are not embedded. A play that depends on them (the hit zones of a measured model, where a

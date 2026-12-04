@@ -483,7 +483,8 @@ fn a_reload_stands_still_while_a_transfer_is_under_way() {
     );
 }
 
-// --- Salvo's request 41 (2026-12-05): a fed weapon's shot replays, and the slice 2 points
+// --- Request 41 of the game built on the engine (2026-12-05): a fed weapon's shot replays,
+// and the slice 2 points
 // --- the developer decided with it (`docs/design/inventory.md`, *Weapons*).
 
 /// Steps one tick at a time until an event named `event` comes, at most `limit` ticks: the
@@ -528,7 +529,7 @@ fn left_s(s: &mut Session) -> f64 {
         .expect("a switch under way")
 }
 
-/// Contract 4.4 and Salvo's request 41: a journal with shots from a fed weapon replays from
+/// Contract 4.4 and the game's request 41: a journal with shots from a fed weapon replays from
 /// its file. The rounds of a fed weapon fly with the cards of the catalog the host handed
 /// over, which the world's text does not hold: the journal embeds it (`ammo`), so the bare
 /// replay of `gamecraft-cli replay FILE --check` fires the same shots and ends on the hash.
@@ -1001,7 +1002,7 @@ fn from_empty_hands_the_switch_names_no_slot_it_came_from() {
     );
 }
 
-/// Decided 2026-12-05 (Salvo's request 41): a trigger held through a switch does not fire
+/// Decided 2026-12-05 (the game's request 41): a trigger held through a switch does not fire
 /// the weapon drawn when the switch lands: it fires on a press that starts after the switch.
 #[test]
 fn a_trigger_held_through_a_switch_fires_nothing_until_pressed_again() {

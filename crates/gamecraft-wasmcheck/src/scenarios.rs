@@ -2450,7 +2450,7 @@ pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
-/// A rifleman whose rifle keeps a round in the chamber (`inventory.md`, *Weapons*; Salvo's
+/// A rifleman whose rifle keeps a round in the chamber (`inventory.md`, *Weapons*; the game's
 /// request 41 of 2026-12-05): five shots with the chamber fed after each, a reload that keeps
 /// the chambered round (31 rounds then), five more; a switch to the pistol with the trigger
 /// held through it (nothing fires until it is pressed again), the slot being left pressed while

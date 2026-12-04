@@ -24,8 +24,8 @@
 //! in the shot*). It is taken when the journal starts, written as `ammo` when there is one (a
 //! journal of a host that handed none is written as before) and handed to the bare session of
 //! [`Journal::replay`], so a shot from a magazine that names catalog rounds replays from the
-//! file (2026-12-05, Salvo's request 41). The measured models and sockets are still the
-//! host's to hand again ([`Journal::replay_in`]).
+//! file (2026-12-05, request 41 of the game built on the engine). The measured models and
+//! sockets are still the host's to hand again ([`Journal::replay_in`]).
 
 use crate::error::CommandError;
 use crate::session::Session;
