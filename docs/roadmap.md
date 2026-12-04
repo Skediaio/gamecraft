@@ -1109,6 +1109,13 @@ hash moves where nobody steers on the mesh). Open: off-mesh links (what they nee
 obstacle; avoidance for a patrol and a player's character; AI teams that act together
 (squads with a leader, bounding overwatch, shared knowledge of threats).
 
+The AI numbers are done (2026-12-04, `design/ai.md`): skill, precision, spot time, settling
+aim, courage, cover search, calm and alertness as optional fields of `behaviour`; knowledge of
+an enemy that builds up, derived alertness, stress from near misses, cover with a hide and peek
+cycle; `ai.set`, `ai.inspect` and `query.cover`; the `ai-skill` scenario. A behaviour that
+sets none of them decides as before, and no hash moved. Open: teams that act together, cover
+from vegetation, alertness that changes what a patrol does.
+
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
 agent outside the engine drives one character by the same input records as a player; the top-down
