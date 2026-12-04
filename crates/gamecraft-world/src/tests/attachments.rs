@@ -237,11 +237,13 @@ fn a_chain_below_a_foreign_model_is_place_without_the_entity() {
     for path in [&one[..], &two[..]] {
         let placed = place(&rifle, model, sockets, path).unwrap();
         let below = frame_below(&model.asset, &model.attachments, sockets, path).unwrap();
-        assert_eq!(
+        // The same bits up to round-off: the two paths multiply in another order.
+        for (a, b) in std::iter::zip(
             below.to_cols_array(),
             (own * DMat4::from_cols_array(&placed.matrix)).to_cols_array(),
-            "{path:?}"
-        );
+        ) {
+            assert!((a - b).abs() < 1e-9, "{path:?}: {a} against {b}");
+        }
     }
     // The model itself; a path that names no attachment; a socket nobody measured.
     assert_eq!(

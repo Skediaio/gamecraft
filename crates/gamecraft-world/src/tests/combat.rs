@@ -720,7 +720,7 @@ fn a_slot_carries_what_is_mounted_on_its_model() {
                     {"socket":"e","asset":"models/e.glb","attachments":[
                       {"socket":"f","asset":"models/f.glb","attachments":[
                         {"socket":"g","asset":"models/g.glb","attachments":[
-                          {"socket":"h","asset":"models/h.glb"}]}]}]}]}]}]}]}]}"#,
+                          {"socket":"h","asset":"models/h.glb"}]}]}]}]}]}]}]}]}]}"#,
     );
     assert!(
         error.contains("levels deep") && error.contains("weapons.slots[0].attachments"),
