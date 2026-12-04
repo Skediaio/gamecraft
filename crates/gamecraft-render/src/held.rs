@@ -34,7 +34,7 @@ use gamecraft_math::{
 };
 use gamecraft_world::ModelBounds;
 use gamecraft_world::attachments::{self, Attachment};
-use gamecraft_world::held::{Focus, HeldModel, Hold};
+use gamecraft_world::held::{Focus, HeldModel, Hold, Lens};
 use gamecraft_world::{Entity, World};
 use glam::EulerRot;
 
@@ -79,10 +79,48 @@ pub const BOB_CADENCE_POWER: f64 = 0.3;
 /// How long the view takes to narrow into its focus, or back, seconds.
 pub const FOCUS_EASE_S: f64 = 0.2;
 /// How far the weapon drops out of the view while it is lowered (the character is on a
-/// vault: both hands on the wall), metres down at the hip.
+/// vault: both hands on the wall; a weapon slot changes), metres, once its muzzle has come
+/// down.
 pub const LOWER_M: f64 = 0.2;
 /// How far the muzzle drops while the weapon is lowered, degrees.
 pub const LOWER_DEG: f64 = 40.0;
+/// The near plane of a view through the eyes ([`crate::camera::NEAR_EYE_M`]), metres.
+pub const NEAR_EYE_M: f64 = crate::camera::NEAR_EYE_M;
+/// Aimed through a sight without a lens (an aperture or a leaf), how far behind the sight
+/// point the eye of a real weld is, metres, at the most: a hold that declares an eye relief
+/// up to this is looked through as a weld is ([`sight_near_m`]); the default relief (0.2, at
+/// arm's length) is drawn as it always was.
+pub const IRON_WELD_MAX_M: f64 = 0.10;
+/// Through a weld, how far beyond the sight point the near plane goes, metres: a rear
+/// sight's block (an aperture, a leaf) is a couple of centimetres deep around its sight
+/// point, so it is not drawn over the middle of the view; what stands past it (the front
+/// post, the sight's ears, the receiver's top) is.
+pub const IRON_NEAR_MARGIN_M: f64 = 0.02;
+/// While the sight point of a telescopic lens is nearer than this to the view's axis,
+/// metres, the eye looks through the eyepiece ([`eye_at_the_eyepiece`]): half the clear
+/// radius of a 15 mm eyepiece. About 95 % of the way from the hip to the sights with the
+/// default hip pose.
+pub const LOOK_THROUGH_OFFSET_M: f64 = 0.0075;
+/// The point the lowered weapon turns about, metres from its origin in the view's axes: the
+/// end of a stock, up and behind the origin, which stays by the shoulder while the muzzle
+/// goes down and out of the view (turned about its origin, the stock would swing up into
+/// the eye).
+pub const LOWER_PIVOT_M: [f64; 3] = [0.0, 0.12, 0.4];
+/// The weapon lowered on a toggle through the eyes (`docs/design/held-weapon.md`, *Lowered
+/// on a toggle*): where its origin sits, metres in the view's axes (+X right, +Y up, -Z
+/// forward), and its turn `[pitch, yaw, roll]` degrees. Low, the weapon lies across the
+/// lower view from the right, its muzzle down and towards the left; its stock, which rises
+/// behind the origin as the muzzle drops, is turned out past the right edge of the view, so
+/// the weapon does not fill the view from beside the eye. **Estimates**, to be matched by a
+/// play test.
+pub const DOWN_M: [f64; 3] = [0.14, -0.3, -0.3];
+pub const DOWN_DEG: [f64; 3] = [-35.0, 30.0, 0.0];
+/// The run's pose through the eyes (`docs/design/held-weapon.md`, *The run pose*): where its
+/// origin sits and its turn, as the lowered pose's: lower, further ahead and turned further
+/// across, the muzzle out of the view at the lower left. **Estimates**, to be matched by a
+/// play test.
+pub const RUN_M: [f64; 3] = [0.14, -0.32, -0.34];
+pub const RUN_DEG: [f64; 3] = [-35.0, 40.0, 10.0];
 
 /// How far something has moved between off (0) and on (1), over time, eased: what is asked
 /// starts a move from wherever it is, and the rest of the way takes the whole time in
@@ -295,6 +333,21 @@ pub struct Held {
     /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
     /// character's body is on a vault.
     pub lower: f64,
+    /// How far the weapon is lowered on a toggle, 0 to 1 (`docs/design/held-weapon.md`,
+    /// *Lowered on a toggle*): its own low pose, [`DOWN_M`] and [`DOWN_DEG`], whatever the
+    /// aim says. What the simulation says of it is handed over by the window
+    /// ([`Held::down`]).
+    pub down: f64,
+    /// How far the weapon is in the run's pose, 0 to 1 (`docs/design/held-weapon.md`, *The
+    /// run pose*): low and across the view, the muzzle down, as the third person's is. What
+    /// the simulation says of it is handed over by the window ([`Held::running`]).
+    pub run: f64,
+    /// A reload under way (`docs/design/held-weapon.md`, *A visible reload*): how far it is,
+    /// 0 to 1 over the reload's own time, as the simulation says
+    /// (`gamecraft_sim::Sim::reload_of`); the weapon tilts as the third person's does
+    /// ([`crate::reload::tilt_first_person`]), and its magazine and charging handle move
+    /// with it ([`crate::WorldRenderer::set_reloads`]). `None` while nothing reloads.
+    pub reload: Option<f64>,
 }
 
 impl Held {
@@ -306,6 +359,9 @@ impl Held {
         lying: 0.0,
         obstruct: Obstruct::NONE,
         lower: 0.0,
+        down: 0.0,
+        run: 0.0,
+        reload: None,
     };
 
     /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
@@ -331,6 +387,35 @@ impl Held {
     pub fn lying(self, share: f64) -> Held {
         Held {
             lying: share,
+            ..self
+        }
+    }
+
+    /// The same, while the weapon reloads: `done` (0 to 1) of the reload's own time, `None`
+    /// when nothing does.
+    pub fn reloading(self, done: Option<f64>) -> Held {
+        Held {
+            reload: done,
+            ..self
+        }
+    }
+
+    /// The same, `down` of the way into the lowered pose of a toggle (0 to 1).
+    pub fn lowered_by(self, down: f64) -> Held {
+        Held { down, ..self }
+    }
+
+    /// The same, `run` of the way into the run's pose (0 to 1).
+    pub fn running(self, run: f64) -> Held {
+        Held { run, ..self }
+    }
+
+    /// The same, as far down as [`hold::Down`] says: lowered on a toggle (its low pose) and
+    /// in the run's pose; apart from [`Held::lower`], the drop of a vault or a switch.
+    pub fn down(self, down: crate::hold::Down) -> Held {
+        Held {
+            down: f64::from(down.lowered),
+            run: f64::from(down.run),
             ..self
         }
     }
@@ -372,6 +457,111 @@ pub fn fov_focused_deg(base_deg: f64, aim: f64, focus: f64, hip: Focus, sight: F
         return aimed;
     }
     aimed * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
+}
+
+/// The magnification of `lens` over the plain aimed view of a base field of `base_deg`:
+/// what it declares, or what its true field of view comes to against the field the aim leaves
+/// (`2 atan(tan(half) / m)`). `None` for a lens that magnifies nothing: no lens, a lens that
+/// declares neither, or one whose true field is as wide as the plain aimed view or wider.
+pub fn lens_magnification(lens: Option<&Lens>, base_deg: f64) -> Option<f64> {
+    let lens = lens?;
+    if !base_deg.is_finite() {
+        return None;
+    }
+    let aimed = deg_to_rad(fov_deg(base_deg, 1.0) / 2.0).tan();
+    let declared = match lens.field_of_view_deg {
+        Some(field) => aimed / deg_to_rad(field / 2.0).tan(),
+        None => lens.magnification,
+    };
+    (declared.is_finite() && declared > 1.0).then_some(declared)
+}
+
+/// The vertical field of view of the view aimed (fully) through `lens` over a base field of
+/// `base_deg`, before the focus: the true field it declares, else the plain aimed field
+/// through [`lens_magnification`] (`2 atan(tan(half) / m)`). The plain aimed field when the
+/// lens magnifies nothing ([`lens_magnification`] is `None`).
+pub fn lens_field_of_view_deg(lens: Option<&Lens>, base_deg: f64) -> f64 {
+    match lens_magnification(lens, base_deg) {
+        Some(m) => 2.0 * rad_to_deg((deg_to_rad(fov_deg(base_deg, 1.0) / 2.0).tan() / m).atan()),
+        None => fov_deg(base_deg, 1.0),
+    }
+}
+
+/// The vertical field of view while the weapon has moved `aim` of the way to the sights, the
+/// view has focused `focus` of the way and the sight is `lens` (0 to 1 each): what
+/// [`fov_focused_deg`] gives for a lens that magnifies nothing, exactly; else the lens
+/// magnifies that picture, through the tangent: the tangent of half the aimed field is divided
+/// by the lens's magnification ([`lens_magnification`]), met along the aim's way (`1 + (m - 1)
+/// x aim`: nothing at the hip, the whole of it on the sights), and the focus's share narrows
+/// what is left as it narrows the plain view. So a 4x lens shows an object four times as many
+/// pixels as the same aimed view at 1x, and a lens that declares its true field shows exactly
+/// that field on the sights (`docs/design/held-weapon.md`, *Magnification*).
+pub fn fov_lens_deg(
+    base_deg: f64,
+    aim: f64,
+    focus: f64,
+    hip: Focus,
+    sight: Focus,
+    lens: Option<&Lens>,
+) -> f64 {
+    let plain = fov_focused_deg(base_deg, aim, focus, hip, sight);
+    let Some(m) = lens_magnification(lens, base_deg) else {
+        return plain;
+    };
+    if !(base_deg.is_finite()
+        && aim.is_finite()
+        && focus.is_finite()
+        && hip.is_valid()
+        && sight.is_valid())
+    {
+        return plain;
+    }
+    let aim = aim.clamp(0.0, 1.0);
+    let magnified = 2.0
+        * rad_to_deg(
+            (deg_to_rad(fov_deg(base_deg, aim) / 2.0).tan() / (1.0 + (m - 1.0) * aim)).atan(),
+        );
+    magnified * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
+}
+
+/// The near plane of a view through the eyes aimed `aim` of the way (0 to 1) through the
+/// sight of `carried`: [`NEAR_EYE_M`] as always, except through a sight without a lens (an
+/// aperture or a leaf) whose hold declares a weld ([`IRON_WELD_MAX_M`] at the most): then the
+/// plane goes to the eye relief plus [`IRON_NEAR_MARGIN_M`], met along the aim's way, so the
+/// rear sight is not drawn over the middle of the view (`docs/design/held-weapon.md`, *An
+/// aperture sight*). Through a lens nothing changes: the lens itself is at the relief.
+pub fn sight_near_m(aim: f64, carried: Option<&Carried>) -> f64 {
+    let Some(carried) = carried.filter(|c| !c.sight_is_lens) else {
+        return NEAR_EYE_M;
+    };
+    if !(aim.is_finite() && carried.hold.eye_relief_m <= IRON_WELD_MAX_M) {
+        return NEAR_EYE_M;
+    }
+    let far = carried.hold.eye_relief_m + IRON_NEAR_MARGIN_M;
+    NEAR_EYE_M + (far - NEAR_EYE_M) * aim.clamp(0.0, 1.0)
+}
+
+/// Whether the eye looks through the eyepiece of the sight point `sight_m` of a weapon drawn
+/// with `root` ([`root_frame`]), seen from `eye` along `forward`: the sight point is ahead
+/// of the eye and nearer than [`LOOK_THROUGH_OFFSET_M`] to the view's axis (the eye is on the
+/// sight line). Numbers that are not finite are not looking through.
+pub fn eye_at_the_eyepiece(eye: DVec3, forward: DVec3, root: DMat4, sight_m: [f64; 3]) -> bool {
+    let Some(axis) = forward.try_normalize() else {
+        return false;
+    };
+    if !root
+        .to_cols_array()
+        .iter()
+        .chain(&sight_m)
+        .all(|v| v.is_finite())
+        || !eye.is_finite()
+    {
+        return false;
+    }
+    let to_sight = root.transform_point3(DVec3::from_array(sight_m)) - eye;
+    let ahead = to_sight.dot(axis);
+    let aside = to_sight - axis * ahead;
+    ahead > 0.0 && aside.length() < LOOK_THROUGH_OFFSET_M
 }
 
 /// The weapon's lag behind a fast turn ([`Sway`]), steadied while the view focuses: scaled
@@ -491,6 +681,7 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         bob_right,
         bob_up,
         held.lower,
+        held.reload.unwrap_or(0.0),
         obstruct.back_m,
         obstruct.raise_deg,
         obstruct.lift_m,
@@ -523,12 +714,79 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     let hip = DVec3::new(hip_x, hip_y + (-sy - hip_y) * lying, hip_z);
     let aimed = DVec3::new(-sx, -sy, -(hold.eye_relief_m + sz));
     let aim = held.aim.clamp(0.0, 1.0);
-    let turn = turn.slerp(DQuat::IDENTITY, aim);
-    let at = hip.lerp(aimed, aim);
-    // Lowered: the weapon drops and its muzzle comes down, about the view's x axis.
+    let mut turn = turn.slerp(DQuat::IDENTITY, aim);
+    let mut at = hip.lerp(aimed, aim);
+    // A pose of its own from wherever the weapon is: to `at` and `turn` by the amount.
+    let pose = |at: &mut DVec3, turn: &mut DQuat, share: f64, to: DVec3, to_turn: DQuat| {
+        *at = at.lerp(to, share);
+        *turn = turn.slerp(to_turn, share);
+    };
+    // Lowered on a toggle: low at the right, its muzzle down and a little across, whatever
+    // the aim says.
+    let down = if held.down.is_finite() {
+        held.down.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if down > 0.0 {
+        pose(
+            &mut at,
+            &mut turn,
+            down,
+            DVec3::from(DOWN_M),
+            DQuat::from_euler(
+                EulerRot::YXZ,
+                deg_to_rad(DOWN_DEG[1]),
+                deg_to_rad(DOWN_DEG[0]),
+                deg_to_rad(DOWN_DEG[2]),
+            ),
+        );
+    }
+    // The run's pose: low and across the view, the muzzle down and turned to the left.
+    let run = if held.run.is_finite() {
+        held.run.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if run > 0.0 {
+        pose(
+            &mut at,
+            &mut turn,
+            run,
+            DVec3::from(RUN_M),
+            DQuat::from_euler(
+                EulerRot::YXZ,
+                deg_to_rad(RUN_DEG[1]),
+                deg_to_rad(RUN_DEG[0]),
+                deg_to_rad(RUN_DEG[2]),
+            ),
+        );
+    }
+    // Lowered while the character vaults or a slot changes: turned about the end of its
+    // stock, so the stock stays by the shoulder, and dropped out of the view.
     let lower = held.lower.clamp(0.0, 1.0);
-    let turn = turn * DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
-    let at = at - DVec3::Y * (LOWER_M * lower);
+    if lower > 0.0 {
+        let turn_lower = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+        let stock = at + DVec3::from(LOWER_PIVOT_M);
+        at = stock + turn_lower * (at - stock) - DVec3::Y * (LOWER_M * lower);
+        turn *= turn_lower;
+    }
+    // A reload under way: the weapon tilts as the third person's does, about its origin
+    // (where its grip is), and is brought to where the magazine is changed, by the tilt's
+    // share.
+    if let Some(done) = held.reload {
+        let phase = crate::reload::pose_at(done as f32, false);
+        let tilt = crate::reload::tilt_first_person(phase.tilt);
+        let tilt = DQuat::from_xyzw(
+            f64::from(tilt.x),
+            f64::from(tilt.y),
+            f64::from(tilt.z),
+            f64::from(tilt.w),
+        );
+        let [px, py, pz] = crate::reload::PULL_FIRST_M;
+        turn *= tilt;
+        at += DVec3::new(f64::from(px), f64::from(py), f64::from(pz)) * f64::from(phase.tilt);
+    }
     // The weapon's origin: at the hip or the sights, the bob aside, drawn back towards the
     // eye; about it the weapon is raised, and the whole of it is lifted off the ground.
     let origin = at + DVec3::new(bob_right, bob_up, obstruct.back_m);
@@ -669,17 +927,21 @@ pub fn lower_over(progress: f64) -> f64 {
 }
 
 /// The frame a model is drawn on while it is lowered `lower` (0 to 1) where it would otherwise
-/// sit at `frame`, in a parent whose +Y is up (a character's model, a view): dropped
-/// [`LOWER_M`] down the parent's, and its muzzle turned [`LOWER_DEG`] down about its own
-/// origin, as [`root_frame`] lowers a held weapon.
+/// sit at `frame`, in a parent whose +Y is up and whose -Z is forward (a view): turned about
+/// the end of its stock ([`LOWER_PIVOT_M`] from its origin), its muzzle [`LOWER_DEG`] down, and
+/// dropped [`LOWER_M`] down the parent's, as [`root_frame`] lowers a held weapon.
 pub fn lowered(frame: DMat4, lower: f64) -> DMat4 {
     if !(lower.is_finite() && lower > 0.0) {
         return frame;
     }
     let lower = lower.clamp(0.0, 1.0);
+    let turn = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+    let stock = frame.w_axis.truncate() + DVec3::from(LOWER_PIVOT_M);
     DMat4::from_translation(DVec3::new(0.0, -LOWER_M * lower, 0.0))
+        * DMat4::from_translation(stock)
+        * DMat4::from_rotation_translation(turn, DVec3::ZERO)
+        * DMat4::from_translation(-(stock - frame.w_axis.truncate()))
         * frame
-        * DMat4::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower)
 }
 
 /// What a character carries, for the first person: its weapon, how the weapon is held, and the
@@ -710,6 +972,14 @@ pub struct Carried {
     /// How the view focuses on its sight: the optic's, when the sight is its lens, else the
     /// weapon's own (its iron sights).
     pub focus_sight: Focus,
+    /// What the lens aimed through declares of itself as a telescope
+    /// ([`gamecraft_world::held::Lens`]: its magnification, its true field, its reticle image,
+    /// its eyepiece): `None` through iron sights and through a lens that declares none of it.
+    pub lens: Option<Lens>,
+    /// Where the model that declares the lens is mounted, when the sight is a lens: it is
+    /// left out of the first person while the eye looks through a telescopic one
+    /// ([`crate::scope`]).
+    pub lens_model: Option<Mount>,
 }
 
 /// What `entity` carries if it has a weapon with a model ([`Carried`]); `None` otherwise, and
@@ -735,8 +1005,16 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         let slot = weapons.slots.get(index)?;
         let asset = slot.model.as_deref()?;
         let measured = world.model_held(asset);
-        let hold = measured.map_or_else(Hold::default, HeldModel::hold);
+        let mut hold = measured.map_or_else(Hold::default, HeldModel::hold);
         let lens = measured.and_then(|m| m.lens_m);
+        // An optic that is the weapon itself (a lens its own model declares) may say how far
+        // the eye is behind it.
+        if let Some(relief) = measured
+            .and_then(|m| m.lens.as_ref())
+            .and_then(|lens| lens.eye_relief_m)
+        {
+            hold.eye_relief_m = relief;
+        }
         return Some(Carried {
             weapon: Mount::Slot(index),
             hold,
@@ -747,21 +1025,25 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
             focus_sight: measured
                 .and_then(|m| lens.and(m.lens_focus))
                 .unwrap_or(hold.focus),
+            lens: lens.and_then(|_| measured.and_then(|m| m.lens.clone())),
+            lens_model: lens.map(|_| Mount::Slot(index)),
         });
     }
     let shown = attachments::shown(model);
     let weapon = shown.first()?;
     let weapon_path = weapon.path.clone();
     let weapon_root = crate::attachments::relative(world, entity, model, &weapon_path)?;
-    let hold = world
+    let mut hold = world
         .model_held(&weapon.asset)
         .map_or_else(Hold::default, HeldModel::hold);
     // An optic anywhere below the weapon that declares a lens: the first in the file's order.
     let mut sight_m = hold.sight_m;
     let mut sight_is_lens = false;
     // Through its own iron sights the weapon's focus is the hold's; through an optic it is
-    // the optic's.
+    // the optic's, and the optic's lens says what it is as a telescope.
     let mut focus_sight = hold.focus;
+    let mut lens: Option<Lens> = None;
+    let mut lens_model: Option<Mount> = None;
     for below in shown.iter().skip(1) {
         if !below.path.starts_with(&weapon_path) {
             continue;
@@ -769,7 +1051,7 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         let Some(measured) = world.model_held(&below.asset) else {
             continue;
         };
-        let Some(lens) = measured.lens_m else {
+        let Some(centre) = measured.lens_m else {
             continue;
         };
         let Some(below_root) = crate::attachments::relative(world, entity, model, &below.path)
@@ -777,11 +1059,17 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
             continue;
         };
         sight_m = (weapon_root.inverse() * below_root)
-            .transform_point3(DVec3::from_array(lens))
+            .transform_point3(DVec3::from_array(centre))
             .to_array();
         focus_sight = measured.lens_focus.unwrap_or_default();
         sight_is_lens = true;
+        lens = measured.lens.clone();
+        lens_model = Some(Mount::Attached(below.path.clone()));
         break;
+    }
+    // An optic with an eye relief of its own is aimed from that one, in both persons.
+    if let Some(relief) = lens.as_ref().and_then(|lens| lens.eye_relief_m) {
+        hold.eye_relief_m = relief;
     }
     let muzzle_m = muzzle_of(world, model, &weapon_path, &weapon.asset);
     Some(Carried {
@@ -792,6 +1080,8 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         sight_is_lens,
         focus_hip: hold.focus,
         focus_sight,
+        lens,
+        lens_model,
     })
 }
 
@@ -872,6 +1162,43 @@ mod tests {
         yaw_forward(yaw_deg) * p.cos() + DVec3::Y * p.sin()
     }
 
+    /// The tangent of half a 70 degree view.
+    fn edge() -> f64 {
+        35.0_f64.to_radians().tan()
+    }
+
+    /// Whether a point of a 70 degree view, 16 to 9, seen from the eye, is in the picture.
+    fn in_view(p: DVec3) -> bool {
+        let half = edge();
+        p.z < 0.0 && p.y.abs() < p.z.abs() * half && p.x.abs() < p.z.abs() * half * 16.0 / 9.0
+    }
+
+    /// The corners of the example weapon's stock at `z` behind its origin, in its own axes:
+    /// the box from 10 to 40 cm behind its origin and 10 to 14 cm over it.
+    fn stock(z: f64) -> Vec<DVec3> {
+        [-0.015, 0.015]
+            .iter()
+            .flat_map(|x| [0.1, 0.14].iter().map(move |y| DVec3::new(*x, *y, z)))
+            .collect()
+    }
+
+    /// Whether the stock of a weapon on `frame` stays where it should in a 70 degree view:
+    /// its end (40 cm behind the origin) out of the view, its middle (25 cm) no further in
+    /// than the right third of the view's width. What is said of each point with `said`.
+    fn stock_stays_out(frame: DMat4, said: &str) {
+        for stock in stock(0.4) {
+            let p = frame.transform_point3(stock) - EYE;
+            assert!(!in_view(p), "{said}: the end of the stock out: {p}");
+        }
+        for stock in stock(0.25) {
+            let p = frame.transform_point3(stock) - EYE;
+            assert!(
+                !in_view(p) || p.x > 0.7 * p.z.abs() * edge() * 16.0 / 9.0,
+                "{said}: the stock along the right edge: {p}"
+            );
+        }
+    }
+
     /// The direction a frame's -Z points, as (yaw, pitch) degrees.
     fn pointing(frame: DMat4) -> (f64, f64) {
         let ahead = -frame.z_axis.truncate();
@@ -889,26 +1216,149 @@ mod tests {
         let lowered =
             |lower: f64| root_frame(EYE, look(0.0, 0.0), Held { lower, ..Held::HIP }, &level);
         let down = lowered(1.0).unwrap();
-        assert!(
-            (up.w_axis.y - down.w_axis.y - LOWER_M).abs() < 1e-9,
-            "the weapon drops {} m: {} against {}",
-            LOWER_M,
-            up.w_axis.y,
-            down.w_axis.y
-        );
         let (_, up_pitch) = pointing(up);
         let (_, down_pitch) = pointing(down);
         assert!(
             (up_pitch - down_pitch - LOWER_DEG).abs() < 1e-9,
             "its muzzle comes down {LOWER_DEG} degrees: {down_pitch}"
         );
-        // Half way is half of each; beyond the whole is no further; not a number draws nothing.
+        // Turned about the end of its stock: that stays where it was, less the drop, and the
+        // origin goes down by more than the drop.
+        let stock = |f: DMat4| f.transform_point3(DVec3::from(LOWER_PIVOT_M));
+        let stock_up = stock(up);
+        let stock_down = stock(down);
+        assert!(
+            ((stock_up - stock_down) - DVec3::Y * LOWER_M).length() < 1e-9,
+            "the stock's end drops {} m and stays: {} against {}",
+            LOWER_M,
+            stock_up,
+            stock_down
+        );
+        assert!(
+            up.w_axis.y - down.w_axis.y > LOWER_M,
+            "the origin goes down by more than the drop: {} against {}",
+            up.w_axis.y,
+            down.w_axis.y
+        );
+        // The muzzle, a metre ahead of the origin, is out of the view: below the bottom edge
+        // of a 70 degree view where it is ahead.
+        let muzzle = |f: DMat4| f.transform_point3(DVec3::new(0.0, 0.0, -0.75));
+        let m = muzzle(down) - EYE;
+        assert!(
+            m.y < m.z.abs() * (35.0_f64.to_radians().tan()),
+            "out of view: {m}"
+        );
+        // Half way the muzzle is half way down and the stock's end half its drop; beyond the
+        // whole is no further; not a number draws nothing.
         let half = lowered(0.5).unwrap();
-        assert!((up.w_axis.y - half.w_axis.y - 0.5 * LOWER_M).abs() < 1e-9);
+        let (_, half_pitch) = pointing(half);
+        assert!((up_pitch - half_pitch - 0.5 * LOWER_DEG).abs() < 1e-9);
+        assert!(((stock_up - stock(half)) - DVec3::Y * (0.5 * LOWER_M)).length() < 1e-9);
         let over = lowered(7.0).unwrap();
-        assert!((up.w_axis.y - over.w_axis.y - LOWER_M).abs() < 1e-9);
+        assert!((up.w_axis.y - over.w_axis.y - (up.w_axis.y - down.w_axis.y)).abs() < 1e-9);
         assert!(lowered(f64::NAN).is_none());
         assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
+    }
+
+    #[test]
+    fn a_weapon_lowered_on_a_toggle_has_its_own_low_pose_whatever_the_aim() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let down = |down: f64, aim: f64| {
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held::at(aim, [0.0; 2], 0.0, 0.0).lowered_by(down),
+                &level,
+            )
+        };
+        // The same low pose from the hip and from the sights.
+        for aim in [0.0, 1.0] {
+            let low = down(1.0, aim).unwrap();
+            assert!(
+                ((low.w_axis.truncate() - EYE) - DVec3::from(DOWN_M)).length() < 1e-9,
+                "aim {aim}: the origin at DOWN_M: {} against {}",
+                low.w_axis.truncate() - EYE,
+                DVec3::from(DOWN_M)
+            );
+            let (yaw, pitch) = pointing(low);
+            assert!(
+                (pitch - DOWN_DEG[0]).abs() < 1e-9 && (yaw - DOWN_DEG[1]).abs() < 1e-9,
+                "aim {aim}: its turn: {yaw} {pitch}"
+            );
+            // The top of its rear sight shows low in the view and the muzzle lower still,
+            // towards the left; the stock (a box from 10 to 40 cm behind the origin, 10 to 14
+            // cm over it) stays out of the view, past its right edge.
+            let top = low.transform_point3(DVec3::new(0.0, 0.18, 0.05)) - EYE;
+            assert!(
+                in_view(top) && top.y < 0.0,
+                "aim {aim}: the top of the sight in the view, low: {top}"
+            );
+            let muzzle = low.transform_point3(DVec3::new(0.0, 0.13, -0.75)) - EYE;
+            assert!(
+                in_view(muzzle) && muzzle.x < 0.0 && muzzle.y < 0.75 * muzzle.z.abs() * edge(),
+                "aim {aim}: the muzzle low in the view, to the left: {muzzle}"
+            );
+            stock_stays_out(low, &format!("aim {aim}"));
+        }
+        // Half way is half way between the hip and the pose.
+        let half = down(0.5, 0.0).unwrap();
+        let mid = (up.w_axis.truncate() + DVec3::from(DOWN_M) + EYE) * 0.5;
+        assert!((half.w_axis.truncate() - mid).length() < 1e-9);
+        assert_eq!(Held::HIP.down, 0.0);
+    }
+
+    #[test]
+    fn a_run_pose_drops_the_weapon_and_turns_it_across() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let running = |run: f64| root_frame(EYE, look(0.0, 0.0), Held::HIP.running(run), &level);
+        let run = running(1.0).unwrap();
+        assert!(
+            ((run.w_axis.truncate() - EYE) - DVec3::from(RUN_M)).length() < 1e-9,
+            "the origin at RUN_M: {} against {}",
+            run.w_axis.truncate() - EYE,
+            DVec3::from(RUN_M)
+        );
+        let (run_yaw, run_pitch) = pointing(run);
+        assert!(
+            (run_yaw - RUN_DEG[1]).abs() < 1e-9,
+            "its muzzle turns {} degrees to the left: {run_yaw}",
+            RUN_DEG[1]
+        );
+        assert!(
+            (run_pitch - RUN_DEG[0]).abs() < 1e-9,
+            "and comes down {} degrees: {run_pitch}",
+            RUN_DEG[0]
+        );
+        // The top of its rear sight shows low in the view; its muzzle is out of it at the
+        // lower left, and its stock past its right edge.
+        let top = run.transform_point3(DVec3::new(0.0, 0.18, 0.05)) - EYE;
+        assert!(
+            in_view(top) && top.y < 0.0,
+            "the top of the sight in the view, low: {top}"
+        );
+        let muzzle = run.transform_point3(DVec3::new(0.0, 0.13, -0.75)) - EYE;
+        assert!(
+            !in_view(muzzle) && muzzle.x < 0.0 && muzzle.y < 0.0,
+            "the muzzle out of the view, to the lower left: {muzzle}"
+        );
+        stock_stays_out(run, "the run's pose");
+        // Half way is half of it, a number that is not finite runs nothing.
+        let half = running(0.5).unwrap();
+        let mid = (up.w_axis.truncate() + DVec3::from(RUN_M) + EYE) * 0.5;
+        assert!((half.w_axis.truncate() - mid).length() < 1e-9);
+        let over = running(9.0).unwrap();
+        assert!((over.w_axis.truncate() - run.w_axis.truncate()).length() < 1e-9);
+        assert!(running(f64::NAN).is_some());
+        let nan = running(f64::NAN).unwrap();
+        assert!((nan.w_axis.truncate() - up.w_axis.truncate()).length() < 1e-9);
     }
 
     #[test]
@@ -1549,5 +1999,220 @@ mod tests {
             let [pitch, yaw] = walk_sway_deg(9.0, 1.0, f64::from(i) * 0.01);
             assert!(pitch.abs().max(yaw.abs()) <= WALK_SWAY_DEG * BOB_RUN_SHARE + 1e-9);
         }
+    }
+    /// A 4x lens and what a true field of view comes to, over the default base field.
+    fn four_times() -> Lens {
+        Lens {
+            magnification: 4.0,
+            ..Lens::PLAIN
+        }
+    }
+
+    #[test]
+    fn a_lens_magnifies_the_aimed_view_through_the_tangent_and_the_focus_still_narrows_it() {
+        const BASE: f64 = 70.0;
+        let plain = Focus::default();
+        let four = four_times();
+        assert_eq!(lens_magnification(Some(&four), BASE), Some(4.0));
+        assert_eq!(lens_magnification(Some(&Lens::PLAIN), BASE), None);
+        assert_eq!(lens_magnification(None, BASE), None);
+        let tangent = |field: f64| deg_to_rad(field / 2.0).tan();
+        let aimed_plain = fov_deg(BASE, 1.0);
+        // On the sights, nothing focused: the tangent of half the aimed field over four, so
+        // an object spans four times the pixels of the same aimed view at 1x.
+        let aimed = fov_lens_deg(BASE, 1.0, 0.0, plain, plain, Some(&four));
+        assert!(
+            (tangent(aimed) - tangent(aimed_plain) / 4.0).abs() < 1e-12,
+            "{aimed}"
+        );
+        let pixels = |field: f64, object_deg: f64| tangent(object_deg) / tangent(field);
+        let at_one = pixels(fov_focused_deg(BASE, 1.0, 0.0, plain, plain), 0.5);
+        let at_four = pixels(aimed, 0.5);
+        assert!(
+            (at_four / at_one - 4.0).abs() < 1e-9,
+            "{}",
+            at_four / at_one
+        );
+        // Focused on the sights: the lens first, then the focus's share of the field that is
+        // left, as the focus narrows the plain view (a share of the field, not of its
+        // tangent): 11.36 degrees.
+        let both = fov_lens_deg(BASE, 1.0, 1.0, plain, plain, Some(&four));
+        assert!(
+            (both - aimed * FOCUS_ZOOM_DEFAULT).abs() < 1e-12,
+            "{both} against {aimed}"
+        );
+        assert!((both - 11.36).abs() < 0.01, "{both}");
+        // At the hip the lens does nothing, focused or not.
+        assert!((fov_lens_deg(BASE, 0.0, 0.0, plain, plain, Some(&four)) - BASE).abs() < 1e-12);
+        assert!(
+            (fov_lens_deg(BASE, 0.0, 1.0, plain, plain, Some(&four))
+                - fov_focused_deg(BASE, 0.0, 1.0, plain, plain))
+            .abs()
+                < 1e-12
+        );
+        // Half way to the sights the magnification is met along the way: 1 + 3 x 0.5.
+        let half = fov_lens_deg(BASE, 0.5, 0.0, plain, plain, Some(&four));
+        assert!(
+            (tangent(half) - tangent(fov_deg(BASE, 0.5)) / 2.5).abs() < 1e-12,
+            "{half}"
+        );
+        // A lens that magnifies nothing, or no lens: the focused field, exactly.
+        for lens in [Some(&Lens::PLAIN), None] {
+            assert_eq!(
+                fov_lens_deg(BASE, 1.0, 1.0, plain, plain, lens),
+                fov_focused_deg(BASE, 1.0, 1.0, plain, plain)
+            );
+        }
+        // A lens that declares its true field shows exactly that on the sights, and its
+        // magnification is what that field comes to against the aimed one.
+        let true_field = Lens {
+            field_of_view_deg: Some(13.0),
+            ..Lens::PLAIN
+        };
+        assert!((lens_field_of_view_deg(Some(&true_field), BASE) - 13.0).abs() < 1e-9);
+        let m = lens_magnification(Some(&true_field), BASE).unwrap();
+        assert!(
+            (tangent(aimed_plain) / m - tangent(13.0)).abs() < 1e-12,
+            "{m}"
+        );
+        assert_eq!(lens_magnification(Some(&four), BASE), Some(4.0));
+        assert!(
+            (fov_lens_deg(BASE, 1.0, 0.0, plain, plain, Some(&true_field)) - 13.0).abs() < 1e-9
+        );
+        assert!((lens_field_of_view_deg(Some(&four), BASE) - aimed).abs() < 1e-12);
+        // A true field as wide as the aimed view, or wider, magnifies nothing.
+        let wide = Lens {
+            field_of_view_deg: Some(aimed_plain),
+            ..Lens::PLAIN
+        };
+        assert_eq!(lens_magnification(Some(&wide), BASE), None);
+        // Numbers that are not finite: the plain view's own answer (never a field that is
+        // not a number).
+        assert_eq!(
+            fov_lens_deg(BASE, f64::NAN, 0.0, plain, plain, Some(&four)),
+            BASE
+        );
+        assert_eq!(
+            lens_field_of_view_deg(
+                Some(&Lens {
+                    magnification: f64::NAN,
+                    ..Lens::PLAIN
+                }),
+                BASE
+            ),
+            fov_deg(BASE, 1.0)
+        );
+        assert_eq!(
+            lens_magnification(
+                Some(&Lens {
+                    magnification: f64::NAN,
+                    ..Lens::PLAIN
+                }),
+                BASE
+            ),
+            None
+        );
+        assert_eq!(lens_magnification(Some(&four), f64::NAN), None);
+    }
+
+    #[test]
+    fn an_aperture_sight_held_as_a_weld_moves_the_near_plane_past_the_rear_sight() {
+        let iron = Carried {
+            weapon: Mount::Slot(0),
+            hold: Hold {
+                eye_relief_m: 0.07,
+                ..Hold::default()
+            },
+            sight_m: Hold::default().sight_m,
+            muzzle_m: None,
+            sight_is_lens: false,
+            focus_hip: Focus::default(),
+            focus_sight: Focus::default(),
+            lens: None,
+            lens_model: None,
+        };
+        // On the sights: the relief and the margin; met along the aim's way; nothing at the
+        // hip.
+        assert_eq!(sight_near_m(1.0, Some(&iron)), 0.07 + IRON_NEAR_MARGIN_M);
+        let half = NEAR_EYE_M + (0.07 + IRON_NEAR_MARGIN_M - NEAR_EYE_M) * 0.5;
+        assert!((sight_near_m(0.5, Some(&iron)) - half).abs() < 1e-12);
+        assert_eq!(sight_near_m(0.0, Some(&iron)), NEAR_EYE_M);
+        // Not through a lens, not at arm's length (the default relief), not without a
+        // weapon, not for a number that is not finite.
+        let optic = Carried {
+            sight_is_lens: true,
+            ..iron.clone()
+        };
+        assert_eq!(sight_near_m(1.0, Some(&optic)), NEAR_EYE_M);
+        let long = Carried {
+            hold: Hold::default(),
+            ..iron.clone()
+        };
+        assert_eq!(sight_near_m(1.0, Some(&long)), NEAR_EYE_M);
+        assert_eq!(sight_near_m(1.0, None), NEAR_EYE_M);
+        assert_eq!(sight_near_m(f64::NAN, Some(&iron)), NEAR_EYE_M);
+        assert_eq!(sight_near_m(2.0, Some(&iron)), 0.07 + IRON_NEAR_MARGIN_M);
+    }
+
+    #[test]
+    fn the_eye_is_at_the_eyepiece_when_the_sight_point_is_on_the_view_s_axis() {
+        let hold = Hold::default();
+        let forward = look(-140.0, 25.0);
+        let root = root_frame(EYE, forward, Held::settled(true), &hold).unwrap();
+        assert!(eye_at_the_eyepiece(EYE, forward, root, hold.sight_m));
+        // From the hip the sight point is aside and below the axis: the optic is looked at.
+        let hip = root_frame(EYE, forward, Held::HIP, &hold).unwrap();
+        assert!(!eye_at_the_eyepiece(EYE, forward, hip, hold.sight_m));
+        // Looking elsewhere than along the sight line: not.
+        assert!(!eye_at_the_eyepiece(EYE, -forward, root, hold.sight_m));
+        // A view of no direction or numbers that are not finite: not.
+        assert!(!eye_at_the_eyepiece(EYE, DVec3::ZERO, root, hold.sight_m));
+        assert!(!eye_at_the_eyepiece(EYE, forward, DMat4::NAN, hold.sight_m));
+        assert!(!eye_at_the_eyepiece(
+            DVec3::splat(f64::NAN),
+            forward,
+            root,
+            hold.sight_m
+        ));
+    }
+
+    /// A reload under way tilts the first person's weapon as the third person's is tilted,
+    /// and brings it in towards the body, by the tilt's share: nothing of it at the start and
+    /// the end, the whole of it at the tilt's height; a reload of a phase that is not a
+    /// number places nothing, as any number that is not finite does.
+    #[test]
+    fn a_reload_tilts_the_held_weapon_by_its_phase() {
+        let hold = Hold {
+            eye_relief_m: 0.2,
+            ..Hold::default()
+        };
+        let eye = DVec3::new(0.0, 1.65, 0.0);
+        let forward = DVec3::NEG_Z;
+        let frame = |held: Held| root_frame(eye, forward, held, &hold).expect("finite");
+        let level = frame(Held::HIP);
+        let bore = |f: DMat4| f.transform_vector3(DVec3::NEG_Z).normalize();
+        let at = |f: DMat4| f.w_axis.truncate();
+        for done in [0.0, 1.0] {
+            let reloaded = frame(Held::HIP.reloading(Some(done)));
+            assert!(
+                (at(reloaded) - at(level)).abs().max_element() < 1e-9,
+                "{done}"
+            );
+            assert!((bore(reloaded) - bore(level)).length() < 1e-9, "{done}");
+        }
+        let tilted = frame(Held::HIP.reloading(Some(0.5)));
+        let angle = bore(tilted)
+            .dot(bore(level))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        assert!(
+            (15.0..35.0).contains(&angle),
+            "the bore is off by {angle} degrees"
+        );
+        // Left, a little down and back, the pull's way.
+        let moved = tilted.w_axis.truncate() - level.w_axis.truncate();
+        assert!(moved.x < 0.0 && moved.y < 0.0 && moved.z > 0.0, "{moved}");
+        assert!(root_frame(eye, forward, Held::HIP.reloading(Some(f64::NAN)), &hold).is_none());
     }
 }

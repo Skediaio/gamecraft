@@ -75,7 +75,7 @@ pub struct WorldCamera {
     /// Perspective by default.
     #[serde(skip_serializing_if = "default_projection")]
     pub projection: CameraProjection,
-    /// Vertical perspective field of view, 5 to 150 degrees. Default 60.
+    /// Vertical perspective field of view, 5 to 150 degrees. Defaults to `view.fov_y_deg`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fov_deg: Option<f64>,
     /// Vertical orthographic span, 0.001 to 1,000,000 metres. Default 20.
@@ -180,9 +180,15 @@ impl WorldCamera {
         })
     }
 
-    /// The perspective field of view in degrees.
-    pub fn fov_deg(&self) -> f64 {
-        self.fov_deg.unwrap_or(crate::CAMERA_FOV_DEFAULT_DEG)
+    /// The base field of view for this recipe, in degrees. A player's preference applies to
+    /// perspective player cameras. Orthographic cameras use their height for projection.
+    pub fn fov_deg(&self, world_fov_deg: f64, player_fov_deg: Option<f64>) -> f64 {
+        if self.projection == CameraProjection::Orthographic {
+            return world_fov_deg;
+        }
+        let player_fov_deg = player_fov_deg
+            .filter(|_| matches!(self.mode, CameraMode::FirstPerson | CameraMode::ThirdPerson));
+        player_fov_deg.or(self.fov_deg).unwrap_or(world_fov_deg)
     }
 
     /// The vertical orthographic span in metres.
@@ -244,13 +250,15 @@ impl WorldCamera {
                         "it applies only to the orthographic projection",
                     ));
                 }
-                ctx.range(
-                    "camera.fov_deg",
-                    self.fov_deg(),
-                    CAMERA_FOV_MIN_DEG,
-                    CAMERA_FOV_MAX_DEG,
-                    " degrees",
-                )?;
+                if let Some(degrees) = self.fov_deg {
+                    ctx.range(
+                        "camera.fov_deg",
+                        degrees,
+                        CAMERA_FOV_MIN_DEG,
+                        CAMERA_FOV_MAX_DEG,
+                        " degrees",
+                    )?;
+                }
             }
             CameraProjection::Orthographic => {
                 if self.fov_deg.is_some() {

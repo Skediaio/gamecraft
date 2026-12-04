@@ -1517,6 +1517,143 @@ pub fn sound_crack(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A weapon lowered on a toggle and down by a run, through the commands
+/// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): a press of
+/// `raise_held`, a click of `fire` while it is down that fires once the weapon is up (its
+/// `raise_s` is 0.5 s here), a run with the trigger held that fires nothing until it stops
+/// and the weapon is up again (0.25 s), the state hash every five ticks over it all, the
+/// shots as they came and the rounds left at the end. The raise counts whole ticks, so this
+/// is the oracle that a lowered weapon is the same bits natively and in wasm.
+pub fn lowered(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("lowered", 27));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Rifleman", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 800, "ballistic_coefficient": 200,
+             "dispersion_mrad": 0.5, "rate_s": 0.1, "magazine": 10, "reload_s": 2.5,
+             "max_flight_s": 3, "raise_s": 0.5}]}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1}))?;
+    let mut shots: Vec<String> = Vec::new();
+    let mut tick = 1;
+    /// Five ticks, their hash and their shots.
+    fn stepped(
+        play: &mut Session,
+        tick: &mut u64,
+        shots: &mut Vec<String>,
+        hashes: &mut Hashes,
+    ) -> Result<(), String> {
+        let answer = run(play, "sim.step", &json!({"ticks": 5}))?;
+        *tick += 5;
+        for shot in answer
+            .get("shots")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            shots.push(format!("{tick}: {}", shot["shot"]));
+        }
+        hashes.push((
+            format!("tick {tick}"),
+            answer
+                .get("hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        ));
+        Ok(())
+    }
+    // The press: the weapon is lowered, and stays so.
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Rifleman", "raise_held": true}),
+    )?;
+    for _ in 0..2 {
+        stepped(&mut play, &mut tick, &mut shots, hashes)?;
+    }
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    let down = |state: &Value| -> String {
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|all| {
+                all.iter()
+                    .find(|c| c.get("name").and_then(Value::as_str) == Some("Rifleman"))
+            })
+            .map(|c| format!("{:?} {:?}", c.get("weapon_down"), c.get("magazine")))
+            .unwrap_or_default()
+    };
+    hashes.push(("lowered".to_owned(), hash_text(&down(&state))));
+    // A click while it is down: the weapon comes up over 0.5 s and the shot goes once it is.
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Rifleman", "fire": true}),
+    )?;
+    stepped(&mut play, &mut tick, &mut shots, hashes)?;
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Rifleman", "fire": false}),
+    )?;
+    for _ in 0..8 {
+        stepped(&mut play, &mut tick, &mut shots, hashes)?;
+    }
+    hashes.push((
+        "after the click".to_owned(),
+        hash_text(&down(&run(
+            &mut play,
+            "sim.state",
+            &json!({"hash": false}),
+        )?)),
+    ));
+    // A run with the trigger held: nothing goes out until the run stops and it is up.
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Rifleman", "forward": 1, "run": true, "fire": true}),
+    )?;
+    for _ in 0..6 {
+        stepped(&mut play, &mut tick, &mut shots, hashes)?;
+    }
+    hashes.push((
+        "running".to_owned(),
+        hash_text(&down(&run(
+            &mut play,
+            "sim.state",
+            &json!({"hash": false}),
+        )?)),
+    ));
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Rifleman", "forward": 0, "run": false, "fire": true}),
+    )?;
+    for _ in 0..6 {
+        stepped(&mut play, &mut tick, &mut shots, hashes)?;
+    }
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Rifleman", "fire": false}),
+    )?;
+    stepped(&mut play, &mut tick, &mut shots, hashes)?;
+    hashes.push(("shots".to_owned(), hash_text(&shots.join("; "))));
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    hashes.push(("at the end".to_owned(), hash_text(&down(&state))));
+    Ok(())
+}
+
 /// A character vaulting through the commands (`docs/design/vault.md`): the press, the `vault`
 /// event, the state hash every ten ticks of a move over a 1 m wall and after it lands, where
 /// it lands; then the same onto a 1 m block with a wall behind it, and a refused press at a
@@ -3258,5 +3395,49 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     }
     hashes.push((format!("{} events", events.len()), hex(all.finish())));
     hashes.push(("plates".to_owned(), hash_text(&plates.to_string())));
+    Ok(())
+}
+
+/// A tick script counts every tick and uses its count to place a marker every three ticks.
+pub fn tick_scripts(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("tick-scripts", 34));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "var.set",
+        &json!({"name": "count", "value": 0}),
+    )?;
+    run(
+        &mut session,
+        "script.add",
+        &json!({
+            "id": "place-markers",
+            "when": {"event": "tick", "period_ticks": 1},
+            "source": r#"
+                let count = variable("count") + 1.0;
+                emit("var.set", #{name: "count", value: count});
+                if count % 3.0 == 0.0 {
+                    emit("entity.add", #{name: "Marker", position: [count, 0, 0]});
+                }
+            "#
+        }),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    for tick in 1_u8..=7 {
+        run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        let world = play.session.current_world();
+        if world.vars.get("count") != Some(&gamecraft_world::VarValue::Number(f64::from(tick)))
+            || world.entity_count() != usize::from(tick / 3)
+        {
+            return Err(format!(
+                "tick {tick}: expected the count and one marker per three ticks"
+            ));
+        }
+        play.checkpoint()?;
+    }
     Ok(())
 }

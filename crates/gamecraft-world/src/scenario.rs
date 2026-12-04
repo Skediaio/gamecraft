@@ -1103,6 +1103,86 @@ impl Trigger {
     }
 }
 
+/// The event discriminator used by a periodic script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TickEvent {
+    /// A simulation tick has finished.
+    Tick,
+}
+
+/// The event a script answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ScriptWhen {
+    /// A periodic event after each positive multiple of a number of ticks.
+    Tick {
+        /// The event name in the document.
+        event: TickEvent,
+        /// Run when the tick is a multiple of this positive period.
+        period_ticks: u64,
+    },
+    /// A scenario event with the same filters as a trigger.
+    Scenario(When),
+}
+
+/// A stateless rule that answers one event with commands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Script {
+    /// Unique among the world's scripts.
+    pub id: String,
+    /// The event the script answers.
+    pub when: ScriptWhen,
+    /// The source, evaluated by the engine.
+    pub source: String,
+}
+
+pub(crate) fn validate_scripts(scripts: &[Script]) -> Result<(), WorldError> {
+    let ctx = Ctx::WORLD;
+    if scripts.len() > MAX_TRIGGERS {
+        return Err(ctx.invalid(
+            "scripts",
+            format!("{} scripts", scripts.len()),
+            format!("a world holds at most {MAX_TRIGGERS} scripts"),
+        ));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for (i, script) in scripts.iter().enumerate() {
+        let field = format!("scripts[{i}] ({:?})", excerpt(&script.id));
+        ctx.id(|| format!("{field}.id"), &script.id)?;
+        if !ids.insert(&script.id) {
+            return Err(ctx.invalid(
+                || format!("{field}.id"),
+                excerpt(&script.id),
+                "script ids must be unique",
+            ));
+        }
+        ctx.text(format!("{field}.source"), &script.source, MAX_EXPR_CHARS)?;
+        if script.source.trim().is_empty() {
+            return Err(ctx.invalid(
+                || format!("{field}.source"),
+                "empty source",
+                "write a script",
+            ));
+        }
+        match &script.when {
+            ScriptWhen::Tick {
+                period_ticks: 0, ..
+            } => {
+                return Err(ctx.invalid(
+                    || format!("{field}.when.period_ticks"),
+                    "0",
+                    "give a positive period in ticks",
+                ));
+            }
+            ScriptWhen::Scenario(when) => when.validate(ctx, &field)?,
+            ScriptWhen::Tick { .. } => {}
+        }
+    }
+    Ok(())
+}
+
 /// Checks the scenario part of a world: counts, names, ids unique, every trigger's shape.
 pub(crate) fn validate(
     vars: &BTreeMap<String, VarValue>,

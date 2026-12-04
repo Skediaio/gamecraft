@@ -901,3 +901,36 @@ fn materials_are_a_field_of_world_json_merged_by_name_across_packs() {
         "{e}"
     );
 }
+
+#[test]
+fn scripts_survive_project_saves_and_can_be_removed_from_a_pack() {
+    let path = "worlds/w/world.json";
+    let mut source = pack(
+        "game",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+            ),
+            (
+                path,
+                r#"{"gamecraft_world": 1, "scripts": [
+                {"id": "pulse", "when": {"event": "tick", "period_ticks": 3},
+                 "source": "let pulse = 3;"}
+            ]}"#,
+            ),
+        ],
+    );
+    let (project, mut world) = load_one("game", &source);
+    let scripts = world.scripts.clone();
+    assert_eq!(scripts.len(), 1);
+    assert!(project.plan_save(&world).unwrap().plan.is_empty());
+    world.scripts.clear();
+    let saving = project.plan_save(&world).unwrap();
+    apply(&mut source, &saving.plan);
+    let (project, mut world) = load_one("game", &source);
+    assert!(world.scripts.is_empty());
+    world.scripts = scripts;
+    apply(&mut source, &project.plan_save(&world).unwrap().plan);
+    assert_eq!(load_one("game", &source).1.scripts, world.scripts);
+}

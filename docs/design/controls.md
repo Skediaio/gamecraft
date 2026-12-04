@@ -46,7 +46,9 @@ the crouch back). `vault` is a tap of one tick in the record's `extra` (as
 (it does: `design/vault.md`). These go with a record only when the engine's `sim.input` lists
 the field. `raise_held` is the window's own: whether it is on is read every frame
 (`Controls::held`), and while it is the record carries no `fire`, no `aiming` and no `run`
-(`design/held-weapon.md`, *Held view*). `map`, `map_tool` and `map_erase` are the map
+(`design/held-weapon.md`, *Held view*); with a weapon in the hands and no view item it is a
+press of the record's `extra` instead, and the simulation lowers the weapon on a toggle
+(`held-weapon.md`, *Lowered on a toggle*). `map`, `map_tool` and `map_erase` are the map
 screen's (`design/map.md`): the window's own, and while the screen is open the record carries
 no `fire`, no `aiming` and no `run` either. The weapon presses (*Carried weapons*) are a field
 of the record's own too: one `weapon` ask a tick, a slot's press first.
@@ -71,7 +73,7 @@ of the record's own too: one `weapon` ask a tick, a slot's press first.
 | `fire` | button | `sim.input` (`fire`) | Combat | `MouseLeft`, `PadRightTrigger2` |
 | `aim` | button | `sim.input` (`aiming`) | Combat | `MouseRight` click, `PadLeftTrigger2` |
 | `focus` | button | window (the view's field of view and the steadiness of what it holds, `held-weapon.md`) | Combat | `MouseRight` hold |
-| `raise_held` | button | window (the held view: `design/held-weapon.md`, *Held view*) | Combat | `KeyB`, `PadNorth`; a `toggle` where a pack or the user binds it so |
+| `raise_held` | button | window (the held view: `design/held-weapon.md`, *Held view*) and the simulation (the weapon lowered on a toggle: *Lowered on a toggle*) | Combat | `KeyB`, `PadNorth`; a `toggle` where a pack or the user binds it so |
 | `reload` | button | not yet in `sim.input` | Combat | none |
 | `fire_mode` | button | `sim.input` (`fire_mode`): a press steps the launcher's fire mode to the next it declares, around to the first (`ballistics.md`, *Fire modes and zeroes*); a launcher without modes changes nothing | Combat | none |
 | `zero_up`, `zero_down` | button | `sim.input` (`zero_adjust`: 1 further, -1 nearer): one setting a tick while on, through the launcher's `zeros_m` (`ballistics.md`) | Combat | none |

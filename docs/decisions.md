@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: World cameras inherit the world's perspective field of view
+
+A perspective camera uses its own `fov_deg` when supplied, then `view.fov_y_deg`,
+then 70 degrees. A player's `--fov` or `?fov=` takes precedence for perspective
+`first_person` and `third_person` cameras. Fixed, follow, top-down and orthographic
+views keep the authored projection so a player's preference preserves the game's framing.
+`view.render` uses the field of view supplied for the picture.
+
+### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
+
+Found when `main`'s ten commits of 2026-11-21 and 22 were merged into the integration line: `main`
+had a world's `fov_y_deg` and the player's `--fov` and `?fov=`; the integration line's window saw
+70 degrees, a constant of its rig (`apps/gamecraft/src/rig.rs`), with nothing for a world that
+wants another. Decisions:
+
+- **It is a key of the view rule**, `view {fov_y_deg}` of the document (30 to 120, default 70,
+  written only where it is not the default: read by `View::read`, checked by `World::validate`),
+  `view.set {fov_y_deg}`, and shown by `view.set` and `world.inspect` only where a world sets it,
+  as `hud_profiles` is. Chosen over a setting of the window alone (a game rule is the game's to
+  set, as `start` and `crosshair` are: 2026-11-27, below) and over a field of the `camera`
+  component (that is a camera an entity carries; the player's camera is the rig's).
+- **It binds the window, not a picture**: `view.render` and the CLI's `render` take the field of
+  view they are given, as with the rest of the rule. In the window it is what the aim and the
+  focus narrow, in both views; the game master's free camera keeps its own.
+- **A player's own field of view is a flag of one run**: `--fov DEG` natively and `?fov=DEG` in
+  the browser, 30 to 120, over the world's at every start, like `--view`; a bad value is refused
+  natively and told on the console in the browser, where the world's is then used.
+- **No file and no state hash move** for a world that does not set it.
+
 ### 2026-12-04: A game's own assets may carry any licence; the engine's repository holds only free ones
 
 - **The developer's rule**: GameCraft is the foundation and stays royalty-free. What people
@@ -21,6 +50,62 @@ developer as a recommendation.
   fonts, OFL. A test over the repository enforces it, no longer the loader.
 - This closes the licence part of the open *A game's own assets*; streaming and attachment points
   stay open there.
+### 2026-12-04: A lens magnifies through the tangent, is declared in its reticle, and is looked through; a key nobody reads is a note; `model check` follows a link
+
+The orchestrator's decision for a game's four requests (*Fourteenth batch* of its engine
+requests: sights in the first person, quiet extras, linked models), built 2026-12-04
+(`design/held-weapon.md`, *Magnification* and *An aperture sight*; `design/attachments.md`, *A
+key nobody reads is a note*).
+
+- **The rule of the magnification is the tangent's.** The field aimed through a lens of
+  magnification `m` is `2 atan(tan(half the aimed field) / m)`, so an object spans `m` times the
+  pixels it spans in the same aimed view at 1x, whatever its distance; `m` is met along the
+  aim's way (nothing at the hip), and the focus's `focus_zoom` narrows what is left, as it
+  narrows the plain view. A lens that declares `field_of_view_deg` shows exactly that field on
+  the sights. Why not the focus's share (`field x zoom`): a share is the same for every lens
+  and says nothing of an object's pixels; a game asks for 4x and measures pixels. Why the
+  tangent and not the angle (`field / m`): a lens magnifies angles by their tangents (an object
+  of angular size `a` is seen at `atan(m tan a)`), so `field / m` would be 5 % off at 4x over
+  60 degrees. 
+- **The telescope is declared in the reticle** (`extras.gamecraft.reticle`: `magnification`,
+  `field_of_view_deg`, `reticle_image`, `eyepiece_diameter_m`, `eye_relief_m`), not in the
+  hold: the hold is the weapon's, a lens is the optic's, a weapon carries whatever optic is
+  mounted on it, and the reader of the reticle already refuses a broken field there. A broken
+  field is a warning naming it and the field is left out (not the default), so a typo never
+  turns a red dot into a 4x scope; a lens with nothing usable declared is no telescope.
+- **Looking through it:** while the eye is on the sight line of a telescopic lens (a reticle
+  image or an eyepiece declared) the optic's own model is not drawn (the eye would be inside
+  its eyepiece); the reticle image is drawn in the first focal plane, its height the lens's
+  true field against the picture's, and outside the disc of the eyepiece the picture is black,
+  not blurred: a blur costs a pass over the whole picture and shows nothing the black does not.
+  The HUD and a held view stay on top.
+- **The eye relief is the weapon's, per weapon**, in its hold (`eye_relief_m`, default 0.2 as
+  before); an optic may declare its own in its reticle. A lens-less sight at a relief of 0.10 m
+  or less (a weld) is looked through: the near plane of the view goes past the rear sight, to
+  the relief and 2 cm, so the rear sight is drawn around the view, not over it. A per-node
+  `hides` would have needed the model to say which node is the rear sight; the near plane is
+  what the declared relief already means.
+- **A key nobody reads is a note.** The other keys of a socket node's `extras.gamecraft` are
+  the pack's own (the hand a socket is for, where its numbers came from): `model check` says
+  once, under the node, that the engine does not read them, and nothing else does (no picture,
+  no window, no `asset.list` warning). A misspelling of `hides` or `covers` within one letter
+  still warns, with the nearest name: a pack that writes `hide` meant `hides`.
+- **`model check` follows a link inside the read root**: a pack's `assets` may be a link to a
+  folder elsewhere, and the game reads through it, so the check does too; the link's own place
+  must be inside the root, and `..`, an absolute path outside it and a folder outside it are
+  refused as before. A link is no licence to write: writes still go through the root check.
+### 2026-12-04: Event scripts share a tick budget and emit command transactions
+
+A script runs with a 10 000-operation cap and shares 40 000 operations with the other scripts
+in its tick. The two limits keep both an individual loop and a chain of responding scripts
+from consuming the whole tick. A single tick event is emitted after the other events when
+at least one periodic script is due. Earlier triggers keep their order and the matching
+scripts follow in id order for each event.
+
+The world stores the source and event pattern. Each invocation queues commands against a
+read-only view of the world. The session applies that queue as a transaction and re-derives
+it on replay from the journal's initiating command. Project `world.json` files carry the
+list through the existing field merge rules. Importing separate script files remains open.
 
 ### 2026-12-03: The HUD and the inventory screen are drawn with egui
 
@@ -4780,6 +4865,47 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
   scratch buffer has grown.
 - **Tests.** The conversions and a block through the mixer, including a poisoned lock, run
   without a sound card; no test opens a device.
+
+### 2026-12-04: The weapon's states in the picture are read from the simulation
+
+From the owner's play test of 2026-12-04 (the weapon reloaded without anything moving; the
+weapon should lower on a toggle; a run should have its pose). Decisions:
+
+- **The reload is the simulation's, read.** A picture plays a reload over the reload's own
+  time from `Sim::reload_of` (`done`, `total_s`, `empty`): the weapon slots' reload
+  (`reload_s` or `reload_empty_s` plus the slot's `access_s`) or a plain launcher's, which
+  the simulation already kept and hashed. Nothing is kept twice, so no hash moved for it.
+  `sim.state` lists it as `reload` only while one is (`design/held-weapon.md`, *A visible
+  reload*).
+- **The sequence, or the weapon's own clip.** Without a clip the picture plays a sequence by
+  hand: the weapon tilted about its grip and brought in, the support hand to the well, the
+  magazine drawn, carried to the pouch, back and seated, and the charging handle pulled for a
+  weapon that ran empty; the magazine's and the handle's nodes move with it. A file with a
+  clip `reload` (or `reload_empty`) plays that, fitted to the reload's time as a shot's clip
+  is to its cycle. The window no longer starts the reload clip from the shot that began the
+  reload: it follows the phase, so `view.render` at any tick shows the reload as it is.
+- **The numbers are estimates** (the tilt, the pull towards the body, how far the magazine is
+  drawn, the hand's turn on the magazine), stated as such in the docs, to be matched by a
+  play test and by the stills of `tests/weapon_states.rs`.
+- **Lowered on a toggle is the simulation's.** `sim.input {raise_held: true}` is a press that
+  lowers the weapon in the character's hands, the next press raises it over the launcher's
+  `raise_s` (a new optional field, 0.25 s by default, in whole ticks). A window-only pose
+  would have let a script fire from a lowered weapon and would not have been the same over
+  the control channel, and the point of the key is that nothing fires until the weapon is up:
+  a trigger clicked or held while it is down is a shot asked for, made once in the tick it is
+  up. The state (who is down, coming up, asked) is hashed after its own mark, only while any
+  is: a world that never lowers a weapon keeps every hash (`design/held-weapon.md`, *Lowered
+  on a toggle*). The key was the held view's; with a view item in the hands it stays that, so
+  one key does both by what the character carries.
+- **The run's pose is the simulation's too.** A character that runs has its weapon down by
+  the run, under the same rule: nothing fires until the run stops and the weapon is up, so
+  the first shot after a run waits 0.25 s. This moved the hashes of three scenarios whose
+  characters fire right after a run (`example-600-ticks`, `skirmish-playthrough`,
+  `steer-the-mesh`) from the first such shot on, and no other; a new scenario
+  `weapon-downed` pins the toggle and the run (`design/held-weapon.md`, *The run pose*).
+- **The poses' numbers are estimates** (how far down and across, the grip's move, the first
+  person's drop and turn), stated as such, for the play test; the stills of
+  `tests/weapon_states.rs` show them in both persons.
 
 ## Open
 

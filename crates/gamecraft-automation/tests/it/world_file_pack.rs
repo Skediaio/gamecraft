@@ -173,7 +173,7 @@ fn a_world_file_inside_a_pack_opens_with_the_pack_s_assets() {
     assert_eq!(list["missing"], json!([]));
     assert_eq!(
         ok(&mut h, "asset.credits", json!({})),
-        json!({"text": "", "assets": []})
+        json!({"text": "", "assets": [], "other": []})
     );
     // A new world closes the pack again.
     ok(&mut h, "file.new", json!({"name": "Elsewhere"}));

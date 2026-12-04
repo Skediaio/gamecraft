@@ -16,6 +16,7 @@ cargo run -p gamecraft --release -- --shadow-filter pcss --shadow-radius 0.1   #
 cargo run -p gamecraft --release -- --invert-look     # a gamepad's right stick up looks down
 cargo run -p gamecraft --release -- --view first PROJECT  # start in the first person
 cargo run -p gamecraft --release -- --follow Scout my.gamecraft   # whom the camera follows
+cargo run -p gamecraft --release -- --fov 90 PROJECT   # your own field of view, 30 to 120
 ```
 
 A release (a tag `v*`, `.github/workflows/release.yml`) ships the window next to the CLI:
@@ -50,12 +51,16 @@ up, not searched for, every frame: a world of half a million entities costs one 
 
 **How the world is seen** is the world's rule (`view` in the document, `view.set`,
 `world.inspect`): the view it starts in (`third_person`, the default, or `first_person`), whether
-a player may choose the third person (`third_person`, default true) and whether the first person
-draws a crosshair (`crosshair`, default true). The window starts in that view, F1 and the pad's
+a player may choose the third person (`third_person`, default true), whether the first person
+draws a crosshair (`crosshair`, default true) and how wide the player's camera sees
+(`fov_y_deg`, 30 to 120, default 70). The window starts in that view, F1 and the pad's
 select do nothing where the third person is forbidden (one line says why), and a `view.set` over
 `--stdin` while it plays applies at once. `--view first|third` starts in that view instead, at
-every start (F5 too), and is refused with a sentence where the world forbids it. A picture
-(`view.render`, `gamecraft-cli render`) is taken from anywhere: the rule binds the window.
+every start (F5 too), and is refused with a sentence where the world forbids it.
+`--fov DEG` (natively) or `?fov=DEG` (browser) is the player's own field of view, in both views,
+over the world's for one run; a value outside 30 to 120 is refused. A picture (`view.render`,
+`gamecraft-cli render`) is taken from anywhere, with the field of view it is given: the rule
+binds the window.
 
 **The controls are data** (`docs/design/controls.md`): every action the window can be asked
 for (`jump`, `fire`, `move_forward`, `stance_adjust`, ...) is bound to device inputs by an
@@ -77,7 +82,7 @@ storage. The default map:
 | `fire` | left mouse button, right trigger | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
 | `aim` | right mouse button (a click toggles), left trigger (held) | aim down the sights (`aiming`) once the pointer is locked: a click of the right button (pressed and let go within 200 ms) toggles the aim on its release, the pad's left trigger aims while it is held; in first person what the character carries moves over a quarter of a second from the hip to the eye, its sight on the line of sight, and the view narrows a little; the shots group four times tighter |
 | `focus` | right mouse button held (200 ms) | focus while the aim button is held past a click: the view's field of view eases to 0.67 of what it was (what the weapon and its sight declare; an optic may declare no zoom) and the weapon's sway steadies; the aim is not toggled and the simulation hears nothing of it (`docs/design/held-weapon.md`, *Focus*) |
-| `raise_held` | B, north button | raise the held item's view of its own (`design/held-weapon.md`, *Held view*): binoculars narrow the field of view and lay their reticle over the picture, a compass swings its card; while raised the character walks and neither fires nor aims; a `toggle` where a controls file binds it so |
+| `raise_held` | B, north button | raise the held item's view of its own (`design/held-weapon.md`, *Held view*): binoculars narrow the field of view and lay their reticle over the picture, a compass swings its card; while raised the character walks and neither fires nor aims; a `toggle` where a controls file binds it so; with a weapon in the hands and no view item it lowers the weapon on a toggle instead (`design/held-weapon.md`, *Lowered on a toggle*): nothing fires until it is up |
 | `map` | M, east button | open the map screen (`design/map.md`): the pack's sheet full-screen, panned and zoomed with the mouse, its grid read under the cursor, the held compass laid on it, the tools cycled with `map_tool`; M or Esc closes it; while it is open the character walks and neither fires nor aims |
 | `map_tool` | Tab, direction pad right | while the map is open (silent otherwise): the map's next tool: none (a drag pans), ruler, protractor, pencil (draws on the sheet), marker (press, type its text, Enter) |
 | `map_erase` | Delete, direction pad left | while the map is open: erase the last line or marker put on the map |
@@ -206,8 +211,8 @@ trunk serve --release                 # http://127.0.0.1:8080
 trunk build --release                 # or a static build in apps/gamecraft/dist
 ```
 
-The page takes three query parameters: `?world=<url>` fetches a `.gamecraft` file (same origin,
-or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look. Click
+The page takes these query parameters: `?world=<url>` fetches a `.gamecraft` file (same origin,
+or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look; `?fov=DEG` is the player's own field of view, 30 to 120. Click
 the canvas to look around with the mouse; the keys are the same as natively, and messages go
 to the browser's console. When the browser offers no WebGPU, the page says so and how to turn
 it on.

@@ -170,9 +170,9 @@ fn an_image_no_pack_has_is_missing_and_the_renderer_is_handed_the_others() {
     assert_eq!(missing.len(), 1, "{list}");
     assert_eq!(missing[0]["asset"], "decals/oil.png");
     assert_eq!(missing[0]["entities"], json!([ids[2]]));
-    // CC0: nothing to credit.
+    // CC0: nothing to credit, nothing under another licence.
     let credits = ok(&mut h, "asset.credits", json!({}));
-    assert_eq!(credits, json!({"text": "", "assets": []}));
+    assert_eq!(credits, json!({"text": "", "assets": [], "other": []}));
     // The renderer is handed the image the pack has, once, by its path inside assets/.
     let given = Rc::new(RefCell::new(Vec::new()));
     let mut h = h.with_pictures(Box::new(Keeper {
@@ -201,17 +201,28 @@ fn a_decal_image_without_a_record_is_refused_when_its_pack_opens() {
         e.contains("decals/dirt.png") && e.contains("has no licence record"),
         "{e}"
     );
-    // With a record of a licence that is not allowed: refused too.
+    // A record whose licence is not an id: refused too, naming the file and the field.
+    fs::write(
+        dir.join("game/assets/decals/dirt.png.license.json"),
+        r#"{"license": "CC BY-NC-4.0", "author": "x", "source_url": "y"}"#,
+    )
+    .unwrap();
+    let e = err(&mut h, "project.open", json!({"path": "game"}));
+    assert!(
+        e.contains("dirt.png.license.json") && e.contains("`license`") && e.contains("SPDX"),
+        "{e}"
+    );
+    // Under a licence the engine does not credit, the pack opens and lists it as written.
     fs::write(
         dir.join("game/assets/decals/dirt.png.license.json"),
         r#"{"license": "CC-BY-NC-4.0", "author": "x", "source_url": "y"}"#,
     )
     .unwrap();
-    let e = err(&mut h, "project.open", json!({"path": "game"}));
-    assert!(
-        e.contains("CC-BY-NC-4.0") && e.contains("not allowed"),
-        "{e}"
-    );
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert_eq!(list["assets"][0]["license"], "CC-BY-NC-4.0", "{list}");
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    assert_eq!(credits["other"][0]["license"], "CC-BY-NC-4.0", "{credits}");
     // With a good record it opens, and the image is listed, shown by nobody.
     fs::write(
         dir.join("game/assets/decals/dirt.png.license.json"),
@@ -267,14 +278,14 @@ fn an_image_import_refuses_what_it_should() {
         e.contains("`..`") || e.contains("model or image path"),
         "{e}"
     );
-    // A licence that is not allowed.
+    // A licence that is not an id.
     let e = err(
         &mut h,
         "asset.import",
-        json!({"file": "downloads/dirt.png", "to": "decals/dirt.png", "license": "GPL-3.0",
+        json!({"file": "downloads/dirt.png", "to": "decals/dirt.png", "license": "GPL 3.0",
                "author": "Ada", "source_url": "x"}),
     );
-    assert!(e.contains("CC0-1.0"), "{e}");
+    assert!(e.contains("`license`") && e.contains("SPDX"), "{e}");
     // Imported once, the same path is refused again.
     ok(
         &mut h,

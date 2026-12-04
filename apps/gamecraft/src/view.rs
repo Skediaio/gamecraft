@@ -245,6 +245,13 @@ impl GameView {
         );
         self.renderer
             .set_out_nodes(parts.out.iter().cloned().collect());
+        // The reloads under way, as the simulation says of them: each weapon tilted and its
+        // support hand on the reload, the player's included (`design/held-weapon.md`, *A
+        // visible reload*).
+        self.renderer.set_reloads(game.reloads());
+        // The weapons that are down, as the simulation says of them: low against the chest
+        // on a toggle, or low and across while it runs.
+        self.renderer.set_down(game.weapon_down());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
         self.renderer.set_held(game.held_from(&camera.camera));
@@ -258,6 +265,8 @@ impl GameView {
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
         self.renderer
             .set_inventory(game.inventory_frame(width, height));
+        // The pause menu, in the HUD's place while it is open (`game/pause.rs`).
+        self.renderer.set_pause(game.pause_frame(width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));

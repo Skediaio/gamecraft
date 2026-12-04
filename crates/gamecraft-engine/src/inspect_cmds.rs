@@ -46,7 +46,7 @@ fn inspect_spec() -> CommandSpec {
          {azimuth_deg, elevation_deg, direction, above_horizon}, moon: {azimuth_deg, \
          elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
          sidereal_deg, view: {start, third_person, \
-         crosshair, game_master, hud_profiles?, camera?}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
+         crosshair, game_master, hud_profiles?, fov_y_deg?, camera?}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
          walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
          instance_count}], entities: [{id, name, \

@@ -36,6 +36,7 @@ fn strict() -> View {
         game_master: false,
         hud_profiles: Vec::new(),
         camera: None,
+        fov_y_deg: gamecraft_world::VIEW_FOV_DEFAULT_DEG,
     }
 }
 
@@ -220,6 +221,7 @@ fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
             game_master: false,
             hud_profiles: Vec::new(),
             camera: None,
+            fov_y_deg: gamecraft_world::VIEW_FOV_DEFAULT_DEG,
         }
     );
     assert_eq!(s.document().view, View::default(), "the document waits");
@@ -239,6 +241,100 @@ fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
     s.run("view.set", &json!({"crosshair": false})).unwrap();
     let inspect = s.run("world.inspect", &json!({"entities": false})).unwrap();
     assert_eq!(inspect["view"], shown("first_person", false, false));
+}
+
+#[test]
+fn the_field_of_view_is_the_worlds_and_is_shown_only_where_it_is_set() {
+    let mut s = example();
+    assert_eq!(s.document().view.fov_y_deg, 70.0);
+    assert!(!s.document().to_json().unwrap().contains("fov_y_deg"));
+    let r = s.run("view.set", &json!({"fov_y_deg": 90})).unwrap();
+    let mut said = shown("third_person", true, true);
+    said["fov_y_deg"] = json!(90.0);
+    assert_eq!(r, json!({"view": said}), "{r}");
+    assert_eq!(
+        s.document().view,
+        View {
+            fov_y_deg: 90.0,
+            ..View::default()
+        }
+    );
+    let text = s.document().to_json().unwrap();
+    assert!(
+        text.contains("\"view\": {\n    \"fov_y_deg\": 90.0\n  }"),
+        "{text}"
+    );
+    // With the other keys, in the file and in the answer.
+    let r = s
+        .run(
+            "view.set",
+            &json!({"start": "first_person", "crosshair": false}),
+        )
+        .unwrap();
+    let mut said = shown("first_person", true, false);
+    said["fov_y_deg"] = json!(90.0);
+    assert_eq!(r, json!({"view": said}), "{r}");
+    let text = s.document().to_json().unwrap();
+    assert!(
+        text.contains(
+            "\"view\": {\n    \"start\": \"first_person\",\n    \"crosshair\": false,\n    \
+             \"fov_y_deg\": 90.0\n  }"
+        ),
+        "{text}"
+    );
+    // On the running world as on the document; the document waits for `keep`.
+    let mut p = playing();
+    p.run("view.set", &json!({"fov_y_deg": 110})).unwrap();
+    assert_eq!(p.current_world().view.fov_y_deg, 110.0);
+    assert_eq!(p.document().view.fov_y_deg, 70.0, "the document waits");
+    let inspect = p.run("world.inspect", &json!({"entities": false})).unwrap();
+    assert_eq!(inspect["view"]["fov_y_deg"], json!(110.0), "{inspect}");
+    // Each change is one undo step; the same value again is none.
+    let revision = s.revision();
+    s.run("view.set", &json!({"fov_y_deg": 90})).unwrap();
+    assert_eq!(s.revision(), revision);
+    s.run("view.set", &json!({"fov_y_deg": 45})).unwrap();
+    assert_eq!(s.revision(), revision + 1);
+    s.undo().unwrap();
+    assert_eq!(s.document().view.fov_y_deg, 90.0);
+    // Back to the default: not shown, not written; the view it began with.
+    let r = s.run("view.set", &json!({"fov_y_deg": 70})).unwrap();
+    assert_eq!(
+        r,
+        json!({"view": shown("first_person", true, false)}),
+        "{r}"
+    );
+    assert_eq!(s.document().view.fov_y_deg, 70.0);
+    assert!(!s.document().to_json().unwrap().contains("fov_y_deg"));
+}
+
+#[test]
+fn view_set_refuses_a_field_of_view_a_camera_cannot_have() {
+    let mut s = example();
+    for (bad, said) in [(json!(200), "200"), (json!(29.5), "29.5"), (json!(0), "0")] {
+        refuse(
+            &mut s,
+            "view.set",
+            json!({"fov_y_deg": bad}),
+            &[
+                "view.fov_y_deg",
+                &format!("is {said}; it must be a finite number from 30 to 120 degrees"),
+            ],
+        );
+    }
+    refuse(
+        &mut s,
+        "view.set",
+        json!({"fov_y_deg": "wide"}),
+        &["`fov_y_deg` must be number, got the string \"wide\""],
+    );
+    refuse(
+        &mut s,
+        "view.set",
+        json!({"fov_deg": 90}),
+        &["did you mean `fov_y_deg`"],
+    );
+    assert_eq!(s.document().view, View::default(), "nothing changed");
 }
 
 #[test]

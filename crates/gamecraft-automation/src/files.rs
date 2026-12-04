@@ -129,6 +129,67 @@ pub(crate) fn resolve(
     Ok(target)
 }
 
+/// Where `given` is on disk for reading a model through a link ([`resolve`] when no link is
+/// in the way): a pack's `assets` may be a link to a folder elsewhere, and the game reads
+/// through it, so `model.check` does too (2026-12-04, a game's request). A link among the
+/// path's components, whose own place is inside the read root, is followed wherever it
+/// leads, and the answer is the file it leads to: its folder is then the model's own, where a
+/// `.gltf` finds its files. Everything else is as [`resolve`]: `..`, an absolute path, a
+/// folder outside the root and a path that is no link are refused the same way, and a link
+/// is no licence to write ([`resolve`] is what writes go through).
+pub(crate) fn resolve_linked(
+    access: &Access,
+    given: &str,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    let Some(root) = &access.read_root else {
+        return Err(
+            "this server may not read files: no read root is set; start it with \
+             --automation-read-root DIR"
+                .to_string(),
+        );
+    };
+    if given.trim().is_empty()
+        || Path::new(given)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return resolve(access, given, Direction::Read, extension);
+    }
+    if Path::new(given).extension().and_then(|e| e.to_str()) != Some(extension) {
+        return resolve(access, given, Direction::Read, extension);
+    }
+    let Ok(real_root) = fs::canonicalize(root) else {
+        return resolve(access, given, Direction::Read, extension);
+    };
+    let path = Path::new(given);
+    let (inside, joined) = if path.is_relative() {
+        (true, real_root.join(path))
+    } else {
+        let absolute = path.to_path_buf();
+        (absolute.starts_with(&real_root), absolute)
+    };
+    if inside {
+        // The components one by one from the root: the first that is a link is the pack's
+        // own pointer, and the whole path is read through it.
+        let mut cursor = real_root.clone();
+        for component in path.components() {
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            cursor.push(name);
+            if fs::symlink_metadata(&cursor).is_ok_and(|m| m.file_type().is_symlink()) {
+                return match fs::canonicalize(&joined) {
+                    Ok(real) if real.is_file() => Ok(real),
+                    Ok(_) => Err(format!("`{given}` is a folder, not a model file")),
+                    Err(e) => Err(format!("`{given}` is a link that cannot be followed: {e}")),
+                };
+            }
+        }
+    }
+    resolve(access, given, Direction::Read, extension)
+}
+
 /// The folder beside a world file that holds its cooked cache: derived data, ignored by git
 /// (it holds a `.gitignore` of `*`) and safe to delete.
 pub const CACHE_DIR: &str = ".gamecraft-cache";

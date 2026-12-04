@@ -1,6 +1,7 @@
 //! `gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high]
-//! [--invert-look] [--shadow-filter F] [--view first|third] [--follow NAME]`: the window
-//! natively; the same binary built for `wasm32-unknown-unknown` is the page Trunk serves.
+//! [--invert-look] [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG]`: the
+//! window natively; the same binary built for `wasm32-unknown-unknown` is the page Trunk
+//! serves.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
@@ -35,6 +36,7 @@ fn main() -> std::process::ExitCode {
     let start = gamecraft::game::Start {
         view: args.view,
         follow: args.follow.clone(),
+        fov: args.fov,
         volume: args.volume,
         muted: args.mute,
     };

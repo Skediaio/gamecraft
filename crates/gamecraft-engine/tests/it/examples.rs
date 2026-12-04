@@ -155,6 +155,14 @@ fn session_for(name: &str, scope: Scope) -> Session {
         let mut world = example().document().clone();
         world.view.camera = Some(gamecraft_world::WorldCamera::default());
         Session::new(world)
+    } else if name == "script.remove" {
+        let mut world = example().document().clone();
+        world.scripts.push(gamecraft_world::Script {
+            id: "count".into(),
+            when: gamecraft_world::ScriptWhen::Scenario(gamecraft_world::When::Start),
+            source: "emit(\"var.set\", #{name: \"count\", add: 1});".into(),
+        });
+        Session::new(world)
     } else if needs_timer {
         session_with_timer(scope == Scope::Play)
     } else if name.starts_with(NEEDS_INVENTORY) {

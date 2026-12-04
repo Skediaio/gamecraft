@@ -128,6 +128,10 @@ pub const LIGHT_FLUX_MAX_LM: f64 = 1.0e8;
 pub const CAMERA_FOV_MIN_DEG: f64 = 5.0;
 /// Widest vertical field of view of a camera, degrees (the renderer's widest).
 pub const CAMERA_FOV_MAX_DEG: f64 = 150.0;
+/// Narrowest vertical field of view of the player's camera a world's view rule sets, degrees.
+pub const VIEW_FOV_MIN_DEG: f64 = 30.0;
+/// Widest vertical field of view of the player's camera a world's view rule sets, degrees.
+pub const VIEW_FOV_MAX_DEG: f64 = 120.0;
 /// Steepest tilt of a camera up or down, degrees (short of straight up and down).
 pub const CAMERA_PITCH_MAX_DEG: f64 = 85.0;
 /// Largest exposure compensation of a camera, stops.

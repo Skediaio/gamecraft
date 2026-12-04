@@ -62,12 +62,11 @@ found these gaps, now part of the milestones named:
   holds (velocities, timers, what is in flight), and a journal replays only from the start. A
   save of the running state, loaded to the same state hash as the run it came from, and a
   journal that replays from such a save.
-- **A game's own assets** (M11): the loader refuses any asset that is not CC0, CC-BY or (for
-  bitmap fonts) OFL, in every pack, which blocks a game with its own or bought art. Proposed in
-  `decisions.md` (*A game's own assets*): the licence record stays required and is listed by
-  `asset.credits`, any SPDX id or `proprietary` is accepted, and the CC0/CC-BY rule is checked
-  for this repository's own packs by a test. Decided by the developer 2026-12-04
-  (`decisions.md`); being built.
+- **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
+  `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
+  stays required for every asset. `asset.credits` keeps its credit lines and lists every other
+  licence under `other`. This repository's own records are checked by a test to be CC0-1.0,
+  CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
 - **2D** (*Versatile engine*): cameras as data are done (2026-12-04), including orthographic,
   fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
   world and tile maps still need VisionCraft support.
@@ -810,8 +809,13 @@ own. With it, the first "military" pack: weapons, ballistics, damage.
 Step 1, **expressions in triggers**, done 2026-11-29: the `if` of a trigger and the numeric
 parameters of its commands take `{"expr": "..."}`, evaluated against the running world through
 GameCraft's own portable maths (`design/scenarios.md`, *Expressions*; `expr.check`; the
-`expressions` scenario of `cargo xtask wasm-hash`). Next, step 2: statements, a `scripts`
-list, an operation budget per tick and a `tick` event.
+`expressions` scenario of `cargo xtask wasm-hash`).
+
+Step 2, **event scripts**, done 2026-12-04: statements and loops, a world `scripts` list
+edited with `script.add`, `script.remove` and `script.list`, a shared operation budget per
+tick and periodic `tick` events. Scripts queue commands as one transaction and replay from
+the journal (`design/scenarios.md`, *Scripts*; the `tick-scripts` scenario of
+`cargo xtask wasm-hash`).
 
 **Inventories, asked for on 2026-12-03** (the sandbox game's contract *Inventory, looting and a
 HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the
@@ -1385,7 +1389,20 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
 - **Fall damage**: a landing faster than a survivable speed costs health by the impact speed
   (a jump from one storey hurts, from three storeys downs), legs first once hit zones exist.
 - **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
-  takes, and an animation of the view model (with M6's clips).
+  takes, and an animation of the view model (with M6's clips). ~~The animation~~ done
+  2026-12-04 for every reload, in both persons (`design/held-weapon.md`, *A visible reload*):
+  the simulation's reload drives a sequence by hand or the weapon's own clip, fitted to the
+  reload's time; the rest was done with the inventories on 2026-12-03.
+- ~~**The weapon lowered on a toggle**~~ (the owner's play test of 2026-12-04, item 54: a key
+  that lowers the weapon, as military simulators have): done 2026-12-04. With a weapon in the
+  hands `raise_held` is the simulation's toggle (`sim.input`'s `raise_held`), nothing fires
+  until the weapon is up, and the pose is drawn in both persons
+  (`design/held-weapon.md`, *Lowered on a toggle*). Open from it: the pose's numbers are
+  estimates for the play test.
+- ~~**The weapon down while it runs**~~ (the same play test, item 55: a runner carries its
+  weapon across its chest): done 2026-12-04. The simulation puts a running character's weapon
+  down (`sim.state`'s `weapon_down`), nothing fires until the run stops and the weapon is up,
+  and both persons draw the pose (`design/held-weapon.md`, *The run pose*).
 
 **Done when:** a pack's menus (start, pause, settings, key bindings), HUD and inventory are data,
 drawn with egui in the window and headless, every element operable through commands, and every

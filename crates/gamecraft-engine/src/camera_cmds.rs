@@ -36,7 +36,7 @@ fn camera_set_spec() -> CommandSpec {
             param("projection", T::String, "How to project world space onto the screen. Default perspective.")
                 .allowed(&["perspective", "orthographic"])
                 .default(json!("perspective")),
-            param("fov_deg", T::Number, "Perspective vertical field of view, 5 to 150 degrees. Default 60.")
+            param("fov_deg", T::Number, "Perspective vertical field of view, 5 to 150 degrees. Defaults to view.fov_y_deg (70 when unset).")
                 .unit("deg"),
             param("height_m", T::Number, "Orthographic vertical span, 0.001 to 1,000,000 metres. Default 20.")
                 .unit("m"),

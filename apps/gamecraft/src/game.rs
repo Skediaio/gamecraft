@@ -28,7 +28,7 @@ use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{
-    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_focused_deg, steadied,
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
 };
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -62,6 +62,8 @@ mod held_view;
 mod inventory;
 // The map screen (the pack's paper map): the window's state and hooks.
 mod map;
+// The pause menu (Escape): the window's state and hooks.
+mod pause;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -241,10 +243,11 @@ impl fmt::Display for Follows {
     }
 }
 
-/// How a window asks a game to start: the view to open in and the character to follow, as
-/// `gamecraft --view first|third --follow NAME` gives them, and the sound. What is left out
-/// is the world's own: its starting view ([`gamecraft_world::View`]) and its first character
-/// in id order; the sound at full volume.
+/// How a window asks a game to start: the view to open in, the character to follow and how
+/// wide the player's camera sees, as `gamecraft --view first|third --follow NAME --fov DEG`
+/// gives them, and the sound. What is left out is the world's own: its starting view
+/// ([`gamecraft_world::View`]), its first character in id order and its field of view
+/// (`view.fov_y_deg`); the sound at full volume.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Start {
     /// The view to start in, whatever view the world says it starts in.
@@ -252,6 +255,9 @@ pub struct Start {
     /// The name of the character the camera follows, matched as the engine matches names
     /// (without regard to case and spaces around); of several, the first by id.
     pub follow: Option<String>,
+    /// The player's own vertical field of view, degrees (`--fov`, `?fov=`), over the world's
+    /// `view.fov_y_deg`; `None` is the world's.
+    pub fov: Option<f64>,
     /// The master volume of the sound, 0 to 1. Default 1.
     pub volume: f32,
     /// Whether nothing sounds. Default false.
@@ -264,6 +270,7 @@ impl Default for Start {
         Start {
             view: None,
             follow: None,
+            fov: None,
             volume: 1.0,
             muted: false,
         }
@@ -452,6 +459,9 @@ pub struct Game {
     /// and what asked at the frame before.
     lower: Aim,
     lowering_asked: Option<bool>,
+    /// A press of `raise_held` that waits for the player's next record: the weapon in its
+    /// hands is lowered on a toggle (`sim.input`'s `raise_held`), the simulation's own.
+    raise_asked: Option<EntityId>,
     /// The held view: how far what the player carries is raised, and its compass card
     /// (`game/held_view.rs`).
     raised: held_view::Raised,
@@ -460,6 +470,8 @@ pub struct Game {
     /// The pointer on the inventory screen (`game/inventory.rs`); whether it is open is the
     /// session's.
     inventory: inventory::InventoryScreen,
+    /// The pointer on the pause menu (`game/pause.rs`); whether it is open is the session's.
+    pause: pause::PauseMenu,
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
@@ -469,6 +481,9 @@ pub struct Game {
     /// The view every start begins with: the one asked for (`--view`), else the world's own
     /// starting view, read from the document at each start.
     asked_view: Option<ViewMode>,
+    /// The player's own vertical field of view (`--fov`, `?fov=`), over the world's
+    /// `view.fov_y_deg` as it stands; `None` is the world's.
+    fov: Option<f64>,
     /// Whom the camera follows: the first character, or the one `--follow` named.
     follow: Follow,
     paused: bool,
@@ -772,12 +787,15 @@ impl Game {
             obstructed: false,
             lower: Aim::HIP,
             lowering_asked: None,
+            raise_asked: None,
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
+            pause: pause::PauseMenu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
+            fov: start.fov,
             follow,
             paused: false,
             sent: None,
@@ -876,6 +894,16 @@ impl Game {
         }
         #[cfg(target_arch = "wasm32")]
         std::mem::take(&mut self.assets)
+    }
+
+    /// The host the window drives: its session, its controls and its files.
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// The host, to run a command on.
+    pub fn host_mut(&mut self) -> &mut Host {
+        &mut self.host
     }
 
     /// The session (read only).
@@ -1023,10 +1051,15 @@ impl Game {
         self.audio.resume();
         let was_free = self.pointer_is_free();
         self.refresh_controls();
+        // The key a rebind of the pause menu waits for is bound and read by nothing else.
+        if self.pause_takes_key(input, pressed) {
+            return Some(Action::Release);
+        }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
         self.inventory_button(input, pressed);
+        self.pause_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -1057,6 +1090,10 @@ impl Game {
         if self.inventory_open() {
             // The pane's list under the pointer scrolls; the pace's axis does not step.
             self.inventory_wheel(up);
+            return self.acted();
+        }
+        if self.pause_open() {
+            self.pause_wheel(up);
             return self.acted();
         }
         if self.map_open() {
@@ -1191,7 +1228,7 @@ impl Game {
                 self.told
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
-            Some(Action::RaiseHeld) => self.held_view_pressed(),
+            Some(Action::RaiseHeld) => self.raise_held_pressed(),
             Some(Action::Map) => self.map_pressed(),
             Some(Action::MapTool) => self.map_tool_pressed(),
             Some(Action::MapErase) => self.map_erase_pressed(),
@@ -1209,9 +1246,16 @@ impl Game {
             // Esc also calls off what the game master was placing, and closes the map and the
             // inventory screen.
             Some(Action::Release) => {
+                // Esc closes what is open, one thing at a time: the game master's camera or
+                // placing, the map, the inventory screen, the pause menu. With none of them
+                // open it opens the pause menu (`game/pause.rs`).
+                let other = self.gm_camera().is_some() || self.map_open() || self.inventory_open();
                 self.gm_cancel();
                 self.map_cancel();
                 self.inventory_close();
+                if self.pause_open() || !other {
+                    self.pause_pressed();
+                }
             }
             Some(Action::Mute) => {
                 self.toggle_mute();
@@ -1327,8 +1371,16 @@ impl Game {
             .and_then(|id| self.poses.at(id, self.step.alpha()))
             .map_or(0.0, |pose| rig::lying(&pose.posture));
         let lowered = self.lower.amount();
-        // Lowered, the weapon is off the sights too, wherever the aim button is.
-        let aim = self.aim.amount() * (1.0 - lowered);
+        let down = self
+            .player()
+            .and_then(|id| self.weapon_down().remove(&id))
+            .unwrap_or(gamecraft_render::hold::Down::UP);
+        // Lowered, on a vault or on a toggle, or in the run's pose, the weapon is off the
+        // sights too, wherever the aim button is.
+        let down_by = lowered
+            .max(f64::from(down.lowered))
+            .max(f64::from(down.run));
+        let aim = self.aim.amount() * (1.0 - down_by);
         Some(
             Held {
                 lower: lowered,
@@ -1339,7 +1391,11 @@ impl Game {
                     self.time_s(),
                 )
             }
-            .lying(lying),
+            .lying(lying)
+            // While the weapon reloads it tilts, as the simulation says the reload is far.
+            .reloading(self.player_reload())
+            // Lowered on a toggle, or in the run's pose, as the simulation says.
+            .down(down),
         )
     }
 
@@ -1566,6 +1622,81 @@ impl Game {
     /// of a weapon's model that are out while their parts are. Nothing when nothing plays.
     pub fn parts(&self) -> gamecraft_engine::PartsState {
         self.host.session().parts()
+    }
+
+    /// The reloads under way, by entity, as the simulation says of them
+    /// ([`gamecraft_sim::Sim::reload_of`]; `design/held-weapon.md`, *A visible reload*):
+    /// for the renderer to play on each character's weapon. Empty when nothing plays.
+    pub fn reloads(&self) -> BTreeMap<EntityId, gamecraft_render::ReloadPose> {
+        let Some(sim) = self.host.session().live() else {
+            return BTreeMap::new();
+        };
+        sim.bodies()
+            .filter_map(|(id, _)| {
+                let r = sim.reload_of(id)?;
+                Some((
+                    id,
+                    gamecraft_render::ReloadPose {
+                        done: r.done,
+                        empty: r.empty,
+                        total_s: r.total_s,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// How far each character's weapon is down, by entity, as the simulation says of it
+    /// ([`gamecraft_sim::Sim::weapon_down`]; `design/held-weapon.md`, *Lowered on a toggle*
+    /// and *The run pose*): for the renderer to draw on each character. Empty when every
+    /// weapon is up.
+    pub fn weapon_down(&self) -> BTreeMap<EntityId, gamecraft_render::hold::Down> {
+        let Some(sim) = self.host.session().live() else {
+            return BTreeMap::new();
+        };
+        sim.bodies()
+            .filter_map(|(id, _)| {
+                let d = gamecraft_automation::DownState::of(sim.weapon_down(id)?);
+                Some((
+                    id,
+                    gamecraft_render::hold::Down {
+                        lowered: d.lowered as f32,
+                        run: d.run as f32,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The `raise_held` key was pressed. What the player carries decides (`game/held_view.rs`
+    /// raises a view): something with a view of its own raises it as the key is held; a
+    /// weapon, and nothing with a view, is lowered on a toggle the simulation keeps, with the
+    /// next record; with neither it is said once.
+    fn raise_held_pressed(&mut self) {
+        let carries_view = self
+            .player()
+            .and_then(|id| {
+                held_view::Raised::view_of(self.host.session().current_world(), Some(id))
+            })
+            .is_some();
+        let armed = self
+            .host
+            .session()
+            .live()
+            .and_then(|sim| self.player().and_then(|id| sim.magazine_of(id)))
+            .is_some();
+        if armed && !carries_view {
+            self.raise_asked = self.player();
+        } else {
+            self.held_view_pressed();
+        }
+    }
+
+    /// How far the player's own reload is, 0 to 1 over its own time; `None` while the weapon
+    /// does not reload.
+    fn player_reload(&self) -> Option<f64> {
+        let sim = self.host.session().live()?;
+        sim.reload_of(self.player()?).map(|r| r.done)
     }
 
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
@@ -2052,7 +2183,13 @@ impl Game {
                 let camera = Camera::framing(world, session.current_heights(), aspect);
                 if matches!(why, Follows::NoCharacter { .. } | Follows::Gone { .. })
                     && let Some(settings) = &world.view.camera
-                    && let Ok(view) = CameraView::with_settings(camera, settings)
+                    && let Ok(view) = CameraView::with_settings(
+                        Camera {
+                            fov_y_deg: self.fov_y_deg(),
+                            ..camera
+                        },
+                        settings,
+                    )
                 {
                     return view;
                 }
@@ -2101,9 +2238,11 @@ impl Game {
                         .map_or((entity.position, entity.rotation_y_deg), |pose| {
                             (pose.position, pose.yaw_deg)
                         });
-                    CameraView::follow(settings, position, yaw)
+                    CameraView::follow(settings, position, yaw, world.view.fov_y_deg)
                 }
-                None if settings.mode == CameraMode::Fixed => CameraView::fixed(settings),
+                None if settings.mode == CameraMode::Fixed => {
+                    CameraView::fixed(settings, world.view.fov_y_deg)
+                }
                 None => Err(gamecraft_render::RenderError::BadRequest(
                     "camera.target does not name an entity in this world".into(),
                 )),
@@ -2137,16 +2276,19 @@ impl Game {
         // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
         // aim button held past a click narrows it further by what is carried
         // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
-        // focus's; a held view raised narrows towards its item's own field (while raised the
-        // window sends no `aiming`, so the two never narrow at once).
+        // focus's. A telescopic lens aimed through magnifies the tangent of that field by its
+        // magnification (*Magnification*); a held view raised narrows towards its item's own
+        // field (while raised the window sends no `aiming`, so the two never narrow at once).
         let camera = if self.view == ViewMode::FirstPerson {
+            let carried = self.carried();
             Camera {
-                fov_y_deg: self.held_view_fov_deg(fov_focused_deg(
+                fov_y_deg: self.held_view_fov_deg(fov_lens_deg(
                     camera.fov_y_deg,
                     self.aim.amount(),
                     self.focus.amount(),
                     self.view_focus.0,
                     self.view_focus.1,
+                    carried.as_ref().and_then(|carried| carried.lens.as_ref()),
                 )),
                 ..camera
             }
@@ -2204,10 +2346,32 @@ impl Game {
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.
         let eye = rig::eye(&pose, character, self.controls.yaw_deg());
-        match self.view {
+        let camera = match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
+        };
+        // How wide it sees: the player's own field of view, else the world's rule as it stands
+        // (a `view.set` while playing applies at the next frame).
+        Camera {
+            fov_y_deg: self.fov_y_deg(),
+            ..camera
         }
+    }
+
+    /// The base vertical field of view, degrees, before the aim and focus narrow it.
+    /// The game master's free camera has its own field of view.
+    pub fn fov_y_deg(&self) -> f64 {
+        let view = &self.session().current_world().view;
+        match &view.camera {
+            Some(camera) => camera.fov_deg(view.fov_y_deg, self.fov),
+            None => self.fov.unwrap_or(view.fov_y_deg),
+        }
+    }
+
+    /// The player's own vertical field of view, degrees ([`crate::args::parse_fov`] reads
+    /// `--fov` and `?fov=`). Applied at the next frame in perspective player views.
+    pub fn set_fov(&mut self, fov: Option<f64>) {
+        self.fov = fov.filter(|degrees| degrees.is_finite());
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
@@ -2425,7 +2589,9 @@ impl Game {
             {
                 let kind = match kind.as_str() {
                     Some("fire") => Shot::Fire,
-                    Some("reload") => Shot::Reload,
+                    // A reload is played from the simulation's state of it, frame by frame
+                    // (`Game::reloads`), not started by the shot that began it.
+                    Some("reload") => continue,
                     Some("dry") => Shot::Dry,
                     Some("selector") => match mode {
                         Some(mode) => Shot::Selector(mode),
@@ -2497,6 +2663,7 @@ impl Game {
         self.obstructed = false;
         self.lower = Aim::HIP;
         self.lowering_asked = None;
+        self.raise_asked = None;
         self.raised.reset();
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();
@@ -2554,12 +2721,17 @@ impl Game {
             record.aiming = false;
             record.run = false;
         }
+        // A press of `raise_held` with a weapon in the hands: the simulation's toggle.
+        let raise = self.raise_asked == Some(player);
+        if raise {
+            record.extra.insert("raise_held", Value::Bool(true));
+        }
         if self.map_typing() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
-        // Over the inventory screen the character stands still and does not fire; the
-        // simulation runs on (`game/inventory.rs`).
-        if self.inventory_open() {
+        // Over the inventory screen or the pause menu the character stands still and does
+        // not fire; the simulation runs on (`game/inventory.rs`, `game/pause.rs`).
+        if self.inventory_open() || self.pause_open() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
@@ -2581,7 +2753,12 @@ impl Game {
             return;
         }
         match record.send(self.host.session_mut(), player) {
-            Ok(_) => self.sent = Some((player, record)),
+            Ok(_) => {
+                self.sent = Some((player, record));
+                if raise {
+                    self.raise_asked = None;
+                }
+            }
             Err(e) => self.error(e),
         }
     }

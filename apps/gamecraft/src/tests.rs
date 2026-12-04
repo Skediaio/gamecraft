@@ -17,7 +17,8 @@ use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
     AudioEnvironment, AudioZone, Character, Component, EntityDraft, EntityId, FireMode, Launcher,
-    Light, Objective, ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, View, ViewMode, World,
+    Light, Objective, ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, VIEW_FOV_DEFAULT_DEG,
+    View, ViewMode, World,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -762,6 +763,103 @@ fn the_engine_actions_and_a_pack_s_reach_the_simulation_through_the_window() {
         "the document's word again: {:?}",
         game.lamps().0
     );
+}
+
+/// The `raise_held` key with a weapon in the hands is a toggle the simulation keeps
+/// (`sim.input`'s `raise_held`; `design/held-weapon.md`, *Lowered on a toggle*): the window
+/// sends the press for its tick, the weapon is lowered (the first person draws it low, off
+/// the sights), a second press raises it over the weapon's `raise_s`, and the run's pose is
+/// the simulation's too.
+#[test]
+fn the_raise_key_lowers_the_weapon_on_a_toggle_through_the_simulation() {
+    let mut game = Game::open(
+        armed_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    let player = game.player().expect("a character to follow");
+    game.frame(DT);
+    assert!(
+        !game.weapon_down().contains_key(&player),
+        "up at the start: {:?}",
+        game.weapon_down()
+    );
+    assert_eq!(game.held().unwrap().down, 0.0);
+    // A press: the record of that tick carries the press, and the simulation lowers it.
+    window_key(&mut game, KeyCode::KeyB, true);
+    game.frame(DT);
+    let lowered = game.weapon_down().get(&player).map(|d| d.lowered);
+    assert_eq!(lowered, Some(1.0), "lowered by the toggle");
+    window_key(&mut game, KeyCode::KeyB, false);
+    game.frame(DT);
+    assert_eq!(
+        game.weapon_down().get(&player).map(|d| d.lowered),
+        Some(1.0),
+        "let go: it stays lowered, a toggle"
+    );
+    let stored = stored_input(&mut game);
+    assert!(
+        stored.get("raise_held").is_none(),
+        "the press was spent: {stored}"
+    );
+    // What the first person holds is low, off the sights wherever the aim button is.
+    game.input(Input::MouseRight, true);
+    game.frame(DT);
+    let held = game.held().unwrap();
+    assert_eq!(held.down, 1.0);
+    assert_eq!(
+        held.lower, 0.0,
+        "no vault: the toggle has its own pose, not the drop"
+    );
+    assert_eq!(held.aim, 0.0, "off the sights while it is lowered");
+    game.input(Input::MouseRight, false);
+    game.frame(DT);
+    // A second press raises it over the raise time.
+    window_key(&mut game, KeyCode::KeyB, true);
+    game.frame(DT);
+    let coming = game.weapon_down().get(&player).map(|d| d.lowered);
+    assert!(
+        coming.is_some_and(|l| l > 0.9 && l <= 1.0),
+        "coming up: {coming:?}"
+    );
+    window_key(&mut game, KeyCode::KeyB, false);
+    frames(&mut game, 16);
+    assert!(
+        !game.weapon_down().contains_key(&player),
+        "up again: {:?}",
+        game.weapon_down()
+    );
+    assert_eq!(game.held().unwrap().down, 0.0);
+    // The run's pose: running, the weapon is down by the run, and up again after it.
+    game.input(Input::KeyW, true);
+    game.input(Input::ShiftLeft, true);
+    game.frame(DT);
+    game.frame(DT);
+    assert_eq!(
+        game.weapon_down().get(&player).map(|d| d.run),
+        Some(1.0),
+        "down by the run: {:?}",
+        game.weapon_down()
+    );
+    assert_eq!(game.held().unwrap().run, 1.0);
+    game.input(Input::KeyW, false);
+    game.input(Input::ShiftLeft, false);
+    // The tick the run stops, then the first of the raise (the record reaches the simulation
+    // with its next tick).
+    frames(&mut game, 2);
+    assert!(
+        game.weapon_down()
+            .get(&player)
+            .is_some_and(|d| d.run > 0.0 && d.run < 1.0),
+        "coming up after the run: {:?}",
+        game.weapon_down()
+    );
+    frames(&mut game, 16);
+    assert!(!game.weapon_down().contains_key(&player));
+    assert_eq!(game.held().unwrap().run, 0.0);
 }
 
 #[test]
@@ -3379,6 +3477,7 @@ fn strict() -> View {
         game_master: false,
         hud_profiles: Vec::new(),
         camera: None,
+        fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     }
 }
 
@@ -3500,6 +3599,92 @@ fn a_restart_goes_back_to_the_starting_view() {
     assert_eq!(game.view(), ViewMode::ThirdPerson);
     game.key(Key::Restart, true);
     assert_eq!(game.view(), ViewMode::FirstPerson, "the flag's view");
+}
+
+#[test]
+fn the_field_of_view_is_the_worlds_in_both_views_and_the_players_own_goes_over_it() {
+    // A world that says nothing about it: what every window showed.
+    let game = Game::new(patrol(View::default()));
+    assert_eq!(game.fov_y_deg(), 70.0);
+    assert_eq!(game.fov_y_deg(), rig::FOV_DEG);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 70.0, "the third person");
+    // The world's own, in both views: what the aim and the focus narrow starts from it.
+    let wide = View {
+        fov_y_deg: 95.0,
+        ..View::default()
+    };
+    let game = Game::new(patrol(wide.clone()));
+    assert_eq!(game.fov_y_deg(), 95.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 95.0, "the third person");
+    let mut game = Game::new(patrol(wide.clone()));
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    assert!(close(game.camera(16.0 / 9.0).fov_y_deg, 95.0, 1e-9));
+    // The player's own goes over the world's, for one run, in both views.
+    let ask = Start {
+        fov: Some(80.0),
+        ..Start::default()
+    };
+    let game = Game::open(patrol(wide.clone()), &ask).unwrap();
+    assert_eq!(game.fov_y_deg(), 80.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 80.0, "the third person");
+    let mut game = game;
+    game.key(Key::ToggleView, true);
+    assert!(close(game.camera(16.0 / 9.0).fov_y_deg, 80.0, 1e-9));
+    game.key(Key::Restart, true);
+    assert_eq!(game.fov_y_deg(), 80.0, "the flag holds for every start");
+    // Set while it runs, as the browser's `?fov=` is; a number that is not one is nobody's,
+    // and nothing is the world's again.
+    let mut game = Game::new(patrol(wide));
+    game.set_fov(Some(105.0));
+    assert_eq!(game.fov_y_deg(), 105.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 105.0);
+    game.set_fov(Some(f64::NAN));
+    assert_eq!(game.fov_y_deg(), 95.0, "NaN is nobody's field of view");
+    game.set_fov(None);
+    assert_eq!(game.fov_y_deg(), 95.0);
+    // The narrowest and the widest a world may ask are the camera's.
+    for degrees in [30.0, 120.0] {
+        let rule = View {
+            fov_y_deg: degrees,
+            ..View::default()
+        };
+        assert_eq!(Game::new(patrol(rule)).fov_y_deg(), degrees);
+    }
+}
+
+#[test]
+fn a_view_set_of_the_field_of_view_applies_to_the_window_at_once_and_not_to_the_document() {
+    let mut game = Game::new(patrol(View::default()));
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 70.0);
+    let reply = game
+        .control(
+            r#"{"id": 1, "method": "engine.execute", "params": {"command": "view.set", "params": {"fov_y_deg": 100}}}"#,
+        )
+        .unwrap();
+    assert!(reply.contains("\"ok\":true"), "{reply}");
+    assert!(reply.contains("\"fov_y_deg\":100.0"), "{reply}");
+    assert_eq!(game.fov_y_deg(), 100.0, "read as it stands");
+    assert_eq!(
+        game.camera(16.0 / 9.0).fov_y_deg,
+        100.0,
+        "and by the camera at once"
+    );
+    // A value no camera can have is refused, naming the parameter, and changes nothing.
+    let reply = game
+        .control(
+            r#"{"id": 2, "method": "engine.execute", "params": {"command": "view.set", "params": {"fov_y_deg": 200}}}"#,
+        )
+        .unwrap();
+    assert!(
+        reply.contains("view.fov_y_deg") && reply.contains("30 to 120"),
+        "{reply}"
+    );
+    assert_eq!(game.fov_y_deg(), 100.0);
+    // The document is untouched until the result is kept: a restart is the world it was.
+    game.key(Key::Restart, true);
+    assert_eq!(game.fov_y_deg(), 70.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 70.0);
 }
 
 #[test]
@@ -3997,7 +4182,9 @@ fn the_launchers_numbers_go_with_its_shots_to_the_renderer() {
         game.frame(DT);
         shots.extend(game.take_shots());
     }
-    // (when, what): the first shot at the start, the second 5 ticks on with its reload.
+    // (when, what): the first shot at the start, the second 5 ticks on. The reload it starts
+    // is not a shot any more: the weapon's reload follows the simulation's phase from tick to
+    // tick (`design/held-weapon.md`, *A visible reload*; `Game::reloads`).
     let cycle = Cycle {
         rate_s: 0.075,
         reload_s: 2.4,
@@ -4005,11 +4192,7 @@ fn the_launchers_numbers_go_with_its_shots_to_the_renderer() {
     let kept: Vec<(f64, Shot)> = shots.iter().map(|s| (s.at_s, s.kind)).collect();
     assert_eq!(
         kept,
-        vec![
-            (0.0, Shot::Fire),
-            (5.0 * DT, Shot::Fire),
-            (5.0 * DT, Shot::Reload),
-        ],
+        vec![(0.0, Shot::Fire), (5.0 * DT, Shot::Fire)],
         "{kept:?}"
     );
     assert!(
@@ -5200,4 +5383,305 @@ fn the_window_can_switch_player_rigs_and_keeps_fixed_cameras_in_place() {
         game.follows(),
         crate::game::Follows::Configured { .. }
     ));
+}
+
+#[test]
+fn the_window_fov_override_applies_only_to_player_perspective_cameras() {
+    use gamecraft_world::WorldCamera;
+
+    let mut game = Game::new(patrol(View {
+        fov_y_deg: 90.0,
+        camera: Some(
+            WorldCamera::read(&json!({
+                "mode": "fixed", "fov_deg": 40
+            }))
+            .unwrap(),
+        ),
+        ..View::default()
+    }));
+    game.set_fov(Some(crate::args::parse_fov("100").unwrap()));
+    assert_eq!(game.camera(1.0).fov_y_deg, 40.0, "fixed keeps its FOV");
+
+    let set = |game: &mut Game, params: Value| {
+        game.session_mut().run("camera.set", &params).unwrap();
+    };
+    set(&mut game, json!({"mode": "third_person", "fov_deg": 45}));
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        100.0,
+        "the flag wins for a player rig"
+    );
+    game.set_fov(None);
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        45.0,
+        "the player rig has a FOV of its own"
+    );
+    set(&mut game, json!({"mode": "third_person"}));
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        90.0,
+        "the player rig inherits the world FOV"
+    );
+
+    game.set_fov(Some(100.0));
+    set(
+        &mut game,
+        json!({"mode": "third_person", "projection": "orthographic"}),
+    );
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        90.0,
+        "orthographic view keeps the world settings"
+    );
+}
+
+#[test]
+fn a_perspective_follow_camera_inherits_the_world_fov() {
+    use gamecraft_world::WorldCamera;
+
+    let mut game = Game::new(patrol(View {
+        fov_y_deg: 85.0,
+        camera: Some(
+            WorldCamera::read(&json!({
+                "mode": "follow", "target": "Scout"
+            }))
+            .unwrap(),
+        ),
+        ..View::default()
+    }));
+    game.set_fov(Some(100.0));
+    assert_eq!(game.camera(1.0).fov_y_deg, 85.0);
+}
+
+// ---- the pause menu (`game/pause.rs`) ---------------------------------------------------------------
+
+/// Two HUD profiles over the engine's own, on the game's session: `one` (the default) and `two`.
+fn with_two_profiles(game: &mut Game) {
+    use gamecraft_project::hud::{HudCatalog, HudEntry, Profile};
+    let profile = |id: &str| {
+        let text = json!({"gamecraft_hud": 1, "id": id, "widgets": [
+            {"kind": "text", "bind": "stance", "format": "{upper}"}]})
+        .to_string();
+        Arc::new(Profile::parse(&text, "x.json").unwrap())
+    };
+    game.host_mut().session_mut().set_hud_catalog(HudCatalog {
+        profiles: vec![
+            HudEntry {
+                profile: profile("one"),
+                pack: Some("t".into()),
+            },
+            HudEntry {
+                profile: profile("two"),
+                pack: Some("t".into()),
+            },
+        ],
+        default: Some("one".into()),
+    });
+}
+
+/// The cursor on a point of a 1280 x 720 picture, in a window of 640 x 360 logical pixels, and
+/// a click of the left button there.
+fn click(game: &mut Game, at: [f32; 2]) -> Option<Action> {
+    game.cursor(f64::from(at[0]) / 2.0, f64::from(at[1]) / 2.0, 640.0, 360.0);
+    let fired = game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+    fired
+}
+
+/// The HUD profile in use, as `hud.list` says it.
+fn current_profile(game: &mut Game) -> String {
+    game.session_mut().run("hud.list", &json!({})).unwrap()["current"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A point of a 1280 x 720 picture as the menu's hit-test takes it.
+fn at(p: [f32; 2]) -> [f64; 2] {
+    [f64::from(p[0]), f64::from(p[1])]
+}
+
+/// The answer of a click's operation on the menu.
+fn answered(click: Option<Result<Value, String>>) -> Value {
+    click.expect("the menu took the click").expect("ui.act")
+}
+
+fn escape(game: &mut Game) {
+    assert_eq!(game.key(Key::Release, true), Some(Action::Release));
+    game.key(Key::Release, false);
+}
+
+#[test]
+fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
+    let (mut game, marine, _, _) = looting_game();
+    assert_eq!(game.player(), Some(marine));
+    assert!(!game.pause_open());
+    assert!(game.pause_frame(1280, 720).is_none());
+    escape(&mut game);
+    assert!(game.pause_open());
+    assert!(game.pointer_is_free());
+    let frame = game.pause_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.screen, "pause");
+    assert_eq!(frame.view.current, "builtin");
+    assert!(
+        frame.view.actions.iter().any(|a| a.id == "run"),
+        "the controls"
+    );
+    assert!(
+        !game.is_paused(),
+        "the window's own pause is not the menu's"
+    );
+    // The character stands still while the menu is open, whatever is held; the simulation
+    // runs on (the session has no pause).
+    let ticks_before = game.session_mut().run("sim.state", &json!({})).unwrap()["tick"].clone();
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(0.0));
+    let ticks_after = game.session_mut().run("sim.state", &json!({})).unwrap()["tick"].clone();
+    assert_ne!(ticks_before, ticks_after, "the simulation runs on");
+    game.input(Input::KeyW, false);
+    // Escape closes it; W walks again.
+    escape(&mut game);
+    assert!(!game.pause_open());
+    game.frame(DT);
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(1.0));
+    game.input(Input::KeyW, false);
+    // Escape closes the inventory screen first, and opens the menu only when nothing else is
+    // open.
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(game.inventory_open());
+    escape(&mut game);
+    assert!(!game.inventory_open());
+    assert!(!game.pause_open(), "one thing at a time");
+    escape(&mut game);
+    assert!(game.pause_open());
+    // The inventory key closes the menu too: a screen replaces the other.
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(game.inventory_open());
+    assert!(!game.pause_open());
+    escape(&mut game);
+    // The pointer lights the row it is on, for the renderer.
+    escape(&mut game);
+    let _ = game.pause_frame(1280, 720);
+    let placed = game.pause_placed().unwrap();
+    game.cursor(
+        f64::from(placed.resume.centre()[0]) / 2.0,
+        f64::from(placed.resume.centre()[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    let frame = game.pause_frame(1280, 720).unwrap();
+    assert!(placed.resume.contains(frame.pointer.unwrap()));
+    assert_eq!(
+        placed.hit(frame.pointer.unwrap()),
+        Some(gamecraft_render::pause::Target::Resume)
+    );
+    assert_eq!(placed.hit([2.0, 2.0]), None, "outside the panel");
+}
+
+#[test]
+fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
+    let (mut game, _, _, _) = looting_game();
+    with_two_profiles(&mut game);
+    escape(&mut game);
+    let _ = game.pause_frame(1280, 720);
+    let placed = game.pause_placed().unwrap();
+    assert_eq!(current_profile(&mut game), "one");
+    // A profile's row: hud.set, as an agent sends it.
+    let (_, two) = placed
+        .profiles
+        .iter()
+        .find(|(id, _)| id == "two")
+        .cloned()
+        .unwrap();
+    let answer = answered(game.pause_click(at(two.centre())));
+    assert!(game.pause_open(), "the menu stays open");
+    assert_eq!(answer["sent"][0]["command"], json!("hud.set"), "{answer}");
+    assert_eq!(answer["sent"][0]["params"], json!({"profile": "two"}));
+    assert_eq!(answer["sent"][0]["ok"], json!(true));
+    assert_eq!(current_profile(&mut game), "two");
+    let listed = game.session_mut().run("hud.list", &json!({})).unwrap();
+    assert_eq!(listed["current"], json!("two"));
+    assert_eq!(answer["current"], json!("two"));
+    // A control's row: the menu waits for its key; the key pressed is input.bind, replace on.
+    let (_, run) = placed
+        .actions
+        .iter()
+        .find(|(id, _)| id == "run")
+        .cloned()
+        .unwrap();
+    let _ = game.pause_click(at(run.centre()));
+    assert_eq!(game.pause_rebinding().as_deref(), Some("run"));
+    let pressed = game
+        .pause_press(Input::KeyT)
+        .expect("the key was the rebind's");
+    assert_eq!(pressed["command"], json!("input.bind"), "{pressed}");
+    assert_eq!(pressed["ok"], json!(true), "{pressed}");
+    assert_eq!(
+        pressed["params"],
+        json!({"action": "run", "binding": "KeyT", "replace": true})
+    );
+    assert_eq!(game.pause_rebinding(), None);
+    let listed = execute(&mut game, "input.actions", json!({}));
+    let row = listed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "run")
+        .cloned()
+        .unwrap();
+    assert_eq!(row["bindings"][0]["input"], json!("KeyT"), "{row}");
+    // The window's controls follow the host's map: T runs now.
+    assert_eq!(
+        game.controls().revision(),
+        game.host().controls().revision()
+    );
+    game.input(Input::KeyT, false);
+    // Escape while a rebind waits calls it off and keeps the menu open; the same row again
+    // too. Another control waits; a mouse button is a key too.
+    game.pause_click(at(run.centre()));
+    assert_eq!(game.pause_rebinding().as_deref(), Some("run"));
+    escape(&mut game);
+    assert!(game.pause_open(), "Escape was the rebind's, not the menu's");
+    assert_eq!(game.pause_rebinding(), None);
+    game.pause_click(at(run.centre()));
+    game.pause_click(at(run.centre()));
+    assert_eq!(game.pause_rebinding(), None);
+    let (_, jump) = placed
+        .actions
+        .iter()
+        .find(|(id, _)| id == "jump")
+        .cloned()
+        .unwrap();
+    game.pause_click(at(jump.centre()));
+    assert_eq!(game.pause_rebinding().as_deref(), Some("jump"));
+    let pressed = game
+        .pause_press(Input::MouseRight)
+        .expect("the button was the rebind's");
+    assert_eq!(
+        pressed["params"]["binding"],
+        json!("MouseRight"),
+        "{pressed}"
+    );
+    assert_eq!(game.pause_rebinding(), None);
+    // The wheel scrolls the controls list, three rows a notch, and no further than its end.
+    assert_eq!(game.wheel(false), None);
+    let state = game.pause_state();
+    assert_eq!(state["scroll"], json!(3), "{state}");
+    // Resume closes the menu, through ui.act.
+    let answer = answered(game.pause_click(at(placed.resume.centre())));
+    assert!(!game.pause_open());
+    assert_eq!(answer["open"], json!(false), "{answer}");
+    // Quit asks the window to close, once.
+    escape(&mut game);
+    assert!(!game.take_quit());
+    click(&mut game, placed.quit.centre());
+    assert!(game.pause_open(), "the window decides when it closes");
+    assert!(game.take_quit());
+    assert!(!game.take_quit(), "asked once");
 }

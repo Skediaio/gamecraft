@@ -187,6 +187,67 @@ fn a_replayed_journal_reports_the_same_shots_tick_by_tick() {
     assert_eq!(journal.replay(None).unwrap().divergence, None);
 }
 
+/// A weapon lowered on a toggle, a shot clicked while it is down and the run's pose are the
+/// simulation's, so a journal replays them: the same `weapon_down` and the same shots, tick by
+/// tick, and no divergence (`design/held-weapon.md`, *Lowered on a toggle*).
+#[test]
+fn a_replayed_journal_lowers_the_weapon_and_fires_the_delayed_shot_as_it_did() {
+    // A step and what it left: the shots of the tick and the weapon's state after it.
+    fn step(s: &mut Session) -> (Value, Value) {
+        let step = run(s, "sim.step", json!({"ticks": 1}));
+        let c = run(s, "sim.state", json!({"hash": false}))["characters"][0].clone();
+        (step["shots"].clone(), c["weapon_down"].clone())
+    }
+    let mut s = example();
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Scout", "raise_held": true, "face": [0, -60]}),
+    );
+    let mut seen = vec![step(&mut s)];
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Scout", "fire": true}),
+    );
+    seen.push(step(&mut s));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Scout", "fire": false}),
+    );
+    for _ in 0..40 {
+        seen.push(step(&mut s));
+    }
+    let shots: usize = seen
+        .iter()
+        .filter(|(s, _)| !s.as_array().unwrap().is_empty())
+        .count();
+    assert_eq!(shots, 1, "the click fired once it was up");
+    assert!(
+        seen.iter().any(|(_, d)| d["raising_s"].is_number()),
+        "the raise was listed"
+    );
+    let journal = s.journal().expect("a journal while playing");
+    let mut replay = Session::new(journal.world.clone());
+    run(&mut replay, "sim.start", json!({}));
+    let mut again = Vec::new();
+    for entry in &journal.entries {
+        let answer = run(&mut replay, &entry.command, entry.params.clone());
+        if entry.command == "sim.step" && entry.params.get("ticks").is_some_and(|t| t == 1) {
+            let c = run(&mut replay, "sim.state", json!({"hash": false}))["characters"][0].clone();
+            again.push((answer["shots"].clone(), c["weapon_down"].clone()));
+        }
+    }
+    assert_eq!(again.len(), seen.len(), "as many single steps as the run");
+    assert_eq!(
+        again, seen,
+        "the same weapon down and the same shots, tick by tick"
+    );
+    assert_eq!(journal.replay(None).unwrap().divergence, None);
+}
+
 #[test]
 fn a_journal_edited_by_hand_diverges_at_the_edited_tick() {
     let s = directed();

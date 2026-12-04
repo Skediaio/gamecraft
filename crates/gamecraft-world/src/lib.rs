@@ -154,8 +154,10 @@ pub use heightmap::{
 };
 pub use held::{
     DEFAULT_EYE_RELIEF_M, DEFAULT_HIP_DEG, DEFAULT_HIP_M, DEFAULT_SIGHT_M, EYE_RELIEF_MAX_M,
-    EYE_RELIEF_MIN_M, FOCUS_STEADY_MAX, FOCUS_STEADY_MIN, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX,
-    FOCUS_ZOOM_MIN, Focus, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
+    EYE_RELIEF_MIN_M, EYEPIECE_DIAMETER_MAX_M, EYEPIECE_DIAMETER_MIN_M, FOCUS_STEADY_MAX,
+    FOCUS_STEADY_MIN, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX, FOCUS_ZOOM_MIN, Focus, HeldModel,
+    HeldModels, Hold, LENS_FIELD_OF_VIEW_MAX_DEG, LENS_FIELD_OF_VIEW_MIN_DEG,
+    LENS_MAGNIFICATION_MAX, LENS_MAGNIFICATION_MIN, Lens, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
 };
 pub use held_view::{
     BitmapFont, DEFAULT_RAISE_S, DEFAULT_SETTLE_S, DEFAULT_TEXT_FORMAT, FOV_MAX_DEG, FOV_MIN_DEG,
@@ -181,8 +183,8 @@ pub use road::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Step, TAG_PREFIX,
-    Timer, Trigger, VarValue, When,
+    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Script, ScriptWhen,
+    Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;
@@ -196,7 +198,7 @@ pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
     REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
 };
-pub use view::{View, ViewMode};
+pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
 pub use world_camera::{CameraMode, CameraProjection, CameraTarget, WorldCamera};

@@ -219,9 +219,9 @@ What the files are, where it differs from the method above or adds to it:
   file without it is version 1, as in every document (`design/formats.md`).
 - **The view** (2026-11-27; `decisions.md`, *How a world is seen when it is played is a rule of
   the document*): `"view": {"start": "first_person" | "third_person", "third_person": bool,
-  "crosshair": bool}` in `world.json` or a `.gamecraft` file, each key written only where it is
-  not the default (the third person, allowed, a crosshair), so a world that says nothing about it
-  keeps its files and its hash. It is checked when the file is read, so a wrong key, a wrong
+  "crosshair": bool, "fov_y_deg": number}` in `world.json` or a `.gamecraft` file, each key
+  written only where it is not the default (the third person, allowed, a crosshair, 70 degrees),
+  so a world that says nothing about it keeps its files and its hash. It is checked when the file is read, so a wrong key, a wrong
   value or a world that forbids the third person yet starts in it is refused naming the file; a
   mod changes one key of it as any other field of `world.json` (merged key by key), and a save
   writes the root pack's keys back, with `null` for those of a pack below that it undoes.
@@ -515,11 +515,26 @@ the store in place*).
   reach the session, the files go to the renderer, and `asset.list` and `asset.credits` list them.
   A world file without a pack has no assets: its models have no bounds (they do not collide), are
   drawn as magenta boxes, and `view.render` says so in one sentence.
-- **Licence records.** `assets/<path>.license.json`: `{"license": "CC0-1.0" | "CC-BY-4.0" | "OFL-1.1",
-  "author", "source_url", "title"?, "changes"?, "copyright"?}` (author and source not empty, texts at most
-  2000 characters). Loading a pack refuses, naming the file: an asset without a record, a record
-  with another licence (or not a record), a record whose asset does not exist, a file name that
-  is not a plain asset path, a model that refers to a file that is missing, is not a plain path,
+- **Licence records.** `assets/<path>.license.json`: `{"license": <an SPDX id | "LicenseRef-<id>" |
+  "proprietary">, "author", "source_url", "title"?, "changes"?, "copyright"?}` (author not empty;
+  source not empty unless the licence is `proprietary`, since made or bought art has no public
+  source to name; texts at most 2000 characters; a licence id at most 128 characters).
+  **A game's own assets may carry any licence** (`decisions.md`, 2026-12-04): the loader takes
+  any SPDX id (`MIT`, `GPL-3.0-only`, `CC-BY-NC-4.0`), a `LicenseRef-<id>` of the game's own or
+  `proprietary`, and keeps the id as the record writes it. The engine knows three, `CC0-1.0`
+  (no credit), `CC-BY-4.0` and `OFL-1.1` (bitmap font images), and writes their credit line;
+  `asset.credits` lists every other asset apart, in `other`, as written, and a game shows what
+  those licences ask. **This repository holds only the three** (`AGENTS.md`, rule 15): the test
+  `this_repository_holds_only_free_assets` of `gamecraft-project` reads every `*.license.json`
+  under the repository's root (`examples/`, the fixtures with records; a build's folders are
+  skipped) and fails naming each record under another licence or that is not a record. It is
+  that test, no longer the loader, that keeps the engine's own assets free. Loading a pack
+  refuses, naming the file: an asset without a record, a record whose `license` is not a licence
+  id (empty, whitespace, a character outside SPDX's set, `LicenseRef-` alone, too long; the error
+  names the file, the field and what is allowed), a record without an author or, unless it is
+  proprietary, a source, a record that is not a record, a record whose asset does not exist, a
+  file name that is not a plain asset path, a model that refers to a file that is missing, is
+  not a plain path,
   or climbs out of `assets/`. A URI of a glTF document is against the document's folder
   (`models/`), with `..` resolved (`gamecraft_project::model::resolve_uri`): a model in
   `models/` names a texture of the store as `../textures/<name>`, and one at the top of
@@ -589,7 +604,10 @@ the store in place*).
   `stored` (new or reused). `changes` is an addition to the brief's parameters: CC BY asks for
   it. `asset.list` lists the store apart (`textures`, each once with the models that refer to
   it) and `asset.credits` names a texture once however many models use it, as in
-  `control-protocol.md`. `asset.reimport {path?, dry_run? = false}` does the same to the
+  `control-protocol.md`; the assets under any other licence than CC0, CC-BY and OFL it lists
+  apart, in `other`, with their licence as written. `asset.import` takes any licence id too
+  (`decisions.md`, 2026-12-04) and refuses one that is not an id, naming `license`.
+  `asset.reimport {path?, dry_run? = false}` does the same to the
   models a pack already holds: over the one `path` names, or every `.glb` and `.gltf` of the pack
   whose assets are open (the open project's root pack, or the pack of the open world file; never
   a dependency's), in path order. It plans the whole run before it writes: every model is read

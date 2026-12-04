@@ -31,7 +31,7 @@ const EMPTY_HALF_EXTENT_M: f64 = 10.0;
 /// Smallest radius framed, metres.
 const FRAMING_MIN_RADIUS_M: f64 = 1.0;
 /// Vertical field of view of [`Camera::first_person`], degrees.
-const FIRST_PERSON_FOV_DEG: f64 = 70.0;
+pub(crate) const FIRST_PERSON_FOV_DEG: f64 = 70.0;
 /// How far ahead [`Camera::first_person`] puts its target, metres.
 const LOOK_AHEAD_M: f64 = 10.0;
 /// Vertical field of view of [`Camera::third_person`], degrees.
@@ -72,7 +72,7 @@ pub(crate) struct Planes {
     /// plane is at infinity.
     pub far: f64,
     /// Whether the projection has no far plane (an infinite one): a view through a character's
-    /// eyes, whose near plane is the nearest of all ([`Camera::planes`]).
+    /// eyes, whose near plane is the nearest of all ([`Camera::planes_past`]).
     pub infinite_far: bool,
 }
 
@@ -311,15 +311,21 @@ impl Camera {
     /// for its resolution, and the ground must keep running to the horizon. A scene box or a
     /// scene so far that the numbers are not finite counts as no scene, and the near plane
     /// never reaches half the far plane.
-    pub(crate) fn planes(
+    /// For a view through the eyes whose near plane goes past its own when `eye_near_m` says
+    /// so (an aperture sight aimed through as a weld is: [`crate::held::sight_near_m`]):
+    /// never nearer than [`NEAR_EYE_M`], and nothing to a view from anywhere else.
+    pub(crate) fn planes_past(
         &self,
         scene: Option<(DVec3, DVec3)>,
         floors: impl IntoIterator<Item = f64>,
         from_the_eyes: bool,
+        eye_near_m: Option<f64>,
     ) -> Planes {
         let eye = DVec3::from_array(self.position);
         let inside = if from_the_eyes {
-            NEAR_EYE_M
+            eye_near_m
+                .filter(|near| near.is_finite() && *near >= NEAR_EYE_M)
+                .unwrap_or(NEAR_EYE_M)
         } else {
             NEAR_SCENE_M
         };
@@ -413,11 +419,16 @@ impl CameraView {
         world: &World,
         fallback: Camera,
     ) -> Result<Self, RenderError> {
+        let world_fov_deg = world.view.fov_y_deg;
         match settings.mode {
             CameraMode::FirstPerson | CameraMode::ThirdPerson => {
-                Self::with_settings(fallback, settings)
+                let camera = Camera {
+                    fov_y_deg: settings.fov_deg(world_fov_deg, None),
+                    ..fallback
+                };
+                Self::with_settings(camera, settings)
             }
-            CameraMode::Fixed => Self::fixed(settings),
+            CameraMode::Fixed => Self::fixed(settings, world_fov_deg),
             CameraMode::Follow | CameraMode::TopDown => {
                 settings.validate().map_err(camera_error)?;
                 let entity = settings.resolve_target(world).ok_or_else(|| {
@@ -425,19 +436,24 @@ impl CameraView {
                         "camera.target does not name an entity in this world".into(),
                     )
                 })?;
-                Self::follow(settings, entity.position, entity.rotation_y_deg)
+                Self::follow(
+                    settings,
+                    entity.position,
+                    entity.rotation_y_deg,
+                    world_fov_deg,
+                )
             }
         }
     }
 
-    /// Applies projection settings to an existing player rig.
+    /// Applies projection and clipping to a player rig with a resolved field of view.
     pub fn with_settings(camera: Camera, settings: &WorldCamera) -> Result<Self, RenderError> {
         settings.validate().map_err(camera_error)?;
         Self::configured(camera, None, settings, true)
     }
 
     /// Resolves the pose and projection of a fixed camera.
-    pub fn fixed(settings: &WorldCamera) -> Result<Self, RenderError> {
+    pub fn fixed(settings: &WorldCamera, world_fov_deg: f64) -> Result<Self, RenderError> {
         if settings.mode != CameraMode::Fixed {
             return Err(RenderError::BadRequest("camera.mode must be fixed".into()));
         }
@@ -463,7 +479,7 @@ impl CameraView {
             Camera {
                 position,
                 target,
-                fov_y_deg: settings.fov_deg(),
+                fov_y_deg: settings.fov_deg(world_fov_deg, None),
             },
             up,
             settings,
@@ -478,6 +494,7 @@ impl CameraView {
         settings: &WorldCamera,
         position: [f64; 3],
         yaw_deg: f64,
+        world_fov_deg: f64,
     ) -> Result<Self, RenderError> {
         settings.validate().map_err(camera_error)?;
         let turning = settings.turn_with_entity.unwrap_or_default();
@@ -511,7 +528,7 @@ impl CameraView {
             Camera {
                 position: position.to_array(),
                 target: target.to_array(),
-                fov_y_deg: settings.fov_deg(),
+                fov_y_deg: settings.fov_deg(world_fov_deg, None),
             },
             up,
             settings,
@@ -520,12 +537,11 @@ impl CameraView {
     }
 
     fn configured(
-        mut camera: Camera,
+        camera: Camera,
         up: Option<DVec3>,
         settings: &WorldCamera,
         player: bool,
     ) -> Result<Self, RenderError> {
-        camera.fov_y_deg = settings.fov_deg.unwrap_or(camera.fov_y_deg);
         let height_m =
             (settings.projection == CameraProjection::Orthographic).then(|| settings.height_m());
         let finite_clip =
@@ -737,7 +753,7 @@ mod authored_tests {
             "near_m": 2, "far_m": 10
         }))
         .unwrap();
-        let camera = CameraView::fixed(&settings).unwrap();
+        let camera = CameraView::fixed(&settings, gamecraft_world::VIEW_FOV_DEFAULT_DEG).unwrap();
         let Some((origin, direction)) = camera.ray([0.5, 0.5], 2.0) else {
             panic!("orthographic ray missing");
         };
@@ -748,7 +764,7 @@ mod authored_tests {
             assert_eq!(camera.project(at.to_array(), 2.0), Some([0.5, 0.5]));
         }
 
-        let planes = camera.camera.planes(None, [], false);
+        let planes = camera.camera.planes_past(None, [], false, None);
         let (view, projection, _) = camera.matrices(2.0, planes);
         // VisionCraft reverses this CPU depth range; its endpoints must be 0 and 1.
         let view_projection = projection * view;
@@ -795,7 +811,7 @@ mod authored_tests {
             "mode": "fixed", "position": [0, 0, 0], "roll_deg": 90
         }))
         .unwrap();
-        let camera = CameraView::fixed(&settings).unwrap();
+        let camera = CameraView::fixed(&settings, gamecraft_world::VIEW_FOV_DEFAULT_DEG).unwrap();
         let [x, y] = camera.project([1.0, 0.0, -5.0], 1.0).unwrap();
         assert!(x.abs() < 1e-6 && y > 0.0, "projected to [{x}, {y}]");
     }
@@ -807,7 +823,13 @@ mod authored_tests {
             "offset": [2, -1, 0], "follow_height_m": 6
         }))
         .unwrap();
-        let camera = CameraView::follow(&settings, [0.0; 3], 90.0).unwrap();
+        let camera = CameraView::follow(
+            &settings,
+            [0.0; 3],
+            90.0,
+            gamecraft_world::VIEW_FOV_DEFAULT_DEG,
+        )
+        .unwrap();
         let position = DVec3::from_array(camera.camera.position);
         assert!(position.distance(DVec3::new(0.0, 5.0, -2.0)) < 1e-6);
         let [x, y] = camera.project([-1.0, 0.0, -2.0], 1.0).unwrap();

@@ -191,7 +191,7 @@ fn plan(
         // The record of a texture this run stores: as asset.import writes it for a model
         // imported without `textures`, the model's licence, author and source.
         let record = AssetRecord {
-            license: asset.record.license,
+            license: asset.record.license.clone(),
             author: asset.record.author.clone(),
             source_url: asset.record.source_url.clone(),
             title: None,

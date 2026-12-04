@@ -77,7 +77,13 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      absorbed_j, failed, spots: [{along, right, front, lost_m}]}] (the plates it wears whose \
      material wears and that a round or a game master damaged: its wear, 0 to 1, is the \
      greatest share of its thickness lost anywhere; `plate.set_wear`, `plate.replace`: \
-     design/ballistics.md, *Plates wear*)]";
+     design/ballistics.md, *Plates wear*), reload?: {done, total_s, left_s, empty} (the reload \
+     under way, for the picture: how far it is, 0 to 1, its whole time and whether the weapon \
+     was empty; only while one is: `design/held-weapon.md`, *A visible reload*), \
+     weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle or \
+     by `run` while it runs; `raising_s` is the time until it is up, 0 while it stays down, \
+     over the whole `raise_s`; nothing fires until then; only while it is: \
+     `design/held-weapon.md`, *Lowered on a toggle*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -256,6 +262,29 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     fields.insert("switching".to_owned(), json!({"to": to, "left_s": left_s}));
                 }
             }
+            // Only while its launcher reloads: how far the reload is, for the picture.
+            if let Some(reload) = sim.reload_of(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert(
+                    "reload".to_owned(),
+                    json!({
+                        "done": reload.done,
+                        "total_s": reload.total_s,
+                        "left_s": reload.left_s,
+                        "empty": reload.empty,
+                    }),
+                );
+            }
+            // Only while its weapon is down or coming up: what put it down, for the picture.
+            if let Some(down) = sim.weapon_down(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert(
+                    "weapon_down".to_owned(),
+                    json!({"by": down.by, "raising_s": down.raising_s, "raise_s": down.raise_s}),
+                );
+            }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
             // its first tourniquet until it is down. The loss is counted to the end of the
             // last tick; the rate is 0 under tourniquets.
@@ -360,15 +389,15 @@ fn start_spec() -> CommandSpec {
         "sim.start",
         "Play",
         "Starts a simulation on a copy of the document. World commands then change the running \
-         world, not the document, until sim.stop. The triggers waiting for `start` run. A new \
-         journal starts (journal.get): every command that changes the running world is \
-         recorded with its tick. The entities with a `body` component become the rigid bodies \
+         world, not the document, until sim.stop. Triggers and scripts waiting for `start` run. \
+         A new journal starts (journal.get): it records the commands sent to change the running \
+         world and rederives rule actions on replay. The entities with a `body` component become the rigid bodies \
          (body.add). Refused while the terrain names a heightmap that has no samples yet: \
          there is no ground to stand on.",
         vec![],
         "{tick: 0, hash, characters: [ids], bodies: [ids], problems: [sentences], \
-         problems_omitted?, events: [{tick, event: \"start\"}], fired: \
-         [{trigger, tick, event, ok, error?}]}",
+         problems_omitted?, events: [{tick, event, script?, error?}], fired: \
+         [{trigger or script, tick, event, ok, error?}]}",
         json!({}),
     )
     .play()
@@ -448,9 +477,10 @@ fn step_spec() -> CommandSpec {
         "Step",
         "Advances the simulation by whole ticks of 1/60 s: `ticks`, or `seconds` rounded to \
          whole ticks (not both); at most 36000 ticks (600 s) per call. After each tick the \
-         scenario's triggers run for the events of that tick; variables changed by commands \
-         since the last step fire their triggers first. The answer lists the events and the \
-         triggers that fired (at most 1000 of each; `events_omitted` and `fired_omitted` count \
+         scenario's triggers and scripts run for the events of that tick, including due `tick` \
+         scripts. Variables changed by commands since the last step fire their rules first. \
+         The answer lists the events and the rules that fired (at most 1000 of each; \
+         `events_omitted` and `fired_omitted` count \
          the rest). Projectiles fly, hit (`hit` events), go through what they can (`penetrate`) \
          or bounce off a surface they meet at a grazing angle (`ricochet`; design/ballistics.md), \
          take health (`down` at 0) and are heard (`heard`); in a character with hit zones a \
@@ -473,8 +503,8 @@ fn step_spec() -> CommandSpec {
              shots: [{{entity, tick, at_s, point, shot: [fire?, reload?, dry?, selector?], \
              mode?, round?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
              timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
-             depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?}}], fired: \
-             [{{trigger, tick, event, ok, error?}}]}}"
+             depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?, script?, \
+             error?}}], fired: [{{trigger or script, tick, event, ok, error?}}]}}"
         ),
         json!({"seconds": 0.5}),
     )
@@ -569,6 +599,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));
         }
         triggers::run_pending(session, tick);
+        triggers::ticking(session, tick);
         triggers::expire_messages(session, tick);
         // The ways towards what moves, asked for by this tick's decisions, are planned over
         // the mesh for the next one.
@@ -883,6 +914,18 @@ fn input_spec() -> CommandSpec {
                  trigger. Refused for a character without weapon slots.",
             ),
             param(
+                "raise_held",
+                T::Boolean,
+                "True for one tick: a toggle. The weapon in the character's hands is lowered \
+                 against its chest (the muzzle down), or comes up again over the weapon's \
+                 `raise_s` (0.25 s by default). While it is down nothing fires, and a `fire` \
+                 while it is down raises it and fires once it is up, so a lowered weapon never \
+                 eats a shot; `sim.state` lists `weapon_down` while it is. A run keeps the \
+                 weapon down too and it comes up by itself when the run stops. The tick that \
+                 takes it clears the field; nothing for a character without a weapon in its \
+                 hands.",
+            ),
+            param(
                 "actions",
                 T::Object,
                 "The actions a pack declares that are on, by name: `true` or 1 for a button, a \
@@ -956,6 +999,7 @@ fn input_json(id: u64, i: &Input) -> Value {
             ("weapon_switch", i.weapon_switch),
             ("weapon_previous", i.weapon_previous),
             ("reload", i.reload),
+            ("raise_held", i.raise_held),
         ] {
             if on {
                 fields.insert(name.into(), json!(true));
@@ -1228,6 +1272,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(v) = p.bool("reload")? {
         record.reload = v;
     }
+    if let Some(v) = p.bool("raise_held")? {
+        record.raise_held = v;
+    }
     if let Some(given) = p.value("actions") {
         record.actions = actions_on(given, "actions")?;
     }
@@ -1329,7 +1376,8 @@ fn state_spec() -> CommandSpec {
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
          inputs, objectives, timers \
-         with how long they have left, the messages showing and the last 20 trigger errors, and \
+         with how long they have left, the messages showing, the last 20 rule errors, the \
+         script operation budget and \
          the clock: the date, the time of day and the rate it runs at while the world plays \
          (`clock.set`, design/clock.md). With `for`, the messages are those that character \
          sees: the ones for everyone, for it, or for a tag it has.",
@@ -1348,7 +1396,8 @@ fn state_spec() -> CommandSpec {
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
-             trigger_errors: [{{trigger, tick, error}}], clock: {{date, time_of_day_h, \
+             trigger_errors: [{{trigger or script, tick, error}}], \
+             script_budget: {{limit, used, remaining}}, clock: {{date, time_of_day_h, \
              time_scale}}}}"
         ),
         json!({}),
@@ -1375,6 +1424,8 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         .bodies()
         .filter_map(|(id, _)| sim.input(id).map(|i| input_json(id.0, i)))
         .collect();
+    let used = triggers::script_operations(session.play(), sim.tick());
+    let limit = triggers::MAX_SCRIPT_OPERATIONS_PER_TICK;
     let mut answer = json!({
         "playing": true,
         "tick": sim.tick(),
@@ -1389,6 +1440,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "timers": crate::timer_cmds::timers_json(sim.world(), Some(sim)),
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
+        "script_budget": {"limit": limit, "used": used, "remaining": limit.saturating_sub(used)},
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;

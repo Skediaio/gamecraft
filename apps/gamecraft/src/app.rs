@@ -369,6 +369,9 @@ struct App {
     first_frame_told: bool,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
+    /// The game asked the window to close (the pause menu's Quit): the loop ends before the
+    /// next frame.
+    closing: bool,
     /// The control lines of `--stdin` and `--control` ([`Control`]).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<Control>,
@@ -401,6 +404,7 @@ impl App {
             started: None,
             first_frame_told: false,
             failure: None,
+            closing: false,
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             #[cfg(target_arch = "wasm32")]
@@ -457,6 +461,10 @@ impl App {
         }
         for line in game.take_notices() {
             tell(&line);
+        }
+        // Quit on the pause menu: the window closes as when its own close button is used.
+        if game.take_quit() {
+            self.closing = true;
         }
         // A screen the game opened by itself (the inventory on `interact`) wants the pointer.
         let free_now = game.pointer_is_free();
@@ -645,6 +653,16 @@ impl ApplicationHandler for App {
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
                     let mut game = Game::new(world);
+                    // `?fov=<degrees>`: the player's own field of view, over the world's. A value
+                    // that is not one from 30 to 120 is told on the console; the world's is
+                    // used.
+                    match crate::web::query("fov").map(|text| crate::args::parse_fov(&text)) {
+                        Some(Ok(degrees)) => game.set_fov(Some(degrees)),
+                        Some(Err(e)) => {
+                            tell(&format!("?fov={e}; the world's field of view is used"));
+                        }
+                        None => {}
+                    }
                     // The user's own controls the page kept.
                     game.read_user_controls(crate::web::local_storage_get(
                         crate::web::CONTROLS_KEY,
@@ -794,7 +812,11 @@ impl ApplicationHandler for App {
     }
 
     /// Between two frames: the control lines, then the next frame.
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.closing {
+            event_loop.exit();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.serve_control();
         if let Some(window) = &self.window {

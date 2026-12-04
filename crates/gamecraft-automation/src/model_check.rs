@@ -130,7 +130,7 @@ impl Host {
         &self,
         given: &str,
     ) -> Result<(Vec<u8>, Vec<(String, Vec<u8>)>, Option<Vec<u8>>, String), String> {
-        use crate::files::{Direction, MAX_ASSET_BYTES, resolve};
+        use crate::files::MAX_ASSET_BYTES;
         let extension = if given.ends_with(".glb") {
             "glb"
         } else if given.ends_with(".gltf") {
@@ -141,7 +141,8 @@ impl Host {
                 shorten(given)
             ));
         };
-        let file = resolve(&self.access, given, Direction::Read, extension)?;
+        // A link inside the read root is followed (a pack's `assets`), as the game reads it.
+        let file = crate::files::resolve_linked(&self.access, given, extension)?;
         let read = |path: &std::path::Path| -> Result<Vec<u8>, String> {
             let size = std::fs::metadata(path)
                 .map_err(|e| format!("`{}` cannot be read: {e}", path.display()))?
@@ -256,12 +257,16 @@ impl Host {
             time_s: 0.0,
             hidden: None,
             aiming: false,
+            reload: None,
+            down: None,
             focus: 0.0,
             held_view: false,
             map: None,
             shadow_filter: None,
             shadow_radius_m: None,
             exposure: None,
+            reloads: Vec::new(),
+            downs: Vec::new(),
             bodies: Vec::new(),
             hands: Default::default(),
             lamps: Default::default(),
@@ -272,6 +277,7 @@ impl Host {
             tick: 0,
             hud: None,
             ui: None,
+            pause: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.
         let revision = u64::MAX ^ gamecraft_project::content_hash(bytes);

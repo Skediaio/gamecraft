@@ -44,6 +44,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[path = "expr_script.rs"]
+mod script;
+
+pub(crate) use script::{ScriptError, check_script, evaluate_script};
+
 /// Most operations one expression may cost (Rhai's counter: about one per expression node,
 /// operator and call; a sum of ten terms costs twenty). A text of [`MAX_EXPR_CHARS`]
 /// characters within the depth limit cannot reach it: it is the backstop for when statements
@@ -457,6 +462,10 @@ fn runtime(message: String) -> Box<EvalAltResult> {
 /// A new engine over the pure module, with the limits and without the symbols: `with_host`
 /// adds the functions that read the world.
 fn plain_engine() -> Engine {
+    pure_engine(false)
+}
+
+fn pure_engine(statements: bool) -> Engine {
     let mut engine = Engine::new_raw();
     PURE.with(|pure| engine.register_global_module(pure.clone()));
     engine.set_optimization_level(OptimizationLevel::None);
@@ -466,7 +475,9 @@ fn plain_engine() -> Engine {
     engine.set_max_array_size(MAX_EXPR_ITEMS);
     engine.set_max_map_size(MAX_EXPR_ITEMS);
     for symbol in DISABLED_SYMBOLS {
-        engine.disable_symbol(*symbol);
+        if !statements || *symbol != "if" {
+            engine.disable_symbol(*symbol);
+        }
     }
     engine
 }
@@ -666,25 +677,7 @@ impl Evaluator {
         target: Option<EntityId>,
     ) -> Result<Outcome, String> {
         let scanned = scan(source)?;
-        let mut scope = Scope::new();
-        match who {
-            Some(id) => {
-                scope.push_constant(WHO_NAME, id_of(id));
-            }
-            None => {
-                scope.push_constant(WHO_NAME, NoWho);
-            }
-        }
-        match target {
-            Some(id) => {
-                scope.push_constant(TARGET_NAME, id_of(id));
-            }
-            None => {
-                scope.push_constant(TARGET_NAME, NoTarget);
-            }
-        }
-        scope.push_constant("PI", std::f64::consts::PI);
-        scope.push_constant("E", std::f64::consts::E);
+        let mut scope = event_scope(who, target);
         let value = self
             .engine
             .eval_expression_with_scope::<Dynamic>(&mut scope, &scanned.text)
@@ -708,6 +701,29 @@ impl Evaluator {
             other => at_position(other.to_string().replace('\n', " "), other.position()),
         }
     }
+}
+
+fn event_scope(who: Option<EntityId>, target: Option<EntityId>) -> Scope<'static> {
+    let mut scope = Scope::new();
+    match who {
+        Some(id) => {
+            scope.push_constant(WHO_NAME, id_of(id));
+        }
+        None => {
+            scope.push_constant(WHO_NAME, NoWho);
+        }
+    }
+    match target {
+        Some(id) => {
+            scope.push_constant(TARGET_NAME, id_of(id));
+        }
+        None => {
+            scope.push_constant(TARGET_NAME, NoTarget);
+        }
+    }
+    scope.push_constant("PI", std::f64::consts::PI);
+    scope.push_constant("E", std::f64::consts::E);
+    scope
 }
 
 /// `text` without Rhai's place, with ours at the end: `(line 2, column 3)`.
@@ -956,7 +972,7 @@ impl Fault {
 /// first thing it may not have: an unknown function, an unknown name, `**`, or a `$` that is
 /// not `$who` or `$target`.
 fn scan(source: &str) -> Result<Scanned, String> {
-    scan_inner(source).map_err(|fault| fault.sentence())
+    scan_inner(source, false).map_err(|fault| fault.sentence())
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -1017,7 +1033,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn scan_inner(source: &str) -> Result<Scanned, Fault> {
+fn scan_inner(source: &str, statements: bool) -> Result<Scanned, Fault> {
     let chars: Vec<char> = source.chars().collect();
     // The text with the parties bound: rewritten in place, so it keeps its length.
     let mut bound = chars.clone();
@@ -1026,6 +1042,8 @@ fn scan_inner(source: &str) -> Result<Scanned, Fault> {
     let mut c = Cursor::new(&chars);
     // The last character before the word being read, spaces and comments aside.
     let mut previous = '\0';
+    // A declaration has one binder after let/const, or one or two before a for's in.
+    let mut declaration: Option<&str> = None;
     while let Some(first) = c.bump() {
         match first {
             '/' if c.peek(0) == Some('/') => {
@@ -1044,6 +1062,13 @@ fn scan_inner(source: &str) -> Result<Scanned, Fault> {
             '$' => {
                 let (line, column) = (c.line, c.column - 1);
                 let name = c.take_while(is_ident_char);
+                if declaration.is_some() {
+                    return Err(Fault::at(
+                        format!("the event name `${name}` cannot be declared as a local"),
+                        line,
+                        column,
+                    ));
+                }
                 let bound_name = match name.as_str() {
                     "who" => Some(WHO_NAME),
                     "target" => Some(TARGET_NAME),
@@ -1095,6 +1120,24 @@ fn scan_inner(source: &str) -> Result<Scanned, Fault> {
             ch if is_ident_start(ch) => {
                 let (line, column) = (c.line, c.column - 1);
                 let word = format!("{ch}{}", c.take_while(is_ident_char));
+                if statements {
+                    if declaration.is_some()
+                        && matches!(word.as_str(), WHO_NAME | TARGET_NAME | "event" | "PI" | "E")
+                    {
+                        return Err(Fault::at(
+                            format!("the script constant `{word}` cannot be declared as a local"),
+                            line,
+                            column,
+                        ));
+                    }
+                    declaration = match (declaration, word.as_str()) {
+                        (_, "let" | "const") => Some("local"),
+                        (_, "for") => Some("for"),
+                        (Some("for"), "in") => None,
+                        (Some("for"), _) => Some("for"),
+                        _ => None,
+                    };
+                }
                 let mut ahead = Cursor {
                     chars: c.chars,
                     i: c.i,
@@ -1105,6 +1148,12 @@ fn scan_inner(source: &str) -> Result<Scanned, Fault> {
                 let is_call = ahead.peek(0) == Some('(');
                 let method = previous == '.';
                 match (word.as_str(), is_call, method) {
+                    (
+                        "if" | "while" | "for" | "until" | "in" | "else" | "return" | "break",
+                        true,
+                        _,
+                    ) if statements => {}
+                    ("emit", true, _) if statements => {}
                     (_, true, _) => {
                         if !known_function(&word) {
                             return Err(Fault::at(unknown_function(&word), line, column));
@@ -1118,6 +1167,7 @@ fn scan_inner(source: &str) -> Result<Scanned, Fault> {
                     }
                     ("true" | "false" | "PI" | "E", false, _) => {}
                     (_, false, true) => {}
+                    (_, false, false) if statements => {}
                     (_, false, false) => {
                         return Err(Fault::at(
                             format!(

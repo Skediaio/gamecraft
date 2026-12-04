@@ -1,6 +1,7 @@
 //! How a world is seen when it is played (`view`): the file format, the defaults and the rule.
 
 use super::{EXAMPLE_PRETTY, example_world, full_world};
+use crate::view::VIEW_FOV_DEFAULT_DEG;
 use crate::{View, ViewMode, World};
 
 /// The example document with a `view` field (a `"view": {...}` line) where the format writes
@@ -54,6 +55,7 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
         game_master: false,
         hud_profiles: Vec::new(),
         camera: None,
+        fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     };
     world.view = strict.clone();
     let text = world.to_json().unwrap();
@@ -118,7 +120,7 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     assert!(
         e.contains("unknown field `thrird_person`")
             && e.contains(
-                "the keys are `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `camera`"
+                "the keys are `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`"
             ),
         "{e}"
     );
@@ -185,6 +187,111 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
             crosshair: false,
             ..View::default()
         }
+    );
+}
+
+#[test]
+fn the_field_of_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
+    // A world that says nothing keeps the field of view every window showed, and writes it.
+    let mut world = full_world();
+    assert_eq!(world.view.fov_y_deg, 70.0);
+    assert!(world.view.fov_is_default());
+    assert!(!world.to_json().unwrap().contains("fov_y_deg"));
+    // Both bounds are a world's to set; each is written alone, and reads back.
+    for degrees in [30.0, 90.5, 120.0] {
+        world.view.fov_y_deg = degrees;
+        let text = world.to_json().unwrap();
+        assert!(
+            text.contains(&format!(
+                "\"view\": {{\n    \"fov_y_deg\": {degrees:?}\n  }}"
+            )),
+            "{degrees}: {text}"
+        );
+        let back = World::from_json(&text).unwrap();
+        assert_eq!(back.view, world.view);
+        assert_eq!(
+            back.view,
+            View {
+                fov_y_deg: degrees,
+                ..View::default()
+            }
+        );
+        assert!(!back.view.fov_is_default());
+        assert!(!back.view.is_default());
+    }
+    // Beside other keys, in the order of the file's view; and back to the default, written by
+    // nothing again (a null is how a merge patch removes a key a pack below set).
+    let text = with_view("  \"view\": {\"start\": \"first_person\", \"fov_y_deg\": 95}");
+    let world = World::from_json(&text).unwrap();
+    assert_eq!(world.view.fov_y_deg, 95.0);
+    assert_eq!(world.view.start, ViewMode::FirstPerson);
+    let out = world.to_json().unwrap();
+    assert!(
+        out.contains(
+            "\"view\": {\n    \"start\": \"first_person\",\n    \"fov_y_deg\": 95.0\n  },"
+        ),
+        "{out}"
+    );
+    assert_eq!(World::from_json(&out).unwrap(), world);
+    let back = World::from_json(&with_view(
+        "  \"view\": {\"fov_y_deg\": 70, \"crosshair\": null}",
+    ))
+    .unwrap();
+    assert_eq!(back.view, View::default());
+    assert_eq!(back.to_json().unwrap(), EXAMPLE_PRETTY);
+}
+
+#[test]
+fn a_bad_field_of_view_is_refused_naming_the_field_and_the_range() {
+    let read = |view: &str| World::from_json(&with_view(view)).unwrap_err().to_string();
+    for (bad, said) in [
+        ("200", "200"),
+        ("29.5", "29.5"),
+        ("-70", "-70"),
+        ("1e9", "1000000000"),
+    ] {
+        let e = read(&format!("  \"view\": {{\"fov_y_deg\": {bad}}}"));
+        assert!(
+            e.contains(&format!(
+                "view.fov_y_deg is {said}; it must be from 30 to 120 degrees"
+            )),
+            "{bad}: {e}"
+        );
+    }
+    for (bad, said) in [("\"wide\"", "\"wide\""), ("true", "true"), ("[90]", "[90]")] {
+        let e = read(&format!("  \"view\": {{\"fov_y_deg\": {bad}}}"));
+        assert!(
+            e.contains(&format!(
+                "view.fov_y_deg must be a number from 30 to 120 degrees, got {said}"
+            )),
+            "{bad}: {e}"
+        );
+    }
+    // A `.gamecraft` file also says where.
+    let text = with_view("  \"view\": {\"fov_y_deg\": 200}");
+    let line = text.lines().position(|l| l.contains("\"view\"")).unwrap() + 1;
+    let e = World::from_json(&text).unwrap_err().to_string();
+    assert!(e.contains(&format!("line {line}")), "{e}");
+    // The same world built through the API is refused by its validation, so never written; a
+    // number that is not one too.
+    let mut world = full_world();
+    for bad in [200.0, 29.0, f64::NAN, f64::INFINITY] {
+        world.view.fov_y_deg = bad;
+        let e = world.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("view.fov_y_deg")
+                && e.contains("it must be a finite number from 30 to 120 degrees"),
+            "{bad}: {e}"
+        );
+        assert!(world.to_json().is_err(), "{bad}");
+    }
+    world.view.fov_y_deg = 30.0;
+    assert!(world.validate().is_ok());
+    assert!(world.to_json().is_ok());
+    // The reader checks the range too, with the same sentence, for a pack's `world.json`.
+    assert_eq!(
+        View::read(&serde_json::json!({"fov_y_deg": 200})).unwrap_err(),
+        "view.fov_y_deg is 200; it must be from 30 to 120 degrees"
     );
 }
 

@@ -30,6 +30,16 @@ bytes; what is broken in a declaration is a warning of the model (`asset.list`, 
 about a broken set of levels) and hides nothing. `asset.list` names a model's nodes (`nodes`)
 and what each of its sockets declares (`hides`).
 
+**A key nobody reads is a note.** A socket node's `extras.gamecraft` may carry other keys
+than `hides` and `covers` (and what any node may declare: `hold`, `reticle`, `material`): a
+pack keeps its own notes beside its data there, the hand a socket is for, where its numbers
+came from. The engine does not read them and says so **once**, by `model check`, under the
+node (`nodes[].notes`: "`extras.gamecraft.hand` is not read by the engine"); no picture, no
+window and no `asset.list` warning mentions them (2026-12-04, a game's request: four lines a
+picture for a weapon with two sockets). A key that looks like a misspelling of one that is
+read, `hides` or `covers` within one letter whatever its case (`hide`, `Cover`, `civers`),
+still warns, with the nearest name: ``did you mean `covers`?``.
+
 **What a mount covers.** A socket also declares the other sockets of its model that a mount on
 it covers while it is there, in the same form:
 
@@ -227,6 +237,18 @@ dot is a collimated reticle drawn on the sight's axis*):
   estimate), and the share of the weapon's sway that is left then, 0 to 1 (default 1: no
   change). Either that is out of its range or not a number is refused: a warning names the
   field and the default is used.
+- What the lens is as a **telescope** (2026-12-04, `held-weapon.md`, *Magnification*):
+  `magnification` (1 to 50; left out, 1), `field_of_view_deg` (the true vertical field, 1 to
+  120; left out, the field comes from the magnification), `reticle_image` (a PNG with alpha,
+  its path inside the pack's `assets/`: the reticle, drawn fixed in the sight in place of the
+  dot), `eyepiece_diameter_m` (0.002 to 0.1 m: the view ends in a dark round edge of that
+  diameter seen from the eye relief) and `eye_relief_m` (0.01 to 1 m: the optic's own, in
+  place of the hold's). Each left out is not declared; one out of its range, not a number or
+  not the path of a `.png` inside `assets/` is refused: a warning names the field and it is
+  left out. A lens that declares nothing of these is no telescope: `asset.list`'s `held.lens`
+  is null for it, and its `reticles` entry carries only the fields it declares. A telescope
+  with no `aperture_m` and no scale has the lens of its eyepiece (half its diameter); with a
+  `reticle_image` it draws no dot.
 
 Every field left out takes its default. A field that is broken is a warning that names it, and
 the nearest value is used; a reticle that cannot be drawn is a warning and none. The declaration

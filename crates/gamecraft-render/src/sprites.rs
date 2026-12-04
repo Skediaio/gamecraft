@@ -39,6 +39,18 @@ pub(crate) const WHITE: &str = "gamecraft/white.png";
 /// The engine's own line profile: one pixel wide and four tall, alpha 0, 1, 1, 0 top to
 /// bottom, for a line with a soft edge.
 pub(crate) const LINE: &str = "gamecraft/line.png";
+/// The engine's own feather: one pixel wide and two tall, alpha 0 then 1, whose middle half
+/// is a ramp: a quad two pixels tall straddling an edge gives its box-filtered coverage
+/// ([`crate::map::vector`]).
+pub(crate) const FEATHER: &str = "gamecraft/feather.png";
+/// The engine's own tent: one pixel wide and three tall, alpha 0, 1, 0, for a stroke narrower
+/// than a pixel at the width's opacity.
+pub(crate) const TENT: &str = "gamecraft/tent.png";
+/// The side of the engine's own disc ([`DISC`]), for the joins and the round caps of a stroke.
+pub(crate) const DISC_SIDE: u32 = 64;
+/// The engine's own disc: white with the analytic coverage of a circle filling it, for the
+/// joins and the round caps of a stroke of the map's vector layer.
+pub(crate) const DISC: &str = "gamecraft/disc.png";
 
 const SHADER: &str = r"
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -417,6 +429,17 @@ impl SpriteTextures {
                         255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
                     ],
                 }),
+                FEATHER => Ok(model::Rgba {
+                    width: 1,
+                    height: 2,
+                    pixels: vec![255, 255, 255, 0, 255, 255, 255, 255],
+                }),
+                TENT => Ok(model::Rgba {
+                    width: 1,
+                    height: 3,
+                    pixels: vec![255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 0],
+                }),
+                DISC => Ok(disc(DISC_SIDE)),
                 _ => files
                     .get(path)
                     .ok_or_else(|| {
@@ -499,6 +522,37 @@ impl SpriteTextures {
                 })
                 .clone(),
         )
+    }
+}
+
+/// The engine's disc of `side` pixels: white everywhere (so that magnifying it keeps its
+/// edge clean), and in each pixel the share of it that lies in the circle touching the
+/// square's sides, counted on a 16 x 16 grid of samples.
+fn disc(side: u32) -> Rgba {
+    const SAMPLES: u32 = 16;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    let centre = f64::from(side) * 0.5;
+    let radius_squared = centre * centre;
+    for y in 0..side {
+        for x in 0..side {
+            let mut inside = 0u32;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let px = f64::from(x) + (f64::from(sx) + 0.5) / f64::from(SAMPLES) - centre;
+                    let py = f64::from(y) + (f64::from(sy) + 0.5) / f64::from(SAMPLES) - centre;
+                    if px * px + py * py <= radius_squared {
+                        inside += 1;
+                    }
+                }
+            }
+            let alpha = ((inside * 255 + (SAMPLES * SAMPLES) / 2) / (SAMPLES * SAMPLES)) as u8;
+            pixels.extend([255, 255, 255, alpha]);
+        }
+    }
+    Rgba {
+        width: side,
+        height: side,
+        pixels,
     }
 }
 

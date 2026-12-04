@@ -14,7 +14,8 @@ use crate::sound::Sound;
 use crate::store::EntityMap;
 use crate::{
     Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
-    Objective, Prefab, Scale, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View, WorldError,
+    Objective, Prefab, Scale, Script, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View,
+    WorldError,
 };
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,8 @@ pub struct World {
     pub timers: Vec<Timer>,
     /// The scenario's triggers, in the order given (the order they run in); ids unique.
     pub triggers: Vec<Trigger>,
+    /// The scenario's scripts, identified by id.
+    pub scripts: Vec<Script>,
     /// How sound travels: what may be heard, and what a step and an impact sound like
     /// (`sound`, `docs/design/sound.md`). `None`: a shot is heard within its launcher's
     /// `sound_range_m` and nothing else sounds, as every world did before.
@@ -197,6 +200,9 @@ pub struct Document {
     /// The scenario's triggers, in the order they run in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<Trigger>,
+    /// Event scripts, absent from documents without scripts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<Script>,
     /// The scenario's timers; absent in files of engines without timers, which write none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timers: Vec<Timer>,
@@ -430,6 +436,7 @@ impl World {
             objectives: Vec::new(),
             timers: Vec::new(),
             triggers: Vec::new(),
+            scripts: Vec::new(),
             sound: None,
             audio_environment: None,
             prefabs: Vec::new(),
@@ -1496,6 +1503,7 @@ impl World {
             self.check_inventory()?;
         }
         crate::scenario::validate(&self.vars, &self.objectives, &self.timers, &self.triggers)?;
+        crate::scenario::validate_scripts(&self.scripts)?;
         Ok(checked)
     }
 
@@ -1789,6 +1797,7 @@ impl World {
             vars: self.vars.clone(),
             objectives: self.objectives.clone(),
             triggers: self.triggers.clone(),
+            scripts: self.scripts.clone(),
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             sound: self.sound.clone(),
@@ -1947,6 +1956,7 @@ impl World {
             objectives: document.objectives,
             timers: document.timers,
             triggers: document.triggers,
+            scripts: document.scripts,
             prefabs: document.prefabs,
             materials: document.materials,
             sound: document.sound,

@@ -2,7 +2,7 @@
 
 use super::{field, object, read};
 use gamecraft_math::Portable;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -21,7 +21,8 @@ pub const MAX_MAP_VECTOR_FEATURE_VERTICES: usize = 256;
 pub const MAX_MAP_VECTOR_VERTICES: usize = 65_536;
 /// Maximum dash intervals and segment boundaries in one dashed line.
 pub const MAX_MAP_VECTOR_DASHES: usize = 2048;
-/// Maximum vector draw primitives across one sheet, including every halo stamp.
+/// Maximum quads the vector layer of one sheet draws, at the most: a stroke's segment is
+/// three (a core and two feathers) and each of its vertices a disc; a halo stamps its glyphs.
 pub const MAX_MAP_VECTOR_PRIMITIVES: usize = 131_072;
 /// Maximum distinct point sprites referenced by one vector layer.
 pub const MAX_MAP_VECTOR_POINT_IMAGES: usize = 64;
@@ -62,6 +63,16 @@ pub struct VectorFeature {
     /// Feature recipe.
     #[serde(flatten)]
     pub kind: VectorKind,
+}
+
+/// How a line ends: flat, or with a round cap (a disc of the line's width at each end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorCaps {
+    /// The stroke stops at its end points.
+    Butt,
+    /// A disc of the stroke's width at each end.
+    Round,
 }
 
 /// An outline or text halo measured in display pixels.
@@ -110,6 +121,9 @@ pub enum VectorKind {
         width_px: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         dash_m: Option<f64>,
+        /// The ends of the line; flat (`butt`) when not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps: Option<VectorCaps>,
     },
     Label {
         at: Point,
@@ -167,6 +181,9 @@ impl VectorSource {
 }
 
 impl VectorKind {
+    /// The quads the feature draws at the most: a segment of a stroke is three and each of its
+    /// vertices a disc; a dashed line draws each dash with two round caps; a halo stamps its
+    /// glyphs.
     fn primitive_count(&self) -> usize {
         match self {
             Self::Area {
@@ -176,16 +193,17 @@ impl VectorKind {
                 triangles,
                 ..
             } => {
-                let outline_segments = if outline.is_some() {
-                    outer.len() + holes.iter().map(Vec::len).sum::<usize>()
+                let outline_quads = if outline.is_some() {
+                    let vertices = outer.len() + holes.iter().map(Vec::len).sum::<usize>();
+                    vertices * 4
                 } else {
                     0
                 };
-                outline_segments + triangles.len()
+                outline_quads + triangles.len()
             }
             Self::Line { points, dash_m, .. } => dash_m
-                .map_or(points.len().saturating_sub(1), |dash| {
-                    dash_intervals(points, dash).ceil() as usize
+                .map_or(points.len().saturating_sub(1) * 3 + points.len(), |dash| {
+                    dash_intervals(points, dash).ceil() as usize * 5
                 }),
             Self::Label { text, halo, .. } => {
                 text.chars().count() * halo.as_ref().map_or(1, |h| h.halo_offsets().count() + 1)
@@ -308,7 +326,7 @@ fn parse_feature(
     let fields: &[&str] = match kind.as_str() {
         "area" => &["kind", "layer", "outer", "holes", "fill", "outline"],
         "line" => &[
-            "kind", "layer", "points", "color", "width_m", "width_px", "dash_m",
+            "kind", "layer", "points", "color", "width_m", "width_px", "dash_m", "caps",
         ],
         "label" => &[
             "kind",
@@ -405,12 +423,14 @@ fn parse_feature(
                     at("dash_m")
                 ));
             }
+            let caps = optional(root, "caps", &at("caps"))?;
             VectorKind::Line {
                 points,
                 color: color_at("color")?,
                 width_m,
                 width_px,
                 dash_m,
+                caps,
             }
         }
         "label" => {

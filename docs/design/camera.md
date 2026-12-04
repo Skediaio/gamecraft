@@ -11,7 +11,7 @@ can clear it with `"camera": null`.
 |---|---|
 | `mode` | `third_person`. Also `first_person`, `fixed`, `follow`, `top_down`. The two player modes use the existing rigs. The window uses its selected character, and a picture uses the world's first character. |
 | `projection` | `perspective` or `orthographic`. |
-| `fov_deg` | Vertical perspective field of view, 5–150 degrees. Authored poses default to 60 degrees. The player rigs keep their usual field of view when omitted. |
+| `fov_deg` | Vertical perspective field of view, 5–150 degrees. Defaults to the world’s `view.fov_y_deg`, or 70 degrees when neither is set. A player’s `--fov` or `?fov=` takes precedence for first- and third-person perspective cameras. |
 | `height_m` | Vertical orthographic span, 0.001–1,000,000 m, default 20 m. Width equals height times the viewport aspect ratio. |
 | `near_m` | Near clip, 0.001–1,000 m, default 0.1 m. |
 | `far_m` | Far clip, at least 0.001 m beyond near and at most 1,000,000 m, default 10,000 m. A perspective player rig with both clip fields omitted keeps its usual clip range. |
