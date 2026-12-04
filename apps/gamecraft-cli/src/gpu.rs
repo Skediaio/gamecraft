@@ -262,6 +262,22 @@ impl Pictures for GpuPictures {
         );
         gpu.renderer
             .set_out_nodes(request.parts.out.iter().cloned().collect());
+        // The weapons that are down: low against the chest, or low and across while it runs.
+        gpu.renderer.set_down(
+            request
+                .downs
+                .iter()
+                .map(|(id, d)| {
+                    (
+                        *id,
+                        gamecraft_render::hold::Down {
+                            lowered: d.lowered as f32,
+                            run: d.run as f32,
+                        },
+                    )
+                })
+                .collect(),
+        );
         // The reloads under way: each weapon tilted, its support hand on the reload.
         gpu.renderer.set_reloads(
             request
@@ -314,6 +330,12 @@ impl Pictures for GpuPictures {
         let held = request.hidden.map(|_| {
             gamecraft_render::held::Held::settled(request.aiming)
                 .reloading(request.reload.map(|r| r.done))
+                .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
+                    gamecraft_render::hold::Down {
+                        lowered: d.lowered as f32,
+                        run: d.run as f32,
+                    }
+                }))
         });
         gpu.renderer.set_held(held);
         let mut camera = match held {

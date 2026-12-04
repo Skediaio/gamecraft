@@ -422,6 +422,9 @@ pub struct Game {
     /// and what asked at the frame before.
     lower: Aim,
     lowering_asked: Option<bool>,
+    /// A press of `raise_held` that waits for the player's next record: the weapon in its
+    /// hands is lowered on a toggle (`sim.input`'s `raise_held`), the simulation's own.
+    raise_asked: Option<EntityId>,
     /// The held view: how far what the player carries is raised, and its compass card
     /// (`game/held_view.rs`).
     raised: held_view::Raised,
@@ -741,6 +744,7 @@ impl Game {
             obstructed: false,
             lower: Aim::HIP,
             lowering_asked: None,
+            raise_asked: None,
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
@@ -1141,7 +1145,7 @@ impl Game {
                 self.told
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
-            Some(Action::RaiseHeld) => self.held_view_pressed(),
+            Some(Action::RaiseHeld) => self.raise_held_pressed(),
             Some(Action::Map) => self.map_pressed(),
             Some(Action::MapTool) => self.map_tool_pressed(),
             Some(Action::MapErase) => self.map_erase_pressed(),
@@ -1259,8 +1263,16 @@ impl Game {
             .and_then(|id| self.poses.at(id, self.step.alpha()))
             .map_or(0.0, |pose| rig::lying(&pose.posture));
         let lowered = self.lower.amount();
-        // Lowered, the weapon is off the sights too, wherever the aim button is.
-        let aim = self.aim.amount() * (1.0 - lowered);
+        let down = self
+            .player()
+            .and_then(|id| self.weapon_down().remove(&id))
+            .unwrap_or(gamecraft_render::hold::Down::UP);
+        // Lowered, on a vault or on a toggle, or in the run's pose, the weapon is off the
+        // sights too, wherever the aim button is.
+        let down_by = lowered
+            .max(f64::from(down.lowered))
+            .max(f64::from(down.run));
+        let aim = self.aim.amount() * (1.0 - down_by);
         Some(
             Held {
                 lower: lowered,
@@ -1273,7 +1285,9 @@ impl Game {
             }
             .lying(lying)
             // While the weapon reloads it tilts, as the simulation says the reload is far.
-            .reloading(self.player_reload()),
+            .reloading(self.player_reload())
+            // Lowered on a toggle, or in the run's pose, as the simulation says.
+            .down(down),
         )
     }
 
@@ -1522,6 +1536,45 @@ impl Game {
                 ))
             })
             .collect()
+    }
+
+    /// How far each character's weapon is down, by entity, as the simulation says of it
+    /// ([`gamecraft_sim::Sim::weapon_down`]; `design/held-weapon.md`, *Lowered on a toggle*
+    /// and *The run pose*): for the renderer to draw on each character. Empty when every
+    /// weapon is up.
+    pub fn weapon_down(&self) -> BTreeMap<EntityId, gamecraft_render::hold::Down> {
+        let Some(sim) = self.host.session().live() else {
+            return BTreeMap::new();
+        };
+        sim.bodies()
+            .filter_map(|(id, _)| {
+                let d = gamecraft_automation::DownState::of(sim.weapon_down(id)?);
+                Some((
+                    id,
+                    gamecraft_render::hold::Down {
+                        lowered: d.lowered as f32,
+                        run: d.run as f32,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The `raise_held` key was pressed with a weapon in the player's hands: the simulation
+    /// lowers it on a toggle with the next record. (Through a view of its own, the window
+    /// raises the view as the key is held; `game/held_view.rs`.)
+    fn raise_held_pressed(&mut self) {
+        let armed = self
+            .host
+            .session()
+            .live()
+            .and_then(|sim| self.player().and_then(|id| sim.magazine_of(id)))
+            .is_some();
+        if armed {
+            self.raise_asked = self.player();
+        } else {
+            self.held_view_pressed();
+        }
     }
 
     /// How far the player's own reload is, 0 to 1 over its own time; `None` while the weapon
@@ -2401,6 +2454,7 @@ impl Game {
         self.obstructed = false;
         self.lower = Aim::HIP;
         self.lowering_asked = None;
+        self.raise_asked = None;
         self.raised.reset();
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();
@@ -2448,6 +2502,11 @@ impl Game {
             record.aiming = false;
             record.run = false;
         }
+        // A press of `raise_held` with a weapon in the hands: the simulation's toggle.
+        let raise = self.raise_asked == Some(player);
+        if raise {
+            record.extra.insert("raise_held", Value::Bool(true));
+        }
         if self.map_typing() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
@@ -2475,7 +2534,12 @@ impl Game {
             return;
         }
         match record.send(self.host.session_mut(), player) {
-            Ok(_) => self.sent = Some((player, record)),
+            Ok(_) => {
+                self.sent = Some((player, record));
+                if raise {
+                    self.raise_asked = None;
+                }
+            }
             Err(e) => self.error(e),
         }
     }

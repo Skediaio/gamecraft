@@ -201,6 +201,47 @@ pub struct BodyState {
     pub aiming: bool,
 }
 
+/// How far a weapon is down, as the picture draws it (`docs/design/held-weapon.md`, *Lowered
+/// on a toggle* and *The run pose*): 0 (up) to 1, from what the simulation says
+/// ([`DownState::of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DownState {
+    /// Lowered on a toggle: low against the chest, the muzzle down.
+    pub lowered: f64,
+    /// Down because the character runs: low and across the chest.
+    pub run: f64,
+}
+
+impl DownState {
+    /// Up.
+    pub const UP: DownState = DownState {
+        lowered: 0.0,
+        run: 0.0,
+    };
+
+    /// The amounts for a weapon the simulation says is down or coming up
+    /// (`gamecraft_sim::Sim::weapon_down`): down by what put it down, and that much of the
+    /// way up while it comes up (`raising_s` of the whole `raise_s`).
+    pub fn of(down: gamecraft_sim::WeaponDown) -> DownState {
+        let part = if down.raise_s > 0.0 {
+            (down.raising_s / down.raise_s).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let amount = if down.raising_s > 0.0 { part } else { 1.0 };
+        match down.by {
+            gamecraft_sim::DownBy::Lowered => DownState {
+                lowered: amount,
+                run: 0.0,
+            },
+            gamecraft_sim::DownBy::Run => DownState {
+                lowered: 0.0,
+                run: amount,
+            },
+        }
+    }
+}
+
 /// A reload under way, as the picture plays it (`docs/design/held-weapon.md`, *A visible
 /// reload*): what the simulation says of it (`gamecraft_sim::Sim::reload_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,6 +278,11 @@ pub struct RenderRequest {
     /// simulation says ([`ReloadState`]): what it carries tilts by it. A renderer applies it
     /// to `gamecraft_render::WorldRenderer::set_held`'s pose. `None` otherwise.
     pub reload: Option<ReloadState>,
+    /// How far what the followed character holds is down, in the first person, as the
+    /// simulation says ([`DownState`]): what it carries is drawn low and across, off the
+    /// sights. A renderer applies it to `gamecraft_render::WorldRenderer::set_held`'s pose
+    /// (`gamecraft_render::held::Held::lowered`/`running`). `None` when it is up.
+    pub down: Option<DownState>,
     /// Settled or partial visual focus requested for a first-person picture, 0 to 1.
     /// Focus is window-local, not simulation input.
     pub focus: f64,
@@ -265,6 +311,10 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_reloads`: each character's weapon is tilted and
     /// its support hand plays the reload. Empty when nothing plays.
     pub reloads: Vec<(EntityId, ReloadState)>,
+    /// How far each character's weapon is down, by entity ([`DownState`]), as the window
+    /// hands it to `gamecraft_render::WorldRenderer::set_down`: low against the chest, or low
+    /// and across while it runs. Empty when every weapon is up.
+    pub downs: Vec<(EntityId, DownState)>,
     /// What the simulation has of each character's body ([`BodyState`]), by entity; empty
     /// when nothing plays. A renderer poses a model skinned on the canonical skeleton with it,
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left

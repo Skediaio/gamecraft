@@ -779,6 +779,24 @@ impl Host {
                     total_s: r.total_s,
                 })
         });
+        // The weapons that are down, as the simulation says of them.
+        let downs = self
+            .session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let down = self.session.live().and_then(|sim| {
+            followed
+                .filter(|_| hidden.is_some())
+                .and_then(|id| sim.weapon_down(id))
+                .map(crate::host::DownState::of)
+        });
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton; nothing when nothing plays.
         let world = self.session.current_world();
@@ -940,6 +958,8 @@ impl Host {
             shadow_radius_m,
             exposure,
             reloads,
+            downs,
+            down,
             bodies,
             hands: self.session.live().map_or_else(Default::default, |sim| {
                 sim.carried_weapons()

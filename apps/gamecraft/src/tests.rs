@@ -735,6 +735,99 @@ fn the_engine_actions_and_a_pack_s_reach_the_simulation_through_the_window() {
     );
 }
 
+/// The `raise_held` key with a weapon in the hands is a toggle the simulation keeps
+/// (`sim.input`'s `raise_held`; `design/held-weapon.md`, *Lowered on a toggle*): the window
+/// sends the press for its tick, the weapon is lowered (the first person draws it low, off
+/// the sights), a second press raises it over the weapon's `raise_s`, and the run's pose is
+/// the simulation's too.
+#[test]
+fn the_raise_key_lowers_the_weapon_on_a_toggle_through_the_simulation() {
+    let mut game = Game::open(
+        armed_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    let player = game.player().expect("a character to follow");
+    game.frame(DT);
+    assert!(
+        !game.weapon_down().contains_key(&player),
+        "up at the start: {:?}",
+        game.weapon_down()
+    );
+    assert_eq!(game.held().unwrap().lower, 0.0);
+    // A press: the record of that tick carries the press, and the simulation lowers it.
+    window_key(&mut game, KeyCode::KeyB, true);
+    game.frame(DT);
+    let lowered = game.weapon_down().get(&player).map(|d| d.lowered);
+    assert_eq!(lowered, Some(1.0), "lowered by the toggle");
+    window_key(&mut game, KeyCode::KeyB, false);
+    game.frame(DT);
+    assert_eq!(
+        game.weapon_down().get(&player).map(|d| d.lowered),
+        Some(1.0),
+        "let go: it stays lowered, a toggle"
+    );
+    let stored = stored_input(&mut game);
+    assert!(
+        stored.get("raise_held").is_none(),
+        "the press was spent: {stored}"
+    );
+    // What the first person holds is low, off the sights wherever the aim button is.
+    game.input(Input::MouseRight, true);
+    game.frame(DT);
+    let held = game.held().unwrap();
+    assert_eq!(held.lower, 1.0);
+    assert_eq!(held.aim, 0.0, "off the sights while it is lowered");
+    game.input(Input::MouseRight, false);
+    game.frame(DT);
+    // A second press raises it over the raise time.
+    window_key(&mut game, KeyCode::KeyB, true);
+    game.frame(DT);
+    let coming = game.weapon_down().get(&player).map(|d| d.lowered);
+    assert!(
+        coming.is_some_and(|l| l > 0.9 && l <= 1.0),
+        "coming up: {coming:?}"
+    );
+    window_key(&mut game, KeyCode::KeyB, false);
+    frames(&mut game, 16);
+    assert!(
+        !game.weapon_down().contains_key(&player),
+        "up again: {:?}",
+        game.weapon_down()
+    );
+    assert_eq!(game.held().unwrap().lower, 0.0);
+    // The run's pose: running, the weapon is down by the run, and up again after it.
+    game.input(Input::KeyW, true);
+    game.input(Input::ShiftLeft, true);
+    game.frame(DT);
+    game.frame(DT);
+    assert_eq!(
+        game.weapon_down().get(&player).map(|d| d.run),
+        Some(1.0),
+        "down by the run: {:?}",
+        game.weapon_down()
+    );
+    assert_eq!(game.held().unwrap().run, 1.0);
+    game.input(Input::KeyW, false);
+    game.input(Input::ShiftLeft, false);
+    // The tick the run stops, then the first of the raise (the record reaches the simulation
+    // with its next tick).
+    frames(&mut game, 2);
+    assert!(
+        game.weapon_down()
+            .get(&player)
+            .is_some_and(|d| d.run > 0.0 && d.run < 1.0),
+        "coming up after the run: {:?}",
+        game.weapon_down()
+    );
+    frames(&mut game, 16);
+    assert!(!game.weapon_down().contains_key(&player));
+    assert_eq!(game.held().unwrap().run, 0.0);
+}
+
 #[test]
 fn the_held_weapon_sways_with_the_breath_the_simulation_holds() {
     let mut game = Game::open(
@@ -3840,7 +3933,9 @@ fn the_launchers_numbers_go_with_its_shots_to_the_renderer() {
         game.frame(DT);
         shots.extend(game.take_shots());
     }
-    // (when, what): the first shot at the start, the second 5 ticks on with its reload.
+    // (when, what): the first shot at the start, the second 5 ticks on. The reload it starts
+    // is not a shot any more: the weapon's reload follows the simulation's phase from tick to
+    // tick (`design/held-weapon.md`, *A visible reload*; `Game::reloads`).
     let cycle = Cycle {
         rate_s: 0.075,
         reload_s: 2.4,
@@ -3848,11 +3943,7 @@ fn the_launchers_numbers_go_with_its_shots_to_the_renderer() {
     let kept: Vec<(f64, Shot)> = shots.iter().map(|s| (s.at_s, s.kind)).collect();
     assert_eq!(
         kept,
-        vec![
-            (0.0, Shot::Fire),
-            (5.0 * DT, Shot::Fire),
-            (5.0 * DT, Shot::Reload),
-        ],
+        vec![(0.0, Shot::Fire), (5.0 * DT, Shot::Fire)],
         "{kept:?}"
     );
     assert!(
