@@ -10,8 +10,10 @@ developer as a recommendation.
 
 ### 2026-12-04: A game's own assets may carry any licence; the engine's repository holds only free ones
 
-- **The developer's rule**: GameCraft is the foundation. What people build with it is theirs,
-  but no licensed work goes into the engine itself.
+- **The developer's rule**: GameCraft is the foundation and stays royalty-free. What people
+  build with it is theirs, under any licence they choose; GameCraft itself carries no
+  proprietary, purchased or royalty-bearing material, in its assets, its examples or its
+  dependencies (`deny.toml` keeps the dependencies to permissive licences).
 - **The loader** accepts a licence record with any SPDX id or `proprietary` in any pack. Every
   asset still needs its record (`assets/<path>.license.json`), and `asset.credits` lists it with
   its licence, author and source.
