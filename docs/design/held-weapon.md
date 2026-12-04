@@ -230,7 +230,7 @@ there).
 
 ## Magnification
 
-Built 2026-12-04 for a game's request (Salvo's ACOG drew as a window with a red dot at 1x):
+Built 2026-12-04 for a game's request (its ACOG drew as a window with a red dot at 1x):
 a telescopic sight magnifies the view aimed through it, and is looked through.
 
 **Where it is declared:** in the lens's reticle, `extras.gamecraft.reticle` on the reticle

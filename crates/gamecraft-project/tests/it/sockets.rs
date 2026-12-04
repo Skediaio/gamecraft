@@ -337,7 +337,7 @@ fn a_socket_declares_the_sockets_a_mount_on_it_covers() {
 /// read on any node, a socket's included.
 #[test]
 fn a_key_the_engine_does_not_read_is_the_pack_s_note_and_a_misspelling_still_warns() {
-    // Salvo's sockets carry the hand each was for and where its numbers came from.
+    // A game's sockets carry the hand each was for and where its numbers came from.
     let s = rail(
         json!({"gamecraft": {"hand": "right", "source": "m249 v3"}}),
         0,

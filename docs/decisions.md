@@ -10,9 +10,10 @@ developer as a recommendation.
 
 ### 2026-12-04: A lens magnifies through the tangent, is declared in its reticle, and is looked through; a key nobody reads is a note; `model check` follows a link
 
-The orchestrator's decision for a game's four requests (Salvo, *Fourteenth batch*: sights in the
-first person, quiet extras, linked models), built 2026-12-04 (`design/held-weapon.md`,
-*Magnification* and *An aperture sight*; `design/attachments.md`, *A key nobody reads is a note*).
+The orchestrator's decision for a game's four requests (*Fourteenth batch* of its engine
+requests: sights in the first person, quiet extras, linked models), built 2026-12-04
+(`design/held-weapon.md`, *Magnification* and *An aperture sight*; `design/attachments.md`, *A
+key nobody reads is a note*).
 
 - **The rule of the magnification is the tangent's.** The field aimed through a lens of
   magnification `m` is `2 atan(tan(half the aimed field) / m)`, so an object spans `m` times the
