@@ -60,6 +60,7 @@ of the record's own too: one `weapon` ask a tick, a slot's press first.
 | `vault` | button | `sim.input` (`vault`) | Movement | `KeyV` |
 | `crouch` | button | `sim.input` (`stance`) | Movement | none |
 | `prone` | button | `sim.input` (`stance`) | Movement | none |
+| `stance_cycle` | button | `sim.input` (`stance`) | Movement | none; one key handles taps and holds |
 | `stance_up` | button | `sim.input` (`stance_adjust`) | Movement | none |
 | `stance_down` | button | `sim.input` (`stance_adjust`) | Movement | none |
 | `stance_adjust` | relative axis | `sim.input` (`stance_adjust`) | Movement | none |
@@ -204,6 +205,13 @@ the trigger's own hold).
 The threshold is one number for both triggers, `hold_ms`, so that every press is exactly one
 of the two: a controls file says it (`"hold_ms": 200`) and the layers stack as for an action,
 the user's over a pack's over the defaults.
+
+**One key for stance.** A pack can bind `"stance_cycle": ["KeyC"]` (a button with the
+plain `press` trigger). It uses the same `hold_ms`: a tap from standing or prone asks for
+crouch, a tap from crouch asks for stand; a hold from standing or crouch asks for prone,
+and a hold from prone asks for stand. A tap acts on release, a hold at the threshold, and
+neither is undone on release. The requested stance, not the body's interpolated posture,
+determines the next transition. The default bindings are unchanged.
 
 **The latch.** What a `click` toggled on stays on: the simulation keeps `aiming` until a
 second click, a `restart`, or the window losing the focus (`release_all`). While the game

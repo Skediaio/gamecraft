@@ -2394,6 +2394,16 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
+        if let Some(stance) = self.host.session().live().map(|sim| {
+            sim.input(player)
+                .map(|input| input.stance)
+                .unwrap_or_else(|| {
+                    sim.body(player)
+                        .map_or(Default::default(), |body| body.posture.stance())
+                })
+        }) {
+            self.controls.sync_stance(stance);
+        }
         let mut record = self.gm_record().unwrap_or_else(|| self.controls.record());
         // Against a solid the character does not aim, whatever the button: an input the
         // player could give anyway, and the only thing the simulation hears of the weapon's

@@ -260,6 +260,35 @@ fn a_binding_over_a_control_line_applies_to_the_keys_at_once() {
 }
 
 #[test]
+fn stance_cycle_reaches_sim_input_through_the_game_loop() {
+    let mut game = Game::new(example_world());
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls":1,"bindings":{"stance_cycle":["KeyC"]}}"#.to_string(),
+    ));
+    game.frame(DT);
+    let player = game.player().unwrap().0;
+    execute(
+        &mut game,
+        "sim.input",
+        json!({"entity": player, "stance": "crouch"}),
+    );
+    game.input(Input::KeyC, true);
+    game.input(Input::KeyC, false);
+    game.frame(DT / 4.0);
+    assert_eq!(stored_input(&mut game)["stance"], "stand");
+    game.frame(DT / 4.0);
+    assert_eq!(stored_input(&mut game)["stance"], "stand");
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["stance"], "stand");
+    game.input(Input::KeyC, true);
+    game.frame((HOLD_MS + 1.0) / 1000.0);
+    assert_eq!(stored_input(&mut game)["stance"], "prone");
+    game.input(Input::KeyC, false);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["stance"], "prone");
+}
+
+#[test]
 fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
     let mut map = ActionMap::defaults();
     map.set_user(
@@ -1083,6 +1112,133 @@ fn a_press_of_jump_stands_a_crouched_character_up_and_never_jumps_from_that_hold
         Some("prone"),
         "one press lies down again"
     );
+}
+
+#[test]
+fn stance_cycle_uses_one_key_for_taps_and_holds() {
+    let mut map = ActionMap::defaults();
+    map.set_pack(
+        Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#)
+            .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+
+    fn gesture(c: &mut Controls, hold: bool, expected: &str) {
+        c.input(Input::KeyC, true);
+        assert_eq!(c.record().stance, None, "nothing on press");
+        c.ticked();
+        if hold {
+            c.advance_ms(HOLD_MS);
+        } else {
+            c.advance_ms(HOLD_MS - 1.0);
+            c.input(Input::KeyC, false);
+        }
+        assert_eq!(c.record().stance, Some(expected));
+        c.ticked();
+        c.input(Input::KeyC, false);
+        assert_eq!(c.record().stance, None, "release does not undo the gesture");
+        c.ticked();
+        assert_eq!(c.record().stance, None, "stance remains latched");
+    }
+
+    gesture(&mut c, false, "crouch"); // stand -> crouch
+    gesture(&mut c, false, "stand"); // crouch -> stand
+    gesture(&mut c, true, "prone"); // stand -> prone
+    gesture(&mut c, true, "stand"); // prone -> stand
+    gesture(&mut c, false, "crouch");
+    gesture(&mut c, true, "prone"); // crouch -> prone
+    gesture(&mut c, false, "crouch"); // prone -> crouch
+}
+
+#[test]
+fn stance_cycle_does_not_change_default_bindings() {
+    use gamecraft_engine::controls::{Binding, Trigger};
+    let map = ActionMap::defaults();
+    assert!(map.bindings("stance_cycle").unwrap().0.is_empty());
+    assert!(map.bindings("crouch").unwrap().0.is_empty());
+    assert!(map.bindings("prone").unwrap().0.is_empty());
+    assert_eq!(
+        map.bindings("aim").unwrap().0,
+        &[
+            Binding::trigger(Input::MouseRight, Trigger::Click),
+            Binding::press(Input::PadLeftTrigger2)
+        ]
+    );
+    assert_eq!(
+        map.bindings("focus").unwrap().0,
+        &[Binding::trigger(Input::MouseRight, Trigger::Hold)]
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    c.input(Input::KeyC, true);
+    c.advance_ms(HOLD_MS);
+    c.input(Input::KeyC, false);
+    assert_eq!(c.record().stance, None);
+}
+
+#[test]
+fn stance_cycle_uses_the_layered_hold_time() {
+    let mut map = ActionMap::defaults();
+    map.set_pack(
+        Layer::parse(
+            r#"{"gamecraft_controls":1,"hold_ms":350,"bindings":{"stance_cycle":["KeyC"]}}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    c.input(Input::KeyC, true);
+    c.advance_ms(349.0);
+    assert_eq!(c.record().stance, None);
+    c.advance_ms(1.0);
+    assert_eq!(c.record().stance, Some("prone"));
+    c.input(Input::KeyC, false);
+    assert_eq!(
+        c.record().stance,
+        Some("prone"),
+        "hold survives a short tick"
+    );
+    c.ticked();
+    assert_eq!(c.record().stance, None);
+}
+
+#[test]
+fn stance_cycle_uses_the_current_requested_stance_and_jump_stands_once() {
+    use gamecraft_sim::stance::Stance;
+    let mut map = ActionMap::defaults();
+    map.set_pack(
+        Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#)
+            .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    c.input(Input::KeyC, true);
+    c.input(Input::KeyC, false);
+    c.sync_stance(Stance::Crouch);
+    assert_eq!(c.record().stance, Some("stand"), "agent requested crouch");
+    c.sync_stance(Stance::Stand);
+    assert_eq!(
+        c.record().stance,
+        Some("stand"),
+        "pending gesture is stable"
+    );
+    c.ticked();
+
+    c.sync_stance(Stance::Crouch);
+    c.input(Input::Space, true);
+    assert_eq!((c.record().stance, c.record().jump), (Some("stand"), false));
+    c.ticked();
+    assert_eq!((c.record().stance, c.record().jump), (None, false));
+    c.input(Input::Space, false);
+    c.ticked();
+    c.input(Input::Space, true);
+    assert!(c.record().jump);
+}
+
+#[test]
+fn stance_cycle_requires_a_plain_button_binding() {
+    for binding in [r#""WheelUp""#, r#"{"input":"KeyC","trigger":"toggle"}"#] {
+        let text =
+            format!(r#"{{"gamecraft_controls":1,"bindings":{{"stance_cycle":[{binding}]}}}}"#);
+        assert!(Layer::parse(&text).unwrap_err().contains("stance_cycle"));
+    }
 }
 
 #[test]
