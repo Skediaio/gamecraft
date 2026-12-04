@@ -176,8 +176,8 @@ picture taken before the graph was data is a picture taken after, to the bit).
   `upright` (how upright the body is, a share of the standing height), `grounded`, and `run`
   (the input asks to run). The renderer also reads `lean` of the motion for the posture, but
   the graph has no parameter for it: a pack adds `lean` to a graph of its own. **Not exposed
-  today**: wounded or bleeding, which the simulation has (a body's `Health`) but the host's
-  motion does not carry; a pack graph may declare them and a host feeds them with
+  today**: wounded or bleeding, which the simulation has (a character's `Health`) but the
+  host's motion does not carry; a pack graph may declare them and a host feeds them with
   `LocomotionState::step_with`, as the tests do.
 - **States**: `idle`, `walk`, `run` (standing), `crouch_idle`, `crouch_walk`, `prone_idle`,
   `crawl`, `turn_l`, `turn_r`, `jump`, `land`, each with the chain, the band and the rate rule
