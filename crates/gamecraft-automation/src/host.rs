@@ -363,6 +363,20 @@ pub struct RenderRequest {
     /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
     /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
     pub pause: Option<PauseRequest>,
+    /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
+    /// is drawn: the player's settings (the palette, the text size) and the engine's own words
+    /// in the language in use (`docs/design/locale.md`); `None` for a picture without
+    /// interface. A renderer applies it as `gamecraft_render::WorldRenderer::set_ui`.
+    pub look: Option<UiLook>,
+}
+
+/// The interface's look and language for a picture ([`RenderRequest::look`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiLook {
+    /// The player's settings.
+    pub settings: gamecraft_project::Settings,
+    /// The engine's strings under the packs', and the language in use.
+    pub texts: std::sync::Arc<gamecraft_project::locale::CatalogTexts>,
 }
 
 /// The pause menu over a picture.

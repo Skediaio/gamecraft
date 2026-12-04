@@ -1002,6 +1002,11 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
+        let look =
+            (hud.is_some() || ui.is_some() || pause.is_some()).then(|| crate::host::UiLook {
+                settings: self.session().settings().clone(),
+                texts: std::sync::Arc::new(self.session().catalog_texts()),
+            });
         let request = RenderRequest {
             width,
             height,
@@ -1047,6 +1052,7 @@ impl Host {
             hud,
             debug_shapes: self.session.debug_shapes(),
             ui,
+            look,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

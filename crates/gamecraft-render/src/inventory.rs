@@ -570,6 +570,34 @@ pub(crate) fn text_right(
     width
 }
 
+/// [`text_right`], cut with an ellipsis when wider than `max_w` (nothing when that is too
+/// little for the ellipsis); the width drawn.
+pub(crate) fn text_right_cut(
+    painter: &egui::Painter,
+    text: &str,
+    (right, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> f32 {
+    if text.is_empty() || max_w <= 0.0 {
+        return 0.0;
+    }
+    let galley = galley_of(painter, text, caps, color);
+    let galley = if galley.size().x > max_w {
+        cut_with_ellipsis(painter, text, caps, color, max_w)
+    } else {
+        galley
+    };
+    let width = galley.size().x;
+    painter.galley(
+        Pos2::new(right - width, mid_y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    width
+}
+
 /// The label of a slot: its weapon key, its name with spaces, and the item it belongs to.
 pub fn slot_label(slot: &gamecraft_project::inventory_ui::SlotView) -> String {
     let name = slot.slot.replace('_', " ");

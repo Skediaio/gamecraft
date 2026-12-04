@@ -12,7 +12,7 @@
 //! window hit-tests the same ones ([`Placed::hit`]) to turn a click or the wheel into an
 //! operation of the menu.
 
-use crate::inventory::{Area, ListWindow, text_at, text_right};
+use crate::inventory::{Area, ListWindow, text_at, text_right, text_right_cut};
 use crate::theme::Theme;
 use egui::Color32;
 use gamecraft_project::Palette;
@@ -25,11 +25,22 @@ use std::sync::Arc;
 /// The height of the font's capitals over the height of the picture, and a row over it.
 const CAPS: f32 = 0.024;
 const ROW_OVER_CAPS: f32 = 1.9;
-/// The gaps, in rows: under Resume before the first heading, and a heading over its rows.
-const RESUME_GAP: f32 = 1.4;
-const HEADING: f32 = 0.6;
-/// A margin over the panel's bottom, in rows.
-const BOTTOM_MARGIN: f32 = 0.5;
+/// The gaps, in capitals: the band over the lists under the title, a heading (its words are
+/// 0.85 tall) and the gap before one, under Resume, between a column's last row and the
+/// foot, and between the refusal line and Quit.
+const TITLE_BAND: f32 = 3.0;
+const HEADING_CAPS: f32 = 1.05;
+const HEADING_GAP: f32 = 0.35;
+const RESUME_GAP: f32 = 0.8;
+const BOTTOM_MARGIN: f32 = 0.4;
+const FOOT_GAP: f32 = 0.25;
+/// Profiles are given up to three rows while the columns hold fewer than ten, five from
+/// then on; the languages have the rest.
+const WIDE_LISTS: usize = 10;
+/// The rows the left column keeps for Resume, the gap under it and its two headings.
+const RESERVED: usize = 3;
+/// The share of a controls row its keys may take; the label has the rest.
+const KEYS_SHARE: f32 = 0.62;
 
 const TEXT: [f64; 4] = [0.925, 0.91, 0.878, 1.0];
 const DIM: [f64; 4] = [0.627, 0.62, 0.588, 1.0];
@@ -139,18 +150,22 @@ pub struct PauseFrame {
 }
 
 /// Lays the menu out on a picture of `size` pixels: the panel, and under its title three
-/// columns of rows as wide as each other. A list longer than its place starts at the menu's
-/// `scroll`. Every row is one [`ROW_OVER_CAPS`] tall over the capitals, which grow with the
-/// text size of `theme`; the lists of the left column show as many rows as that leaves room
-/// for, the HUD profiles at most five and the languages at most the system's and five.
+/// columns of rows as wide as each other, over a foot with the refusal line (across the
+/// panel) and Quit. A list longer than its place starts at the menu's `scroll`. Every row is
+/// one [`ROW_OVER_CAPS`] tall over the capitals, which grow with the text size of `theme`;
+/// the lists of the left column show as many rows as that leaves room for above the foot,
+/// the HUD profiles at most [`MAX_PROFILE_ROWS`] and the languages at most the system's and
+/// [`MAX_LANGUAGE_ROWS`] others; with fewer than three rows left the profiles give way
+/// entirely; nothing crosses into the foot.
 pub fn place(view: &PauseView, size: [f32; 2], theme: &Theme) -> Placed {
     let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
     let row_h = caps * ROW_OVER_CAPS;
+    let heading_h = caps * HEADING_CAPS;
     let panel = Area {
         x: 0.12 * size[0],
         y: 0.06 * size[1],
-        w: 0.76 * size[0],
         h: 0.88 * size[1],
+        w: 0.76 * size[0],
     };
     let inset = caps * 0.8;
     let column_w = panel.w / 3.0;
@@ -166,31 +181,63 @@ pub fn place(view: &PauseView, size: [f32; 2], theme: &Theme) -> Placed {
         w: column.w,
         h: row_h,
     };
-    let heading_rows = HEADING;
-    let lists_top = panel.y + row_h * 1.9;
-    // The rows there is room for under Resume, above the bottom margin.
-    let lists = (((panel.h - row_h * 1.9 - row_h * (RESUME_GAP + BOTTOM_MARGIN)) / row_h).floor()
-        as usize)
-        .saturating_sub(2);
-    // The left column: Resume, the HUD profiles, the languages.
+    // The foot: Quit at the bottom of the right column, the refusal line across the panel
+    // over it (nothing when there is no refusal).
+    let quit = row(column(2), panel.y + panel.h - row_h - caps * BOTTOM_MARGIN);
+    let refusal = if view.refusal.is_some() {
+        row(
+            Area {
+                x: panel.x + inset * 0.5,
+                w: panel.w - inset,
+                ..panel
+            },
+            quit.y - row_h - caps * FOOT_GAP,
+        )
+    } else {
+        Area { h: 0.0, ..quit }
+    };
+    let foot_top = refusal.y - caps * BOTTOM_MARGIN;
+    let lists_top = panel.y + caps * TITLE_BAND;
+    // The rows the columns have room for above the foot.
+    let rows = (((foot_top - lists_top) / row_h) + 0.001).floor().max(0.0) as usize;
+
+    // The left column: Resume, the HUD profiles, the languages. Resume, the gap under it
+    // and the two headings with the gaps before them take [`RESERVED`] rows; the rest are
+    // the lists'. With fewer than three rows for the lists the profiles give way entirely
+    // (their heading would hang over nothing) and the languages start under Resume.
     let left = column(0);
     let resume = row(left, lists_top);
-    let profiles_top = resume.y + row_h * (RESUME_GAP + 0.4);
-    let mut y = profiles_top + row_h * heading_rows;
-    let profile_rows = MAX_PROFILE_ROWS.min(lists.saturating_sub(2));
-    let profiles = view
-        .profiles
-        .iter()
-        .take(profile_rows)
-        .map(|profile| {
-            let area = row(left, y);
-            y += row_h;
-            (profile.id.clone(), area)
+    let profiles_top = resume.y + row_h + caps * RESUME_GAP;
+    let list_rows = rows.saturating_sub(RESERVED);
+    let (mut y, profiles, profile_rows) = if list_rows >= 3 {
+        let profile_rows = MAX_PROFILE_ROWS
+            .min(list_rows - 2)
+            .min(if rows >= WIDE_LISTS { 5 } else { 3 });
+        let mut y = profiles_top + heading_h;
+        let profiles = view
+            .profiles
+            .iter()
+            .take(profile_rows)
+            .map(|profile| {
+                let area = row(left, y);
+                y += row_h;
+                (profile.id.clone(), area)
+            })
+            .collect();
+        y += caps * HEADING_GAP;
+        (y, profiles, profile_rows)
+    } else {
+        (profiles_top, Vec::new(), 0)
+    };
+    let languages_top = y;
+    y += heading_h;
+    let language_rows = (1 + MAX_LANGUAGE_ROWS)
+        .min(if list_rows >= 3 {
+            list_rows - profile_rows
+        } else {
+            rows.saturating_sub(2)
         })
-        .collect();
-    let languages_top = y + row_h * 0.2;
-    y = languages_top + row_h * heading_rows;
-    let language_rows = (1 + MAX_LANGUAGE_ROWS).min(lists.saturating_sub(profile_rows).max(1));
+        .max(1);
     let languages = languages_shown(
         &view.settings.languages,
         view.settings.lang.as_ref(),
@@ -207,25 +254,24 @@ pub fn place(view: &PauseView, size: [f32; 2], theme: &Theme) -> Placed {
     // The middle column: the text size, the palette, reduced motion, one row each.
     let middle = column(1);
     let text_size_top = lists_top;
-    let mut y = text_size_top + row_h * heading_rows;
+    let mut y = text_size_top + heading_h;
     let text_size = row(middle, y);
-    y += row_h * 1.2;
+    y += row_h + caps * HEADING_GAP;
     let colours_top = y;
-    y += row_h * heading_rows;
+    y += heading_h;
     let colours = row(middle, y);
-    y += row_h * 1.2;
+    y += row_h + caps * HEADING_GAP;
     let motion_top = y;
-    y += row_h * heading_rows;
+    y += heading_h;
     let reduce_motion = row(middle, y);
 
-    // The right column: the controls list, as far as it is scrolled, over the refusal line
-    // and Quit at the panel's bottom.
+    // The right column: the controls list, as far as it is scrolled, down to the foot.
     let right = column(2);
     let controls_top = lists_top;
-    let y = controls_top + row_h * heading_rows;
-    let quit = row(right, panel.y + panel.h - row_h - caps * 0.5);
-    let refusal = row(right, quit.y - row_h * 0.95);
-    let fits = (((refusal.y - caps * 0.4) - y) / row_h).floor().max(1.0) as usize;
+    let y = controls_top + heading_h;
+    let fits = ((((refusal.y - caps * BOTTOM_MARGIN) - y) / row_h) + 0.001)
+        .floor()
+        .max(1.0) as usize;
     let list = ListWindow {
         first: (view.scroll as usize).min(view.actions.len().saturating_sub(fits)),
         total: view.actions.len(),
@@ -339,18 +385,23 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2], theme:
             );
         }
     };
+    // A heading's words are the middle of its band; a note ("1-14 of 66") ends the band at
+    // the right, and the heading keeps clear of it.
     let heading = |label: &str, column: &Area, top: f32, note: &str| {
+        let mid = top + caps * HEADING_CAPS * 0.5;
+        let note_w = if note.is_empty() {
+            0.0
+        } else {
+            text_right(painter, note, (column.x + column.w, mid), caps * 0.85, dim)
+        };
         text_at(
             painter,
             label,
-            (column.x, top),
+            (column.x, mid),
             caps * 0.85,
             dim,
-            column.w * 0.6,
+            column.w - note_w - caps * 0.6,
         );
-        if !note.is_empty() {
-            text_right(painter, note, (column.x + column.w, top), caps * 0.85, dim);
-        }
     };
     // A chosen row: a lit dot before its words, the words in the highlight.
     let chosen_row = |area: &Area, chosen: bool, label: &str| {
@@ -514,7 +565,8 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2], theme:
         };
         button("", area, waiting, text);
         let mid = area.centre()[1];
-        let keys_w = text_right(
+        // The keys have most of the row; a longer list is cut, and never runs over its label.
+        let keys_w = text_right_cut(
             painter,
             if waiting {
                 view.text("menu.press_key")
@@ -524,6 +576,7 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2], theme:
             (area.x + area.w - caps * 0.6, mid),
             caps,
             if waiting { highlight } else { dim },
+            area.w * KEYS_SHARE,
         );
         text_at(
             painter,
@@ -599,8 +652,8 @@ mod tests {
         for size in [[1280.0, 720.0], [640.0, 360.0], [1920.0, 1080.0]] {
             for (theme, profiles, languages) in [
                 (Theme::default(), 5, 5),
-                (Theme::new(Palette::Default, 1.5), 5, 2),
-                (Theme::new(Palette::Default, 2.0), 1, 2),
+                (Theme::new(Palette::Default, 1.5), 3, 2),
+                (Theme::new(Palette::Default, 2.0), 0, 3),
             ] {
                 let placed = place(&view, size, &theme);
                 assert_eq!(placed.profiles.len(), profiles, "{size:?} {theme:?}");
@@ -626,10 +679,9 @@ mod tests {
                     );
                     assert_eq!(placed.hit(centre(&area)), Some(expect));
                 }
-                assert_eq!(
-                    placed.hit(centre(&placed.profiles[0].1)),
-                    Some(Target::Profile("p0".into()))
-                );
+                if let Some((id, area)) = placed.profiles.first() {
+                    assert_eq!(placed.hit(centre(area)), Some(Target::Profile(id.clone())));
+                }
                 // The system's language first, then the chosen one when it would fall off.
                 assert_eq!(
                     placed.hit(centre(&placed.languages[0].1)),
@@ -638,9 +690,27 @@ mod tests {
                 let tags: Vec<Option<String>> =
                     placed.languages.iter().map(|(l, _)| l.clone()).collect();
                 assert!(tags.contains(&Some("nl-BE".into())), "{tags:?}");
-                for (_, area) in &placed.languages {
-                    assert!(area.y + area.h <= placed.panel.y + placed.panel.h + 0.01);
+                // Nothing of the columns crosses into the foot: the last rows end above it.
+                let foot = placed.refusal.y.min(placed.quit.y);
+                for area in placed
+                    .languages
+                    .iter()
+                    .map(|(_, area)| area)
+                    .chain(placed.actions.iter().map(|(_, area)| area))
+                {
+                    assert!(
+                        area.y + area.h <= foot + 0.01,
+                        "{size:?} {theme:?} {area:?}"
+                    );
                 }
+                assert!(placed.reduce_motion.y + placed.reduce_motion.h <= foot + 0.01);
+                if let Some((_, last)) = placed.profiles.last() {
+                    assert!(last.y + last.h <= foot + 0.01, "{size:?} {theme:?}");
+                }
+                // A heading's band lies between the row above and the row below it.
+                assert!(placed.headings.text_size >= placed.resume.y - 0.01);
+                assert!(placed.headings.colours >= placed.text_size.y + placed.text_size.h - 0.01);
+                assert!(placed.headings.motion >= placed.colours.y + placed.colours.h - 0.01);
                 assert_eq!(
                     placed.hit(centre(&placed.actions[0].1)),
                     Some(Target::Action("a2".into())),

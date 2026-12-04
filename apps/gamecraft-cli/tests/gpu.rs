@@ -990,6 +990,26 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
             (810, 60, 1120, 670)
         ) > 2000
     );
+    // The language, the palette and the text size change what the menu says and how it looks.
+    s.ok("ui.act", json!({"op": "language", "lang": "nl-BE"}));
+    s.ok(
+        "ui.act",
+        json!({"op": "palette", "palette": "high_contrast"}),
+    );
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.5}));
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["texts"]["menu.paused"], "Gepauzeerd");
+    assert_eq!(state["settings"]["lang"], "nl-BE");
+    let dutch = s.reply("view.render", params(true, "dutch.png"));
+    assert_eq!(dutch["ok"], true, "{dutch}");
+    assert!(
+        differing(
+            &pic("scrolled.png"),
+            &pic("dutch.png"),
+            (160, 50, 1120, 670)
+        ) > 100_000,
+        "the menu in Dutch, high contrast, at 150 %"
+    );
     // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
     s.ok("ui.act", json!({"op": "resume"}));
     assert_eq!(s.ok("ui.state", json!({}))["open"], json!(false));
@@ -1009,6 +1029,7 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
             out.join("pause-menu-scrolled.png"),
         );
         let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
+        let _ = std::fs::copy(dir.path("dutch.png"), out.join("pause-menu-dutch.png"));
         println!("wrote {}", out.join("pause-menu.png").display());
     }
 }
