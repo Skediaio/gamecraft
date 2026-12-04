@@ -165,24 +165,15 @@ impl Scene {
         sk.rig.space(&drawn.pose.locals)[hand] * kit.in_hand
     }
 
-    /// Where the first person's hold places the weapon for the body in `drawn` looking as
-    /// `motion` says ([`held::root_frame`], at the body's eyes): in the rig's axes, as the
-    /// renderer hands it to `Skeleton::hold_given` (the world's frame undone by the fit).
-    fn first_person_weapon(&self, drawn: &StancePose, motion: &Motion, aiming: bool) -> Mat4 {
-        let sk = &self.rig().skeleton;
-        let eye = sk.joint_position(
-            &sk.globals(&drawn.pose),
-            drawn.fit,
-            sk.roles.eye.expect("the mannequin has eyes"),
-        );
-        let eye = DVec3::new(
-            f64::from(eye.map_or(0.0, |e| e.x)),
-            f64::from(eye.map_or(0.0, |e| e.y)),
-            f64::from(eye.map_or(0.0, |e| e.z)),
-        );
+    /// Where the first person's hold places the weapon for a body looking as `motion` says
+    /// ([`held::root_frame`], at the simulation's eye, where the window's camera is), in the
+    /// rig's axes, as the renderer hands it to `Skeleton::hold_given` (the world's frame
+    /// undone by the fit).
+    fn first_person_weapon(&self, motion: &Motion, aim: f64) -> Mat4 {
         let turn = Quat::from_rotation_y(motion.head_yaw_deg.to_radians())
             * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
         let forward = turn * Vec3::NEG_Z;
+        let eye = motion.eye().as_dvec3();
         let frame = held::root_frame(
             eye,
             DVec3::new(
@@ -190,7 +181,7 @@ impl Scene {
                 f64::from(forward.y),
                 f64::from(forward.z),
             ),
-            Held::settled(aiming),
+            Held { aim, ..Held::HIP },
             // Aimed on the weapon's own sight socket, as the renderer aims it (`sight_of`).
             &Hold {
                 sight_m: self.weapon_sockets["sight"].position,
@@ -198,7 +189,20 @@ impl Scene {
             },
         )
         .expect("finite numbers place the weapon");
-        (drawn.fit.as_dmat4().inverse() * frame).as_mat4()
+        (self.stance_fit(motion).as_dmat4().inverse() * frame).as_mat4()
+    }
+
+    /// The fit of the stance pose of `motion` (before any weapon pose): what the rig's axes
+    /// map by.
+    fn stance_fit(&self, motion: &Motion) -> Mat4 {
+        let rig = self.rig();
+        rig.skeleton.stance(&rig.stance, motion).fit
+    }
+
+    /// The simulation's eye ([`Motion::eye`]): where the first person's camera is, in the
+    /// model's frame after the fit.
+    fn camera(motion: &Motion) -> DVec3 {
+        motion.eye().as_dvec3()
     }
 
     /// Where a joint's socket is, in the rig's axes.
@@ -540,80 +544,151 @@ fn the_pose_before_is_untouched_without_a_hold() {
 }
 
 /// The first person: the viewer's own body takes the pose of the weapon its hold places at
-/// its eye (`Skeleton::hold_given`), at the hip and aimed, standing. Both hands are on it:
-/// the right `socket_hand_r` within 2 cm of the weapon's `socket_grip_r`, the left within
-/// 2 cm of `socket_handguard`; the relief is the hold's own (0.2 m aimed).
+/// the simulation's eye (`Skeleton::hold_given`), at the hip, aimed and on the way up,
+/// standing, its right eye on the camera (0.0000 m off, and the hands too, at every share).
+/// Both hands are on it: the right `socket_hand_r` within 2 cm of the weapon's
+/// `socket_grip_r`, the left within 2 cm of `socket_handguard`; the relief is the hold's own
+/// (0.2 m aimed). The weapon is where the view placed it, in metres over the entity, whoever
+/// moved.
 #[test]
 fn in_the_first_person_both_hands_are_on_the_weapon() {
     let scene = scene();
-    for aiming in [false, true] {
+    for raised in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
         let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
         let kit = scene.kit(true);
-        let aim = f32::from(aiming);
-        let weapon = scene.first_person_weapon(&drawn, &motion, aiming);
+        let aim = raised;
+        let weapon = scene.first_person_weapon(&motion, f64::from(aim));
+        // The weapon as the view drew it, over the entity: the fit before the pose.
+        let view = drawn.fit.as_dmat4();
         let report = scene
             .rig()
             .skeleton
-            .hold_given(&mut drawn, &motion, &kit, weapon, aim)
+            .hold_given(
+                &mut drawn,
+                &motion,
+                &kit,
+                weapon,
+                aim,
+                Some(Scene::camera(&motion)),
+            )
             .expect("the mannequin holds a weapon");
-        let fist = scene.socket_at(&drawn, "hand_r", "hand_r");
-        let grip = (weapon * kit.grip).w_axis.truncate();
+        let at = |rig: Vec3| drawn.fit.transform_point3(rig).as_dvec3();
+        let fist = at(scene.socket_at(&drawn, "hand_r", "hand_r"));
+        let grip = view.transform_point3((weapon * kit.grip).w_axis.truncate().as_dvec3());
         let right = (fist - grip).length();
-        let palm = scene.socket_at(&drawn, "hand_l", "hand_l");
-        let guard = (weapon * kit.handguard.expect("a handguard"))
-            .w_axis
-            .truncate();
+        let palm = at(scene.socket_at(&drawn, "hand_l", "hand_l"));
+        let guard = view.transform_point3(
+            (weapon * kit.handguard.expect("a handguard"))
+                .w_axis
+                .truncate()
+                .as_dvec3(),
+        );
         let left = (palm - guard).length();
         println!(
-            "first person aiming {aiming}: right {right:.4} m, left {left:.4} m, relief {:.3} m, reached {}",
-            report.relief_m, report.left_reached
+            "first person raised {raised}: right {right:.4} m, left {left:.4} m, relief {:.3} m, reached {}, the body moved {:.3} m for its eye",
+            report.relief_m, report.left_reached, report.eye_shift_m
         );
         assert!(
             right < 0.02,
-            "aiming {aiming}: the fist is {right:.3} m off the grip"
+            "raised {raised}: the fist is {right:.3} m off the grip"
         );
         assert!(
             left < 0.02,
-            "aiming {aiming}: the palm is {left:.3} m off the handguard"
+            "raised {raised}: the palm is {left:.3} m off the handguard"
         );
-        assert!(report.left_reached, "aiming {aiming}");
+        assert!(report.left_reached, "raised {raised}");
     }
 }
 
-/// Aimed in the first person the eye is the hold's relief behind the sight, along the bore.
+/// Aimed in the first person the viewer's right eye is the camera (the simulation's eye): the
+/// body is moved by what the two were apart, in every stance and whatever the look, and its
+/// sight is the hold's relief ahead of that eye along the bore. At the hip nothing moves: the
+/// pose is the one without a camera, and so it is for a camera further from the body's eye
+/// than [`VIEW_EYE_MAX_M`] (not a view through its eyes).
 #[test]
-fn in_the_first_person_the_sight_is_the_relief_ahead_of_the_eye() {
+fn in_the_first_person_the_right_eye_is_the_camera() {
+    use gamecraft_render::hold::VIEW_EYE_MAX_M;
     let scene = scene();
-    let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+    for (name, upright) in STANCES {
+        for (pitch, yaw) in [(0.0f32, 0.0f32), (15.0, 0.0), (0.0, 30.0), (-30.0, -45.0)] {
+            let (mut drawn, motion) = scene.stance(upright, pitch, yaw, 0.0);
+            let kit = scene.kit(true);
+            let weapon = scene.first_person_weapon(&motion, 1.0);
+            let view = drawn.fit.as_dmat4();
+            let report = scene
+                .rig()
+                .skeleton
+                .hold_given(
+                    &mut drawn,
+                    &motion,
+                    &kit,
+                    weapon,
+                    1.0,
+                    Some(Scene::camera(&motion)),
+                )
+                .expect("the mannequin holds a weapon");
+            // The eye as the body is drawn, and the sight as the view drew it: over the entity.
+            let eye = drawn.fit.transform_point3(report.eye).as_dvec3();
+            let camera = Scene::camera(&motion);
+            let off = (eye - camera).length();
+            let sight = view.transform_point3(weapon.transform_point3(kit.sight).as_dvec3());
+            let bore = weapon.transform_vector3(Vec3::NEG_Z).normalize().as_dvec3();
+            let (across, ahead) = (
+                (sight - camera).cross(bore).length(),
+                (sight - camera).dot(bore),
+            );
+            println!(
+                "{name} pitch {pitch} yaw {yaw}: the right eye is {off:.4} m from the camera; the sight {ahead:.3} m ahead of it, {across:.3} m across; the body moved {:.3} m",
+                report.eye_shift_m
+            );
+            assert!(
+                off < 0.001,
+                "{name} pitch {pitch} yaw {yaw}: the right eye is {off:.3} m from the camera"
+            );
+            assert!(
+                report.eye_shift_m > 0.01,
+                "{name}: the body did not move for its eye"
+            );
+            assert!(
+                (ahead - 0.2).abs() < 0.005,
+                "{name}: the sight is {ahead} m ahead"
+            );
+            assert!(across < 0.005, "{name}: the sight is {across} m across");
+        }
+    }
+    // At the hip nothing moves, and neither for a camera that is not at the body's eye.
     let kit = scene.kit(true);
-    let weapon = scene.first_person_weapon(&drawn, &motion, true);
-    let sk = &scene.rig().skeleton;
-    // The camera: where the stance pose put the body's eyes before the weapon pose.
-    let eye = sk
-        .joint_position(
-            &sk.globals(&drawn.pose),
-            drawn.fit,
-            sk.roles.eye.expect("the mannequin has eyes"),
-        )
-        .expect("eyes");
-    let report = scene
-        .rig()
-        .skeleton
-        .hold_given(&mut drawn, &motion, &kit, weapon, 1.0)
-        .expect("the mannequin holds a weapon");
-    // Both in the body's frame after its fit, where the camera is.
-    let sight = drawn
-        .fit
-        .transform_point3(weapon.transform_point3(kit.sight));
-    let bore = weapon.transform_vector3(Vec3::NEG_Z).normalize();
-    let (across, ahead) = ((sight - eye).cross(bore).length(), (sight - eye).dot(bore));
-    println!(
-        "first person aimed: sight {ahead:.3} m ahead, {across:.3} m across; the pose reports \
-         a relief of {:.3} m by the posed eye's own measure",
-        report.relief_m
-    );
-    assert!((ahead - 0.2).abs() < 0.005, "{ahead}");
-    assert!(across < 0.005, "{across}");
+    for (aim, camera, what) in [
+        (
+            0.0,
+            Some(Scene::camera(&scene.stance(1.0, 0.0, 0.0, 0.0).1)),
+            "the hip",
+        ),
+        (
+            1.0,
+            Some(DVec3::new(2.0 * VIEW_EYE_MAX_M, 1.65, 0.0)),
+            "a camera twice the furthest aside",
+        ),
+        (1.0, None, "no camera"),
+    ] {
+        let (mut plain, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+        let stance = plain.clone();
+        let weapon = scene.first_person_weapon(&motion, f64::from(aim));
+        let without = scene
+            .rig()
+            .skeleton
+            .hold_given(&mut plain, &motion, &kit, weapon, aim, None)
+            .unwrap();
+        let (mut drawn, _) = scene.stance(1.0, 0.0, 0.0, 0.0);
+        let report = scene
+            .rig()
+            .skeleton
+            .hold_given(&mut drawn, &motion, &kit, weapon, aim, camera)
+            .unwrap();
+        assert_eq!(drawn.fit, stance.fit, "{what}: the fit moved");
+        assert_eq!(drawn.pose, plain.pose, "{what}: the pose changed");
+        assert_eq!(report, without, "{what}: the report changed");
+    }
 }
 
 /// Aimed, the head rolls towards the stock: its up axis leans from the chest's by

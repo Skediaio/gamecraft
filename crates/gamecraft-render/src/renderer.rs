@@ -1935,6 +1935,10 @@ pub struct WorldRenderer {
     /// parts of the hidden character are handed over from its sockets
     /// ([`Self::held_frame`]).
     held_frame: Option<DMat4>,
+    /// Where the eye of the view was at the last frame or picture placed, world space
+    /// ([`Self::place_held`]): the viewer's own body is moved so that its right eye is it
+    /// (`hold::Skeleton::hold_given`).
+    view_eye: DVec3,
     /// The handover of each loose part of the hidden character, by the simulation's number of
     /// the part ([`parts::Handover`]): taken at the first frame the part is seen with its
     /// weapon held, kept until the part goes.
@@ -2562,6 +2566,7 @@ impl WorldRenderer {
             out: BTreeMap::new(),
             loose_items: Vec::new(),
             held_frame: None,
+            view_eye: DVec3::ZERO,
             handovers: BTreeMap::new(),
             drawn: Vec::new(),
             last_time_s: None,
@@ -4069,6 +4074,7 @@ impl WorldRenderer {
         let sockets = world.map(World::all_model_sockets);
         // What the held view drew this frame: the viewer's own weapon, where it is.
         let (held_frame, held) = (self.held_frame, self.held);
+        let view_eye = self.view_eye;
         let Self {
             renderer,
             built,
@@ -4125,7 +4131,8 @@ impl WorldRenderer {
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims. The one the first
                 // person is seen through takes the pose of the weapon its held view drew, where
-                // that weapon is: its arms follow it every frame.
+                // that weapon is, with its right eye on the camera: its arms follow it every
+                // frame.
                 if let Some(w) = world
                     && let Some(e) = w.entity(*id)
                     && !e.is_down()
@@ -4139,12 +4146,20 @@ impl WorldRenderer {
                     let report = if *hidden == Some(*id) {
                         held_frame.zip(held).and_then(|(frame, held)| {
                             let weapon = (drawn.fit.as_dmat4().inverse() * frame).as_mat4();
+                            // The camera, in the model's frame.
+                            let viewer = Some(
+                                character_pose(e, group.body)
+                                    .as_dmat4()
+                                    .inverse()
+                                    .transform_point3(view_eye),
+                            );
                             rig.skeleton.hold_given(
                                 &mut drawn,
                                 &motion,
                                 &kit,
                                 weapon,
                                 held.aim as f32,
+                                viewer,
                             )
                         })
                     } else {
@@ -4623,6 +4638,7 @@ impl WorldRenderer {
             return;
         };
         let eye = DVec3::from_array(camera.position);
+        self.view_eye = eye;
         let ahead = DVec3::from_array(camera.target) - eye;
         // Aimed on the sight that is there: an optic's lens, else the weapon's own.
         let sight = gamecraft_world::held::Hold {

@@ -135,6 +135,19 @@ then the body was left out and the weapon floated on its own.
   the support hand reaches; aimed, it turns as it does in the third person and takes the
   cheek weld (*The cheek weld*, 2026-12-04): the shoulders, the roll and the tuck of the head
   are the model's own, the weapon stays where the held view put it, in front of the eye.
+- **The body's eye is the camera** (2026-12-04, request 60). Aimed, the pose puts the
+  weapon's sight in front of the body's right eye at the relief; in the first person that eye
+  has to be the one the view looks through. When `place_held` has placed the held view, the
+  renderer hands the camera's place over to the pose (`Skeleton::hold_given`): if it is within
+  `VIEW_EYE_MAX_M` (1 m) of where the pose put the body's right eye, the body is moved by the
+  difference, by the aim's share, through the fit (so all that follows the pose moves with
+  it), and the weapon is as far from the body again, exactly where the held view drew it. The
+  held view's weapon frame and camera do not change (`render-held-*.png` stay byte-identical).
+  `HoldReport::eye` is the right eye as drawn and `eye_shift_m` how far the body moved: 0.20 m
+  standing and level, 0.38 m aimed with the look 60 degrees down, 0 at the hip. Before, the
+  body was welded around an eye of its own, 0.20 m from the camera (inside the head), and
+  looking down aimed showed its own shoulder from inside. The view has to be through the
+  character's eyes: a camera further than 1 m away (a picture of somebody else) moves nothing.
 - **Gear.** Gear skinned on the skeleton is drawn with the body's palette, so a helmet bound
   to the head disappears with it. A rigid item worn on a socket under a hidden joint (a helmet
   on `socket_head`) is left out of the viewer's picture with the joint, and is drawn again
@@ -147,8 +160,21 @@ then the body was left out and the weapon floated on its own.
 - **Evidence**, 1280x720, by `tests/first_person_arms.rs` into `out/arms-evidence/` (or
   `GAMECRAFT_OUT_DIR`): `fp-rifle-hip.png`, `fp-rifle-aimed.png`, `fp-rifle-lowered.png`,
   `fp-look-down.png` (the look 60 degrees down at the chest and the carrier) and
-  `fp-rifle-aimed-look-down.png`. The gear in them is built in code: a box for a carrier, for
-  gloves and for helmets.
+  `fp-rifle-aimed-look-down.png`, each beside an id picture of the same view (`fp-id-*.png`:
+  the body magenta, the gear green, the weapon orange, the world as it is). The gear in them
+  is built in code: a box for a carrier, for gloves (10 x 8 x 14 cm) and for helmets. The
+  example weapon in them declares its sight (`hold.sight: socket_sight`), as a pack hands it
+  over: without one the held view aims the default sight line, 7 cm over the origin, and for
+  this weapon that line runs through the receiver, 11 cm under its rear sight. The weapon then
+  rides that much high and the hand on its grip sits in the window round the aim point (502
+  pixels of the body within 32 px of it, on the engine and the weapon of the commit before),
+  with the body's eye on the camera or not: that line is what blocked the sight, not the body.
+  With the sight declared, no pixel within `SIGHT_WINDOW_PX` (32 px of a 1280x720 picture,
+  3.5 degrees: more than twice a 1 cm aperture at the 0.2 m relief) round the sight's point
+  is the body's or the gear's, and the picture there is pixel for pixel the one of the same
+  soldier with its body hidden by a garment (`fp-rifle-aimed-weapon-alone.png`). At the hip
+  and lowered the body and the gear cover 12 % and 6 % of the frame, aimed 6 % (each under
+  `COVER_MAX_SHARE`, 20 %).
 
 ## The motions
 
@@ -559,6 +585,20 @@ picture. The window's sound of a shot takes the launcher and model of the slot i
   plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z.~~ Done
   2026-12-01: the near plane is 1 cm and the picture of a rifle at a cheek weld shows its
   receiver whole (`decisions.md`, 2026-11-30 and 2026-12-01).
+- **The held view's sight line** (found 2026-12-04, request 60): a weapon whose file declares
+  no `hold.sight` is aimed by the held view on the default line, 7 cm over its origin; the
+  view does not fall back to `socket_sight` as the third person's pose does. No weapon of
+  the game that asked for it declares one, and for a rifle the default line runs through the
+  receiver: the
+  weapon rides high and the hand on the grip is between the eye and the aim point. A pack
+  declares `hold.sight` (the example weapon's tests do); a fallback to `socket_sight` in the
+  held view would move every held view of such a weapon and change `render-held-*.png`, so it
+  is a decision to take, not a fix to slip in.
+- **The support hand beside the rear sight**: with the example weapon the hand on
+  `socket_handguard` shows its knuckles 4 degrees right of and 2 to 5 degrees under the aim
+  point (152 body and 925 gear pixels within 64 px of it, none within 32). The hand takes the
+  socket's rotation, which is the weapon file's to place (the wrist straight along the
+  forearm there, the fingers over the handguard).
 - The eye relief per optic: a stated constant until a pack needs an optic with its own. The
   field of view per optic is the focus's `focus_zoom` (2026-12-01, *Focus*); a true
   magnification (a picture seen through the optic at a narrower field than the eye's view

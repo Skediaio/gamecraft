@@ -21,7 +21,7 @@ use crate::pose::{
     two_bone,
 };
 use gamecraft_math::Portable;
-use glam::{Mat4, Quat, Vec3};
+use glam::{DVec3, Mat4, Quat, Vec3};
 
 /// The joint a weapon is held by, the weapon's node that goes into the fist and the one the
 /// support hand cups, and the body's node of the left hand (the sockets' names without
@@ -101,6 +101,10 @@ pub const CLAVICLE_M: f32 = 0.18;
 /// How far from the pocket the butt of a stock is allowed to end, metres, aimed: the pose is
 /// one pass, and a stock that is not shaped like the example's leaves a few centimetres.
 pub const WELD_TOLERANCE_M: f32 = 0.05;
+/// The furthest the viewer's eye may be from the body's right eye for the body to be moved
+/// onto it in the first person, metres ([`Skeleton::hold_given`]): a camera further away is
+/// not a view through the character's eyes, and the body stays where its stance has it.
+pub const VIEW_EYE_MAX_M: f64 = 1.0;
 /// The share of the hand's turn about the forearm's axis that the forearm takes (the rest
 /// bends the wrist): the wrist never twists through a half turn.
 pub const FOREARM_ROLL_SHARE: f32 = 0.6;
@@ -166,6 +170,10 @@ pub struct HoldReport {
     pub roll_deg: f32,
     /// The chin's tuck, degrees: 0 at the hip.
     pub tuck_deg: f32,
+    /// How far the body was moved so that its right eye is where the viewer's eye is (the
+    /// first person, [`Skeleton::hold_given`]; the fit carries it): 0 in the third person and
+    /// at the hip, aimed the distance between the two before the move.
+    pub eye_shift_m: f32,
 }
 
 /// What the last frame or picture did for a character that holds a weapon in its right hand
@@ -298,7 +306,7 @@ impl Skeleton {
         kit: &HoldKit,
         aim: f32,
     ) -> Option<HoldReport> {
-        self.solve(drawn, motion, kit, aim, None)
+        self.solve(drawn, motion, kit, aim, None, None)
     }
 
     /// [`Skeleton::hold`] for the character the view is through, whose weapon is drawn where
@@ -308,6 +316,13 @@ impl Skeleton {
     /// towards the grip ([`FACE_MAX_DEG`] at most), aimed it is the third person's pose; the
     /// eye relief is not searched (the weapon is where it is) and is reported as it comes
     /// out. A weapon given is never blended with the low ready: it is drawn as given.
+    ///
+    /// `eye` is where the viewer's eye is, in the model's frame after the fit
+    /// ([`StancePose::fit`]): the camera. Aimed, the body is moved by the difference between
+    /// it and its own right eye, so that the eye the weapon is aimed by is the one the view
+    /// looks through ([`HoldReport::eye_shift_m`]): the fit carries the move, by the aim's
+    /// share, and the weapon is as far from the body again. Without an eye (a third person,
+    /// a camera further than [`VIEW_EYE_MAX_M`] from where the body's eye is) nothing moves.
     pub fn hold_given(
         &self,
         drawn: &mut StancePose,
@@ -315,8 +330,9 @@ impl Skeleton {
         kit: &HoldKit,
         weapon: Mat4,
         aim: f32,
+        eye: Option<DVec3>,
     ) -> Option<HoldReport> {
-        self.solve(drawn, motion, kit, aim, Some(rigid(weapon)))
+        self.solve(drawn, motion, kit, aim, Some(rigid(weapon)), eye)
     }
 
     /// The joints of the body its own first person leaves out: the head's subtree (the eyes,
@@ -348,6 +364,7 @@ impl Skeleton {
         kit: &HoldKit,
         aim: f32,
         given: Option<Mat4>,
+        viewer: Option<DVec3>,
     ) -> Option<HoldReport> {
         let m = motion.sane();
         let right = Arm::of(self, 'r')?;
@@ -451,6 +468,28 @@ impl Skeleton {
             )
         });
         let eye_at = weld.as_ref().map_or(origin(&globals, eye), |w| w.eye);
+        let mut given = given;
+        // The first person: the viewer's eye (`viewer`, over the entity, where the camera is)
+        // is the body's right eye. The body takes the difference between the two, by the aim's
+        // share (at the hip it stands where its stance has it): the fit carries the move, so
+        // all that follows the pose moves with it, and the weapon, given in the rig's axes, is
+        // as far from the body again, where the view drew it.
+        let mut eye_shift_m = 0.0;
+        if let (Some(_), Some(viewer)) = (given.as_ref(), viewer) {
+            let scale = scale_of(drawn.fit);
+            let drawn_eye = drawn.fit.as_dmat4().transform_point3(eye_at.as_dvec3());
+            let difference = viewer - drawn_eye;
+            let far = difference.length();
+            if scale.is_finite() && scale > 1e-3 && far.is_finite() && far <= VIEW_EYE_MAX_M {
+                let shift = difference * f64::from(a);
+                eye_shift_m = shift.length() as f32;
+                drawn.fit = Mat4::from_translation(shift.as_vec3()) * drawn.fit;
+                let back = (shift / f64::from(scale)).as_vec3();
+                if let Some(w) = given.as_mut() {
+                    *w = Mat4::from_translation(-back) * *w;
+                }
+            }
+        }
         let mut shoulder_l = origin(&globals, left.upper);
         let shoulder_r = origin(&globals, right.upper);
         let l_left = (origin(&globals, left.lower) - shoulder_l).length()
@@ -565,6 +604,7 @@ impl Skeleton {
             butt_miss_m,
             roll_deg: weld.as_ref().map_or(0.0, |w| w.roll_deg),
             tuck_deg: weld.as_ref().map_or(0.0, |w| w.tuck_deg),
+            eye_shift_m,
         })
     }
 
