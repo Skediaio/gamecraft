@@ -1068,3 +1068,195 @@ fn combat_trigger_events_parse_and_print() {
     };
     assert!(invalid(&w).contains("when.who"), "{}", invalid(&w));
 }
+
+/// The armed world with its entity's behaviour replaced by `b`.
+fn with_behaviour(b: Behaviour) -> World {
+    let mut w = armed_world();
+    let id = w.entities().next().unwrap().id;
+    w.entity_mut(id)
+        .unwrap()
+        .set_component(Component::Behaviour(b));
+    w
+}
+
+/// The skill numbers of a behaviour are in the file only where they are not their default, so
+/// every world made before keeps its text (and so its state hashes); each reads back as it was
+/// written; a value out of its range is refused naming the field; a behaviour that sets none
+/// of them is not one that uses them.
+#[test]
+fn skill_numbers_round_trip_and_the_defaults_are_not_written() {
+    use crate::{Alertness, DEFAULT_CALM_S};
+    let w = armed_world();
+    let id = w.entities().next().unwrap().id;
+    assert!(!w.entity(id).unwrap().behaviour().unwrap().uses_ai_numbers());
+    let text = w.to_json().unwrap();
+    for key in [
+        "skill",
+        "precision",
+        "spot_time_s",
+        "aim_settle_s",
+        "aim_error_floor_mrad",
+        "courage",
+        "cover_search_m",
+        "calm_s",
+        "alertness",
+    ] {
+        assert!(
+            !text.contains(&format!("\"{key}\"")),
+            "{key} is written: {text}"
+        );
+    }
+    assert_eq!(DEFAULT_CALM_S, 30.0);
+    let had = w.entity(id).unwrap().behaviour().unwrap().clone();
+    // Each on its own makes the behaviour one that uses them.
+    for alone in [
+        Behaviour {
+            skill: 0.5,
+            ..had.clone()
+        },
+        Behaviour {
+            precision: 0.9,
+            ..had.clone()
+        },
+        Behaviour {
+            spot_time_s: 2.0,
+            ..had.clone()
+        },
+        Behaviour {
+            aim_settle_s: 1.0,
+            ..had.clone()
+        },
+        Behaviour {
+            aim_error_floor_mrad: 0.5,
+            ..had.clone()
+        },
+        Behaviour {
+            courage: 0.25,
+            ..had.clone()
+        },
+        Behaviour {
+            cover_search_m: 12.0,
+            ..had.clone()
+        },
+        Behaviour {
+            calm_s: 10.0,
+            ..had.clone()
+        },
+        Behaviour {
+            alertness: Alertness::Aware,
+            ..had.clone()
+        },
+    ] {
+        let w = with_behaviour(alone.clone());
+        assert!(w.entity(id).unwrap().behaviour().unwrap().uses_ai_numbers());
+        assert_eq!(w.entity(id).unwrap().behaviour(), Some(&alone));
+    }
+    let all = Behaviour {
+        skill: 0.6,
+        precision: 0.7,
+        spot_time_s: 3.0,
+        aim_settle_s: 2.0,
+        aim_error_floor_mrad: 0.5,
+        courage: 0.2,
+        cover_search_m: 15.0,
+        calm_s: 45.0,
+        alertness: Alertness::Combat,
+        ..had.clone()
+    };
+    let w = with_behaviour(all.clone());
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    for (key, value) in [
+        ("skill", "0.6"),
+        ("precision", "0.7"),
+        ("spot_time_s", "3.0"),
+        ("aim_settle_s", "2.0"),
+        ("aim_error_floor_mrad", "0.5"),
+        ("courage", "0.2"),
+        ("cover_search_m", "15.0"),
+        ("calm_s", "45.0"),
+        ("alertness", "\"combat\""),
+    ] {
+        assert!(
+            text.contains(&format!("\"{key}\": {value}")),
+            "{key} is not written as {value}: {text}"
+        );
+    }
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(
+        back.entity(id).unwrap().behaviour(),
+        Some(&all),
+        "every number reads back as it was written"
+    );
+    // A number back at its default is left out again.
+    let calmer = with_behaviour(Behaviour {
+        calm_s: DEFAULT_CALM_S,
+        ..all.clone()
+    });
+    assert!(!calmer.to_json().unwrap().contains("\"calm_s\""));
+    for (name, wanted) in [
+        ("safe", Alertness::Safe),
+        ("aware", Alertness::Aware),
+        ("combat", Alertness::Combat),
+    ] {
+        let c: Component = serde_json::from_value(serde_json::json!({
+            "type": "behaviour", "alertness": name
+        }))
+        .unwrap();
+        assert_eq!(
+            c,
+            Component::Behaviour(Behaviour {
+                alertness: wanted,
+                ..Behaviour::default()
+            })
+        );
+        assert_eq!(wanted.name(), name);
+        assert!(Alertness::NAMES.contains(&name));
+        assert_eq!(Alertness::from_name(name), Some(wanted));
+    }
+    assert_eq!(Alertness::from_name("sleepy"), None);
+    let bad = serde_json::from_str::<Component>(r#"{"type": "behaviour", "alertness": "x"}"#);
+    assert!(bad.is_err(), "an unknown alertness is refused");
+    let bad = serde_json::from_str::<Component>(r#"{"type": "behaviour", "skill": "good"}"#);
+    assert!(bad.is_err(), "a skill that is not a number is refused");
+    // Out of range: refused, naming the field and the value. The edges are allowed.
+    let d = Behaviour::default();
+    for (field, value, shown) in [
+        ("behaviour.skill", d.skill + 0.5, "1.5"),
+        ("behaviour.precision", -0.1, "-0.1"),
+        ("behaviour.courage", f64::INFINITY, "inf"),
+        ("behaviour.spot_time_s", -3.0, "-3"),
+        ("behaviour.aim_settle_s", f64::NAN, "NaN"),
+        ("behaviour.aim_error_floor_mrad", 1001.0, "1001"),
+        ("behaviour.cover_search_m", 101.0, "101"),
+        ("behaviour.calm_s", 3601.0, "3601"),
+    ] {
+        let mut b = d.clone();
+        match field {
+            "behaviour.skill" => b.skill = value,
+            "behaviour.precision" => b.precision = value,
+            "behaviour.courage" => b.courage = value,
+            "behaviour.spot_time_s" => b.spot_time_s = value,
+            "behaviour.aim_settle_s" => b.aim_settle_s = value,
+            "behaviour.aim_error_floor_mrad" => b.aim_error_floor_mrad = value,
+            "behaviour.cover_search_m" => b.cover_search_m = value,
+            "behaviour.calm_s" => b.calm_s = value,
+            _ => panic!("no field {field}"),
+        }
+        let msg = invalid(&with_behaviour(b));
+        assert!(msg.contains(field) && msg.contains(shown), "{field}: {msg}");
+    }
+    let edges = with_behaviour(Behaviour {
+        skill: 0.0,
+        precision: 0.0,
+        courage: 0.0,
+        spot_time_s: 3600.0,
+        aim_settle_s: 3600.0,
+        aim_error_floor_mrad: 1000.0,
+        cover_search_m: 100.0,
+        calm_s: 0.0,
+        ..d
+    });
+    edges.validate().unwrap();
+}

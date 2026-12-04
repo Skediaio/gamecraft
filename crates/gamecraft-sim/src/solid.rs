@@ -199,6 +199,13 @@ impl Solids {
         }
         out
     }
+
+    /// The shapes and models of the world (not the bodies of characters), each with the
+    /// entity it is on, in id order: what a cover query looks around
+    /// ([`crate::cover`]).
+    pub(crate) fn with_owners(&self) -> impl Iterator<Item = (EntityId, &Solid)> {
+        self.owners.iter().copied().zip(&self.solids)
+    }
 }
 
 impl Solid {
@@ -431,6 +438,81 @@ impl Solid {
             }
         };
         inside.then_some(self.top)
+    }
+
+    /// The world x and z of the centre of its footprint.
+    pub(crate) fn centre(&self) -> [f64; 2] {
+        self.centre
+    }
+
+    /// How far this solid reaches from the centre of its footprint, metres: the half diagonal
+    /// of a box, the radius of a round solid, the farthest corner of a tipped box's outline.
+    /// 0 where that is not a number.
+    pub(crate) fn reach(&self) -> f64 {
+        let reach = match &self.footprint {
+            Footprint::Rect { half_x, half_z, .. } => (half_x * half_x + half_z * half_z).sqrt(),
+            Footprint::Circle { radius } | Footprint::Ball { radius } => *radius,
+            Footprint::Tilted(tipped) => tipped
+                .outline()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    let (dx, dz) = (p[0] - self.centre[0], p[1] - self.centre[1]);
+                    (dx * dx + dz * dz).sqrt()
+                })
+                .fold(0.0, f64::max),
+        };
+        if reach.is_finite() {
+            reach.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Eight points `clearance` metres outside the footprint, world x and z: for a box the
+    /// middles of its four sides, then its four corners (pushed out diagonally); for a round
+    /// or a tipped solid eight points around its centre at its reach plus the clearance, every
+    /// 45 degrees. What a cover query stands a character on around a solid
+    /// ([`crate::cover`]).
+    pub(crate) fn around(&self, clearance: f64) -> [[f64; 2]; 8] {
+        let [cx, cz] = self.centre;
+        let local: [(f64, f64); 8] = match &self.footprint {
+            Footprint::Rect { half_x, half_z, .. } => {
+                let (x, z) = (half_x + clearance, half_z + clearance);
+                [
+                    (x, 0.0),
+                    (0.0, z),
+                    (-x, 0.0),
+                    (0.0, -z),
+                    (x, z),
+                    (-x, z),
+                    (-x, -z),
+                    (x, -z),
+                ]
+            }
+            _ => {
+                let r = self.reach() + clearance;
+                let d = r * std::f64::consts::FRAC_1_SQRT_2;
+                [
+                    (r, 0.0),
+                    (0.0, r),
+                    (-r, 0.0),
+                    (0.0, -r),
+                    (d, d),
+                    (-d, d),
+                    (-d, -d),
+                    (d, -d),
+                ]
+            }
+        };
+        let (sin, cos) = match &self.footprint {
+            Footprint::Rect { sin, cos, .. } => (*sin, *cos),
+            _ => (0.0, 1.0),
+        };
+        local.map(|(lx, lz)| {
+            let (wx, wz) = Self::to_world(sin, cos, lx, lz);
+            [cx + wx, cz + wz]
+        })
     }
 
     /// The bottom and the top of this solid, world metres; `None` for a tipped box, which

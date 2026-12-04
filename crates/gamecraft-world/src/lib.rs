@@ -133,9 +133,9 @@ pub use body::{
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Behaviour, BehaviourMode, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Launcher,
-    Part, PartRole, PartStates, Parts, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX,
-    WalkStyle, WeaponSlot, Weapons, is_event_name,
+    Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DROPS_ON, Drops, Ejects, FireMode,
+    Fragmentation, Health, Launcher, Part, PartRole, PartStates, Parts, SelectorPart,
+    TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,

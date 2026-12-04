@@ -1,3 +1,4 @@
+mod ai;
 mod aim;
 mod aiming;
 mod at_scale;
@@ -14,6 +15,7 @@ mod combat;
 #[path = "../common/mod.rs"]
 mod common;
 mod concealment;
+mod cover;
 mod determinism;
 mod down_after;
 mod events;

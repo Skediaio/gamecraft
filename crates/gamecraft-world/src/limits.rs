@@ -275,8 +275,10 @@ pub const MAX_ROUTE_POINTS: usize = 256;
 pub const BEHAVIOUR_RANGE_MAX_M: f64 = 10_000.0;
 /// Largest aim error of a `behaviour`, milliradians.
 pub const AIM_ERROR_MAX_MRAD: f64 = 1000.0;
-/// Longest reaction or search time of a `behaviour`, seconds.
+/// Longest reaction, search, spot, settling or calm time of a `behaviour`, seconds.
 pub const BEHAVIOUR_TIME_MAX_S: f64 = 3600.0;
+/// Farthest a `behaviour` looks around itself for cover, metres.
+pub const COVER_SEARCH_MAX_M: f64 = 100.0;
 
 /// Fewest points of a `road`'s centre line.
 pub const ROAD_POINTS_MIN: usize = 2;
