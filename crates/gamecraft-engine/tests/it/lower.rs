@@ -51,7 +51,7 @@ fn a_toggle_lowers_the_weapon_and_the_state_says_so() {
     let c = character(&mut s, "Rifleman");
     assert_eq!(
         c["weapon_down"],
-        json!({"by": "lowered", "raising_s": 0.0}),
+        json!({"by": "lowered", "raising_s": 0.0, "raise_s": 0.25}),
         "{c}"
     );
     // The press is spent: the stored input no longer says it.
@@ -138,7 +138,7 @@ fn a_run_keeps_the_weapon_down_and_nothing_fires_until_it_is_up() {
     let c = character(&mut s, "Scout");
     assert_eq!(
         c["weapon_down"],
-        json!({"by": "run", "raising_s": 0.0}),
+        json!({"by": "run", "raising_s": 0.0, "raise_s": 0.25}),
         "{c}"
     );
     // The trigger held as it runs: nothing goes out.
@@ -161,7 +161,7 @@ fn a_run_keeps_the_weapon_down_and_nothing_fires_until_it_is_up() {
     let c = character(&mut s, "Scout");
     assert_eq!(
         c["weapon_down"],
-        json!({"by": "run", "raising_s": 0.25}),
+        json!({"by": "run", "raising_s": 0.25, "raise_s": 0.25}),
         "{c}"
     );
     let mut first = None;

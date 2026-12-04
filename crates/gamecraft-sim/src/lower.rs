@@ -45,6 +45,9 @@ pub struct WeaponDown {
     pub by: DownBy,
     /// The seconds until it is up: 0 while it stays down.
     pub raising_s: f64,
+    /// The seconds the whole raise takes: the weapon's `raise_s`. How far it still is down is
+    /// `raising_s / raise_s`.
+    pub raise_s: f64,
 }
 
 /// A weapon coming up.
@@ -54,6 +57,8 @@ pub(crate) struct Raise {
     by: DownBy,
     /// The ticks left, 1 or more: the tick that makes it 0 is the tick the weapon is up.
     left: u32,
+    /// The ticks the whole raise takes.
+    total: u32,
     /// Started this tick, before the shots: the first tick of a raise counts for itself.
     fresh: bool,
 }
@@ -63,6 +68,7 @@ impl Raise {
         Raise {
             by,
             left: ticks,
+            total: ticks,
             fresh: true,
         }
     }
@@ -157,24 +163,20 @@ impl State {
     }
 
     /// What is down or coming up for `id`, as [`crate::Sim::weapon_down`] answers it.
-    pub(crate) fn weapon_down(&self, id: EntityId) -> Option<WeaponDown> {
+    /// ([`DownBy`], the seconds until it is up, the raise's whole ticks where one runs).
+    pub(crate) fn weapon_down(&self, id: EntityId) -> Option<(DownBy, f64, Option<u32>)> {
         if let Some(raise) = self.raising.get(&id) {
-            return Some(WeaponDown {
-                by: raise.by,
-                raising_s: f64::from(raise.left) * crate::DT,
-            });
+            return Some((
+                raise.by,
+                f64::from(raise.left) * crate::DT,
+                Some(raise.total),
+            ));
         }
         if self.lowered.contains(&id) {
-            return Some(WeaponDown {
-                by: DownBy::Lowered,
-                raising_s: 0.0,
-            });
+            return Some((DownBy::Lowered, 0.0, None));
         }
         if self.running.contains(&id) {
-            return Some(WeaponDown {
-                by: DownBy::Run,
-                raising_s: 0.0,
-            });
+            return Some((DownBy::Run, 0.0, None));
         }
         None
     }
@@ -233,7 +235,18 @@ impl crate::Sim {
     /// weapon's `raise_s` ([`WeaponDown::raising_s`] seconds left); `None` while it is up or
     /// the character holds no weapon. What the picture draws ([`crate::carry`]): a read.
     pub fn weapon_down(&self, id: EntityId) -> Option<WeaponDown> {
-        self.lower.weapon_down(id)
+        let (by, raising_s, total) = self.lower.weapon_down(id)?;
+        let raise_ticks = total.or_else(|| {
+            crate::launcher_in(&self.world, self.slot_in_hands(id), id).map(raise_ticks_of)
+        });
+        Some(WeaponDown {
+            by,
+            raising_s,
+            raise_s: f64::from(
+                raise_ticks
+                    .unwrap_or_else(|| raise_ticks_of(&gamecraft_world::Launcher::default())),
+            ) * crate::DT,
+        })
     }
 
     /// A press of `raise_held` for `id`: the weapon in its hands is lowered, or raised over
@@ -257,12 +270,12 @@ mod tests {
         let id = EntityId(7);
         s.toggle(id, 15);
         assert!(s.weapon_down(id).is_some());
-        assert_eq!(s.weapon_down(id).map(|d| d.raising_s), Some(0.0));
+        assert_eq!(s.weapon_down(id).map(|d| d.1), Some(0.0));
         s.toggle(id, 15);
         let mut left = Vec::new();
         for _ in 0..15 {
             s.gate(id, None, &Posture::default(), 15);
-            left.push(s.weapon_down(id).map(|d| d.raising_s));
+            left.push(s.weapon_down(id).map(|d| d.1));
         }
         assert_eq!(
             left[0],

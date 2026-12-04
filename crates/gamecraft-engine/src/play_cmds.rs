@@ -80,9 +80,10 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      design/ballistics.md, *Plates wear*), reload?: {done, total_s, left_s, empty} (the reload \
      under way, for the picture: how far it is, 0 to 1, its whole time and whether the weapon \
      was empty; only while one is: `design/held-weapon.md`, *A visible reload*), \
-     weapon_down?: {by, raising_s} (its weapon is down: by `lowered` on a toggle or by `run` \
-     while it runs; `raising_s` is the time until it is up, 0 while it stays down; nothing \
-     fires until then; only while it is: `design/held-weapon.md`, *Lowered on a toggle*)]";
+     weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle or \
+     by `run` while it runs; `raising_s` is the time until it is up, 0 while it stays down, \
+     over the whole `raise_s`; nothing fires until then; only while it is: \
+     `design/held-weapon.md`, *Lowered on a toggle*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -281,7 +282,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
             {
                 fields.insert(
                     "weapon_down".to_owned(),
-                    json!({"by": down.by, "raising_s": down.raising_s}),
+                    json!({"by": down.by, "raising_s": down.raising_s, "raise_s": down.raise_s}),
                 );
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
