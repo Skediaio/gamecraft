@@ -5033,6 +5033,49 @@ The first AI (2026-11-21) was rebuilt in the state machine of the integration li
   more at tick 30, has chosen cover by then and hits first, so the hashes alone are not the
   only oracle.
 
+### 2026-12-04: A game is exported as a bundle that is checked, then wrapped for a target
+
+The roadmap's M11 gap of 2026-12-04 (a web export, an AppImage and a Windows build of a game
+made with GameCraft, not only of the engine's own apps). Decisions:
+
+- **One bundle, three wrappings.** `cargo xtask export --project <dir> --world <id> --target
+  <web|linux|windows> --out <dir>` makes the same files every time: a marker that names the
+  game (`game.gamecraft.json`, a new format `gamecraft_game` 1), the credits of its assets
+  from `asset.credits`, and the game itself. The target only wraps them: a static folder for
+  the Web, the engine's AppImage with the game in it for Linux, a zip for Windows. The same
+  project gives the same bytes (sorted files, fixed times in the zip and the AppImage).
+- **The window finds the game by the marker, not by an argument.** Started without a world,
+  the window looks for the marker beside its program and one folder up (an AppImage's
+  `usr/bin`), and in the browser beside the page. A player double-clicks; an agent's `cli`
+  remains the command line. The engine has no new command: the export drives the release
+  `gamecraft-cli` over `serve` (`project.open`, `asset.credits`, `project.export`), so the
+  export cannot know a rule the engine does not.
+- **Checked before and after.** The project is opened with the checks of `project.open`
+  before anything is copied; a missing licence record or a failing pack is an error naming
+  the file. The bundle is then written apart, opened again with the engine from inside it,
+  and compared with the project: the packs, the world, the entity count, and the document
+  byte for byte. A file the world uses that was not copied fails there, not at a player's.
+- **Natively the packs are mirrored, not merged.** The project's packs are copied in load
+  order, each in the folder it had relative to the others (their common ancestor is the
+  bundle's `game/`), so a mod's `../skirmish/project` still resolves and the engine reads the
+  bundle exactly as it reads the project. Only the files the world uses go: `pack.json`, the
+  prefabs, the assets with their records, the world's layers and terrain edits, the HUD
+  profiles and map sheets the manifest names, `ammo.json`, `controls.json`,
+  `ui/inventory.json`; not the caches. A merge into one document would have lost the layering
+  a mod depends on.
+- **For the Web the world is one file.** The page in a browser cannot read a project folder
+  as the host does, so a web export ships `project.export {with_assets: true}`: the world
+  file with its models, their records and its ground beside it, which the page opens through
+  its `?world=` reader (the bundled file is kept as the page's world URL). Its models are
+  missing from every pack (`missing`), the export refuses: the page would draw stand-ins.
+- **The game's name, version and icon are its root pack's.** `pack.json` has a new optional
+  `icon` (a PNG under `assets/`); the name falls back to the project folder's name, the icon
+  to the engine's. No second manifest: a game is a pack.
+- **Windows is cross-built**, for `x86_64-pc-windows-gnu`, where the export runs; the error
+  names the target and the linker when they are missing. The release workflow does not export
+  the examples yet: the pool has no linker for Windows, and a Windows build per example waits
+  for a runner that has one (roadmap, M11).
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

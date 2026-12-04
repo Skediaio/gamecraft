@@ -79,6 +79,11 @@ pub struct Manifest {
         serialize_with = "serialize_hud"
     )]
     pub hud: Option<HudSpec>,
+    /// The pack's icon: a PNG under its `assets/`, an asset with its record like any other,
+    /// shown where a game of this pack is listed (the AppImage and the desktop file of an
+    /// export, `docs/releasing.md`, *Exporting a game*). Default none: the engine's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Reads `hud` through [`HudSpec::from_value`], whose errors name the field.
@@ -364,6 +369,7 @@ impl Manifest {
             sounds: Sounds::default(),
             maps: Vec::new(),
             hud: None,
+            icon: None,
         }
     }
 
@@ -439,12 +445,28 @@ impl Manifest {
                 ));
             }
         }
+        if let Some(icon) = &self.icon {
+            check_asset_path(icon, "icon").map_err(|what| ProjectError::in_file(file, what))?;
+            if !icon.to_ascii_lowercase().ends_with(".png") {
+                return Err(ProjectError::in_file(
+                    file,
+                    format!("icon is {icon:?}: an icon is a PNG inside assets/"),
+                ));
+            }
+        }
         self.sounds
             .validate()
             .map_err(|what| ProjectError::in_file(file, what))?;
         self.validate_maps()
             .map_err(|what| ProjectError::in_file(file, what))?;
         Ok(())
+    }
+
+    /// The icon's path inside `assets/` (`icon` without that folder), when the pack has one.
+    pub fn icon_path(&self) -> Option<&str> {
+        self.icon
+            .as_deref()
+            .and_then(|icon| icon.strip_prefix("assets/"))
     }
 
     /// Checks the map sheets: each a valid [`MapSheet`] whose image is a PNG or a JPEG inside

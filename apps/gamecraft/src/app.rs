@@ -645,7 +645,7 @@ impl ApplicationHandler for App {
             wasm_bindgen_futures::spawn_local(async move {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
-                    let mut world = crate::web::load_world().await?;
+                    let (mut world, game_name) = crate::web::load_world().await?;
                     let files = crate::web::load_assets(&mut world).await;
                     // The world's music tracks, fetched like the models, and the samples of
                     // `?sounds=` (a pack.json).
@@ -654,7 +654,11 @@ impl ApplicationHandler for App {
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
-                    let mut game = Game::new(world);
+                    // A bundled game (`web::bundled_world`): the page is titled with its name.
+                    let mut game = match game_name {
+                        Some(name) => Game::new(world).titled(name),
+                        None => Game::new(world),
+                    };
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is
                     // used.

@@ -101,6 +101,68 @@ In an X11 session the window needs xkbcommon's X11 library (`libxkbcommon-x11-0`
 Ubuntu, `libxkbcommon-x11` on Fedora), which KDE and most X11 desktops install; in a Wayland
 session it does not.
 
+## Exporting a game
+
+A release of the engine is one thing; a **game made with it** is exported on its own, as
+something a player opens (`docs/roadmap.md`, M11):
+
+```sh
+cargo xtask export --project examples/skirmish/project --world village --target linux --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target windows --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target web --out dist/skirmish-web
+```
+
+`--project` is the game's project folder, the one with its `pack.json`; its dependencies are
+read where `project.open` reads them. `--world` is the world the game opens (the project's
+first when left out). `--out` is a new or empty folder. The command is Rust in `xtask`, like
+the AppImage; it builds the release binaries first unless `--no-build` says they are there.
+
+**What every export is.** The same bundle of files, made once and checked before a target
+wraps it:
+
+- `game.gamecraft.json`, the marker that names the game: its `name` from the project's
+  `pack.json` (the folder's name when it gives none), the world, the project's folder in the
+  bundle, and the engine's version. The window, started without a world, looks for it beside
+  its program and one folder up, and opens the game (`design/formats.md`, *A bundled game*).
+  It lies where that search finds it: the AppImage's root, above `usr/bin`; the zip's `game/`,
+  beside `gamecraft.exe`; the page's folder.
+- the game itself, only what the world uses: the project's packs in load order, each where it
+  was relative to the others (so a mod's `../skirmish/project` still resolves), without the
+  caches (`terrain/cache`, `far-levels/cache`), and every asset with its licence record. A
+  licence record that is missing, or a pack that fails a project open, is an error that names
+  the file: the project is opened with the release `gamecraft-cli` first, with the checks of
+  `project.open`, and nothing is copied before it passes.
+- `credits.txt`, from `asset.credits`: the text of the CC-BY records, the packs with their
+  licences and authors, and the assets under other licences with what each asks for.
+- **The check.** The bundle is written apart, opened again with the engine from inside it,
+  and its answer compared with the project's: the packs, the world, the entity count, and the
+  document byte for byte. A file the world uses that was not copied fails here.
+
+**The targets.**
+
+- **linux**: `<id>-<version>-x86_64.AppImage`, the engine's AppImage with the game in it:
+  the marker and the credits at its root, the packs under `game/`. The window in it opens the
+  game; the desktop entry and the icon are the game's (`icon` in `pack.json`, a PNG under
+  `assets/`; else the engine's). `cli` runs the command line, and `cli` alone shows the game's
+  project: `./skirmish-0.1.0-x86_64.AppImage cli`. It needs what the engine's AppImage needs
+  (a Vulkan driver, FUSE).
+- **windows**: `<id>-<version>-x86_64-windows.zip` with one folder, `game/`: `gamecraft.exe`
+  (cross-built for `x86_64-pc-windows-gnu`) beside the marker, the credits and the packs.
+  Unzip it anywhere and run `game/gamecraft.exe`. It needs the target
+  (`rustup target add x86_64-pc-windows-gnu`) and its linker
+  (`mingw64-gcc` on Fedora, `gcc-mingw-w64-x86-64` on Debian and Ubuntu) on the machine that
+  exports; the error says so when they are missing.
+- **web**: a static folder. `index.html`, the page's JS and wasm under names with their
+  hash (`gamecraft-<hash>.js`, `gamecraft-<hash>_bg.wasm`, so a new export is never served
+  from a cache), the marker, `credits.txt`, and the world as one file, `<world>.gamecraft`,
+  with its `assets/` and its ground (`project.export {with_assets: true}`), which the page
+  opens. It is served by any static server and needs WebGPU in the browser; there is no
+  server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
+  the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).
+
+The same project gives the same bytes: the files are sorted, the zip stores fixed times and
+the AppImage is built with a fixed `SOURCE_DATE_EPOCH`.
+
 ## Verifying a download
 
 Every file of a release is listed in `SHA256SUMS`. Put the files next to it and run:

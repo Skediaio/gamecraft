@@ -20,7 +20,8 @@ one --follow names. The window starts in the view the world names (its `view` se
 the one --view names. A folder is a project: its packs are layered and its models drawn from
 their assets. A world file's models come from the nearest pack.json above it, from the assets/
 beside it (`project export --with-assets` wrote it), or from --pack DIR. Without a world, the
-engine's example valley opens.
+game an export put beside the program opens (game.gamecraft.json, docs/releasing.md,
+Exporting a game), else the engine's example valley.
 
   --stdin            read JSON-lines requests on stdin (the protocol of `gamecraft-cli serve`),
                      run them between frames and answer on stdout
