@@ -100,6 +100,10 @@ pub struct ModelSummary {
     /// The reticles of the model ([`crate::reticle`]): the nodes that declare one in
     /// `extras.gamecraft.reticle`, in the order of the file. Empty for a model without.
     pub reticles: Vec<crate::reticle::Reticle>,
+    /// The keys of a socket node's `extras.gamecraft` the engine does not read, by the node's
+    /// name: a pack's own notes beside its data. Said once by `model check`, under the node
+    /// ([`crate::model_check`]); nobody's problem in a picture.
+    pub unread: std::collections::BTreeMap<String, Vec<String>>,
     /// What the model declares for the first person ([`gamecraft_world::held`]): the hold of
     /// its file (`extras.gamecraft.hold` on a node), `None` when it declares none, and the
     /// centre of its lens: that of the first of [`Self::reticles`], `None` for a model that
@@ -623,6 +627,7 @@ pub fn inspect(
         nodes: crate::lod::node_names(doc),
         node_parts: named.finish(),
         reticles: declared.reticles,
+        unread: declared.unread,
         held,
         skeleton: skeleton.map(|s| s.summary(doc)),
         animations: crate::skin::read_animations(doc, &data),

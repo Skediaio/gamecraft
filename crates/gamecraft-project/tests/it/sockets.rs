@@ -262,7 +262,7 @@ fn a_socket_declares_the_sockets_a_mount_on_it_covers() {
         (json!({"gamecraft": "rail_top_rear"}), "not an object"),
         (
             json!({"gamecraft": {"cover": ["rail_top_rear"]}}),
-            "`hides` and `covers` are read",
+            "is not read; did you mean `covers`?",
         ),
     ] {
         let s = rail(declaration.clone(), 0).inspect().unwrap();
@@ -328,4 +328,79 @@ fn a_socket_declares_the_sockets_a_mount_on_it_covers() {
         "{:?}",
         s.lod.warnings
     );
+}
+
+/// A socket node's `extras.gamecraft` key the engine does not read is a pack's own note
+/// beside its data (2026-12-04, a game's request): kept by the summary under the node, said
+/// once by `model check`, and no warning. A key that looks like a misspelling of `hides` or
+/// `covers` still warns, with the nearest name. The hold, a reticle and a part's material are
+/// read on any node, a socket's included.
+#[test]
+fn a_key_the_engine_does_not_read_is_the_pack_s_note_and_a_misspelling_still_warns() {
+    // Salvo's sockets carry the hand each was for and where its numbers came from.
+    let s = rail(
+        json!({"gamecraft": {"hand": "right", "source": "m249 v3"}}),
+        0,
+    )
+    .inspect()
+    .unwrap();
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+    assert_eq!(
+        s.unread["socket_rail_top"],
+        ["hand", "source"],
+        "the keys are the pack's notes, each once"
+    );
+    assert_eq!(s.unread.len(), 1);
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    assert!(
+        s.sockets["rail_top"].covers.is_empty(),
+        "a key nobody reads hides and covers nothing"
+    );
+    // Read on a socket node like on any other: the hold, a reticle, a part's material.
+    let s = rail(
+        json!({"gamecraft": {
+            "hold": {"eye_relief_m": 0.07},
+            "reticle": {"shape": "dot", "aperture_m": 0.012},
+            "material": "steel",
+            "hides": ["Body"],
+        }}),
+        0,
+    )
+    .inspect()
+    .unwrap();
+    assert!(s.unread.is_empty(), "{:?}", s.unread);
+    assert!((s.held.hold().eye_relief_m - 0.07).abs() < 1e-9);
+    assert_eq!(s.reticles.len(), 1);
+    assert_eq!(s.sockets["rail_top"].hides, ["Body"]);
+    // Misspellings of the keys that are read: a warning each, with the nearest name.
+    for (key, nearest) in [
+        ("hide", "hides"),
+        ("Hide", "hides"),
+        ("hids", "hides"),
+        ("cover", "covers"),
+        ("COVERS", "covers"),
+        ("civers", "covers"),
+    ] {
+        let s = rail(json!({"gamecraft": {key: ["Body"]}}), 0)
+            .inspect()
+            .unwrap();
+        assert_eq!(s.lod.warnings.len(), 1, "{key}: {:?}", s.lod.warnings);
+        let warning = &s.lod.warnings[0];
+        assert!(
+            warning.contains(&format!("`extras.gamecraft.{key}` is not read"))
+                && warning.contains(&format!("did you mean `{nearest}`?")),
+            "{key}: {warning}"
+        );
+        assert!(s.unread.is_empty(), "{key}: {:?}", s.unread);
+    }
+    // Two edits is another word: a note.
+    let s = rail(
+        json!({"gamecraft": {"hides_all": ["Body"], "hidden": ["Body"]}}),
+        0,
+    )
+    .inspect()
+    .unwrap();
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+    // (The reader walks the extras sorted by key, as `serde_json` keeps them.)
+    assert_eq!(s.unread["socket_rail_top"], ["hidden", "hides_all"]);
 }
