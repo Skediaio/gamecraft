@@ -1,0 +1,385 @@
+//! A bundled game: the game an export (`cargo xtask export`, `docs/releasing.md`,
+//! *Exporting a game*) put beside the window, as a project folder or as a world file, named
+//! by the marker `game.gamecraft.json`. The window that starts without a world opens it:
+//! natively from the folder of its program (or the folder above it, where an AppImage keeps
+//! it), in the page from the folder of the page.
+//!
+//! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
+//! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?}`. `project` is a
+//! project folder, relative to the marker, opened with the world `world` names (else its
+//! first); `file` is a `.gamecraft` world file beside the marker, with its `assets/` folder,
+//! which is what the page in a browser opens. Exactly one of the two.
+
+use gamecraft_world::format::Format;
+use serde_json::{Map, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+
+/// The marker's file name, beside the program natively and at the root of a web export.
+pub const MARKER: &str = "game.gamecraft.json";
+
+/// The format of the marker (`docs/design/formats.md`): version 1, no older one.
+pub const GAME_FORMAT: Format = Format {
+    kind: "a game bundle",
+    key: "gamecraft_game",
+    current: 1,
+    steps: &[],
+};
+
+/// Most characters in a game's name, in a path of the marker and in the engine's version.
+const MAX_NAME_CHARS: usize = 200;
+const MAX_PATH_CHARS: usize = 400;
+
+/// The game a marker names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+    /// The game's name, for the window's title.
+    pub name: String,
+    /// A project folder, relative to the marker's folder, with `/` between its parts.
+    pub project: Option<String>,
+    /// The world of the project the window opens; `None` is the project's first.
+    pub world: Option<String>,
+    /// A `.gamecraft` world file, relative to the marker's folder.
+    pub file: Option<String>,
+    /// The version of the engine that made the bundle, as the marker writes it.
+    pub engine: Option<String>,
+}
+
+impl Game {
+    /// Reads the marker from `text`; `file` names it in errors. A document of another format
+    /// version is refused whole, as every document is, and so is one that names no game, or
+    /// two.
+    pub fn parse(text: &str, file: &str) -> Result<Game, String> {
+        let mut value: Value = serde_json::from_str(text)
+            .map_err(|e| format!("{file}: not valid JSON: {e}; a game bundle is a JSON object"))?;
+        let Some(map) = value.as_object_mut() else {
+            return Err(format!(
+                "{file}: a game bundle is a JSON object, not {value}"
+            ));
+        };
+        GAME_FORMAT.read(map).map_err(|e| format!("{file}: {e}"))?;
+        let unknown = |key: &str| -> String {
+            format!(
+                "{file}: unknown key `{key}`; a game bundle holds gamecraft_game, name, project \
+                 or file, world and engine (GameCraft {})",
+                gamecraft_world::format::ENGINE_VERSION
+            )
+        };
+        let game = Game {
+            // `required` makes it `Some`: a blank or missing name was refused above.
+            name: text_field(map, file, "name", true)?.unwrap_or_default(),
+            project: text_field(map, file, "project", false)?,
+            world: text_field(map, file, "world", false)?,
+            file: text_field(map, file, "file", false)?,
+            engine: text_field(map, file, "engine", false)?,
+        };
+        for key in map.keys() {
+            if !matches!(
+                key.as_str(),
+                "gamecraft_game" | "name" | "project" | "world" | "file" | "engine"
+            ) {
+                return Err(unknown(key));
+            }
+        }
+        match (&game.project, &game.file) {
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "{file}: the bundle names both a project and a file; it opens one game"
+                ));
+            }
+            (None, None) => {
+                return Err(format!(
+                    "{file}: the bundle names neither a project nor a file; one of the two is \
+                     missing"
+                ));
+            }
+            _ => {}
+        }
+        if let Some(project) = &game.project {
+            plain_path(project, file, "project")?;
+        }
+        if let Some(world) = &game.world {
+            if game.project.is_none() {
+                return Err(format!(
+                    "{file}: `world` {world:?} goes with a project; a file is one world"
+                ));
+            }
+            if !gamecraft_project::is_plain_name(world) {
+                return Err(format!(
+                    "{file}: `world` {world:?} is not a plain name: 1 to 64 ASCII letters, \
+                     digits, `-` and `_`"
+                ));
+            }
+        }
+        if let Some(file_path) = &game.file {
+            plain_path(file_path, file, "file")?;
+            if !file_path.ends_with(".gamecraft") {
+                return Err(format!(
+                    "{file}: `file` {file_path:?} is not a world file; it ends in .gamecraft"
+                ));
+            }
+        }
+        Ok(game)
+    }
+
+    /// The marker's document, as xtask writes it: the version key first.
+    pub fn to_value(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("gamecraft_game".into(), Value::from(1));
+        map.insert("name".into(), Value::from(self.name.clone()));
+        if let Some(project) = &self.project {
+            map.insert("project".into(), Value::from(project.clone()));
+            if let Some(world) = &self.world {
+                map.insert("world".into(), Value::from(world.clone()));
+            }
+        }
+        if let Some(file) = &self.file {
+            map.insert("file".into(), Value::from(file.clone()));
+        }
+        if let Some(engine) = &self.engine {
+            map.insert("engine".into(), Value::from(engine.clone()));
+        }
+        Value::Object(map)
+    }
+}
+
+/// The text of a key of the marker: absent or `null` is `None`; a string of at most its
+/// cap, not blank when `required`.
+fn text_field(
+    map: &Map<String, Value>,
+    file: &str,
+    key: &str,
+    required: bool,
+) -> Result<Option<String>, String> {
+    match map.get(key) {
+        None | Some(Value::Null) if !required => Ok(None),
+        None | Some(Value::Null) => Err(format!("{file}: `{key}` is missing; a game has a name")),
+        Some(Value::String(text)) => {
+            let cap = if key == "name" {
+                MAX_NAME_CHARS
+            } else {
+                MAX_PATH_CHARS
+            };
+            if text.chars().count() > cap {
+                return Err(format!(
+                    "{file}: `{key}` is longer than {cap} characters; a game's is shorter"
+                ));
+            }
+            if required && text.trim().is_empty() {
+                return Err(format!("{file}: `name` is blank; a game has a name"));
+            }
+            Ok(Some(text.clone()))
+        }
+        Some(other) => Err(format!(
+            "{file}: `{key}` is {other}; it is text, or left out"
+        )),
+    }
+}
+
+/// Whether `path` is a plain relative path: no leading `/`, no `..`, no `.` part, no empty
+/// part and no backslash.
+fn plain_path(path: &str, file: &str, key: &str) -> Result<(), String> {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.ends_with('/')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(format!(
+            "{file}: `{key}` {path:?} is not a plain relative path inside the bundle; it is \
+             given from the marker's folder, without a leading slash, `..`, `.` or an empty part"
+        ));
+    }
+    Ok(())
+}
+
+/// The marker at `path`, read; `Ok(None)` when there is none. A marker that is there and
+/// cannot be read or parsed is an error naming it: a bundle that is broken is told, never
+/// skipped as if it were not a bundle.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read(path: &Path) -> Result<Option<Game>, String> {
+    let shown = path.display().to_string();
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{shown}: the game bundle cannot be read: {e}")),
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(format!("{shown}: the game bundle is not a file"));
+            }
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("{shown}: the game bundle cannot be read: {e}"))?;
+            Game::parse(&text, &shown).map(Some)
+        }
+    }
+}
+
+/// The game bundled beside the program: the marker in the folder of the running program, else
+/// in the folder above it (an AppImage keeps the program in `usr/bin` and the game at its
+/// root). `Ok(None)` when there is none; `Err` when a marker is there and is broken.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn beside_program() -> Result<Option<(PathBuf, Game)>, String> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Ok(None);
+    };
+    let Some(folder) = exe.parent() else {
+        return Ok(None);
+    };
+    for dir in [folder, folder.parent().unwrap_or(folder)] {
+        let path = dir.join(MARKER);
+        if let Some(game) = read(&path)? {
+            return Ok(Some((path, game)));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the page is, as a URL: its folder, with a `/` at the end (`""` when the page is the
+/// root); the marker and the world file of a web export are relative to it.
+#[cfg(target_arch = "wasm32")]
+pub fn page_folder() -> String {
+    let path = web_sys::window()
+        .and_then(|w| w.location().pathname().ok())
+        .unwrap_or_default();
+    match path.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/"),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A marker as xtask writes it: one key by line, the version first.
+    const PROJECT: &str = "\
+{
+  \"gamecraft_game\": 1,
+  \"name\": \"Skirmish\",
+  \"project\": \"game/skirmish\",
+  \"world\": \"village\",
+  \"engine\": \"0.1.0\"
+}
+";
+    const FILE: &str = "\
+{
+  \"gamecraft_game\": 1,
+  \"name\": \"Skirmish\",
+  \"file\": \"skirmish.gamecraft\",
+  \"engine\": \"0.1.0\"
+}
+";
+
+    #[test]
+    fn a_project_bundle_and_a_file_bundle_are_read() {
+        let game = Game::parse(PROJECT, "game.gamecraft.json").unwrap();
+        assert_eq!(
+            game,
+            Game {
+                name: "Skirmish".into(),
+                project: Some("game/skirmish".into()),
+                world: Some("village".into()),
+                file: None,
+                engine: Some("0.1.0".into()),
+            }
+        );
+        let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
+        assert_eq!(game.file.as_deref(), Some("skirmish.gamecraft"));
+        assert_eq!(game.project, None);
+        assert_eq!(game.world, None);
+        // Without the key the document is version 1, and `engine` and `world` may be left out.
+        let game = Game::parse("{\"name\": \"Lantern\", \"project\": \"game\"}", "m").unwrap();
+        assert_eq!(game.project.as_deref(), Some("game"));
+        assert_eq!(game.world, None);
+        assert_eq!(game.engine, None);
+        // What was read is what is written again.
+        let again = Game::parse(&game.to_value().to_string(), "m").unwrap();
+        assert_eq!(again, game);
+    }
+
+    #[test]
+    fn a_broken_bundle_is_an_error_that_names_the_file_and_the_key() {
+        let cases: [(&str, &str, &str); 12] = [
+            ("{", "m", "not valid JSON"),
+            ("[1]", "m", "a JSON object"),
+            ("{\"gamecraft_game\": 2}", "m", "is 2"),
+            ("{}", "m", "`name` is missing"),
+            ("{\"name\": \"  \"}", "m", "`name` is blank"),
+            ("{\"name\": 3}", "m", "`name` is 3"),
+            (
+                "{\"name\": \"A\", \"project\": \"a\", \"file\": \"b.gamecraft\"}",
+                "m",
+                "both",
+            ),
+            ("{\"name\": \"A\"}", "m", "neither"),
+            (
+                "{\"name\": \"A\", \"project\": \"../out\"}",
+                "m",
+                "`project` \"../out\"",
+            ),
+            (
+                "{\"name\": \"A\", \"file\": \"w.txt\"}",
+                "m",
+                "ends in .gamecraft",
+            ),
+            (
+                "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"world\": \"v\"}",
+                "m",
+                "goes with a project",
+            ),
+            (
+                "{\"name\": \"A\", \"project\": \"g\", \"colour\": \"red\"}",
+                "m",
+                "unknown key `colour`",
+            ),
+        ];
+        for (text, file, said) in cases {
+            let e = Game::parse(text, file).expect_err(text);
+            assert!(e.starts_with(file), "{text}: {e}");
+            assert!(e.contains(said), "{text}: {e}");
+        }
+        let e = Game::parse("{\"name\": \"A\", \"project\": \"/abs\"}", "m").unwrap_err();
+        assert!(e.contains("`project` \"/abs\""), "{e}");
+        let e = Game::parse("{\"name\": \"A\", \"project\": \"a//b\"}", "m").unwrap_err();
+        assert!(e.contains("`project` \"a//b\""), "{e}");
+        let e = Game::parse(
+            "{\"name\": \"A\", \"project\": \"g\", \"world\": \"bad world\"}",
+            "m",
+        )
+        .unwrap_err();
+        assert!(e.contains("`world` \"bad world\""), "{e}");
+        let long = format!("{{\"name\": \"{}\"}}", "n".repeat(201));
+        assert!(
+            Game::parse(&long, "m")
+                .unwrap_err()
+                .contains("longer than 200")
+        );
+    }
+
+    #[test]
+    fn the_marker_is_read_from_disk_and_a_missing_one_is_none() {
+        let dir = std::env::temp_dir().join(format!("gamecraft-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read(&dir.join(MARKER)).unwrap(), None);
+        std::fs::write(dir.join(MARKER), PROJECT).unwrap();
+        let game = read(&dir.join(MARKER)).unwrap().unwrap();
+        assert_eq!(game.name, "Skirmish");
+        std::fs::write(dir.join(MARKER), "{\"gamecraft_game\": 1}").unwrap();
+        let e = read(&dir.join(MARKER)).unwrap_err();
+        assert!(e.contains("game.gamecraft.json"), "{e}");
+        assert!(e.contains("`name` is missing"), "{e}");
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let e = read(&dir.join("folder")).unwrap_err();
+        assert!(e.contains("not a file"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn beside_the_program_the_folder_above_is_looked_at_too() {
+        // The program of this test is the test binary: no bundle beside it, or in the folder
+        // above it.
+        assert_eq!(beside_program().unwrap(), None);
+    }
+}

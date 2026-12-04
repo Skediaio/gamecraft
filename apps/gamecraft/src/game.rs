@@ -464,6 +464,9 @@ pub struct Game {
     noticed: bool,
     /// Lines for the console, taken by [`Game::take_notices`].
     told: Vec<String>,
+    /// The name of the bundled game the window is titled with ([`Game::titled`]); `None`
+    /// titles it GameCraft.
+    title: Option<String>,
     /// The last error told, so a failing command each frame is told once.
     last_error: Option<String>,
     /// Where projectiles hit lately: (point, normal, simulation time of the hit).
@@ -589,6 +592,17 @@ impl Game {
     /// holds the project (where a dependency beside it lies) and write nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_project(dir: &std::path::Path, start: &Start) -> Result<Game, String> {
+        Game::from_project_world(dir, None, start)
+    }
+
+    /// [`Game::from_project`] of the world `world` names (`None`: the project's first, as
+    /// `project.open` chooses it).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_project_world(
+        dir: &std::path::Path,
+        world: Option<&str>,
+        start: &Start,
+    ) -> Result<Game, String> {
         let dir = std::fs::canonicalize(dir)
             .map_err(|e| format!("the project {} cannot be opened: {e}", dir.display()))?;
         let read_root = dir
@@ -604,7 +618,11 @@ impl Game {
             },
         );
         let clock = Instant::now();
-        let opened = host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
+        let mut params = json!({"path": dir.display().to_string()});
+        if let (Some(world), Some(map)) = (world, params.as_object_mut()) {
+            map.insert("world".into(), json!(world));
+        }
+        let opened = host.execute("project.open", &params)?;
         let (follow, asked) = resolve(start, host.session().current_world())?;
         let mut game = Game::with_host(
             host,
@@ -616,6 +634,37 @@ impl Game {
         );
         game.sound_from_pack(Some(&dir));
         Ok(game)
+    }
+
+    /// The game a bundle names ([`crate::bundled::Game`]), read from the marker at `marker`:
+    /// its project opened with the world it names, or its world file opened as `file.open`
+    /// does; the window is titled with the game's name. Natively, as an export's AppImage or
+    /// zip starts it (`docs/releasing.md`, *Exporting a game*).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_bundle(
+        marker: &std::path::Path,
+        game: &crate::bundled::Game,
+        start: &Start,
+    ) -> Result<Game, String> {
+        let folder = || {
+            marker.parent().map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+        };
+        let opened = match (&game.project, &game.file) {
+            (Some(project), _) => {
+                Game::from_project_world(&folder().join(project), game.world.as_deref(), start)
+            }
+            (None, Some(file)) => Game::from_world_file(&folder().join(file), None, start),
+            (None, None) => {
+                return Err(format!(
+                    "{}: the game bundle names neither a project nor a file",
+                    marker.display()
+                ));
+            }
+        };
+        opened.map(|opened| opened.titled(game.name.clone()))
     }
 
     /// Gives the game its sound: the samples of the pack in `dir` (its `pack.json`, when it
@@ -771,6 +820,7 @@ impl Game {
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
+            title: None,
             last_error: None,
             hits: Vec::new(),
             hit_materials: Vec::new(),
@@ -2348,6 +2398,13 @@ impl Game {
         self.session().current_heights()
     }
 
+    /// Titles the window with the name of the bundled game it opened ([`Game::from_bundle`])
+    /// instead of GameCraft and the world's name.
+    pub fn titled(mut self, name: impl Into<String>) -> Game {
+        self.title = Some(name.into());
+        self
+    }
+
     /// The animation clock for the picture: the simulation's time between its last two ticks,
     /// 0 when stopped.
     pub fn time_s(&self) -> f64 {
@@ -2356,10 +2413,14 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
-    /// The window's title: the world's name, the state, the game master's mode while it is on,
-    /// and the newest message of its player.
+    /// The window's title: the bundled game's name ([`Game::titled`]), else GameCraft's and
+    /// the world's, then the state, the game master's mode while it is on, and the newest
+    /// message of its player.
     pub fn title(&self) -> String {
-        let mut title = format!("GameCraft: {}", self.session().current_world().name);
+        let mut title = self
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
         if !self.session().is_playing() {
             title.push_str(" (stopped; F5 starts)");
         } else if self.paused {
