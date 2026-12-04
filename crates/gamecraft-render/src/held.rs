@@ -329,10 +329,18 @@ pub struct Held {
     /// solids; a pose that does not carry it holds the weapon where it is.
     pub obstruct: Obstruct,
     /// How far the weapon is lowered out of the view, 0 to 1: the character's hands are
-    /// busy (it is on a vault), so the weapon drops [`LOWER_M`] and its muzzle comes down
-    /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
-    /// character's body is on a vault.
+    /// busy (it is on a vault), so the weapon turns about the end of its stock
+    /// ([`LOWER_PIVOT_M`]), its muzzle comes down [`LOWER_DEG`] and it drops [`LOWER_M`].
+    /// Nothing of the simulation says it: the window lowers while the character's body is on
+    /// a vault.
     pub lower: f64,
+    /// How far the weapon in the hands is lowered over a switch of weapon slot, 0 to 1
+    /// ([`Hands::lower`]): it drops [`LOWER_M`] about its own origin and its muzzle comes
+    /// down [`LOWER_DEG`], as [`lowered`] lowers it in the third person; out of the view at
+    /// the half of the switch, where the slot put away gives way to the slot drawn, and in
+    /// the view until well on, where its `holster` and `draw` clips play. A switch is not a
+    /// vault: the hands carry the weapon down, its stock does not stay by the shoulder.
+    pub switching: f64,
     /// How far the weapon is lowered on a toggle, 0 to 1 (`docs/design/held-weapon.md`,
     /// *Lowered on a toggle*): its own low pose, [`DOWN_M`] and [`DOWN_DEG`], whatever the
     /// aim says. What the simulation says of it is handed over by the window
@@ -359,6 +367,7 @@ impl Held {
         lying: 0.0,
         obstruct: Obstruct::NONE,
         lower: 0.0,
+        switching: 0.0,
         down: 0.0,
         run: 0.0,
         reload: None,
@@ -391,6 +400,12 @@ impl Held {
         }
     }
 
+    /// The same, `switching` of the way the switch of slot lowers the weapon in the hands
+    /// (0 to 1; [`Held::switching`]).
+    pub fn switching(self, switching: f64) -> Held {
+        Held { switching, ..self }
+    }
+
     /// The same, while the weapon reloads: `done` (0 to 1) of the reload's own time, `None`
     /// when nothing does.
     pub fn reloading(self, done: Option<f64>) -> Held {
@@ -411,7 +426,8 @@ impl Held {
     }
 
     /// The same, as far down as [`hold::Down`] says: lowered on a toggle (its low pose) and
-    /// in the run's pose; apart from [`Held::lower`], the drop of a vault or a switch.
+    /// in the run's pose; apart from [`Held::lower`], the drop of a vault, and
+    /// [`Held::switching`], that of a switch.
     pub fn down(self, down: crate::hold::Down) -> Held {
         Held {
             down: f64::from(down.lowered),
@@ -666,9 +682,10 @@ pub fn view_frame(eye: DVec3, forward: DVec3, lag_deg: [f64; 2]) -> Option<DMat4
 /// frame, the bob, and the model between its hip offset and its aimed one by `held.aim`; a
 /// body that lies rests it at the height of its sight (`held.lying`); what keeps it out of a
 /// solid in front of the eye draws it back and turns it up about its origin, and lifts it off
-/// the ground (`held.obstruct`, [`crate::obstruct`]); lowered while the character vaults, it
-/// drops and its muzzle comes down (`held.lower`). `hold` is the model's hold. `None` for
-/// numbers that are not finite ([`view_frame`] too).
+/// the ground (`held.obstruct`, [`crate::obstruct`]); lowered while the character vaults it
+/// turns about the end of its stock (`held.lower`), and over a switch of slot it drops about
+/// its own origin (`held.switching`). `hold` is the model's hold. `None` for numbers that are
+/// not finite ([`view_frame`] too).
 pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option<DMat4> {
     let [lag_pitch, lag_yaw] = held.lag_deg;
     let [bob_right, bob_up] = held.bob_m;
@@ -681,6 +698,7 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         bob_right,
         bob_up,
         held.lower,
+        held.switching,
         held.reload.unwrap_or(0.0),
         obstruct.back_m,
         obstruct.raise_deg,
@@ -762,8 +780,16 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
             ),
         );
     }
-    // Lowered while the character vaults or a slot changes: turned about the end of its
-    // stock, so the stock stays by the shoulder, and dropped out of the view.
+    // Lowered over a switch of slot: the weapon drops about its own origin and its muzzle
+    // comes down, as the third person's does ([`lowered`]); in the view until well on, so
+    // its holster and draw clips are seen, and out of it at the half.
+    let switching = held.switching.clamp(0.0, 1.0);
+    if switching > 0.0 {
+        turn *= DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * switching);
+        at -= DVec3::Y * (LOWER_M * switching);
+    }
+    // Lowered while the character vaults: turned about the end of its stock, so the stock
+    // stays by the shoulder, and dropped out of the view.
     let lower = held.lower.clamp(0.0, 1.0);
     if lower > 0.0 {
         let turn_lower = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
@@ -949,22 +975,21 @@ pub fn lower_over(progress: f64) -> f64 {
     1.0 - (2.0 * progress.clamp(0.0, 1.0) - 1.0).abs()
 }
 
-/// The frame a model is drawn on while it is lowered `lower` (0 to 1) where it would otherwise
-/// sit at `frame`, in a parent whose +Y is up and whose -Z is forward (a view): turned about
-/// the end of its stock ([`LOWER_PIVOT_M`] from its origin), its muzzle [`LOWER_DEG`] down, and
-/// dropped [`LOWER_M`] down the parent's, as [`root_frame`] lowers a held weapon.
+/// The frame a model is drawn on while a switch of slot lowers it `lower` (0 to 1) where it
+/// would otherwise sit at `frame`, in a parent whose +Y is up (a character's model): dropped
+/// [`LOWER_M`] down the parent's, and its muzzle turned [`LOWER_DEG`] down about its own
+/// origin, whatever the frame's place in the parent, as [`root_frame`] lowers a held weapon
+/// over a switch ([`Held::switching`]). A vault's lowering, which turns about the end of the
+/// stock ([`LOWER_PIVOT_M`]), is the first person's alone: the third person's vault is the
+/// body's pose.
 pub fn lowered(frame: DMat4, lower: f64) -> DMat4 {
     if !(lower.is_finite() && lower > 0.0) {
         return frame;
     }
     let lower = lower.clamp(0.0, 1.0);
-    let turn = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
-    let stock = frame.w_axis.truncate() + DVec3::from(LOWER_PIVOT_M);
     DMat4::from_translation(DVec3::new(0.0, -LOWER_M * lower, 0.0))
-        * DMat4::from_translation(stock)
-        * DMat4::from_rotation_translation(turn, DVec3::ZERO)
-        * DMat4::from_translation(-(stock - frame.w_axis.truncate()))
         * frame
+        * DMat4::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower)
 }
 
 /// What a character carries, for the first person: its weapon, how the weapon is held, and the
@@ -1331,6 +1356,162 @@ mod tests {
         assert!((up.w_axis.y - over.w_axis.y - (up.w_axis.y - down.w_axis.y)).abs() < 1e-9);
         assert!(lowered(f64::NAN).is_none());
         assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
+    }
+
+    /// The top of the test rifle's barrel at its muzzle: 5 cm over its origin, 50 cm ahead.
+    fn muzzle_top(frame: DMat4) -> DVec3 {
+        frame.transform_point3(DVec3::new(0.0, 0.052, -0.5)) - EYE
+    }
+
+    /// A switch of slot lowers the weapon in the hands about its own origin
+    /// ([`Held::switching`]): at the half of the lowering the origin has dropped half of
+    /// [`LOWER_M`] and its muzzle has come down half of [`LOWER_DEG`], the stock's end with it
+    /// (a switch is not a vault, whose lowering turns about the stock's end: that one has taken
+    /// the weapon out of the view by then); the top of the barrel at the muzzle is still in a
+    /// 70 degree view, lower than at rest and at the right, where its holster and draw clips
+    /// are seen; at the whole of the lowering it is out of the view.
+    #[test]
+    fn a_switch_lowers_the_weapon_about_its_own_origin_and_keeps_it_in_view_until_well_on() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let switching = |switching: f64| {
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held {
+                    switching,
+                    ..Held::HIP
+                },
+                &level,
+            )
+        };
+        let half = switching(0.5).unwrap();
+        // The origin drops half the drop, and moves no other way.
+        assert!(
+            (up.w_axis.y - half.w_axis.y - 0.5 * LOWER_M).abs() < 1e-9
+                && (up.w_axis.x - half.w_axis.x).abs() < 1e-9
+                && (up.w_axis.z - half.w_axis.z).abs() < 1e-9,
+            "the origin at the half: {} against {}",
+            up.w_axis,
+            half.w_axis
+        );
+        let (_, up_pitch) = pointing(up);
+        let (_, half_pitch) = pointing(half);
+        assert!(
+            (up_pitch - half_pitch - 0.5 * LOWER_DEG).abs() < 1e-9,
+            "its muzzle comes down half way: {half_pitch}"
+        );
+        // The stock's end moves with the weapon: it is not what the weapon turns about.
+        let stock = |f: DMat4| f.transform_point3(DVec3::from(LOWER_PIVOT_M));
+        assert!(
+            (stock(up) - stock(half)).length() > 0.05,
+            "the stock's end goes down with the weapon: {} against {}",
+            stock(up),
+            stock(half)
+        );
+        // The top of the barrel at the muzzle: in the view at the half, lower than at rest and
+        // at the right; out of it at the whole.
+        let (rest, now) = (muzzle_top(up), muzzle_top(half));
+        assert!(in_view(now), "at the half of the switch: {now}");
+        assert!(
+            now.y < rest.y && now.x > 0.0,
+            "lower than at rest, at the right: {now} against {rest}"
+        );
+        assert!(
+            !in_view(muzzle_top(switching(1.0).unwrap())),
+            "at the whole of the switch the muzzle is out of the view"
+        );
+        // A vault's lowering by the same amount: turned about the stock's end, the muzzle is
+        // out of the view already.
+        let vault = root_frame(
+            EYE,
+            look(0.0, 0.0),
+            Held {
+                lower: 0.5,
+                ..Held::HIP
+            },
+            &level,
+        )
+        .unwrap();
+        assert!(
+            !in_view(muzzle_top(vault)),
+            "a vault: {}",
+            muzzle_top(vault)
+        );
+        assert_eq!(Held::HIP.switching, 0.0);
+        assert_eq!(Held::HIP.switching(0.25).switching, 0.25);
+        // Both at once: the switch's drop, then the vault's turn about the stock's end of
+        // what is left.
+        let both = root_frame(
+            EYE,
+            look(0.0, 0.0),
+            Held {
+                lower: 0.5,
+                switching: 0.5,
+                ..Held::HIP
+            },
+            &level,
+        )
+        .unwrap();
+        assert!(!in_view(muzzle_top(both)));
+        assert!(
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held {
+                    switching: f64::NAN,
+                    ..Held::HIP
+                },
+                &level
+            )
+            .is_none()
+        );
+    }
+
+    /// The third person's lowering over a switch ([`lowered`]) drops the weapon about its own
+    /// origin wherever it is mounted: a model at a socket 1.7 m up (a head) has dropped 10 cm
+    /// at half the lowering, its muzzle 20 degrees down, and has moved no other way (turned
+    /// about a stock's end fixed in the parent's axes, a weapon up there would swing away by
+    /// more than a metre); the whole of it drops the whole, beyond it no further, nothing and
+    /// a number that is not finite lower nothing.
+    #[test]
+    fn the_third_person_lowers_a_switching_weapon_about_its_own_origin_wherever_it_is_mounted() {
+        let frame = DMat4::from_translation(DVec3::new(0.2, 1.7, -0.05));
+        let half = lowered(frame, 0.5);
+        assert!(
+            (half.w_axis.truncate() - DVec3::new(0.2, 1.6, -0.05)).length() < 1e-9,
+            "the origin at the half: {}",
+            half.w_axis
+        );
+        let bore = half.transform_vector3(DVec3::NEG_Z);
+        assert!(
+            (bore.y + 20.0_f64.to_radians().sin()).abs() < 1e-9
+                && (bore.z + 20.0_f64.to_radians().cos()).abs() < 1e-9,
+            "its muzzle comes down 20 degrees: {bore}"
+        );
+        // A mount of its own turn (a socket on the back, the muzzle up) is dropped the same in
+        // its parent: down, and turned 20 degrees further about its own origin.
+        let back = frame * DMat4::from_rotation_x(deg_to_rad(90.0));
+        let back_half = lowered(back, 0.5);
+        assert!(
+            (back_half.w_axis.truncate() - DVec3::new(0.2, 1.6, -0.05)).length() < 1e-9,
+            "{}",
+            back_half.w_axis
+        );
+        let bore = back_half.transform_vector3(DVec3::NEG_Z);
+        assert!(
+            (bore.x).abs() < 1e-9 && (bore.z + 20.0_f64.to_radians().sin()).abs() < 1e-9,
+            "{bore}"
+        );
+        let whole = lowered(frame, 1.0);
+        assert!((whole.w_axis.truncate() - DVec3::new(0.2, 1.7 - LOWER_M, -0.05)).length() < 1e-9);
+        assert_eq!(lowered(frame, 7.0), whole);
+        assert_eq!(lowered(frame, 0.0), frame);
+        assert_eq!(lowered(frame, -1.0), frame);
+        assert_eq!(lowered(frame, f64::NAN), frame);
     }
 
     #[test]

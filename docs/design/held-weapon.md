@@ -694,8 +694,13 @@ follows its `held_socket`, and on a body with the canonical skeleton the weapon 
 right hand on its grip) is the selected slot's, following the switch.
 During a switch the outgoing model lowers, then the incoming model rises, using authored
 `holster` and `draw` clips when present. The outgoing parts stay visible for the first half,
-then the incoming parts take over. Plain launchers and mounted attachments keep their existing
-picture. The window's sound of a shot takes the launcher and model of the slot in the hands.
+then the incoming parts take over. Lowered over a switch the weapon in the hands drops
+`LOWER_M` about its own origin, its muzzle coming down `LOWER_DEG`, in the first person as in
+the third (`Held::switching`): out of the view at the half of the switch and in it until well
+on, so the clips are seen. Only a vault's lowering turns it about the end of its stock
+(`LOWER_PIVOT_M`), which is the first person's alone (`decisions.md`, 2026-12-04). Plain
+launchers and mounted attachments keep their existing picture. The window's sound of a shot
+takes the launcher and model of the slot in the hands.
 
 ## Open
 

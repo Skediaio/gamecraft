@@ -1815,10 +1815,18 @@ fn is_black(c: [f64; 3]) -> bool {
     c.iter().all(|v| *v <= 0.02)
 }
 
-/// From the first to the last pixel of the column `x` that `is` says is the target, plus one.
-fn column_span(p: &Picture, x: u32, is: fn([f64; 3]) -> bool) -> u32 {
-    let rows: Vec<u32> = (0..p.height).filter(|&y| is(pixel(p, x, y))).collect();
-    rows.last().zip(rows.first()).map_or(0, |(l, f)| l - f + 1)
+/// The rows of the target in the column `x`, from its top edge down to the row above `cy`
+/// (where the sight line lies), plus one.
+fn rows_above_the_sight_line(p: &Picture, x: u32, cy: u32, is: fn([f64; 3]) -> bool) -> u32 {
+    let Some(last) = (0..cy).rev().find(|&y| is(pixel(p, x, y))) else {
+        return 0;
+    };
+    let first = (0..=last)
+        .rev()
+        .take_while(|&y| is(pixel(p, x, y)))
+        .last()
+        .unwrap_or(0);
+    last - first + 1
 }
 
 /// From the first to the last pixel of the row `y` that `is` says is the target, plus one.
@@ -1964,18 +1972,21 @@ fn a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope() {
         level(fov_4x),
     );
     save("render-slots-scope-4x.png", &four);
-    // A 1 m cube 10 m ahead: its front face spans tan(atan(0.5 / 10)) of the tangent of half
-    // the field, 30 pixels at 1x and 121 at 4x over 360 lines, measured beside the reticle's
-    // arms, which lie on the middle row and column.
-    let face = (0.5 / 10.0_f64).atan();
+    // A 1 m cube 10 m ahead, its face 9.5 m from the eye: its front face spans
+    // tan(atan(0.5 / 9.5)) of the tangent of half the field, 32 pixels at 1x and 127 at 4x
+    // over 360 lines. Its width is measured on a row beside the reticle's arms, and its height
+    // from its top edge down to the sight line, doubled: at 4x the top of the rifle's
+    // receiver, drawn as the naked eye sees it below the optic, covers the foot of the target
+    // (the slot's rail sits on the receiver, lower than a mount of the character's own).
+    let face = (0.5 / 9.5_f64).atan();
     let expected = |fov: f64| f64::from(HEIGHT) * face.tan() / tangent(fov);
     let (want_one, want_four) = (expected(fov_deg(70.0, 1.0)), expected(fov_4x));
     let (h_one, w_one) = (
-        column_span(&one, cx, is_target),
+        rows_above_the_sight_line(&one, cx, cy, is_target) * 2,
         row_span(&one, cy, is_target),
     );
     let (h_four, w_four) = (
-        column_span(&four, cx + 20, is_target),
+        rows_above_the_sight_line(&four, cx + 20, cy, is_target) * 2,
         row_span(&four, cy - 20, is_target),
     );
     assert!(
@@ -2022,12 +2033,12 @@ fn a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope() {
         (found - radius).abs() <= 6.0,
         "the eyepiece's edge is {radius} pixels from the middle, found at {found}"
     );
-    // The optic's own model is not drawn: where its housing's walls would stand inside the
-    // eyepiece (79 to 101 pixels from the middle, at the lens's height) there is the world.
+    // The optic's own model is not drawn: beside the target, at the lens's height, inside
+    // the eyepiece there is the world, not the housing (its window would tint the target,
+    // which shows untinted below; its ears would stand where the rifle's own top is).
     for (x, y, name) in [
         (cx - 90, cy + 5, "the left wall"),
         (cx + 90, cy + 5, "the right wall"),
-        (cx, cy + 40, "under the lens"),
     ] {
         let c = pixel(&four, x, y);
         assert!(
@@ -2039,9 +2050,9 @@ fn a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope() {
     // pixels of 64, so 11 here, black over the target; a gap of 16 pixels of 64, so 90 here,
     // around the centre, where the target shows; beside the arms, the world.
     assert!(
-        is_target(pixel(&four, cx + 30, cy + 30)),
+        is_target(pixel(&four, cx + 30, cy - 30)),
         "inside the gap of the reticle, the target shows: {:?}",
-        pixel(&four, cx + 30, cy + 30)
+        pixel(&four, cx + 30, cy - 30)
     );
     for (x, y, name) in [
         (cx + 60, cy, "the right arm over the target"),

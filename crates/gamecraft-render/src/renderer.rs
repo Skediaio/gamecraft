@@ -4758,8 +4758,10 @@ impl WorldRenderer {
         let Some(hidden) = self.hidden else {
             return;
         };
+        // Over a switch the weapon in the hands is lowered too, beside a vault's lowering:
+        // dropped about its own origin, as the third person's is.
         if let Some(hands) = self.hands.get(&hidden) {
-            held.lower = held.lower.max(hands.lower());
+            held.switching = held.switching.max(hands.lower());
         }
         let Some(carried) = self.carried.clone() else {
             self.scope = None;

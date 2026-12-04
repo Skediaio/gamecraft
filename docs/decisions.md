@@ -4912,6 +4912,27 @@ Three engine requests from a game built on the engine, each its own commit. Deci
   into the same bytes; `base-body.glb` is not rebuilt (its generator needs the Anny body and
   torch, which the build host has not, and nothing reads its clips).
 
+### 2026-12-04: A switch lowers the weapon about its own origin; only a vault turns it about the stock's end
+
+From the release gate of `integration/s57` (2026-12-04): three GPU tests that passed at
+showcase.25 failed once the weapon states and the sights were merged. Decisions:
+
+- **A switch of slot lowers the weapon in the hands about its own origin**
+  (`Held::switching`), as at showcase.25: dropped `LOWER_M`, its muzzle down `LOWER_DEG`, in
+  the first person as in the third, out of the view at the half of the switch and in it until
+  well on, so the `holster` and `draw` clips are seen. The vault's lowering (`Held::lower`)
+  alone turns about the end of its stock (`LOWER_PIVOT_M`), as the fix of the stock in the eye
+  decided: a switch is the hands carrying the weapon down, not a shouldered weapon pivoting.
+  Lowered about the stock's end, the weapon had left the view by a fifth of the switch, so
+  `tests/slots.rs` found no weapon at a quarter (`switching_lowers_the_weapon_in_the_hands`)
+  and no clip of a part (`switch_animation_of_a_part_parent_keeps_the_held_part_state`).
+- **The third person's `held::lowered` had a wrong pivot.** Turned about a "stock's end"
+  counted from the parent's origin instead of the mount's, it swung a model at a socket 1.7 m
+  up (a helmet at a head) more than a metre away from where it was: `tests/skinned.rs` saw
+  none of its clip (`bone_mounted_slot_keeps_its_authored_animation_and_part_state`, 0
+  pixels). It lowers about the weapon's own origin again, wherever it is mounted; unit tests
+  of `held.rs` pin both lowerings.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
