@@ -142,11 +142,10 @@ wraps it:
 
 - **linux**: `<id>-<version>-x86_64.AppImage`, the engine's AppImage with the game in it:
   the marker and the credits at its root, the packs under `game/`. The window in it opens the
-  game; the desktop entry and
-  the icon are the game's (`icon` in `pack.json`, a PNG under `assets/`; else the engine's).
-  `cli` runs the command line, and `cli` alone shows the game's project:
-  `./skirmish-0.1.0-x86_64.AppImage cli project info`. It needs what the engine's AppImage
-  needs (a Vulkan driver, FUSE).
+  game; the desktop entry and the icon are the game's (`icon` in `pack.json`, a PNG under
+  `assets/`; else the engine's). `cli` runs the command line, and `cli` alone shows the game's
+  project: `./skirmish-0.1.0-x86_64.AppImage cli`. It needs what the engine's AppImage needs
+  (a Vulkan driver, FUSE).
 - **windows**: `<id>-<version>-x86_64-windows.zip` with one folder, `game/`: `gamecraft.exe`
   (cross-built for `x86_64-pc-windows-gnu`) beside the marker, the credits and the packs.
   Unzip it anywhere and run `game/gamecraft.exe`. It needs the target
