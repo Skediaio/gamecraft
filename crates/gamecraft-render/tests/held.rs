@@ -2464,8 +2464,11 @@ fn a_telescopic_sight_magnifies_the_aimed_view_and_shows_its_eyepiece() {
     };
     let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
     let rifle = held.get("models/rifle.glb").unwrap().hold();
+    // The weapon lagging 1.5 degrees beside a turn: the eye is still within 7.5 mm of the
+    // sight line (the sight point is 20 cm ahead), so the scope is still looked through and
+    // its reticle follows the weapon.
     let lagging = Held {
-        lag_deg: [0.0, -4.0],
+        lag_deg: [0.0, -1.5],
         ..Held::settled(true)
     };
     for (pose, name) in [(Held::settled(true), "27x"), (lagging, "27x-lag")] {
