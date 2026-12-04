@@ -293,9 +293,20 @@ fn the_rigid_body_scene_hashes_are_pinned_and_every_body_came_to_rest() {
 #[test]
 fn characters_walk_onto_push_and_stop_against_dynamic_crates() {
     let o = outcome("character-body-lanes");
+    let checkpoints: Vec<_> = o
+        .hashes
+        .iter()
+        .map(|(label, hash)| (label.as_str(), hash.as_str()))
+        .collect();
     assert_eq!(
-        labels(&o),
-        ["tick 0", "tick 60", "tick 120", "tick 180", "tick 240"]
+        checkpoints,
+        [
+            ("tick 0", "394bd5ea6fa2383d"),
+            ("tick 60", "a929fce07b9bca95"),
+            ("tick 120", "941c0ac0f10e86d9"),
+            ("tick 180", "c1155abb91313f02"),
+            ("tick 240", "3a2ab8117d8b4622"),
+        ]
     );
 }
 
