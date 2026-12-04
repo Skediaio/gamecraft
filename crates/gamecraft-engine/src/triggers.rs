@@ -46,9 +46,16 @@ pub(crate) const MAX_RECENT_EVENTS: usize = 50;
 pub(crate) const MAX_MESSAGES: usize = 100;
 /// The command a trigger may run besides world commands, to talk to the players.
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
-/// The commands a trigger may run besides world commands: a message, and starting or stopping
-/// a timer.
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 3] = ["message.show", "timer.start", "timer.stop"];
+/// The commands a trigger may run besides world commands: a message, starting or stopping
+/// a timer, and playing or stopping the music (not simulation state: a game master starts the
+/// alarm music, AGENTS.md rule 6).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 5] = [
+    "message.show",
+    "timer.start",
+    "timer.stop",
+    "music.play",
+    "music.stop",
+];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
 pub(crate) fn runs_in_a_trigger(command: &str) -> bool {
@@ -617,7 +624,7 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             Some(_) => {
                 return Err(format!(
                     "step {}: a script cannot run `{command}`; use a world command, message.show, \
-                     timer.start or timer.stop",
+                     timer.start, timer.stop, music.play or music.stop",
                     index + 1
                 ));
             }

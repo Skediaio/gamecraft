@@ -41,6 +41,7 @@
 
 mod aim_cmds;
 mod attachment_cmds;
+mod audio_cmds;
 mod body_cmds;
 mod catalog_cmds;
 mod clock_cmds;
@@ -61,6 +62,8 @@ mod inventory_cmds;
 pub mod journal;
 mod journal_cmds;
 mod marks;
+pub mod mixer;
+mod music_cmds;
 mod nav_cmds;
 mod params;
 mod parts_cmds;

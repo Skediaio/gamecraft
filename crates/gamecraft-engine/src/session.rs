@@ -187,6 +187,8 @@ const MODULES: &[&[Registration]] = &[
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::audio_cmds::SPECS,
+    crate::music_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
@@ -338,6 +340,9 @@ pub struct Session {
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
+    /// What music plays and the fades of the buses under way: the session's, outside the
+    /// world, the hash and the journal (`mixer`), because a listener's ears are not the world.
+    pub(crate) mixer: RefCell<crate::mixer::Mixer>,
     /// The open screen of the window (the inventory screen) and its layout: the window's,
     /// outside the world, the hash and the journal (`ui_cmds`).
     pub(crate) ui: crate::ui_cmds::Screen,
@@ -388,6 +393,7 @@ impl Session {
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
             debug: RefCell::default(),
+            mixer: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
         }
     }
@@ -890,12 +896,47 @@ impl Session {
         self.debug.borrow().snapshot()
     }
 
-    /// Advances timed annotations on the window's edit clock. While playing, only
-    /// simulation ticks advance the clock.
+    /// What music plays: the track, how far and the crossfade (`music.state`), for a window
+    /// that streams the files. Nothing of it is in the world or in any state hash.
+    pub fn music(&self) -> Value {
+        self.mixer.borrow().music_json()
+    }
+
+    /// Advances timed annotations and the mixer's music and fades on the window's edit
+    /// clock. While playing, only simulation ticks advance the clock.
     pub fn advance_debug_wall_time(&mut self, seconds: f64) {
         if self.live.is_none() {
             self.debug.get_mut().advance(seconds);
+            self.mixer.get_mut().advance_wall(seconds);
         }
+    }
+
+    /// The mixer, to change (the music and the fades).
+    pub(crate) fn mixer_mut(&mut self) -> &mut crate::mixer::Mixer {
+        self.mixer.get_mut()
+    }
+
+    /// The bus `bus` moves from `from_db` to `to_db` over `fade_s` in what sounds
+    /// (`audio.bus.set`).
+    pub(crate) fn fade_bus(&self, bus: &str, from_db: f64, to_db: f64, fade_s: f64) {
+        self.mixer
+            .borrow_mut()
+            .fade_bus(bus, from_db, to_db, fade_s);
+    }
+
+    /// `music.state`'s answer.
+    pub(crate) fn music_json(&self) -> Value {
+        self.mixer.borrow().music_json()
+    }
+
+    /// `audio.bus.list`'s answer.
+    pub(crate) fn buses_json(&self) -> Value {
+        self.mixer.borrow().buses_json(self.current_world())
+    }
+
+    /// The fade of the bus under way, as `audio.bus.set` shows it.
+    pub(crate) fn bus_fade_json(&self, bus: &str) -> Value {
+        self.mixer.borrow().bus_fade_json(bus)
     }
 
     /// The play log.
@@ -1190,6 +1231,8 @@ impl Session {
         let ground_changed = !self.document.same_ground(&world);
         self.live = None;
         self.play = PlayLog::default();
+        // Another world: nothing of the one before plays.
+        self.mixer.get_mut().reset();
         self.document = world;
         if self.in_transaction {
             self.cleared_in_transaction = true;
@@ -1220,6 +1263,7 @@ impl Session {
         let heights = self.heights.clone();
         let play = self.play.clone();
         let debug = self.debug.get_mut().clone();
+        let mixer = self.mixer.borrow().clone();
         let mark = self.journal_mark();
         self.journal_stash = None;
         let (revision, view_revision) = (self.revision, self.view_revision);
@@ -1246,6 +1290,7 @@ impl Session {
                 self.heights = heights;
                 self.play = play;
                 *self.debug.get_mut() = debug;
+                *self.mixer.get_mut() = mixer;
                 match stash {
                     Some(old) => self.journal = old,
                     None => {

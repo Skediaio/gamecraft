@@ -243,7 +243,7 @@ hash moves (`design/animation.md`, `design/clips.md`).
 | `objective.add` | `{id, title, status? = "open", hidden? = false}` | `{id, title, status, hidden}`; `status` is `open`, `done` or `failed` |
 | `objective.set` | `{id, title?, status?, hidden?}` | `{id, title, status, hidden}`; only the fields given change |
 | `objective.remove` | `{id}` | `null` |
-| `trigger.add` | `{id, when, if?, do, once? = true, enabled? = true}` | the trigger; every command of `do` is checked against its spec now (world commands, `message.show` and `timer.start` and `timer.stop` only; `$who` and `$target` only as the whole value of an entity parameter of an `enter`, `leave`, `interact`, `item_moved`, `item_picked`, `item_dropped`, `inventory_failed`, `hit`, `down`, `wounded`, `bleeding`, `treated`, `heard`, `penetrate`, `ricochet` or `vault` trigger); `if` is `{var, op, value}`, `{objective, status}` (`open`, `done` or `failed`), `{all: [...]}`, `{any: [...]}` or `{expr: "..."}`; an `if` of `{expr}` and an `{expr}` where a parameter takes a number, a boolean or any value are checked now as `expr.check` does |
+| `trigger.add` | `{id, when, if?, do, once? = true, enabled? = true}` | the trigger; every command of `do` is checked against its spec now (world commands, `message.show`, `timer.start`, `timer.stop`, `music.play` and `music.stop` only; `$who` and `$target` only as the whole value of an entity parameter of an `enter`, `leave`, `interact`, `item_moved`, `item_picked`, `item_dropped`, `inventory_failed`, `hit`, `down`, `wounded`, `bleeding`, `treated`, `heard`, `penetrate`, `ricochet` or `vault` trigger); `if` is `{var, op, value}`, `{objective, status}` (`open`, `done` or `failed`), `{all: [...]}`, `{any: [...]}` or `{expr: "..."}`; an `if` of `{expr}` and an `{expr}` where a parameter takes a number, a boolean or any value are checked now as `expr.check` does |
 | `trigger.set` | `{id, when?, if?, do?, once?, enabled?}` | the trigger; only the fields given change, then the whole trigger is checked again |
 | `trigger.remove` | `{id}` | `null` |
 | `script.add` | `{id, when, source}` | The script; `when` is a trigger event pattern or `{event: "tick", period_ticks}` with a positive whole number of ticks; invalid source reports its script id and location (`design/scenarios.md`, *Scripts*) |
@@ -353,6 +353,29 @@ A step reports `{tick, event: "tick"}` when a periodic script is due. A script s
 operation limit reports `{tick, event: "script_budget_exceeded", script, error}`. Entries for
 scripts in `fired` and `trigger_errors` carry a `script` id.
 
+### Music and the mixer
+
+The mixer is data of the world and a window's job (`design/sound.md`, *Music and the mixer*):
+a world lists its buses beside the engine's five (`master`, `effects`, `music`, `ui`, `voice`),
+each with a volume and a mute, tracks under `audio.music` and ducks; the window mixes by them,
+and what plays and what fades is the session's, in no state hash and in no journal. Every
+command below works on the running world too; `music.play` and `music.stop` only while a
+session is in play mode, which is also what a trigger's `do` may run of them.
+
+| Command | Params | Result |
+|---|---|---|
+| `audio.bus.add` | `{name, parent? = "master", volume_db? = 0, muted? = false}` | `{bus: {name, parent, volume_db, muted}}`; adds a bus: the sounds routed to it (`bus` on a pack's sound layer or on a track) pass through its volume and its mute on their way to its parent, and so up to `master`; a parent that does not exist, and a chain that loops or lies more than fifteen deep, is refused naming the bus |
+| `audio.bus.set` | `{bus, volume_db?, muted?, fade_s? = 0}` | `{bus: {name, parent, volume_db, muted}, fade}`; the volume (decibels, -80 to +12) or the mute of a bus, the engine's own too; `fade_s` is how long the window moves from the level now to the new one (the world has the new volume at once), `fade` the fade under way (`{from_db, to_db, elapsed_s, duration_s, remaining_s}`, levels or null for silence) or null; give at least one of `volume_db` and `muted` |
+| `audio.bus.remove` | `{bus}` | `{removed}`; a bus the world listed: the engine's five stay (mute them), and a bus that others feed, that a track plays on or that a duck names is refused until they are moved |
+| `audio.bus.list` | `{}` | `{time_s, buses: [{name, parent, builtin, volume_db, muted, level_db, gain_db, fade, ducked_by: [{under, amount_db, attack_s, release_s}]}]}`; every bus, the engine's five first, as the document has it and as it sounds now: `level_db` its own level with its fade (null while silent), `gain_db` the gain of its chain up to master (a bus at -6 dB under one at -6 dB gives -12), `fade` as `audio.bus.set` shows it or null; without a sound device too |
+| `audio.duck` | `{bus, under, amount_db, attack_s, release_s}` | `{duck: {bus, under, amount_db, attack_s, release_s}}`; while a sound plays on `under`, `bus` is `amount_db` lower (-80 to 0) once `attack_s` has passed and comes back over `release_s` once it stops (the music under speech); a duck of the same pair replaces this one |
+| `audio.duck.remove` | `{bus, under}` | `{removed: true}`; the duck that turned `bus` down while `under` sounded |
+| `music.add` | `{id, files, loop? = true, volume_db? = 0, bus? = "music"}` | `{track: {id, files, loop, volume_db, bus}}`; a track of the world: files under `assets/` (`.wav` or `.ogg` Vorbis, 1 to 64, each with its licence record as every asset has) played in order, starting again at the end when `loop`, on `bus` |
+| `music.remove` | `{id}` | `{removed}`; the track; what plays keeps its files until the window loads the world again (stop it first) |
+| `music.play` | `{track, fade_s? = 1}` | `{time_s, track, position_s, fade}`; plays the track from its start, crossfading from what plays in `fade_s` (equal power; 0 at once); a play of the track that already plays changes nothing; `fade` is `{from, from_position_s, outgoing_gain, incoming_gain, elapsed_s, duration_s, remaining_s}` or null; only while playing, and a trigger may run it; in no state hash and no journal |
+| `music.stop` | `{fade_s? = 1}` | as `music.state`; fades the music out, nothing plays after; a stop while nothing plays changes nothing; only while playing, and a trigger may run it |
+| `music.state` | `{}` | `{time_s, track, position_s, fade}`; what music plays now on the session's clock (a running simulation's ticks, else the time a host hands over): the track and how far (`position_s` does not wrap when the window loops a track), null while nothing plays; `fade` as `music.play` shows it |
+
 ### Queries
 
 | Command | Params | Result |
@@ -394,7 +417,7 @@ material?}, materials?: {name: {resistance_mpa, hard, ricochet_deg, deflect_mrad
 density_kg_m3}}, environment, sun: {azimuth_deg, elevation_deg, direction, above_horizon}, moon:
 {azimuth_deg, elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg},
 sidereal_deg, view: {start, third_person, crosshair}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep:
-{stride_m, walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars, objectives, trigger_count, prefabs: [{id, name, components, children, instances,
+{stride_m, walk_db, run_db, crouch_db, prone_db}, impact_db}, audio: null | {buses: [{name, parent, volume_db, muted}], music: [{id, files, loop, volume_db, bus}], ducks: [{bus, under, amount_db, attack_s, release_s}]} (what the world lists beside the engine's buses and the `music` bus: null when nothing, design/sound.md, *Music and the mixer*), entity_count, vars, objectives, trigger_count, prefabs: [{id, name, components, children, instances,
 instance_count}], entities: [{id, name, position, rotation_y_deg, pitch_deg?, roll_deg? (only when they are not 0, as in the file), scale, prefab?, parent?,
 components}], truncated, history: {can_undo, can_redo}}`. An entity placed from a prefab shows
 `prefab` and its effective components (the prefab's with its overrides); a prefab's child shows

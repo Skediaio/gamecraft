@@ -8,6 +8,36 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
+
+Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
+
+- **Buses are data of the world.** A world's `audio` lists buses (`name`, `parent`, `volume_db`,
+  `muted`) beside the engine's five (`master`, `effects` for every simulated sound, `music`,
+  `ui`, `voice`), so a document diffs and merges, a pack ships a bus and an agent can ask for
+  every one (`audio.bus.list`). A bus's gain is its chain's up to `master`; a parent that does
+  not exist, a loop and a chain deeper than 16 are errors naming the bus, as the world validates
+  every other reference. Ducks (one bus down while another sounds) are data for the same reason.
+- **Music is not simulation state.** A listener's ears are not the world: which track plays,
+  how far it is and what crossfade runs move no state hash, are in no journal, are not undone,
+  and `sim.stop` keeps them. A replay that ends on another hash is a bug, and a music command
+  must never be one. The session keeps it beside its debug drawings, on the session's clock
+  (simulation ticks while playing, the host's wall time otherwise). The consequence: `music.play`
+  and `music.stop` run while playing only, from a trigger's `do`, a script or a game master
+  (AGENTS.md rule 6), like `timer.start`; a trigger that fires every tick does not restart the
+  track it plays.
+- **Tracks are data**: `audio.music` lists them (`id`, `files` under `assets/` with their licence
+  records, `loop`, `volume_db`, `bus`), so `music.play {track}` needs no path in a script and
+  a pack ships its music as it ships its sounds. A track is decoded whole, however long: the
+  ten-second cap is a sound sample's, not a track's.
+- **Fades are the window's.** `audio.bus.set {fade_s}` writes the document at once (the
+  command is one transaction, undoable) and the session remembers the fade from the level that
+  sounded; `audio.bus.list` shows both. So an agent sets what it means and still sees what a
+  player hears mid-fade.
+- **Not built now** (`design/sound.md`, *What is left out*): a position within a track, a
+  seamless join between files, streaming, and a player's own volume slider in the window (the
+  `--volume` flag and the `mute` action stay the player's master).
+
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
 Found when `main`'s ten commits of 2026-11-21 and 22 were merged into the integration line: `main`
