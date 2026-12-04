@@ -58,6 +58,29 @@ pub const LOW_YAW_DEG: f32 = 40.0;
 /// At the low ready the right fist is this far from the middle of the shoulders: right, up and
 /// forward, metres (the body faces -Z): at the right ribs, the stock beside the torso.
 pub const LOW_GRIP_M: [f32; 3] = [0.32, -0.15, -0.09];
+/// Lowered on a toggle (`docs/design/held-weapon.md`, *Lowered on a toggle*): the weapon low
+/// against the chest, steeply down and turned across, the right hand in front of the lower
+/// chest and the support hand on the handguard before the abdomen, as a patrol carry. Its
+/// muzzle is this far down from level (and follows half of the aim's pitch) and this far
+/// across, degrees; the right fist is this far from the middle of the shoulders. **Estimates**,
+/// to be matched by a play test.
+pub const LOWERED_PITCH_DEG: f32 = -65.0;
+pub const LOWERED_YAW_DEG: f32 = 50.0;
+pub const LOWERED_GRIP_M: [f32; 3] = [0.26, -0.12, -0.14];
+/// The same crouched: its muzzle less steep and less across, beside the knees (they are
+/// where it would point), the weapon a little further to the right; `[pitch, yaw]` degrees
+/// and the grip. Met by the stance's upright share, crouched to standing.
+pub const LOWERED_CROUCHED_DEG: [f32; 2] = [-50.0, 10.0];
+pub const LOWERED_CROUCHED_GRIP_M: [f32; 3] = [0.30, -0.12, -0.12];
+/// A weapon down comes towards the support hand's shoulder by steps of this many metres, at
+/// most [`DOWN_FIT_STEPS`] of them, until the hand reaches its handguard.
+const DOWN_FIT_STEP_M: f32 = 0.01;
+const DOWN_FIT_STEPS: u32 = 8;
+/// The run's pose (*The run pose*): low and across the chest, the muzzle down, as a runner
+/// carries a weapon with both hands in front of the chest. **Estimates**.
+pub const RUN_PITCH_DEG: f32 = -45.0;
+pub const RUN_YAW_DEG: f32 = 65.0;
+pub const RUN_GRIP_M: [f32; 3] = [0.18, -0.22, -0.16];
 /// The nearest the sight comes to the eye when the support hand cannot reach otherwise, metres
 /// (the weapon's own `eye_relief_m` when the arm reaches), and the step between the tries.
 pub const RELIEF_MIN_M: f32 = 0.07;
@@ -129,6 +152,46 @@ pub struct Reload {
     pub empty: bool,
 }
 
+/// How far the weapon is down ([`crate::WorldRenderer::set_down`]): the simulation's
+/// `weapon_down` as amounts the picture draws, 0 (up) to 1, each met over the weapon's raise
+/// time as it comes up (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run
+/// pose*). The run's pose is drawn where both are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Down {
+    /// Lowered on a toggle: low against the chest, the muzzle down.
+    pub lowered: f32,
+    /// Down because the character runs: low and across the chest.
+    pub run: f32,
+}
+
+impl Down {
+    /// Up.
+    pub const UP: Down = Down {
+        lowered: 0.0,
+        run: 0.0,
+    };
+
+    /// The amounts, each 0 to 1, and 0 where not finite.
+    fn sane(self) -> Down {
+        let one = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        Down {
+            lowered: one(self.lowered),
+            run: one(self.run),
+        }
+    }
+
+    /// Whether the weapon is up (both amounts 0).
+    pub fn is_up(&self) -> bool {
+        self.lowered <= 0.0 && self.run <= 0.0
+    }
+}
+
 /// What a weapon pose did: how far the hands are from where the weapon asks them, in the
 /// units of the model.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -146,6 +209,8 @@ pub struct HoldReport {
     /// The reload under way, as it was played: the weapon tilted and the support hand where
     /// the reload has it.
     pub reload: Option<Reload>,
+    /// How far the weapon was drawn down, as it was handed over.
+    pub down: Down,
     /// The eye relief the aimed weapon took, metres.
     pub relief_m: f32,
     /// Where the eye was: in the body's own axes from `Skeleton::hold`, in the world in a
@@ -257,9 +322,11 @@ impl Skeleton {
     /// the handguard, a forearm taking [`FOREARM_ROLL_SHARE`] of the wrist's turn; the fingers
     /// close. A reload under way ([`Reload`]) tilts the weapon about its grip and sends the
     /// support hand to the magazine well and, for a weapon that ran empty, to the charging
-    /// handle ([`crate::reload`]). `None` (and `drawn` as it was) for a skeleton without arms,
-    /// eyes or a pelvis. The weapon is drawn at the right hand's joint times
-    /// [`HoldKit::in_hand`].
+    /// handle ([`crate::reload`]). [`Down`] draws the weapon low against the chest (lowered on
+    /// a toggle) or low and across it (the run's pose), off the sights whatever the aim says,
+    /// the support hand still on its handguard; a body that lies is never down. `None` (and
+    /// `drawn` as it was) for a skeleton without arms, eyes or a pelvis. The weapon is drawn at
+    /// the right hand's joint times [`HoldKit::in_hand`].
     pub fn hold(
         &self,
         drawn: &mut StancePose,
@@ -267,6 +334,7 @@ impl Skeleton {
         kit: &HoldKit,
         aim: f32,
         reload: Option<Reload>,
+        down: Down,
     ) -> Option<HoldReport> {
         let m = motion.sane();
         let right = Arm::of(self, 'r')?;
@@ -283,6 +351,10 @@ impl Skeleton {
             0.0
         };
         let a = aim + (1.0 - aim) * lie;
+        // Down: a body that lies never is.
+        let down = down.sane();
+        let (down_l, down_r) = (down.lowered * (1.0 - lie), down.run * (1.0 - lie));
+        let a = a * (1.0 - down_l.max(down_r));
 
         // The upper body: blades away from the bore and bends a share of its pitch, a little
         // at each joint of the spine; the head keeps looking where the clip and the look had
@@ -366,7 +438,55 @@ impl Skeleton {
         let middle = (shoulder_l + shoulder_r) * 0.5;
         let low_at = middle + Vec3::from(LOW_GRIP_M) - low_turn * (kit.grip.w_axis.truncate() * sk);
         let (aim_q, aim_t) = (rotation_of(w_aimed), w_aimed.w_axis.truncate());
-        let mut weapon = frame(low_turn.slerp(aim_q, a), low_at.lerp(aim_t, a));
+        // Crouched, a weapon lowered is less steep and less across, beside the knees: its
+        // muzzle would find them. Met by the stance's upright share.
+        let upright = if m.upright.is_finite() {
+            m.upright.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let crouched = 1.0 - ((upright - 0.55) / 0.45).clamp(0.0, 1.0);
+        let lowered_pitch =
+            LOWERED_PITCH_DEG + (LOWERED_CROUCHED_DEG[0] - LOWERED_PITCH_DEG) * crouched;
+        let lowered_yaw = LOWERED_YAW_DEG + (LOWERED_CROUCHED_DEG[1] - LOWERED_YAW_DEG) * crouched;
+        let lowered_grip = Vec3::from(LOWERED_GRIP_M)
+            + (Vec3::from(LOWERED_CROUCHED_GRIP_M) - Vec3::from(LOWERED_GRIP_M)) * crouched;
+        let lowered_turn = aim_turn(
+            lowered_yaw + 0.3 * yaw,
+            (lowered_pitch + 0.5 * pitch).clamp(-85.0, 15.0),
+        );
+        let lowered_at = middle + lowered_grip - lowered_turn * (kit.grip.w_axis.truncate() * sk);
+        let run_turn = aim_turn(RUN_YAW_DEG, RUN_PITCH_DEG);
+        let run_at = middle + Vec3::from(RUN_GRIP_M) - run_turn * (kit.grip.w_axis.truncate() * sk);
+        // A weapon down comes towards the support hand's shoulder, a step at a time, until
+        // the hand reaches its handguard (as far as it goes, else).
+        let fitted = |turn: Quat, mut at: Vec3| {
+            for _ in 0..DOWN_FIT_STEPS {
+                let Some(target) = on_handguard_at(&frame(turn, at)) else {
+                    break;
+                };
+                if (target.w_axis.truncate() - shoulder_l).length() <= REACH_SHARE * l_left {
+                    break;
+                }
+                let towards = Vec3::new(shoulder_l.x - at.x, 0.0, shoulder_l.z - at.z);
+                if towards.length_squared() < 1e-12 {
+                    break;
+                }
+                at += towards.normalize() * DOWN_FIT_STEP_M;
+            }
+            at
+        };
+        let (lowered_at, run_at) = (fitted(lowered_turn, lowered_at), fitted(run_turn, run_at));
+        let mut weapon = frame(
+            low_turn
+                .slerp(aim_q, a)
+                .slerp(lowered_turn, down_l)
+                .slerp(run_turn, down_r),
+            low_at
+                .lerp(aim_t, a)
+                .lerp(lowered_at, down_l)
+                .lerp(run_at, down_r),
+        );
 
         // A reload under way: the weapon tilts about its grip, so the right hand keeps it.
         let phase = reload.map(|r| reload::pose_at(r.done, r.empty));
@@ -444,6 +564,7 @@ impl Skeleton {
             left_reached,
             aim: a,
             reload,
+            down,
             relief_m: relief,
             eye: eye_at,
         })

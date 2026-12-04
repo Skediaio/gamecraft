@@ -83,6 +83,16 @@ pub const FOCUS_EASE_S: f64 = 0.2;
 pub const LOWER_M: f64 = 0.2;
 /// How far the muzzle drops while the weapon is lowered, degrees.
 pub const LOWER_DEG: f64 = 40.0;
+/// The run's pose through the eyes (`docs/design/held-weapon.md`, *The run pose*): the weapon
+/// drops this far, comes this far back and to the left, metres, and its muzzle turns this far
+/// down and this far across to the left, rolled a little, degrees. **Estimates**, to be
+/// matched by a play test.
+pub const RUN_DROP_M: f64 = 0.08;
+pub const RUN_LEFT_M: f64 = 0.05;
+pub const RUN_BACK_M: f64 = 0.03;
+pub const RUN_PITCH_DEG: f64 = 35.0;
+pub const RUN_YAW_DEG: f64 = 20.0;
+pub const RUN_ROLL_DEG: f64 = 10.0;
 
 /// How far something has moved between off (0) and on (1), over time, eased: what is asked
 /// starts a move from wherever it is, and the rest of the way takes the whole time in
@@ -295,6 +305,10 @@ pub struct Held {
     /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
     /// character's body is on a vault.
     pub lower: f64,
+    /// How far the weapon is in the run's pose, 0 to 1 (`docs/design/held-weapon.md`, *The
+    /// run pose*): low and across the view, the muzzle down, as the third person's is. What
+    /// the simulation says of it is handed over by the window ([`Held::running`]).
+    pub run: f64,
     /// A reload under way (`docs/design/held-weapon.md`, *A visible reload*): how far it is,
     /// 0 to 1 over the reload's own time, as the simulation says
     /// (`gamecraft_sim::Sim::reload_of`); the weapon tilts as the third person's does
@@ -312,6 +326,7 @@ impl Held {
         lying: 0.0,
         obstruct: Obstruct::NONE,
         lower: 0.0,
+        run: 0.0,
         reload: None,
     };
 
@@ -347,6 +362,21 @@ impl Held {
     pub fn reloading(self, done: Option<f64>) -> Held {
         Held {
             reload: done,
+            ..self
+        }
+    }
+
+    /// The same, `run` of the way into the run's pose (0 to 1).
+    pub fn running(self, run: f64) -> Held {
+        Held { run, ..self }
+    }
+
+    /// The same, as far down as [`hold::Down`] says: lowered on a toggle (dropped, its muzzle
+    /// down, as a vault lowers it) and in the run's pose.
+    pub fn down(self, down: crate::hold::Down) -> Held {
+        Held {
+            lower: self.lower.max(f64::from(down.lowered)),
+            run: f64::from(down.run),
             ..self
         }
     }
@@ -546,6 +576,18 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     let lower = held.lower.clamp(0.0, 1.0);
     turn *= DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
     at -= DVec3::Y * (LOWER_M * lower);
+    // The run's pose: low and across the view, the muzzle down and turned to the left.
+    let run = if held.run.is_finite() {
+        held.run.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if run > 0.0 {
+        turn *= DQuat::from_rotation_y(deg_to_rad(RUN_YAW_DEG) * run)
+            * DQuat::from_rotation_x(-deg_to_rad(RUN_PITCH_DEG) * run)
+            * DQuat::from_rotation_z(deg_to_rad(RUN_ROLL_DEG) * run);
+        at += DVec3::new(RUN_LEFT_M, -RUN_DROP_M, RUN_BACK_M) * run;
+    }
     // A reload under way: the weapon tilts as the third person's does, about its origin
     // (where its grip is), and is brought to where the magazine is changed, by the tilt's
     // share.
@@ -942,6 +984,42 @@ mod tests {
         assert!((up.w_axis.y - over.w_axis.y - LOWER_M).abs() < 1e-9);
         assert!(lowered(f64::NAN).is_none());
         assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
+    }
+
+    #[test]
+    fn a_run_pose_drops_the_weapon_and_turns_it_across() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let running = |run: f64| root_frame(EYE, look(0.0, 0.0), Held::HIP.running(run), &level);
+        let run = running(1.0).unwrap();
+        let moved = run.w_axis.truncate() - up.w_axis.truncate();
+        assert!(
+            (moved.x - RUN_LEFT_M).abs() < 1e-9
+                && (moved.y + RUN_DROP_M).abs() < 1e-9
+                && (moved.z - RUN_BACK_M).abs() < 1e-9,
+            "the weapon comes to the left, down and back: {moved}"
+        );
+        let (up_yaw, up_pitch) = pointing(up);
+        let (run_yaw, run_pitch) = pointing(run);
+        assert!(
+            (run_yaw - up_yaw - RUN_YAW_DEG).abs() < 1e-9,
+            "its muzzle turns {RUN_YAW_DEG} degrees to the left: {run_yaw}"
+        );
+        assert!(
+            (up_pitch - run_pitch - RUN_PITCH_DEG).abs() < 1e-9,
+            "and comes down {RUN_PITCH_DEG} degrees: {run_pitch}"
+        );
+        // Half way is half of it, a number that is not finite runs nothing.
+        let half = running(0.5).unwrap();
+        assert!((up.w_axis.y - half.w_axis.y - 0.5 * RUN_DROP_M).abs() < 1e-9);
+        let over = running(9.0).unwrap();
+        assert!((up.w_axis.y - over.w_axis.y - RUN_DROP_M).abs() < 1e-9);
+        assert!(running(f64::NAN).is_some());
+        let nan = running(f64::NAN).unwrap();
+        assert!((nan.w_axis.truncate() - up.w_axis.truncate()).length() < 1e-9);
     }
 
     #[test]

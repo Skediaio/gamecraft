@@ -600,3 +600,102 @@ fn without_a_reload_nothing_moves() {
         .fold(0.0, f64::max);
     assert!(far < 1e-6, "the reload at its start is the hold: {far}");
 }
+
+/// The weapon lowered on a toggle, half way up, and in the run's pose, in both persons
+/// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): stills, and the
+/// numbers: lower than the low ready and off the sights in the third person, low and across
+/// through the eyes.
+#[test]
+fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
+    use gamecraft_render::hold::Down;
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    r.resize(W, H);
+    r.provide_asset(BODY, read(BODY_FILE));
+    r.provide_asset(WEAPON, read(WEAPON_FILE));
+    let (world, hf, id) = soldier(0, &[WEAPON]);
+    let level = {
+        r.set_reloads(BTreeMap::new());
+        r.set_down(BTreeMap::new());
+        r.set_followed_character(None);
+        r.set_hidden_character(None);
+        r.set_held(None);
+        sync(&mut r, &world, &hf);
+        r.hold_of(id).expect("held").weapon.as_dmat4()
+    };
+    let bore = |w: DMat4| w.transform_vector3(DVec3::NEG_Z).normalize();
+    let mut heights = Vec::new();
+    for (name, down) in [
+        (
+            "lowered",
+            Down {
+                lowered: 1.0,
+                run: 0.0,
+            },
+        ),
+        (
+            "half",
+            Down {
+                lowered: 0.5,
+                run: 0.0,
+            },
+        ),
+        (
+            "run",
+            Down {
+                lowered: 0.0,
+                run: 1.0,
+            },
+        ),
+    ] {
+        r.set_down(BTreeMap::from([(id, down)]));
+        sync(&mut r, &world, &hf);
+        let held = r.hold_of(id).expect("held");
+        let w = held.weapon.as_dmat4();
+        let pitch = bore(w).y.asin().to_degrees();
+        assert!(
+            pitch < -20.0,
+            "{name}: the muzzle is {pitch} degrees from level"
+        );
+        heights.push((name, w.w_axis.y));
+        let p = picture(&mut r, over());
+        save(&format!("down-third-{name}.png"), &p);
+        let p = picture(&mut r, side());
+        save(&format!("down-third-side-{name}.png"), &p);
+    }
+    assert!(
+        heights[0].1 < level.w_axis.y - 0.05 && heights[2].1 < level.w_axis.y - 0.05,
+        "lower than the low ready ({}): {heights:?}",
+        level.w_axis.y
+    );
+    assert!(
+        heights[1].1 > heights[0].1,
+        "half way up is higher than lowered: {heights:?}"
+    );
+    // Through the eyes: low and off the sights, the run's pose low and across.
+    for (name, down) in [
+        (
+            "lowered",
+            Down {
+                lowered: 1.0,
+                run: 0.0,
+            },
+        ),
+        (
+            "run",
+            Down {
+                lowered: 0.0,
+                run: 1.0,
+            },
+        ),
+    ] {
+        r.set_followed_character(Some(id));
+        r.set_hidden_character(Some(id));
+        r.set_held(Some(Held::settled(true).down(down)));
+        r.set_down(BTreeMap::from([(id, down)]));
+        sync(&mut r, &world, &hf);
+        let p = picture(&mut r, eyes());
+        save(&format!("down-first-{name}.png"), &p);
+    }
+}

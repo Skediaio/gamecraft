@@ -13,7 +13,10 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_render::hold::{HoldKit, HoldReport, Reload};
+use gamecraft_render::hold::{
+    Down, HoldKit, HoldReport, LOWERED_CROUCHED_DEG, LOWERED_PITCH_DEG, LOWERED_YAW_DEG,
+    RUN_PITCH_DEG, RUN_YAW_DEG, Reload,
+};
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, StancePose};
 use gamecraft_render::reload::{AT_POUCH, HANDLE_PULL_M, MAGAZINE_HOLD_M, MAGAZINE_OUT_M, PULLED};
@@ -155,7 +158,7 @@ fn hold(
     let report = scene
         .rig()
         .skeleton
-        .hold(&mut drawn, &motion, &kit, aim, None)
+        .hold(&mut drawn, &motion, &kit, aim, None, Down::UP)
         .expect("the mannequin holds a weapon");
     (drawn, motion, kit, report)
 }
@@ -252,7 +255,7 @@ fn the_sight_is_at_the_eye_when_aimed() {
             scene
                 .rig()
                 .skeleton
-                .hold(&mut drawn, &motion, &kit, 1.0, None)
+                .hold(&mut drawn, &motion, &kit, 1.0, None, Down::UP)
                 .unwrap();
             let w = scene.weapon_frame(&drawn, &kit);
             let sight = w.transform_point3(kit.sight);
@@ -331,6 +334,53 @@ fn torso(scene: &Scene, drawn: &StancePose) -> Vec<[Vec3; 3]> {
             let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
             (is_torso(heaviest(a)) && is_torso(heaviest(b)) && is_torso(heaviest(c)))
                 .then(|| [at(a), at(b), at(c)])
+        })
+        .collect()
+}
+
+/// The posed triangles of the mannequin except its arms and hands (which wrap the weapon's
+/// grip): a closed enough mesh that the parity of [`inside`] is right for a point under the
+/// chest's open bottom too (the torso region alone is open there).
+fn body_mesh(scene: &Scene, drawn: &StancePose) -> Vec<[Vec3; 3]> {
+    let sk = &scene.rig().skeleton;
+    let globals = sk.globals(&drawn.pose);
+    let is_arm = |j: u16| {
+        let n = &sk.joints[usize::from(j)].name;
+        n.starts_with("upperarm_")
+            || n.starts_with("lowerarm_")
+            || n.starts_with("hand_")
+            || ["thumb", "index", "middle", "ring", "pinky"]
+                .iter()
+                .any(|f| n.starts_with(f))
+    };
+    scene
+        .body
+        .prims
+        .iter()
+        .flat_map(|prim| {
+            let heaviest = |v: usize| prim.joints[v][0];
+            let at = |v: usize| {
+                let influences: Vec<(usize, f32)> = prim.joints[v]
+                    .iter()
+                    .zip(prim.weights[v])
+                    .map(|(&j, w)| (usize::from(j), w))
+                    .collect();
+                sk.skin_point(
+                    &globals,
+                    Mat4::IDENTITY,
+                    &influences,
+                    Vec3::from(prim.positions[v]),
+                )
+            };
+            prim.indices
+                .chunks(3)
+                .filter(|t| {
+                    !is_arm(heaviest(t[0] as usize))
+                        && !is_arm(heaviest(t[1] as usize))
+                        && !is_arm(heaviest(t[2] as usize))
+                })
+                .map(move |t| [at(t[0] as usize), at(t[1] as usize), at(t[2] as usize)])
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -429,7 +479,7 @@ fn the_pose_is_deterministic_and_safe() {
         let (mut drawn, motion) = scene.stance(1.0, pitch, yaw, 0.0);
         let kit = scene.kit(true);
         let sk = &scene.rig().skeleton;
-        let _ = sk.hold(&mut drawn, &motion, &kit, aim, None);
+        let _ = sk.hold(&mut drawn, &motion, &kit, aim, None, Down::UP);
         assert!(
             sk.rig
                 .space(&drawn.pose.locals)
@@ -445,7 +495,7 @@ fn the_pose_is_deterministic_and_safe() {
     let _ = scene
         .rig()
         .skeleton
-        .hold(&mut drawn, &motion, &kit, 1.0, None);
+        .hold(&mut drawn, &motion, &kit, 1.0, None, Down::UP);
 }
 
 /// The pose of a body holding `kit` while its weapon reloads at `done` (empty or not): what
@@ -455,7 +505,14 @@ fn reloading(scene: &Scene, kit: &HoldKit, done: f32, empty: bool) -> (HoldRepor
     let report = scene
         .rig()
         .skeleton
-        .hold(&mut drawn, &motion, kit, 0.0, Some(Reload { done, empty }))
+        .hold(
+            &mut drawn,
+            &motion,
+            kit,
+            0.0,
+            Some(Reload { done, empty }),
+            Down::UP,
+        )
         .expect("the mannequin holds a weapon");
     let weapon = scene.weapon_frame(&drawn, kit);
     let palm = scene.socket_at(&drawn, "hand_l", "hand_l");
@@ -483,7 +540,7 @@ fn the_support_hand_plays_the_reload_over_the_phase() {
         scene
             .rig()
             .skeleton
-            .hold(&mut drawn, &motion, &kit, 0.0, None)
+            .hold(&mut drawn, &motion, &kit, 0.0, None, Down::UP)
             .unwrap();
         (
             scene.weapon_frame(&drawn, &kit),
@@ -598,4 +655,263 @@ fn the_pose_before_is_untouched_without_a_hold() {
     let (a, _) = scene.stance(1.0, 5.0, 3.0, 0.2);
     let (b, _) = scene.stance(1.0, 5.0, 3.0, 0.2);
     assert_eq!(a.pose, b.pose);
+}
+
+/// The pose of a body holding `kit` with its weapon `down`, aimed `aim`: what the pose did
+/// and where the weapon is.
+fn held_down(
+    scene: &Scene,
+    kit: &HoldKit,
+    upright: f32,
+    aim: f32,
+    down: Down,
+) -> (HoldReport, StancePose) {
+    let (mut drawn, motion) = scene.stance(upright, 0.0, 0.0, 0.0);
+    let report = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, kit, aim, None, down)
+        .expect("the mannequin holds a weapon");
+    (report, drawn)
+}
+
+/// Where the bore points, degrees: its pitch (negative below level) and its yaw to the left
+/// (positive left).
+fn bore_of(w: Mat4) -> (f32, f32) {
+    let b = w.transform_vector3(Vec3::NEG_Z).normalize();
+    (b.y.asin().to_degrees(), (-b.x).atan2(-b.z).to_degrees())
+}
+
+/// Lowered on a toggle: the weapon is low against the chest with its muzzle down, further
+/// down and nearer the middle than the low ready, off the sights whatever the aim says, by
+/// halves over the way, clear of the torso, and never when the body lies
+/// (`docs/design/held-weapon.md`, *Lowered on a toggle*).
+#[test]
+fn a_lowered_weapon_is_low_against_the_chest_and_its_muzzle_down() {
+    let scene = scene();
+    let kit = scene.kit(true);
+    let (low, low_drawn) = held_down(&scene, &kit, 1.0, 0.0, Down::UP);
+    assert_eq!(low.aim, 0.0);
+    let low_at = scene.weapon_frame(&low_drawn, &kit).w_axis.truncate();
+    let (low_pitch, low_yaw) = bore_of(scene.weapon_frame(&low_drawn, &kit));
+    let (report, drawn) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        1.0,
+        Down {
+            lowered: 1.0,
+            run: 0.0,
+        },
+    );
+    assert_eq!(report.aim, 0.0, "off the sights though the aim is on");
+    assert_eq!(report.down.lowered, 1.0);
+    assert!(report.supported && report.left_reached, "{report:?}");
+    let w = scene.weapon_frame(&drawn, &kit);
+    let at = w.w_axis.truncate();
+    let (pitch, yaw) = bore_of(w);
+    assert!(
+        (pitch - LOWERED_PITCH_DEG).abs() < 2.0 && (yaw - LOWERED_YAW_DEG).abs() < 2.0,
+        "the muzzle is {pitch} degrees from level and {yaw} across"
+    );
+    println!(
+        "lowered: grip {at}, muzzle {pitch} down, {yaw} across; low ready {low_at}, {low_pitch}, {low_yaw}"
+    );
+    assert!(
+        pitch < low_pitch - 20.0,
+        "lower than the low ready ({low_pitch}): {pitch}"
+    );
+    assert!(
+        yaw > low_yaw + 5.0,
+        "more across than the low ready ({low_yaw}): {yaw}"
+    );
+    assert!(
+        at.z < low_at.z - 0.02 && at.x < low_at.x,
+        "in front of the chest, in from the low ready ({low_at}): {at}"
+    );
+    // The right fist stays on the grip and the left on the handguard.
+    assert!(
+        report.right_miss_m < 1e-3 && report.left_miss_m < 0.05,
+        "{report:?}"
+    );
+    // Half way is half of each.
+    let (_, half) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        0.0,
+        Down {
+            lowered: 0.5,
+            run: 0.0,
+        },
+    );
+    let half_w = scene.weapon_frame(&half, &kit);
+    let (half_pitch, _) = bore_of(half_w);
+    let mid = low_at.lerp(at, 0.5);
+    assert!(
+        (half_w.w_axis.truncate() - mid).length() < 0.02,
+        "half way: {} against {mid}",
+        half_w.w_axis.truncate()
+    );
+    assert!(
+        (half_pitch - (low_pitch + pitch) * 0.5).abs() < 3.0,
+        "{half_pitch}"
+    );
+    // Clear of the torso, standing and crouched; crouched, the muzzle is less steep.
+    for (name, upright) in &STANCES[..2] {
+        let (report, drawn) = held_down(
+            &scene,
+            &kit,
+            *upright,
+            0.0,
+            Down {
+                lowered: 1.0,
+                run: 0.0,
+            },
+        );
+        let (c_pitch, c_yaw) = bore_of(scene.weapon_frame(&drawn, &kit));
+        let standing = ((upright - 0.55) / 0.45).clamp(0.0, 1.0);
+        let expected =
+            LOWERED_CROUCHED_DEG[0] + (LOWERED_PITCH_DEG - LOWERED_CROUCHED_DEG[0]) * standing;
+        assert!(
+            (c_pitch - expected).abs() < 2.0,
+            "{name}: {c_pitch} against {expected}"
+        );
+        let expected_yaw =
+            LOWERED_CROUCHED_DEG[1] + (LOWERED_YAW_DEG - LOWERED_CROUCHED_DEG[1]) * standing;
+        assert!(
+            (c_yaw - expected_yaw).abs() < 2.0,
+            "{name}: {c_yaw} against {expected_yaw}"
+        );
+        println!("{name} lowered: {report:?}");
+        assert!(
+            report.left_reached || report.left_miss_m < 0.08,
+            "{name}: the support hand near the handguard: {report:?}"
+        );
+        let tris = body_mesh(&scene, &drawn);
+        let points = weapon_points(&scene, scene.weapon_frame(&drawn, &kit));
+        let bad: Vec<&Vec3> = points.iter().filter(|p| inside(&tris, **p)).collect();
+        println!(
+            "{name} lowered: {} of {} points inside the torso",
+            bad.len(),
+            points.len()
+        );
+        assert!(
+            bad.is_empty(),
+            "{name}: lowered, inside the torso: {:?}",
+            &bad[..bad.len().min(5)]
+        );
+    }
+    // A body that lies is never down: prone, the weapon is aimed as it always is.
+    let (prone, _) = held_down(
+        &scene,
+        &kit,
+        0.2,
+        0.0,
+        Down {
+            lowered: 1.0,
+            run: 1.0,
+        },
+    );
+    assert!(
+        (prone.aim - 1.0).abs() < 1e-5,
+        "prone, the weapon is aimed, lowered or not"
+    );
+    assert_eq!(prone.down.lowered, 1.0, "what was handed over is said back");
+}
+
+/// The run's pose: low and across the chest, the muzzle down, the support hand on the
+/// handguard (`docs/design/held-weapon.md`, *The run pose*).
+#[test]
+fn a_running_character_carries_its_weapon_low_and_across() {
+    let scene = scene();
+    let kit = scene.kit(true);
+    let (low, low_drawn) = held_down(&scene, &kit, 1.0, 0.0, Down::UP);
+    let _ = low;
+    let low_at = scene.weapon_frame(&low_drawn, &kit).w_axis.truncate();
+    let (report, drawn) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        1.0,
+        Down {
+            lowered: 0.0,
+            run: 1.0,
+        },
+    );
+    assert_eq!(report.aim, 0.0, "off the sights though the aim is on");
+    assert_eq!(report.down.run, 1.0);
+    assert!(report.supported && report.left_reached, "{report:?}");
+    let w = scene.weapon_frame(&drawn, &kit);
+    let at = w.w_axis.truncate();
+    let (pitch, yaw) = bore_of(w);
+    assert!(
+        (pitch - RUN_PITCH_DEG).abs() < 2.5 && (yaw - RUN_YAW_DEG).abs() < 2.5,
+        "the muzzle is {pitch} degrees from level and {yaw} across"
+    );
+    assert!(
+        at.x < low_at.x - 0.08 && at.y < low_at.y - 0.06,
+        "across, in front of the chest, lower than the low ready ({low_at}): {at}"
+    );
+    println!("running: grip {at}, muzzle {pitch} down, {yaw} across");
+    assert!(
+        report.right_miss_m < 1e-3 && report.left_miss_m < 0.05,
+        "{report:?}"
+    );
+    // Both on: the run's pose is drawn.
+    let (both, _) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        0.0,
+        Down {
+            lowered: 1.0,
+            run: 1.0,
+        },
+    );
+    assert_eq!(
+        both.down,
+        Down {
+            lowered: 1.0,
+            run: 1.0
+        }
+    );
+    // Clear of the torso, standing: only a standing body runs.
+    for (name, upright) in &STANCES[..1] {
+        let (_, drawn) = held_down(
+            &scene,
+            &kit,
+            *upright,
+            0.0,
+            Down {
+                lowered: 0.0,
+                run: 1.0,
+            },
+        );
+        let tris = body_mesh(&scene, &drawn);
+        let points = weapon_points(&scene, scene.weapon_frame(&drawn, &kit));
+        let bad: Vec<&Vec3> = points.iter().filter(|p| inside(&tris, **p)).collect();
+        println!(
+            "{name} running: {} of {} points inside the torso",
+            bad.len(),
+            points.len()
+        );
+        assert!(
+            bad.is_empty(),
+            "{name}: running, inside the torso: {:?}",
+            &bad[..bad.len().min(5)]
+        );
+    }
+    // Amounts that are not finite draw the weapon up.
+    let (nan, _) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        0.0,
+        Down {
+            lowered: f32::NAN,
+            run: f32::NAN,
+        },
+    );
+    assert!(nan.down.is_up());
 }

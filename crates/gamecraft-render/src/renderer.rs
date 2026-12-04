@@ -1981,6 +1981,8 @@ pub struct WorldRenderer {
     raised: BTreeMap<EntityId, f32>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
+    /// How far each character's weapon is down, by entity ([`Self::set_down`]).
+    downs: BTreeMap<EntityId, hold::Down>,
     /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
     /// and node ([`Self::reload_offsets`]).
     reload_offsets: BTreeMap<(EntityId, String), Vec3>,
@@ -2528,6 +2530,7 @@ impl WorldRenderer {
             bodies: BTreeMap::new(),
             raised: BTreeMap::new(),
             reloads: BTreeMap::new(),
+            downs: BTreeMap::new(),
             reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
@@ -3946,6 +3949,24 @@ impl WorldRenderer {
         self.reloads = reloads;
     }
 
+    /// How far each character's weapon is down, by entity
+    /// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): from the next
+    /// frame on, a character whose weapon is lowered on a toggle holds it low against its
+    /// chest with the muzzle down, and one whose weapon is down by a run holds it low and
+    /// across; both off the sights whatever the aim says, each by its amount (0 up to 1
+    /// down, met over the weapon's raise time as it comes up). From what the simulation says
+    /// (`gamecraft_sim::Sim::weapon_down`); the amounts are the host's, nothing is kept.
+    /// Replaces what was set; nothing is set at first.
+    pub fn set_down(&mut self, downs: BTreeMap<EntityId, hold::Down>) {
+        self.downs = downs;
+    }
+
+    /// What was set for `id`'s weapon ([`Self::set_down`]): the amounts drawn, `None` while
+    /// nothing was set for it.
+    pub fn down_of(&self, id: EntityId) -> Option<hold::Down> {
+        self.downs.get(&id).copied()
+    }
+
     /// What the last frame or picture moved of the weapons' nodes for a reload played by
     /// hand (a file without a clip for it): the magazine's and the charging handle's offsets
     /// from their rest, in the weapon's own axes, by entity and node (by base name). Empty
@@ -4052,6 +4073,7 @@ impl WorldRenderer {
             hidden,
             raised,
             reloads,
+            downs,
             holds,
             gear,
             ..
@@ -4113,8 +4135,10 @@ impl WorldRenderer {
                         done: r.done as f32,
                         empty: r.empty,
                     });
-                    if let Some(report) =
-                        rig.skeleton.hold(&mut drawn, &motion, &kit, amount, reload)
+                    let down = downs.get(id).copied().unwrap_or(hold::Down::UP);
+                    if let Some(report) = rig
+                        .skeleton
+                        .hold(&mut drawn, &motion, &kit, amount, reload, down)
                     {
                         held_now.insert(*id, report);
                     }

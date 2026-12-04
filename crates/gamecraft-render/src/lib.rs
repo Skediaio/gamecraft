@@ -133,6 +133,7 @@ pub use held_view::{
     readout_text,
 };
 
+pub use hold::Down;
 pub use image::encode_png;
 pub use light::wind_towards;
 pub use map::{
