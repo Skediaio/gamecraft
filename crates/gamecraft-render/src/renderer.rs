@@ -932,18 +932,22 @@ impl CharacterGroup {
     /// The group's instance list for `world`: every entry the list keeps, each where it
     /// stands now ([`mount_pose`]); told apart are the entries it leaves out, by their place
     /// among the ids. Left out is a hidden character's own model (which would fill a view
-    /// through its eyes from inside; what it carries stays), an entity the world no longer
-    /// has, and the model of a slot that is nowhere (no socket declared for where it is).
+    /// through its eyes from inside; what it carries stays) unless `hidden_joints` names the
+    /// joints its first person hides ([`WorldRenderer::move_characters`]: a body skinned on the
+    /// canonical skeleton is drawn without them, posed by its weapon), a rigid item the viewer
+    /// wears on a socket under one of those joints, an entity the world no longer has, and the
+    /// model of a slot that is nowhere (no socket declared for where it is).
     fn placed_in(
         &self,
         world: &World,
         hidden: Option<EntityId>,
         hands: &BTreeMap<EntityId, Hands>,
+        hidden_joints: &[String],
     ) -> (Vec<Mat4>, Vec<usize>) {
         let mut instances = Vec::with_capacity(self.ids.len());
         let mut left_out = Vec::new();
         for (at, (id, mount)) in self.ids.iter().zip(&self.mounts).enumerate() {
-            if Some(*id) == hidden && mount.is_own() {
+            if Some(*id) == hidden && mount.is_own() && hidden_joints.is_empty() {
                 left_out.push(at);
                 continue;
             }
@@ -951,8 +955,12 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             };
-            // What the viewer wears and `first_person` keeps out of his own view.
-            if Some(*id) == hidden && third_only(e, mount) {
+            // What the viewer wears and `first_person` keeps out of his own view, and a
+            // rigid item on a joint his first person hides (a helmet on the head): it would
+            // float where the head is, around the eye.
+            if Some(*id) == hidden
+                && (third_only(e, mount) || worn_under(world, e, mount, hidden_joints))
+            {
                 left_out.push(at);
                 continue;
             }
@@ -1374,6 +1382,24 @@ fn send_palettes(
         renderer.set_instance_palette(item, i, palette)?;
     }
     Ok(given.len())
+}
+
+/// Whether the worn item `mount` is a rigid one on a socket under a joint named in `joints`
+/// ([`CharacterGroup::placed_in`]).
+fn worn_under(world: &World, e: &Entity, mount: &Mount, joints: &[String]) -> bool {
+    let Some(i) = mount.worn() else {
+        return false;
+    };
+    let Some(worn) = e.model().and_then(|m| m.wears.get(i)) else {
+        return false;
+    };
+    !joints.is_empty()
+        && worn.mount != gamecraft_world::gear::SKELETON
+        && e.model()
+            .and_then(|m| world.model_sockets(&m.asset))
+            .and_then(|s| s.get(gamecraft_world::gear::socket_of(&worn.mount)))
+            .and_then(|s| s.joint.as_deref())
+            .is_some_and(|joint| joints.iter().any(|j| j == joint))
 }
 
 /// The sight point of a weapon held in the hands: what its hold declares, and, when the hold
@@ -3848,7 +3874,27 @@ impl WorldRenderer {
             characters, models, ..
         } = &mut self.built;
         for group in characters {
-            let (instances, left_out) = group.placed_in(world, hidden, &self.hands);
+            // The joints the viewer's first person hides of its own body: none for a body that
+            // is not skinned on the canonical skeleton, which is left out as a whole.
+            let hidden_joints: Vec<String> = group
+                .model
+                .and_then(|i| models.get(i))
+                .and_then(|row| self.models.get(&row.asset))
+                .and_then(|m| m.as_ref().ok())
+                .filter(|_| group.items.iter().any(|item| item.skin.is_some()))
+                .and_then(|m| m.rig.as_ref())
+                .map(|rig| {
+                    let arms = rig.skeleton.arms();
+                    rig.skeleton
+                        .joints
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !arms.contains(i))
+                        .map(|(_, j)| j.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
             if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
@@ -4014,6 +4060,8 @@ impl WorldRenderer {
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         let world = self.last_world.as_ref();
         let sockets = world.map(World::all_model_sockets);
+        // What the held view drew this frame: the viewer's own weapon, where it is.
+        let (held_frame, held) = (self.held_frame, self.held);
         let Self {
             renderer,
             built,
@@ -4051,6 +4099,15 @@ impl WorldRenderer {
             let Some(rig) = &m.rig else {
                 continue;
             };
+            // The joints of this body its viewer's first person hides (the rest of it is
+            // drawn): none when nobody looks through it.
+            let own_hidden: Option<Vec<usize>> =
+                group.ids.iter().any(|id| Some(*id) == *hidden).then(|| {
+                    let arms = rig.skeleton.arms();
+                    (0..rig.skeleton.joints.len())
+                        .filter(|j| !arms.contains(j))
+                        .collect()
+                });
             group.last.clear();
             group.posed.clear();
             for (at, id) in group.ids.iter().enumerate() {
@@ -4059,12 +4116,12 @@ impl WorldRenderer {
                     (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
-                // A character that holds a weapon in its right hand (not the one the first
-                // person is seen through, whose weapon the held view draws, nor one that is
-                // down) holds it: at the hip, or at the shoulder while its input aims.
+                // A character that holds a weapon in its right hand holds it (not one that is
+                // down): at the hip, or at the shoulder while its input aims. The one the first
+                // person is seen through takes the pose of the weapon its held view drew, where
+                // that weapon is: its arms follow it every frame.
                 if let Some(w) = world
                     && let Some(e) = w.entity(*id)
-                    && *hidden != Some(*id)
                     && !e.is_down()
                     && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton)
                 {
@@ -4073,20 +4130,44 @@ impl WorldRenderer {
                     {
                         notes.push(note);
                     }
-                    let target = bodies.get(id).is_some_and(|b| b.aiming);
-                    let amount = match raised.get(id) {
-                        Some(&before) => hold::raise(before, target, dt),
-                        None => f32::from(target),
+                    let report = if *hidden == Some(*id) {
+                        held_frame.zip(held).and_then(|(frame, held)| {
+                            let weapon = (drawn.fit.as_dmat4().inverse() * frame).as_mat4();
+                            rig.skeleton.hold_given(
+                                &mut drawn,
+                                &motion,
+                                &kit,
+                                weapon,
+                                held.aim as f32,
+                            )
+                        })
+                    } else {
+                        let target = bodies.get(id).is_some_and(|b| b.aiming);
+                        let amount = match raised.get(id) {
+                            Some(&before) => hold::raise(before, target, dt),
+                            None => f32::from(target),
+                        };
+                        raised.insert(*id, amount);
+                        rig.skeleton.hold(&mut drawn, &motion, &kit, amount)
                     };
-                    raised.insert(*id, amount);
-                    if let Some(report) = rig.skeleton.hold(&mut drawn, &motion, &kit, amount) {
+                    if let Some(report) = report {
                         held_now.insert(*id, report);
                     }
                 }
-                group
-                    .posed
-                    .push(Some((drawn.fit, rig.skeleton.globals(&drawn.pose))));
-                group.last.push(drawn.palette(&rig.skeleton));
+                let globals = rig.skeleton.globals(&drawn.pose);
+                group.posed.push(Some((drawn.fit, globals.clone())));
+                group.last.push(match &own_hidden {
+                    Some(hidden) => {
+                        let mut flags = vec![false; rig.skeleton.joints.len()];
+                        for j in hidden {
+                            if let Some(flag) = flags.get_mut(*j) {
+                                *flag = true;
+                            }
+                        }
+                        rig.skeleton.palette_hiding(&globals, drawn.fit, &flags)
+                    }
+                    None => drawn.palette(&rig.skeleton),
+                });
                 bodies_posed.insert(*id, gi);
             }
             // The level each listed character draws its skin at ([`crate::skinned_lod`]).
@@ -9413,8 +9494,13 @@ mod tests {
         world.set_model_sockets(BTreeMap::new());
         let mut weapon = group(&[id], &[&[]], &[Mat4::IDENTITY]);
         weapon.mounts[0] = second;
-        assert_eq!(weapon.placed_in(&world, None, &switched).1, [0]);
-        assert!(weapon.placed_in(&world, Some(id), &switched).1.is_empty());
+        assert_eq!(weapon.placed_in(&world, None, &switched, &[]).1, [0]);
+        assert!(
+            weapon
+                .placed_in(&world, Some(id), &switched, &[])
+                .1
+                .is_empty()
+        );
     }
 
     /// The list a character group draws is made with the entries it leaves out told apart
@@ -9458,7 +9544,7 @@ mod tests {
         };
 
         // Nothing hidden: every entry, where the ids have it.
-        let (instances, left_out) = bodies.placed_in(&world, None, &BTreeMap::new());
+        let (instances, left_out) = bodies.placed_in(&world, None, &BTreeMap::new(), &[]);
         assert_eq!(
             (instances, left_out.clone()),
             (poses.clone(), Vec::<usize>::new())
@@ -9469,7 +9555,7 @@ mod tests {
         );
 
         // The player's body hidden: out of the list; Second and Third sit one place lower.
-        let (instances, left_out) = bodies.placed_in(&world, Some(ids[0]), &BTreeMap::new());
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[0]), &BTreeMap::new(), &[]);
         assert_eq!(instances, [poses[1], poses[2]]);
         assert_eq!(left_out, [0]);
         assert_eq!(
@@ -9477,7 +9563,7 @@ mod tests {
             [None, Some(0), Some(1), None]
         );
         // Hidden in the middle: only Third sits lower.
-        let (instances, left_out) = bodies.placed_in(&world, Some(ids[1]), &BTreeMap::new());
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[1]), &BTreeMap::new(), &[]);
         assert_eq!(instances, [poses[0], poses[2]]);
         assert_eq!(left_out, [1]);
         assert_eq!(
@@ -9485,7 +9571,7 @@ mod tests {
             [Some(0), None, Some(1), None]
         );
         // Hidden, the last: nobody sits lower.
-        let (instances, left_out) = bodies.placed_in(&world, Some(ids[2]), &BTreeMap::new());
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[2]), &BTreeMap::new(), &[]);
         assert_eq!(instances, [poses[0], poses[1]]);
         assert_eq!(left_out, [2]);
         assert_eq!(
@@ -9494,7 +9580,7 @@ mod tests {
         );
         // A character that is not in the group, hidden: every entry stays.
         assert_eq!(
-            bodies.placed_in(&world, Some(EntityId(99)), &BTreeMap::new()),
+            bodies.placed_in(&world, Some(EntityId(99)), &BTreeMap::new(), &[]),
             (poses.clone(), Vec::<usize>::new())
         );
 
@@ -9505,7 +9591,7 @@ mod tests {
             &[&[], &["socket_rifle"], &[]],
             &[poses[0], poses[0], poses[1]],
         );
-        let (instances, left_out) = carried.placed_in(&world, Some(ids[0]), &BTreeMap::new());
+        let (instances, left_out) = carried.placed_in(&world, Some(ids[0]), &BTreeMap::new(), &[]);
         assert_eq!(
             instances,
             [poses[0], poses[1]],
@@ -9520,7 +9606,7 @@ mod tests {
         // An entity the world no longer has is left out the same way.
         let mut gone = world.clone();
         gone.remove_entity(ids[1]).unwrap();
-        let (instances, left_out) = bodies.placed_in(&gone, None, &BTreeMap::new());
+        let (instances, left_out) = bodies.placed_in(&gone, None, &BTreeMap::new(), &[]);
         assert_eq!(instances, [poses[0], poses[2]]);
         assert_eq!(left_out, [1]);
         assert_eq!(

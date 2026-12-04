@@ -20,6 +20,7 @@ use crate::pose::{
     Motion, Skeleton, StancePose, lying, matrix, matrix_to_trs, origin, rotate_node, rotation_of,
     two_bone,
 };
+use gamecraft_math::Portable;
 use glam::{Mat4, Quat, Vec3};
 
 /// The joint a weapon is held by, the weapon's node that goes into the fist and the one the
@@ -41,6 +42,10 @@ pub const AIM_PITCH_MAX_DEG: f32 = 80.0;
 /// Aimed, how far the chest turns from the bore, degrees: a right-handed shooter stands with
 /// his left shoulder to the target (the chest faces to the right of the bore).
 pub const BLADE_DEG: f32 = 30.0;
+/// In the first person, at the hip, the chest turns towards the weapon's grip as far as this,
+/// degrees: the weapon is where its hold puts it, and the support hand has to reach its
+/// handguard from the left shoulder.
+pub const FACE_MAX_DEG: f32 = 45.0;
 /// Aimed, the share of the bore's pitch the spine bends, and the most it bends, degrees; the
 /// arms and the weapon take the rest.
 pub const TORSO_PITCH_SHARE: f32 = 0.4;
@@ -229,6 +234,46 @@ impl Skeleton {
         kit: &HoldKit,
         aim: f32,
     ) -> Option<HoldReport> {
+        self.solve(drawn, motion, kit, aim, None)
+    }
+
+    /// [`Skeleton::hold`] for the character the view is through, whose weapon is drawn where
+    /// its hold puts it (`design/held-weapon.md`) and not by its hand: `weapon` is the frame
+    /// the weapon was drawn at, in the body's own axes (the world's frame undone by the
+    /// stance pose's fit). The body takes the pose of that weapon: at the hip the chest turns
+    /// towards the grip ([`FACE_MAX_DEG`] at most), aimed it is the third person's pose; the
+    /// eye relief is not searched (the weapon is where it is) and is reported as it comes
+    /// out. A weapon given is never blended with the low ready: it is drawn as given.
+    pub fn hold_given(
+        &self,
+        drawn: &mut StancePose,
+        motion: &Motion,
+        kit: &HoldKit,
+        weapon: Mat4,
+        aim: f32,
+    ) -> Option<HoldReport> {
+        self.solve(drawn, motion, kit, aim, Some(rigid(weapon)))
+    }
+
+    /// The joints of the skeleton that are the arms: each clavicle and everything under it.
+    pub fn arms(&self) -> Vec<usize> {
+        ["clavicle_l", "clavicle_r"]
+            .iter()
+            .filter_map(|n| self.joint(n))
+            .flat_map(|root| self.under(root))
+            .collect()
+    }
+
+    /// What [`Skeleton::hold`] and [`Skeleton::hold_given`] share: `given`, the frame of a
+    /// weapon already placed (the first person's), `None` for one the pose places itself.
+    fn solve(
+        &self,
+        drawn: &mut StancePose,
+        motion: &Motion,
+        kit: &HoldKit,
+        aim: f32,
+        given: Option<Mat4>,
+    ) -> Option<HoldReport> {
         let m = motion.sane();
         let right = Arm::of(self, 'r')?;
         let left = Arm::of(self, 'l')?;
@@ -252,7 +297,21 @@ impl Skeleton {
         let pitch = m
             .head_pitch_deg
             .clamp(-AIM_PITCH_MAX_DEG, AIM_PITCH_MAX_DEG);
-        let torso_yaw = a * (0.5 * yaw - BLADE_DEG);
+        let torso_yaw = a * (0.5 * yaw - BLADE_DEG)
+            + (1.0 - a)
+                * given
+                    .and_then(|w| {
+                        // The chest's bearing on the grip, left positive.
+                        let chest = self.node(self.roles.chest)?;
+                        let grip = (w * kit.grip).w_axis.truncate();
+                        let d = grip - origin(&globals, chest);
+                        Some(
+                            d.x.patan2(-d.z)
+                                .to_degrees()
+                                .clamp(-FACE_MAX_DEG, FACE_MAX_DEG),
+                        )
+                    })
+                    .map_or(0.0, |face| -face);
         let torso_pitch = a
             * (1.0 - 0.7 * lie)
             * (TORSO_PITCH_SHARE * pitch).clamp(-TORSO_PITCH_MAX_DEG, TORSO_PITCH_MAX_DEG);
@@ -309,6 +368,9 @@ impl Skeleton {
         };
         let mut relief = kit.eye_relief_m.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
         for _ in 0..32 {
+            if given.is_some() {
+                break;
+            }
             let reaches = match left_target(&aimed(relief)) {
                 Some(t) => (t.w_axis.truncate() - shoulder_l).length() <= REACH_SHARE * l_left,
                 None => true,
@@ -326,7 +388,15 @@ impl Skeleton {
         let middle = (shoulder_l + shoulder_r) * 0.5;
         let low_at = middle + Vec3::from(LOW_GRIP_M) - low_turn * (kit.grip.w_axis.truncate() * sk);
         let (aim_q, aim_t) = (rotation_of(w_aimed), w_aimed.w_axis.truncate());
-        let weapon = frame(low_turn.slerp(aim_q, a), low_at.lerp(aim_t, a));
+        let weapon = match given {
+            // The relief as it comes out: the eye behind the sight along the weapon's bore.
+            Some(w) => {
+                let sight_at = w.transform_point3(kit.sight * sk);
+                relief = (sight_at - eye_at).dot(rotation_of(w) * Vec3::NEG_Z);
+                w
+            }
+            None => frame(low_turn.slerp(aim_q, a), low_at.lerp(aim_t, a)),
+        };
 
         // The hands.
         let right_target = rigid(weapon * kit.in_hand.inverse());
