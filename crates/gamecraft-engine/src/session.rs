@@ -176,6 +176,7 @@ const MODULES: &[&[Registration]] = &[
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,
+    crate::debug_cmds::SPECS,
     crate::parts_cmds::SPECS,
     crate::inspect_cmds::SPECS,
     crate::find_cmds::SPECS,
@@ -336,6 +337,7 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// The open screen of the window (the inventory screen) and its layout: the window's,
     /// outside the world, the hash and the journal (`ui_cmds`).
     pub(crate) ui: crate::ui_cmds::Screen,
@@ -385,6 +387,7 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            debug: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
         }
     }
@@ -882,6 +885,19 @@ impl Session {
         }
     }
 
+    /// Active session annotations, in id order.
+    pub fn debug_shapes(&self) -> Arc<[gamecraft_world::debug_draw::Shape]> {
+        self.debug.borrow().snapshot()
+    }
+
+    /// Advances timed annotations on the window's edit clock. While playing, only
+    /// simulation ticks advance the clock.
+    pub fn advance_debug_wall_time(&mut self, seconds: f64) {
+        if self.live.is_none() {
+            self.debug.get_mut().advance(seconds);
+        }
+    }
+
     /// The play log.
     /// The marks the rounds of the running simulation left (holes and dust; a picture's,
     /// `crate::marks`): empty when nothing plays.
@@ -1203,6 +1219,7 @@ impl Session {
         let live = self.live.clone();
         let heights = self.heights.clone();
         let play = self.play.clone();
+        let debug = self.debug.get_mut().clone();
         let mark = self.journal_mark();
         self.journal_stash = None;
         let (revision, view_revision) = (self.revision, self.view_revision);
@@ -1228,6 +1245,7 @@ impl Session {
                 self.live = live;
                 self.heights = heights;
                 self.play = play;
+                *self.debug.get_mut() = debug;
                 match stash {
                     Some(old) => self.journal = old,
                     None => {

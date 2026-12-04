@@ -17,6 +17,7 @@ mod combat_cmds;
 )]
 mod common;
 mod concealment;
+mod debug_draw;
 mod decals;
 mod down_after;
 mod entity_cmds;

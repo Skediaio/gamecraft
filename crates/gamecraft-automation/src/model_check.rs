@@ -272,6 +272,7 @@ impl Host {
             marks: Vec::new(),
             tick: 0,
             hud: None,
+            debug_shapes: Default::default(),
             ui: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.

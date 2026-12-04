@@ -1961,6 +1961,8 @@ pub struct WorldRenderer {
     /// The overlay lines tested against the scene (the tracers' and the reticles'), as last
     /// handed to the renderer; an unchanged set uploads nothing.
     tested_lines: Vec<vc::LineVertex>,
+    top_lines: Vec<vc::LineVertex>,
+    debug_draw: crate::debug_draw::DebugDraw,
     /// Whether the live frames carry a crosshair.
     crosshair: bool,
     synced: Option<GeometryKey>,
@@ -2521,6 +2523,8 @@ impl WorldRenderer {
             effects: Effects::default(),
             reticle_lines: Vec::new(),
             tested_lines: Vec::new(),
+            top_lines: Vec::new(),
+            debug_draw: crate::debug_draw::DebugDraw::default(),
             crosshair: false,
             synced: None,
             last_world: None,
@@ -3254,6 +3258,14 @@ impl WorldRenderer {
         self.crosshair = on;
     }
 
+    /// Replaces the session annotations shown in subsequent frames and pictures.
+    pub fn set_debug_shapes(
+        &mut self,
+        shapes: std::sync::Arc<[gamecraft_world::debug_draw::Shape]>,
+    ) {
+        self.debug_draw.set(shapes);
+    }
+
     /// Draws the tracers of the last effects: those of the view's own projectiles
     /// ([`Effects::own_tracers`]) from the muzzle of the weapon as drawn this frame, coming
     /// onto their true path ([`effects::converge`]), the rest where the simulation has them.
@@ -3273,22 +3285,27 @@ impl WorldRenderer {
             .flat_map(|t| effects::tracer_segments(&t))
             .flat_map(|s| line_pair(&s))
             .collect();
-        self.set_tested_lines();
     }
 
-    /// Hands the renderer the overlay lines that are tested against the scene: the tracers'
-    /// followed by the dots of the reticles in view ([`Self::place_reticle_dots`]). An unchanged
-    /// set uploads nothing.
-    fn set_tested_lines(&mut self) {
-        let lines: Vec<vc::LineVertex> = self
+    /// Uploads changed overlay lines. Debug geometry shares the scene-depth pass with
+    /// tracers and reticles, with a second queue for annotations drawn over occluders.
+    fn place_overlay_lines(&mut self, view: Mat4, proj: Mat4, size: [u32; 2], sights: &[Segment]) {
+        let (tested, top) = self.debug_draw.frame(view, proj, size);
+        let tested: Vec<_> = self
             .tracer_lines
             .iter()
+            .chain(&self.reticle_lines)
             .copied()
-            .chain(self.reticle_lines.iter().copied())
+            .chain(tested.iter().flat_map(line_pair))
             .collect();
-        if lines != self.tested_lines {
-            self.renderer.set_overlay_lines(&lines);
-            self.tested_lines = lines;
+        if tested != self.tested_lines {
+            self.renderer.set_overlay_lines(&tested);
+            self.tested_lines = tested;
+        }
+        let top: Vec<_> = top.iter().chain(sights).flat_map(line_pair).collect();
+        if top != self.top_lines {
+            self.renderer.set_overlay_lines_on_top(&top);
+            self.top_lines = top;
         }
     }
 
@@ -3329,7 +3346,6 @@ impl WorldRenderer {
                 })
             })
             .collect();
-        self.set_tested_lines();
     }
 
     /// The dots of the reticles in view from `camera`, on the frames their items draw their
@@ -3650,15 +3666,12 @@ impl WorldRenderer {
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
         self.renderer.set_camera(view, proj, eye);
-        let sights: Vec<vc::LineVertex> = if self.crosshair {
+        let sights = if self.crosshair {
             effects::crosshair_segments(camera, self.size.1)
-                .iter()
-                .flat_map(line_pair)
-                .collect()
         } else {
             Vec::new()
         };
-        self.renderer.set_overlay_lines_on_top(&sights);
+        self.place_overlay_lines(view, proj, [self.size.0, self.size.1], &sights);
         // Kept as soon as the frame is recorded: the renderer's statistics are overwritten by
         // the next picture, which goes through the same frame path.
         let stats = {
@@ -5354,6 +5367,7 @@ impl WorldRenderer {
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
         self.place_reticle_dots(&request.camera, aspect, height, request.time_s);
+        self.place_overlay_lines(view, proj, [width, height], &[]);
         // The stars of the world at the time of the last sync, as a frame has them.
         self.set_stars();
         // A picture takes the exposure its scene asks for at its own eye, at once (no eye has

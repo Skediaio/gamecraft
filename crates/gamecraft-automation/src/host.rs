@@ -282,6 +282,8 @@ pub struct RenderRequest {
     /// for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hud`.
     pub hud: Option<HudRequest>,
+    /// Session annotations to draw over this picture.
+    pub debug_shapes: std::sync::Arc<[gamecraft_world::debug_draw::Shape]>,
     /// `view.render`'s `ui`: the inventory screen over the picture (what it shows, worked out
     /// by the engine, [`gamecraft_engine::Session::ui_view_for`], and the pack's layout);
     /// `None` for a picture without one. A renderer applies it as

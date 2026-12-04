@@ -371,6 +371,7 @@ impl Pictures for GpuPictures {
             .set_map(request.map.as_ref().and_then(|map| map_frame(map, world)));
         // The HUD over the picture (`view.render`'s `hud`): what the profile shows for the
         // followed character, drawn as the window draws it.
+        gpu.renderer.set_debug_shapes(request.debug_shapes.clone());
         gpu.renderer.set_hud(
             request
                 .hud

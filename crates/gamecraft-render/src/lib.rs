@@ -80,6 +80,7 @@ mod blit;
 pub mod cables;
 mod camera;
 mod culling;
+mod debug_draw;
 pub mod decals;
 pub mod effects;
 pub mod held;

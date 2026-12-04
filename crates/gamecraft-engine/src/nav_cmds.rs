@@ -140,6 +140,12 @@ fn path_spec() -> CommandSpec {
             )
             .required(),
             param("to", T::Any, "Where it ends, as `from`.").required(),
+            param(
+                "debug",
+                T::Boolean,
+                "Draw a found path in the nav.path group.",
+            )
+            .default(json!(false)),
             agent_param(),
             param(
                 "snap_m",
@@ -794,16 +800,59 @@ fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let heights = s.current_heights();
     let from = place(p, "from", world, heights)?;
     let to = place(p, "to", world, heights)?;
+    let debug = p.bool("debug")?.unwrap_or(false);
     s.with_nav(|src| {
         src.key = Some(key);
         let result = path::find_path(src, key, from, to, snap_m);
         let ms = Session::elapsed_ms(src.clock, src.started);
         let agent = agent_json(agent);
         Ok(match result {
-            PathResult::Found(found) => found_json(found, ms, agent),
+            PathResult::Found(found) => {
+                if debug {
+                    draw_path(s, &found)?;
+                }
+                found_json(found, ms, agent)
+            }
             PathResult::NotFound(miss) => not_found_json(miss, ms, agent),
         })
     })
+}
+
+fn draw_path(session: &Session, found: &Found) -> Result<(), CommandError> {
+    use crate::debug_cmds::{MAX_POINTS, add_query_shapes};
+    use gamecraft_world::debug_draw::Geometry;
+
+    // Consecutive polylines share their end point.
+    let segments = found
+        .points
+        .windows(2)
+        .step_by(MAX_POINTS - 1)
+        .enumerate()
+        .map(|(index, _)| {
+            let start = index * (MAX_POINTS - 1);
+            let points = found
+                .points
+                .iter()
+                .skip(start)
+                .take(MAX_POINTS)
+                .map(|p| p.metres())
+                .collect();
+            Geometry::Polyline { points }
+        });
+    let single = found
+        .points
+        .first()
+        .filter(|_| found.points.len() == 1)
+        .map(|p| Geometry::Sphere {
+            center: p.metres(),
+            radius: 0.12,
+        });
+    add_query_shapes(
+        session,
+        "nav.path",
+        [0.0, 1.0, 0.2, 1.0],
+        segments.chain(single),
+    )
 }
 
 fn found_json(found: Found, ms: Option<f64>, agent: Value) -> Value {
