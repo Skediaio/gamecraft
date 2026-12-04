@@ -148,12 +148,14 @@ give the same bits natively and in the browser. One step:
    from the state it entered in the same step, at most 8 times (a cycle without conditions or a
    least time is cut there and reported); one with a least time ends the step.
 3. **The crossfade.** A new state fades in over its transition's fade (else the machine's), over
-   all that still played. The shares: the state now by how far its fade has come (0 to 1, and
-   exactly 1 from its fade's end), each state under it by what the fades above leave, so the
-   shares sum to one at every time. When a state's share is exactly the whole picture the rest
-   is dropped: from then on the picture is that state's own, to the bit. At most four states
-   play at once; beyond, the oldest goes and the rest are scaled to one again. The first step
-   enters a state without a fade and sees no edge: every parameter was what it is now.
+   all that still played. Its fade begins with the next step: a state entered on a step has
+   not begun to fade in at that step's end (its share is 0, as the renderer always had it). The
+   shares: the state now by how far its fade has come (0 to 1, and exactly 1 from its fade's
+   end), each state under it by what the fades above leave, so the shares sum to one at every
+   time. When a state's share is exactly the whole picture the rest is dropped: from then on
+   the picture is that state's own, to the bit. At most four states play at once; beyond, the
+   oldest goes and the rest are scaled to one again. The first step enters a state without a
+   fade and sees no edge: every parameter was what it is now.
 4. **What comes back** (`Active`): the states that still play, the oldest first and the last
    the one now, each with its share and its clocks, and the problems of the step.
 

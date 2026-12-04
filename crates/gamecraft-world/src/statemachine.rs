@@ -1788,11 +1788,18 @@ mod tests {
             let sum: f32 = out.layers.iter().map(|l| l.share).sum();
             assert!((sum - 1.0).abs() < 1e-6, "{sum}");
         }
-        // The shares are each state's fade-in times what the fades above leave: three
-        // states, the oldest under one half way and one just begun.
+        // The shares are each state's fade-in times what the fades above leave. A state
+        // entered on a step has not begun to fade in at that step's end (as the renderer
+        // always had it); the next steps bring it in over the machine's fade.
         let mut instance = Instance::new();
         let p = params(&m, &[("want", Value::Number(0.0))]);
-        instance.step(&m, &Fixed(1.0), &p, 10.0);
+        let out = instance.step(&m, &Fixed(1.0), &p, 10.0);
+        assert_eq!(out.layers.len(), 1, "the start state, without a fade");
+        near(out.layers[0].share, 1.0, "the start state");
+        let p = params(&m, &[("want", Value::Number(1.0))]);
+        let out = instance.step(&m, &Fixed(1.0), &p, DEFAULT_FADE_S * 0.5);
+        assert_eq!(out.layers.len(), 2);
+        near(out.layers[1].share, 0.0, "just entered");
         let p = params(&m, &[("want", Value::Number(1.0))]);
         let out = instance.step(&m, &Fixed(1.0), &p, DEFAULT_FADE_S * 0.5);
         assert_eq!(out.layers.len(), 2);
@@ -1805,12 +1812,23 @@ mod tests {
         near(out.layers[2].share, 0.0, "just begun");
         let sum: f32 = out.layers.iter().map(|l| l.share).sum();
         near(sum, 1.0, "three layers");
+        let p = params(&m, &[("want", Value::Number(3.0))]);
+        let out = instance.step(&m, &Fixed(1.0), &p, 0.0);
+        assert_eq!(out.layers.len(), 4);
         assert_eq!(instance.layers().len(), MAX_LAYERS);
+        // A long step: the third's fade is finished and covers everything under it; the
+        // fourth, entered on this step, has not begun to fade in.
         let p = params(&m, &[("want", Value::Number(4.0))]);
         let out = instance.step(&m, &Fixed(1.0), &p, 5.0);
-        assert_eq!(out.layers.len(), 1, "the finished fade covers the rest");
-        assert_eq!(out.layers[0].share, 1.0);
+        assert_eq!(out.layers.len(), 2, "the finished fade covers the rest");
+        assert_eq!(out.layers[0].state, 3);
+        near(out.layers[0].share, 1.0, "the third, finished");
+        assert_eq!(out.layers[1].state, 4);
+        near(out.layers[1].share, 0.0, "the fourth, just begun");
+        let out = instance.step(&m, &Fixed(1.0), &p, DEFAULT_FADE_S);
+        assert_eq!(out.layers.len(), 1, "and then the fourth covers it");
         assert_eq!(out.layers[0].state, 4);
+        near(out.layers[0].share, 1.0, "the fourth alone");
     }
 
     /// A cycle of transitions without conditions or a least time is bounded in one step and
