@@ -2174,6 +2174,7 @@ mod tests {
             root,
             hold.sight_m
         ));
+    }
 
     /// A reload under way tilts the first person's weapon as the third person's is tilted,
     /// and brings it in towards the body, by the tilt's share: nothing of it at the start and
