@@ -457,8 +457,10 @@ pub trait Pictures {
 
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their
-    /// own paths). The host calls it before [`Pictures::render`] for every model asset the
-    /// world shows that it has not handed over yet, and again for a model whose files changed
+    /// own paths), and of a state machine graph the project has, by its path in a pack
+    /// (`graphs/<id>.json`; `docs/design/state-machines.md`). The host calls it before
+    /// [`Pictures::render`] for every model asset the world shows that it has not handed over
+    /// yet, and again for a model whose files changed
     /// on disk since (`asset.reimport` rewrites a pack's models in place): a picture after
     /// that shows the model as its new bytes read, which a reimport makes the same picture.
     /// The default keeps nothing.
