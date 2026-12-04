@@ -8,6 +8,50 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: A lens magnifies through the tangent, is declared in its reticle, and is looked through; a key nobody reads is a note; `model check` follows a link
+
+The orchestrator's decision for a game's four requests (Salvo, *Fourteenth batch*: sights in the
+first person, quiet extras, linked models), built 2026-12-04 (`design/held-weapon.md`,
+*Magnification* and *An aperture sight*; `design/attachments.md`, *A key nobody reads is a note*).
+
+- **The rule of the magnification is the tangent's.** The field aimed through a lens of
+  magnification `m` is `2 atan(tan(half the aimed field) / m)`, so an object spans `m` times the
+  pixels it spans in the same aimed view at 1x, whatever its distance; `m` is met along the
+  aim's way (nothing at the hip), and the focus's `focus_zoom` narrows what is left, as it
+  narrows the plain view. A lens that declares `field_of_view_deg` shows exactly that field on
+  the sights. Why not the focus's share (`field x zoom`): a share is the same for every lens
+  and says nothing of an object's pixels; a game asks for 4x and measures pixels. Why the
+  tangent and not the angle (`field / m`): a lens magnifies angles by their tangents (an object
+  of angular size `a` is seen at `atan(m tan a)`), so `field / m` would be 5 % off at 4x over
+  60 degrees. 
+- **The telescope is declared in the reticle** (`extras.gamecraft.reticle`: `magnification`,
+  `field_of_view_deg`, `reticle_image`, `eyepiece_diameter_m`, `eye_relief_m`), not in the
+  hold: the hold is the weapon's, a lens is the optic's, a weapon carries whatever optic is
+  mounted on it, and the reader of the reticle already refuses a broken field there. A broken
+  field is a warning naming it and the field is left out (not the default), so a typo never
+  turns a red dot into a 4x scope; a lens with nothing usable declared is no telescope.
+- **Looking through it:** while the eye is on the sight line of a telescopic lens (a reticle
+  image or an eyepiece declared) the optic's own model is not drawn (the eye would be inside
+  its eyepiece); the reticle image is drawn in the first focal plane, its height the lens's
+  true field against the picture's, and outside the disc of the eyepiece the picture is black,
+  not blurred: a blur costs a pass over the whole picture and shows nothing the black does not.
+  The HUD and a held view stay on top.
+- **The eye relief is the weapon's, per weapon**, in its hold (`eye_relief_m`, default 0.2 as
+  before); an optic may declare its own in its reticle. A lens-less sight at a relief of 0.10 m
+  or less (a weld) is looked through: the near plane of the view goes past the rear sight, to
+  the relief and 2 cm, so the rear sight is drawn around the view, not over it. A per-node
+  `hides` would have needed the model to say which node is the rear sight; the near plane is
+  what the declared relief already means.
+- **A key nobody reads is a note.** The other keys of a socket node's `extras.gamecraft` are
+  the pack's own (the hand a socket is for, where its numbers came from): `model check` says
+  once, under the node, that the engine does not read them, and nothing else does (no picture,
+  no window, no `asset.list` warning). A misspelling of `hides` or `covers` within one letter
+  still warns, with the nearest name: a pack that writes `hide` meant `hides`.
+- **`model check` follows a link inside the read root**: a pack's `assets` may be a link to a
+  folder elsewhere, and the game reads through it, so the check does too; the link's own place
+  must be inside the root, and `..`, an absolute path outside it and a folder outside it are
+  refused as before. A link is no licence to write: writes still go through the root check.
+
 ### 2026-12-03: The HUD and the inventory screen are drawn with egui
 
 The developer's decision: the heads-up display and the inventory screen are drawn with
