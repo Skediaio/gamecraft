@@ -84,6 +84,11 @@ is refused, naming both. Only fed launchers (on an item with a well) use `chambe
   to rest.
 - **State in the hash** only where these exist: the held slot, a switch or reload under way, the
   chamber and the well's magazine (its rounds).
+- **The HUD** (`design/hud.md`) reads the well's magazine: `weapon.magazine.rounds` is what is
+  left (a chambered round included), `weapon.magazine.capacity` and `.share` the magazine item's
+  `capacity` (30 in the kits), never the launcher's default; with an empty well the capacity is
+  `null` and there is no share. The weapon item in the hands is found by one rule
+  (`World::held_weapon_of`), the same the simulation's launcher follows.
 
 ## Transfer, loot and weight (slice 3)
 
@@ -108,7 +113,10 @@ or reload (the reload countdown stands still).
 
 **Interactables.** A down character with a lootable container (`loot_prompt`) and an item on the
 ground (`pickup_prompt`) are interactable without an `interactable` component; `interact` emits
-the usual event.
+the usual event. One rule in the simulation says what is one now (`events.rs`: reach and
+prompt): the HUD binding `interact.prompt` reads the prompt of the very target `interact` would
+act on, so a lootable body shows its `loot_prompt` and an item on the ground its `pickup_prompt`;
+an explicit `interactable` wins (2026-12-04).
 
 **Load.** The character's optional `load {exclude_tags, curve}`: a piecewise linear curve of
 `counted_kg` (carried mass minus the own mass of items with an excluded tag) clamped at its ends,
@@ -116,6 +124,20 @@ giving `speed` (multiplies walk and run speeds), `sway` (the spread) and `fatigu
 wears faster: `handling.fatigue` does not exist in this tree). Worked out when what a character
 carries changes, kept in the simulation only where not all 1; a world without a curve hashes
 as before. Every character reports `load` in `sim.step`, `sim.state` and `entity.get`.
+
+**`pickup_order` across worn containers.** A pick up without `to` tries the names of the
+character container's `pickup_order` in order and goes into the first slot that takes the item
+(with no `pickup_order`: the container's own slots in order). A name is looked up in the
+character's own container first, then in each container worn in its slots, in slot order and by
+the item's place in the slot, and so on down the worn tree to the nesting limit; the first match
+wins (`World::slots_named_in_tree`, the lookup `reload_from` uses too). So a body may name
+`["main", "hand"]` with `main` the assault pack's slot: the pack worn, a pick up lands in it;
+the pack taken off, the name matches nothing now, drops out of the search, and the hand takes
+the item. The same names are what the screen's own pane tries (`design/ui.md`). A world is
+refused whose `pickup_order` names a slot nobody has (a typo): the error names the field, the
+slots of the container, those of what it wears, and the nearest. A name that is a slot of another
+container of the world or of the prefabs (the pack's, before the pack is worn) is valid, so a
+body can be written before its pack is put on (2026-12-04).
 
 **Decisions.** Reach uses the standing eye whatever the stance. The drop lands 0.8 m ahead (a
 game master needs `at`). `inventory.find` is capped at the reach. The pickup default slot comes

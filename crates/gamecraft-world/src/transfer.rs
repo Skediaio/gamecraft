@@ -16,6 +16,7 @@ use crate::inventory::{Lootable, NESTING_MAX, check_tags, is_tag};
 use crate::stowage::{Inside, MassNotes, Reason, Refusal, StowError};
 use crate::{Component, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// How far a character reaches by default, metres from its eye.
 pub const REACH_DEFAULT_M: f64 = 2.0;
@@ -609,36 +610,118 @@ impl World {
         Ok(())
     }
 
-    /// The first slot of `who`'s own container, in its `pickup_order` (else in slot order),
-    /// that takes `item` now; the refusal of the first slot when none does.
-    fn pickup_slot(&self, who: &Entity, item: EntityId, units: u32) -> Result<String, StowError> {
-        let Some(container) = who.container() else {
-            return Err(StowError::Bad(format!(
-                "entity {} has no `container` component, so a pick up has nowhere to put the \
-                 item by itself: give `to`",
-                who_label(who)
-            )));
-        };
-        let names: Vec<&str> = if container.pickup_order.is_empty() {
-            container.slots.iter().map(|s| s.name.as_str()).collect()
-        } else {
-            container.pickup_order.iter().map(String::as_str).collect()
-        };
+    /// Where a slot name of the container tree rooted at `root` is, in search order: the
+    /// slot of `root` itself first, then those of the containers in its slots (a pack worn on
+    /// the back, a vest), each in slot order and by the item's place in the slot, and so on
+    /// down the worn tree to [`NESTING_MAX`] levels; the first match wins. As (container, slot
+    /// index). How a name of a `reload_from` list and of a `pickup_order` is looked up
+    /// (`docs/design/inventory.md`); a name the tree does not have gives nothing.
+    pub fn slots_named_in_tree(&self, root: EntityId, name: &str) -> Vec<(EntityId, usize)> {
+        let mut found = Vec::new();
+        let mut seen: BTreeSet<EntityId> = BTreeSet::from([root]);
+        let mut level: Vec<EntityId> = vec![root];
+        for _ in 0..NESTING_MAX {
+            let mut next = Vec::new();
+            for id in &level {
+                let Some(container) = self.entity(*id).and_then(Entity::container) else {
+                    continue;
+                };
+                if let Some(at) = container.slots.iter().position(|s| s.name == name) {
+                    found.push((*id, at));
+                }
+                for item in container.items() {
+                    if self.entity(item).is_some_and(|e| e.container().is_some())
+                        && seen.insert(item)
+                    {
+                        next.push(item);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            level = next;
+        }
+        found
+    }
+
+    /// The first of `candidates` (a container and a slot of it, in the order to try) that
+    /// takes `units` units of `item` now ([`World::check_stow`]); when none does, the refusal
+    /// of the first, so the sentence says why.
+    pub fn first_stowable(
+        &self,
+        item: EntityId,
+        units: u32,
+        candidates: &[(EntityId, String)],
+    ) -> Result<(EntityId, String), StowError> {
         let mut first: Option<StowError> = None;
-        for name in &names {
-            match self.check_stow(item, who.id, name, units) {
-                Ok(()) => return Ok((*name).to_owned()),
+        for (container, slot) in candidates {
+            match self.check_stow(item, *container, slot, units) {
+                Ok(()) => return Ok((*container, slot.clone())),
                 Err(e) => {
                     first.get_or_insert(e);
                 }
             }
         }
-        Err(first.unwrap_or_else(|| {
-            StowError::Bad(format!(
-                "entity {} has no slots, so a pick up has nowhere to put the item",
+        Err(first
+            .unwrap_or_else(|| StowError::Bad("no slot to put the item in was given".to_owned())))
+    }
+
+    /// The slots a pick up without a target slot tries for `who`, in order: each name of its
+    /// container's `pickup_order` where the container tree has it
+    /// ([`World::slots_named_in_tree`]: its own slots first, then those of what it wears; a
+    /// name whose slot is not worn now, as a pack taken off, is left out); without a
+    /// `pickup_order`, its own slots in the order it lists them.
+    pub fn pickup_candidates(&self, who: EntityId) -> Vec<(EntityId, String)> {
+        let Some(container) = self.entity(who).and_then(Entity::container) else {
+            return Vec::new();
+        };
+        if container.pickup_order.is_empty() {
+            return container
+                .slots
+                .iter()
+                .map(|s| (who, s.name.clone()))
+                .collect();
+        }
+        let slot_name = |(container, at): (EntityId, usize)| {
+            let slot = self
+                .entity(container)
+                .and_then(Entity::container)
+                .and_then(|c| c.slots.get(at))
+                .map_or(String::new(), |s| s.name.clone());
+            (container, slot)
+        };
+        container
+            .pickup_order
+            .iter()
+            .flat_map(|name| self.slots_named_in_tree(who, name))
+            .map(slot_name)
+            .filter(|(_, slot)| !slot.is_empty())
+            .collect()
+    }
+
+    /// The first slot of `who`'s own container, in its `pickup_order` (else in slot order),
+    /// that takes `item` now; the refusal of the first slot when none does.
+    fn pickup_slot(&self, who: &Entity, item: EntityId, units: u32) -> Result<SlotRef, StowError> {
+        if who.container().is_none() {
+            return Err(StowError::Bad(format!(
+                "entity {} has no `container` component, so a pick up has nowhere to put the \
+                 item by itself: give `to`",
                 who_label(who)
-            ))
-        }))
+            )));
+        }
+        let candidates = self.pickup_candidates(who.id);
+        if candidates.is_empty() {
+            return Err(StowError::Bad(format!(
+                "entity {} has no slot to pick things up into: its `pickup_order` names {}, \
+                 and neither its own slots nor those of what it wears have them; give `to`",
+                who_label(who),
+                who.container()
+                    .map_or(String::new(), |c| c.pickup_order.join(", "))
+            )));
+        }
+        self.first_stowable(item, units, &candidates)
+            .map(|(container, slot)| SlotRef { container, slot })
     }
 
     /// Checks a transfer `who` asks for as the game's move, and says what it comes to: the
@@ -717,7 +800,8 @@ impl World {
             (TransferKind::Drop, _) => None,
             (_, Some((container, slot))) => Some((container, slot.to_owned())),
             (TransferKind::Pickup, None) => {
-                Some((actor.id, self.pickup_slot(actor, request.item, units)?))
+                let to = self.pickup_slot(actor, request.item, units)?;
+                Some((to.container, to.slot))
             }
             (TransferKind::Move, None) => {
                 return Err(StowError::Bad(

@@ -846,9 +846,11 @@ fn pickup_spec() -> CommandSpec {
          with `who`): it must not be down, the item must be within its `reach_m` of its eye, \
          and the slot must take it (`out_of_reach`, `down`, `busy`, `moving`, then \
          `not_accepted`, `full_count`, `full_volume`, `full_mass`, `too_deep`). Without `to` the \
-         item goes into the first slot of the character's own container that takes it, in the \
-         container's `pickup_order` (else in slot order); the refusal of the first slot names \
-         why when none does. It takes the `access_s` of the slot it goes into, queues like a \
+         item goes into the first slot that takes it among those the character's `pickup_order` \
+         names (else among the slots of its own container, in order): a name is looked up in the \
+         character's own container first, then in each container it wears (a pack's `main`); a \
+         name whose slot is not worn now is skipped. The refusal of the first slot names why \
+         when none does. It takes the `access_s` of the slot it goes into, queues like a \
          move while the simulation runs and then emits `item_picked` (or `inventory_failed`); \
          on a document that is not playing it lands at once. An item in a slot is moved with \
          `inventory.move`.",
@@ -864,7 +866,8 @@ fn pickup_spec() -> CommandSpec {
                 "to",
                 T::Object,
                 "The slot to put it in: {\"container\": id or name, \"slot\": name}. Left out: \
-                 the first slot of the character's own container that takes it.",
+                 the first slot that takes it among those the character's `pickup_order` names \
+                 (its own slots, then those of what it wears; else its own slots in order).",
             ),
         ],
         "{item, from: null, to: {container, slot, index (null until it has landed)}, done_at_s \

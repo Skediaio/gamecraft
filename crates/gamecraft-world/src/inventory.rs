@@ -578,7 +578,10 @@ pub struct Container {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loot_prompt: Option<String>,
     /// The slots a pick up without a target slot tries, in order; left out: every slot in
-    /// the order the container lists them.
+    /// the order the container lists them. Each name is a slot of this container or of a
+    /// container worn in its slots (a pack's `main`), found by
+    /// [`World::slots_named_in_tree`]; a name whose slot is not worn now is skipped, so a pack
+    /// taken off simply drops out and the next name is tried.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pickup_order: Vec<String>,
 }
@@ -643,21 +646,11 @@ impl Container {
                 format!("at most {SLOTS_MAX} slot names"),
             ));
         }
+        // Whether a name is a slot (of this container, of one worn in its slots, or of another
+        // container of the world) is checked where the world is known (`World::check_pickup_order`).
         for (i, name) in self.pickup_order.iter().enumerate() {
-            if self.slot(name).is_none() {
-                let names: Vec<&str> = self.slots.iter().map(|s| s.name.as_str()).collect();
-                return Err(ctx.invalid(
-                    format!("container.pickup_order[{i}]"),
-                    format!("{name:?}"),
-                    format!(
-                        "the name of a slot of the container; its slots are {}",
-                        if names.is_empty() {
-                            "none".to_owned()
-                        } else {
-                            names.join(", ")
-                        }
-                    ),
-                ));
+            if !is_tag(name) {
+                return Err(tag_error(ctx, format!("container.pickup_order[{i}]"), name));
             }
             if self.pickup_order.iter().take(i).any(|n| n == name) {
                 return Err(ctx.invalid(
