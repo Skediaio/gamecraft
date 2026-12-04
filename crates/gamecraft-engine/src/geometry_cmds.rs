@@ -24,6 +24,7 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::{Portable, rad_to_deg};
 use gamecraft_sim::ray::{self, Found, PlantCylinder, along, normalize};
 use gamecraft_sim::vegetation;
+use gamecraft_world::debug_draw::Geometry;
 use gamecraft_world::{Entity, WaterArea, depth_at, surface_at, water_areas};
 use serde_json::{Map, Value, json};
 
@@ -292,6 +293,12 @@ fn raycast_spec() -> CommandSpec {
              starts inside a shape hits it at distance 0. {NOT_HIT}"
         ),
         vec![
+            param(
+                "debug",
+                T::Boolean,
+                "Draw the ray and its hit in the query.raycast group.",
+            )
+            .default(json!(false)),
             param("origin", T::Point3, "Where the ray starts.")
                 .required()
                 .unit("m"),
@@ -344,7 +351,36 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     }
     let plants = p.bool("plants")?.unwrap_or(false);
-    let Some(found) = cast(session, origin, dir, max_m, plants) else {
+    let debug = p.bool("debug")?.unwrap_or(false);
+    if debug {
+        crate::debug_cmds::check_point(origin, "origin")?;
+    }
+    let found = cast(session, origin, dir, max_m, plants);
+    if debug {
+        let reach = crate::debug_cmds::check_point(
+            along(
+                origin,
+                dir,
+                found.as_ref().map_or(max_m, |hit| hit.hit.distance_m),
+            ),
+            "origin and max_m",
+        )?;
+        let ray = Geometry::Line {
+            from: origin,
+            to: reach,
+        };
+        let hit = found.as_ref().map(|_| Geometry::Sphere {
+            center: reach,
+            radius: 0.12,
+        });
+        crate::debug_cmds::add_query_shapes(
+            session,
+            "query.raycast",
+            [0.0, 0.85, 1.0, 1.0],
+            std::iter::once(ray).chain(hit),
+        )?;
+    }
+    let Some(found) = found else {
         return Ok(json!({"hit": false}));
     };
     let mut v = Map::new();

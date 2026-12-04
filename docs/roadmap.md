@@ -71,8 +71,9 @@ found these gaps, now part of the milestones named:
   only the shadows use one), sprites in the world and tile maps (today sprites are only quads
   over the screen), drawn by VisionCraft.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
-- **Debug drawing** (M1): lines, boxes, spheres and text in the world, put there by a command
-  and seen in the window and in `view.render`, so an agent can show what it means.
+- **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
+  `view.render`, including optional overlays for raycasts and navigation paths
+  ([design](design/debug-draw.md)).
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
   (M7), both in pack files.
 - **Music and a mixer** (M8): music tracks and buses with volumes, set by commands and scripts.

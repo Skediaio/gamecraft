@@ -1738,6 +1738,7 @@ impl Game {
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
+        self.session_mut().advance_debug_wall_time(frame_s);
         self.gm_begin(frame_s);
         self.refresh_controls();
         // The time of the controls: a hold or a long press that is due turns on, before the

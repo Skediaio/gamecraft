@@ -276,6 +276,7 @@ impl Host {
             marks: Vec::new(),
             tick: 0,
             hud: None,
+            debug_shapes: Default::default(),
             ui: None,
             pause: None,
         };

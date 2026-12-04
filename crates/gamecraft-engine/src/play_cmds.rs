@@ -591,6 +591,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let tick = sim.tick();
         let events = sim.take_events();
         let fired = sim.take_fired();
+        session.debug.get_mut().step();
         note_marks(session, &events, &calibres);
         crate::hud_cmds::note(session, &events, &fired);
         crate::ui_cmds::note(session, &events);

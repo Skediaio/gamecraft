@@ -76,6 +76,7 @@ pub mod camera;
 mod combat;
 mod component;
 pub mod cooked;
+pub mod debug_draw;
 pub mod decal;
 mod entity;
 mod environment;

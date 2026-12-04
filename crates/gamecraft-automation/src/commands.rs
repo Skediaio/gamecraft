@@ -1043,6 +1043,7 @@ impl Host {
                 .unwrap_or_default(),
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud,
+            debug_shapes: self.session.debug_shapes(),
             ui,
         };
         #[cfg(not(target_arch = "wasm32"))]
