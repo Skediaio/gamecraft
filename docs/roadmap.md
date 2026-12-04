@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-11-30. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-04. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
