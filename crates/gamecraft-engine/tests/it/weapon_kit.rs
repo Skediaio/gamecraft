@@ -1061,3 +1061,88 @@ fn a_trigger_held_through_a_switch_fires_nothing_until_pressed_again() {
         "it fires while it is held: {fired:?}"
     );
 }
+
+/// Contract 3.2, unchanged by the rules above: a press of another slot during a switch still
+/// replaces the target, counted from the item still in the hands.
+#[test]
+fn another_slot_pressed_during_a_switch_still_replaces_its_target() {
+    let mut s = rifleman_with(Options {
+        gadget: true,
+        ..Options::default()
+    });
+    run(&mut s, "sim.start", json!({}));
+    // primary -> sidearm under way (84 ticks); 20 ticks in the gadget (key 5) is pressed:
+    // the target is replaced, from the rifle still in the hands: 1.0 + 0.4 = 84 ticks again.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 20}));
+    assert_eq!(state(&mut s)["switching"]["to"], "sidearm");
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 5}),
+    );
+    let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert!(events(&step, "weapon_switched").is_empty());
+    let c = state(&mut s);
+    assert_eq!(c["switching"]["to"], "gadget", "{c}");
+    assert_eq!(c["switching"]["left_s"], json!(84.0 * gamecraft_sim::DT));
+    let (found, _, ticks) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(ticks, 84, "the replaced switch takes its whole time");
+    assert_eq!(
+        (found[0]["from_slot"].clone(), found[0]["to_slot"].clone()),
+        (json!("primary"), json!("gadget"))
+    );
+}
+
+/// Decided 2026-12-05: the rule holds for a weapon without fire modes too. Such a launcher
+/// fires while `fire` is held; held through the switch that draws it, it fires nothing until
+/// the trigger is let go and pressed again.
+#[test]
+fn a_weapon_without_fire_modes_waits_for_a_press_after_its_switch_too() {
+    let mut s = rifleman();
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Pistol A", "component": {"type": "launcher", "muzzle_velocity_mps": 360.0,
+            "dispersion_mrad": 0, "rate_s": 0.1, "reload_s": 1.0, "ballistic_coefficient": 200.0}}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    // Drawn with the trigger at rest: it fires while `fire` is held, two shots here.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    assert_eq!(until(&mut s, "weapon_switched", 200).0.len(), 1);
+    let c = state(&mut s);
+    assert!(c.get("fire_mode").is_none(), "no modes: {c}");
+    assert_eq!(fire(&mut s, 2), ["ball_p"; 2]);
+    assert_eq!(state(&mut s)["magazine"]["left"], 6);
+    // Away to the rifle and back with the trigger held: nothing fires on the tick it lands
+    // nor while the trigger stays held.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true, "weapon_slot": 1}),
+    );
+    assert_eq!(until(&mut s, "weapon_switched", 200).0.len(), 1);
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "weapon_slot": 3}),
+    );
+    let (found, fired, _) = until(&mut s, "weapon_switched", 200);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(fired.is_empty(), "{fired:?}");
+    let step = run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert!(shots_in(&step).is_empty());
+    assert_eq!(state(&mut s)["magazine"]["left"], 6);
+    // Let go and hold: it fires while it is held.
+    assert_eq!(fire(&mut s, 2), ["ball_p"; 2]);
+    assert_eq!(state(&mut s)["magazine"]["left"], 4);
+}
