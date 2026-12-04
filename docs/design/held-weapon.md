@@ -324,7 +324,11 @@ character without a weapon in its hands spends the press without effect. **Nothi
 until the weapon is up**, whatever the trigger does: a trigger clicked or held while it is
 down is a shot asked for, made once in the tick the weapon is up (a click, or the first tick
 of a hold). The first tick of a raise counts for itself, so a press at tick N has the weapon
-up at N plus the raise's ticks, and the shot asked for goes in that tick. The simulation
+up at N plus the raise's ticks, and the shot asked for goes in that tick. A run that starts
+before the weapon is up puts it back down, and the shot asked for goes with the raise: it
+fires when the weapon comes up, not at the end of a run nobody aimed. (The Skirmish's
+scripted player fires for half a second a fight for this reason: it arrives running, and its
+first shot goes 15 ticks after the run stops.) The simulation
 keeps who is down, who is coming up and who asked for a shot (`gamecraft_sim::lower`),
 hashed after its own mark and only while any of them is, so a world and a script that never
 lower a weapon keep every hash. `sim.state` lists it under the character as
