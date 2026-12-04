@@ -385,6 +385,13 @@ impl Pictures for GpuPictures {
                 dragging: None,
             }
         }));
+        // The pause menu over the picture (`ui: "pause"`): what the host says it shows.
+        gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
+            gamecraft_render::pause::PauseFrame {
+                view: std::sync::Arc::new(menu.view.clone()),
+                pointer: None,
+            }
+        }));
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         // The lamps the running world switched, and where the character seen through looks:

@@ -99,6 +99,7 @@ pub mod mesh;
 pub mod model;
 pub mod obstruct;
 pub mod parts;
+pub mod pause;
 mod plants;
 pub mod playback;
 pub mod pose;

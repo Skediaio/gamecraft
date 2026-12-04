@@ -191,7 +191,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      `builtin` is the engine's own): what the profile shows for the character \
                      the picture follows (the first character of the world without `follow`), \
                      as hud.state reports it, drawn in the window's way, and the answer's `hud` \
-                     says {profile, drawn}. Left out: no HUD (design/hud.md).",
+                     says {profile, drawn}. A screen (`ui`) is drawn in its place: the two are \
+                     not asked together. Left out: no HUD (design/hud.md).",
                 ),
                 param(
                     "ui",
@@ -858,6 +859,11 @@ impl Host {
             Some("pause") => {
                 if p.get("for").is_some() || p.get("other").is_some() {
                     return Err("`for` and `other` go with `ui`: \"inventory\"".into());
+                }
+                if hud.is_some() {
+                    return Err(
+                        "`hud` and `ui` are each drawn over the picture: one of them".into(),
+                    );
                 }
                 Some(crate::host::PauseRequest {
                     view: self.pause_view(),

@@ -85,9 +85,7 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             host.sync_hud_keys();
             let (entry, error) = sent(host, "hud.set", json!({"profile": profile}));
             sent_out.push(entry);
-            let session = host.session_mut();
-            session.pause_arm(None);
-            session.pause_refusal(error);
+            host.session_mut().pause_refusal(error);
         }
         PauseOp::Rebind { action, key: None } => {
             if host.controls().action(&action).is_none() {
