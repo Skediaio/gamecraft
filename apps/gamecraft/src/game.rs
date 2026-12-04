@@ -1560,17 +1560,24 @@ impl Game {
             .collect()
     }
 
-    /// The `raise_held` key was pressed with a weapon in the player's hands: the simulation
-    /// lowers it on a toggle with the next record. (Through a view of its own, the window
-    /// raises the view as the key is held; `game/held_view.rs`.)
+    /// The `raise_held` key was pressed. What the player carries decides (`game/held_view.rs`
+    /// raises a view): something with a view of its own raises it as the key is held; a
+    /// weapon, and nothing with a view, is lowered on a toggle the simulation keeps, with the
+    /// next record; with neither it is said once.
     fn raise_held_pressed(&mut self) {
+        let carries_view = self
+            .player()
+            .and_then(|id| {
+                held_view::Raised::view_of(self.host.session().current_world(), Some(id))
+            })
+            .is_some();
         let armed = self
             .host
             .session()
             .live()
             .and_then(|sim| self.player().and_then(|id| sim.magazine_of(id)))
             .is_some();
-        if armed {
+        if armed && !carries_view {
             self.raise_asked = self.player();
         } else {
             self.held_view_pressed();
