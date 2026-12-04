@@ -48,6 +48,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "hit-zones",
             "sound-heard",
             "bodies-600-ticks",
+            "character-body-lanes",
             "vault-wall",
             "hurting-fall",
             "expressions",
@@ -287,6 +288,26 @@ fn the_rigid_body_scene_hashes_are_pinned_and_every_body_came_to_rest() {
     // Thrown minus one removed, plus the barrel. How many still roll after ten seconds is
     // part of the hashes the targets compare (spheres and cylinders roll down a slope).
     assert_eq!(o.hashes[11].1, "14", "{:?}", o.hashes[11]);
+}
+
+#[test]
+fn characters_walk_onto_push_and_stop_against_dynamic_crates() {
+    let o = outcome("character-body-lanes");
+    let checkpoints: Vec<_> = o
+        .hashes
+        .iter()
+        .map(|(label, hash)| (label.as_str(), hash.as_str()))
+        .collect();
+    assert_eq!(
+        checkpoints,
+        [
+            ("tick 0", "394bd5ea6fa2383d"),
+            ("tick 60", "a929fce07b9bca95"),
+            ("tick 120", "941c0ac0f10e86d9"),
+            ("tick 180", "c1155abb91313f02"),
+            ("tick 240", "3a2ab8117d8b4622"),
+        ]
+    );
 }
 
 #[test]
