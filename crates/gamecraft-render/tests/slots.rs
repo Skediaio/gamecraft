@@ -2121,3 +2121,69 @@ fn a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope() {
     let outside = outside_still(&mut r, &world, &hf, Hands::on_document(1), side());
     evidence("scope-on-slot-outside.png", &outside);
 }
+
+/// The pixels of `p` that are the red of the red dot's window (the lens colour, lit).
+fn red_pixels(p: &Picture) -> usize {
+    (0..p.height)
+        .map(|y| {
+            (0..p.width)
+                .filter(move |&x| {
+                    let c = pixel(p, x, y);
+                    c[0] > c[1] + 0.25 && c[0] > c[2] + 0.25
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// A slot's attachment is drawn by a renderer that has seen nothing else: its model is
+/// uploaded with its slot's. It was drawn only once another world had made its asset
+/// resident (a character's own mount of the same optic): in a fresh renderer the red dot on
+/// the rifle's rail was nowhere, in the first person as from outside.
+#[test]
+fn a_slot_s_optic_is_drawn_by_a_fresh_renderer() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (loadout, hf) = world(Carry::Loadout(1));
+    let id = loadout.entities().next().unwrap().id;
+    // At the hip, through the soldier's eyes: the red dot's window stands on the rail.
+    let (hip, _, _) = through_eyes(
+        &mut r,
+        &loadout,
+        &hf,
+        Some(Held::HIP),
+        Hands::on_document(1),
+        eyes(false),
+    );
+    let red = red_pixels(&hip);
+    save("render-slots-fresh-hip.png", &hip);
+    assert!(
+        red > 50,
+        "the red dot's window at the hip: {red} red pixels"
+    );
+    // From the side, the rifle with the red dot and the same rifle without it differ at the
+    // chest, in a renderer that has drawn the first picture only.
+    let (mut bare, hf_bare) = world(Carry::Loadout(1));
+    if let Some(Component::Weapons(w)) = bare
+        .entity_mut(id)
+        .unwrap()
+        .components
+        .iter_mut()
+        .find(|c| matches!(c, Component::Weapons(_)))
+    {
+        w.slots[1].attachments.clear();
+    }
+    r.resize(WIDTH_EVIDENCE, HEIGHT_EVIDENCE);
+    let with = outside_still(&mut r, &loadout, &hf, Hands::on_document(1), side());
+    let without = outside_still(&mut r, &bare, &hf_bare, Hands::on_document(1), side());
+    let differing = changed(&with, &without, 0, 0, WIDTH_EVIDENCE, HEIGHT_EVIDENCE);
+    assert!(
+        differing > 10,
+        "the red dot shows at the chest: {differing} pixels"
+    );
+}

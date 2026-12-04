@@ -6741,6 +6741,14 @@ fn upload_missing(
                 if let Some(asset) = &slot.model {
                     wanted.entry(asset.clone()).or_default().insert(Vec::new());
                 }
+                // What is mounted on the slot's model, below it: uploaded with its slot, not
+                // once another world shows the same asset elsewhere.
+                for shown in gamecraft_world::attachments::shown_in(&slot.attachments) {
+                    wanted
+                        .entry(shown.asset.clone())
+                        .or_default()
+                        .insert(Vec::new());
+                }
             }
         }
     }
