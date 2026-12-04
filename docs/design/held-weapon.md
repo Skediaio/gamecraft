@@ -124,9 +124,9 @@ below), all of it is for the picture only: the simulation never hears of it.
 | the eye aimed | `AIM_EYE_FOLLOW` 0.6 (an **estimate**): aimed, the camera turns by that share of the weapon's sway (times the aim's amount) and the weapon by the whole of it, so the sight's axis is `1 - AIM_EYE_FOLLOW` of the sway off the view's axis (*Aimed, the eye is steadier than the weapon*) |
 | the walk's sway | `WALK_SWAY_DEG` 0.3 degrees (an **estimate**) at `WALK_SPEED_MPS`, aimed only (times the aim's amount), on the bob's cadence and its cap (`BOB_RUN_SHARE`); added to the lag |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
-| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
-| lowered on a toggle | the simulation's (`sim.input {raise_held: true}`, a toggle; *Lowered on a toggle*): `LOWERED_PITCH_DEG` -65 and `LOWERED_YAW_DEG` 50 degrees, the grip brought towards the middle and down (`LOWERED_GRIP_M`) and stepped towards the support hand's shoulder until that hand reaches the handguard, over the launcher's `raise_s` (0.25 s by default); crouched `LOWERED_CROUCHED_DEG` -50 and 10 beside the knees, blended by how upright the body is; in the first person the vault's `LOWER_M` drop (all **estimates**) |
-| the run's pose | the simulation's too (*The run pose*): `RUN_PITCH_DEG` -45 and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`, low and across the chest; in the first person `RUN_DROP_M` 0.08 m, `RUN_LEFT_M` 0.05 m, `RUN_BACK_M` 0.03 m, turned `RUN_PITCH_DEG` 35 degrees down, `RUN_YAW_DEG` 20 to the left and rolled `RUN_ROLL_DEG` 10 (all **estimates**) |
+| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon turns about the end of its stock (`LOWER_PIVOT_M`: up and behind its origin), its muzzle coming down `LOWER_DEG` 40 degrees, and drops `LOWER_M` 0.2 m, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29; turned about the stock's end since 2026-12-04, so the stock stays by the shoulder instead of swinging into the eye) |
+| lowered on a toggle | the simulation's (`sim.input {raise_held: true}`, a toggle; *Lowered on a toggle*): third person `LOWERED_PITCH_DEG` -65 and `LOWERED_YAW_DEG` 50 degrees, the grip brought towards the middle and down (`LOWERED_GRIP_M`) and stepped towards the support hand's shoulder until that hand reaches the handguard, over the launcher's `raise_s` (0.25 s by default); crouched `LOWERED_CROUCHED_DEG` -50 and 10 beside the knees, blended by how upright the body is; first person a pose of its own, `DOWN_M` `[0.14, -0.30, -0.30]` m from the eye and `DOWN_DEG` `[-35, 30, 0]` degrees: the weapon lies across the lower view from the right, its stock turned out past the right edge (all **estimates**) |
+| the run's pose | the simulation's too (*The run pose*): third person `RUN_PITCH_DEG` -45 and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`, low and across the chest; first person `RUN_M` `[0.14, -0.32, -0.34]` m and `RUN_DEG` `[-35, 40, 10]` degrees: lower and further ahead, turned further across, the muzzle out of the view at the lower left (all **estimates**) |
 | the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
 | the reload | below, *A visible reload*: the weapon tilted (`TILT_YAW_DEG` 20, `TILT_PITCH_DEG` 30, `TILT_ROLL_DEG` -25 degrees, an **estimate**) and brought in `PULL_M` 0.12 m towards the body's middle, over the reload's own time |
 
@@ -345,8 +345,11 @@ and 50 degrees across the body, its grip coming down and towards the middle
 reaches the handguard (a weapon with a long handguard stays closer to the shoulder). Crouched,
 the knees are in the way, so it is less steep and less across (`LOWERED_CROUCHED_DEG`,
 blended by how upright the body is). The weapon is off the sights whatever the aim says: the
-aim's amount is scaled by how far it is down. Through the eyes it drops out of the view as a
-vault's lowering does (`LOWER_M`), and a lying body is never drawn lowered. All of it
+aim's amount is scaled by how far it is down. Through the eyes the weapon has a pose of its
+own (`DOWN_M`, `DOWN_DEG`): it lies across the lower view from the right, its muzzle down
+towards the left and its stock turned out past the right edge of the view (a stock rises
+behind the origin as the muzzle drops, and beside the eye it would fill the view), from
+wherever it was, the sights included. A lying body is never drawn lowered. All of it
 **estimates**, for the play test.
 
 ## The run pose
@@ -363,10 +366,9 @@ down by the run; a character without a weapon runs as it did.
 
 **The pose**: low and across the chest, the muzzle to the left and down (`RUN_PITCH_DEG` -45
 and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`), the weapon's frame and with it where the hands
-are put; through the eyes the weapon drops 8 cm, comes 5 cm to the left and 3 cm back and
-turns down, to the left and rolled a little (`RUN_DROP_M`, `RUN_LEFT_M`, `RUN_BACK_M`,
-`RUN_PITCH_DEG`, `RUN_YAW_DEG`, `RUN_ROLL_DEG`), off the sights. All **estimates**, for the
-play test.
+are put; through the eyes the weapon lies lower and further ahead than lowered, turned
+further across to the left with its muzzle out of the view at the lower left (`RUN_M`,
+`RUN_DEG`), off the sights. All **estimates**, for the play test.
 
 ## The simulation
 
