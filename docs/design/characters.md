@@ -212,6 +212,13 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
     The weapon's own clip `reload` or `reload_empty` plays instead where the file has one,
     fitted to the reload's time; the magazine and the handle are moved by hand where it has
     none. Still a function of what the host hands over: the reload is read, never kept.
+  - *Lowered, and the run's pose* (2026-12-04, `held-weapon.md`, *Lowered on a toggle* and
+    *The run pose*): while the simulation has a character's weapon down
+    (`WorldRenderer::set_down`, from `Sim::weapon_down`: lowered on a toggle, or down by a
+    run) the weapon is drawn low against the chest with its muzzle down, or low and across
+    while it runs, coming up over the raise's time; off the sights whatever the aim says, and
+    a lying body never. The hands follow the weapon. A function of what the host hands over,
+    as the reload is.
   - *First person* is not touched: the viewer's own weapon is placed from its hold data to the
     eye (`held-weapon.md`), tilted as the third person's is while it reloads; the viewer's
     body is not posed. A character that is down is not held.

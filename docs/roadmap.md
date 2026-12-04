@@ -1284,6 +1284,16 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
   2026-12-04 for every reload, in both persons (`design/held-weapon.md`, *A visible reload*):
   the simulation's reload drives a sequence by hand or the weapon's own clip, fitted to the
   reload's time; the rest was done with the inventories on 2026-12-03.
+- ~~**The weapon lowered on a toggle**~~ (the owner's play test of 2026-12-04, item 54: a key
+  that lowers the weapon, as military simulators have): done 2026-12-04. With a weapon in the
+  hands `raise_held` is the simulation's toggle (`sim.input`'s `raise_held`), nothing fires
+  until the weapon is up, and the pose is drawn in both persons
+  (`design/held-weapon.md`, *Lowered on a toggle*). Open from it: the pose's numbers are
+  estimates for the play test.
+- ~~**The weapon down while it runs**~~ (the same play test, item 55: a runner carries its
+  weapon across its chest): done 2026-12-04. The simulation puts a running character's weapon
+  down (`sim.state`'s `weapon_down`), nothing fires until the run stops and the weapon is up,
+  and both persons draw the pose (`design/held-weapon.md`, *The run pose*).
 
 ## M11: Mods and distribution
 

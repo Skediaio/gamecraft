@@ -4788,6 +4788,25 @@ weapon should lower on a toggle; a run should have its pose). Decisions:
 - **The numbers are estimates** (the tilt, the pull towards the body, how far the magazine is
   drawn, the hand's turn on the magazine), stated as such in the docs, to be matched by a
   play test and by the stills of `tests/weapon_states.rs`.
+- **Lowered on a toggle is the simulation's.** `sim.input {raise_held: true}` is a press that
+  lowers the weapon in the character's hands, the next press raises it over the launcher's
+  `raise_s` (a new optional field, 0.25 s by default, in whole ticks). A window-only pose
+  would have let a script fire from a lowered weapon and would not have been the same over
+  the control channel, and the point of the key is that nothing fires until the weapon is up:
+  a trigger clicked or held while it is down is a shot asked for, made once in the tick it is
+  up. The state (who is down, coming up, asked) is hashed after its own mark, only while any
+  is: a world that never lowers a weapon keeps every hash (`design/held-weapon.md`, *Lowered
+  on a toggle*). The key was the held view's; with a view item in the hands it stays that, so
+  one key does both by what the character carries.
+- **The run's pose is the simulation's too.** A character that runs has its weapon down by
+  the run, under the same rule: nothing fires until the run stops and the weapon is up, so
+  the first shot after a run waits 0.25 s. This moved the hashes of three scenarios whose
+  characters fire right after a run (`example-600-ticks`, `skirmish-playthrough`,
+  `steer-the-mesh`) from the first such shot on, and no other; a new scenario
+  `weapon-downed` pins the toggle and the run (`design/held-weapon.md`, *The run pose*).
+- **The poses' numbers are estimates** (how far down and across, the grip's move, the first
+  person's drop and turn), stated as such, for the play test; the stills of
+  `tests/weapon_states.rs` show them in both persons.
 
 ## Open
 

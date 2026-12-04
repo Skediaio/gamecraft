@@ -111,7 +111,8 @@ follows: the lift of the decals, sized for the standard buffer (`decals.rs`), ca
 
 ## The motions
 
-All of it is for the picture only: the simulation never hears of it.
+Except the two the simulation keeps (the weapon lowered on a toggle and the run's pose, both
+below), all of it is for the picture only: the simulation never hears of it.
 
 | Motion | Number |
 |---|---|
@@ -124,6 +125,8 @@ All of it is for the picture only: the simulation never hears of it.
 | the walk's sway | `WALK_SWAY_DEG` 0.3 degrees (an **estimate**) at `WALK_SPEED_MPS`, aimed only (times the aim's amount), on the bob's cadence and its cap (`BOB_RUN_SHARE`); added to the lag |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
 | lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
+| lowered on a toggle | the simulation's (`sim.input {raise_held: true}`, a toggle; *Lowered on a toggle*): `LOWERED_PITCH_DEG` -65 and `LOWERED_YAW_DEG` 50 degrees, the grip brought towards the middle and down (`LOWERED_GRIP_M`) and stepped towards the support hand's shoulder until that hand reaches the handguard, over the launcher's `raise_s` (0.25 s by default); crouched `LOWERED_CROUCHED_DEG` -50 and 10 beside the knees, blended by how upright the body is; in the first person the vault's `LOWER_M` drop (all **estimates**) |
+| the run's pose | the simulation's too (*The run pose*): `RUN_PITCH_DEG` -45 and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`, low and across the chest; in the first person `RUN_DROP_M` 0.08 m, `RUN_LEFT_M` 0.05 m, `RUN_BACK_M` 0.03 m, turned `RUN_PITCH_DEG` 35 degrees down, `RUN_YAW_DEG` 20 to the left and rolled `RUN_ROLL_DEG` 10 (all **estimates**) |
 | the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
 | the reload | below, *A visible reload*: the weapon tilted (`TILT_YAW_DEG` 20, `TILT_PITCH_DEG` 30, `TILT_ROLL_DEG` -25 degrees, an **estimate**) and brought in `PULL_M` 0.12 m towards the body's middle, over the reload's own time |
 
@@ -310,9 +313,61 @@ window no longer starts the clip from the shot that began the reload, it follows
 simulation's phase, so a picture at any tick shows the reload as it is. A file without a clip
 plays the sequence by hand.
 
+## Lowered on a toggle
+
+Asked for by the owner on 2026-12-04 (the play test's item 54: a key that lowers the weapon,
+as military simulators have). With a weapon in its hands, **`raise_held` is a toggle the
+simulation keeps**: a press lowers the weapon, the next raises it over the launcher's
+`raise_s` (a field of the `launcher`, above 0 and at most 60 s, 0.25 s by default, rounded to
+whole ticks as a switch's time is), and a press while it comes up puts it back down. A
+character without a weapon in its hands spends the press without effect. **Nothing fires
+until the weapon is up**, whatever the trigger does: a trigger clicked or held while it is
+down is a shot asked for, made once in the tick the weapon is up (a click, or the first tick
+of a hold). The first tick of a raise counts for itself, so a press at tick N has the weapon
+up at N plus the raise's ticks, and the shot asked for goes in that tick. The simulation
+keeps who is down, who is coming up and who asked for a shot (`gamecraft_sim::lower`),
+hashed after its own mark and only while any of them is, so a world and a script that never
+lower a weapon keep every hash. `sim.state` lists it under the character as
+`weapon_down: {by, raising_s, raise_s}` (`by` is `"lowered"` or `"run"`, *The run pose*;
+`raising_s` is 0 while it stays down), only while it is; `Sim::weapon_down` is what the
+window and `view.render` read each frame (`WorldRenderer::set_down`, and `RenderRequest.down`
+for the first person), as the reload is read (*A visible reload*). The key is the held view's
+too (*Held view*): with a view item in the hands it raises the view; with a weapon it lowers
+the weapon.
+
+**The pose** (`gamecraft_render::hold`): lowered, the weapon turns its muzzle 65 degrees down
+and 50 degrees across the body, its grip coming down and towards the middle
+(`LOWERED_GRIP_M`), and is stepped towards the support hand's shoulder until that hand
+reaches the handguard (a weapon with a long handguard stays closer to the shoulder). Crouched,
+the knees are in the way, so it is less steep and less across (`LOWERED_CROUCHED_DEG`,
+blended by how upright the body is). The weapon is off the sights whatever the aim says: the
+aim's amount is scaled by how far it is down. Through the eyes it drops out of the view as a
+vault's lowering does (`LOWER_M`), and a lying body is never drawn lowered. All of it
+**estimates**, for the play test.
+
+## The run pose
+
+Asked for by the owner on 2026-12-04 (item 55: a running character carries its weapon across
+its chest, not at the aim). **The simulation says when**: a character that runs (its input's
+`run`, with a way to go, standing: `stance.md`) has its weapon down by the run
+(`by: "run"`), and the toggle's rule holds: nothing fires while it is down, and the weapon
+comes up over `raise_s` once the run stops, so the first shot after a run waits for the
+raise; a trigger held through a run fires on the first tick the weapon is up. A trigger
+clicked while it runs is a shot asked for, as for the toggle. The run's pose is kept apart
+from a toggle's (`by`), and with both on the run's is drawn. Prone never runs, so it is never
+down by the run; a character without a weapon runs as it did.
+
+**The pose**: low and across the chest, the muzzle to the left and down (`RUN_PITCH_DEG` -45
+and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`), the weapon's frame and with it where the hands
+are put; through the eyes the weapon drops 8 cm, comes 5 cm to the left and 3 cm back and
+turns down, to the left and rolled a little (`RUN_DROP_M`, `RUN_LEFT_M`, `RUN_BACK_M`,
+`RUN_PITCH_DEG`, `RUN_YAW_DEG`, `RUN_ROLL_DEG`), off the sights. All **estimates**, for the
+play test.
+
 ## The simulation
 
-Nothing of the picture reaches the simulation except one input field: `sim.input {aiming: true}`
+Besides the two the simulation keeps (*Lowered on a toggle* and *The run pose*), nothing of
+the picture reaches the simulation except one input field: `sim.input {aiming: true}`
 (*The control protocol*) makes the character's shots disperse over `AIM_DISPERSION_SHARE` 0.25
 of its launcher's cone (the same draw in a narrower cone; hip fire is four times as wide). The
 share is taken of what the posture's spread leaves (`stance.md`: a crouched character that aims
@@ -416,7 +471,9 @@ them beside the models; one that is missing is not drawn and is a problem line.
 
 `raise_held` (B, the pad's north button: a key nothing was on, the first letter of what the view
 is for; held by default, a `toggle` where a controls file binds it so, `controls.md`) raises the
-view while it is on. The window raises it when the player looks through its own character's eyes
+view while it is on. With a weapon in the hands and nothing that has a view of its own, the
+key is the simulation's toggle that lowers the weapon (*Lowered on a toggle*): the window
+sends the press for its tick and the simulation keeps the state. The window raises it when the player looks through its own character's eyes
 (the first person, not the game master's camera), the character's hands are free (not on a
 vault) and it is not down; the stance does not matter, lying is how binoculars are used in the
 field. It lowers with the key, with another item in the hands (a swap), with the third person,
