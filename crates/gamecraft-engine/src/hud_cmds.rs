@@ -129,7 +129,7 @@ pub(crate) fn note(session: &mut Session, events: &[Event], shots: &[Shots]) {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Setup {
     catalog: Vec<HudEntry>,
-    default: Option<String>,
+    pub(crate) default: Option<String>,
     choice: Option<String>,
     keys: BTreeMap<String, String>,
 }
@@ -196,7 +196,7 @@ impl Session {
     }
 
     /// Every profile there is: the packs' in load order, then the built-in one.
-    fn hud_all(&self) -> Vec<HudEntry> {
+    pub(crate) fn hud_all(&self) -> Vec<HudEntry> {
         let mut all = self.hud.catalog.clone();
         if !all.iter().any(|e| e.profile.id == BUILTIN_ID) {
             all.push(HudEntry {
@@ -209,7 +209,7 @@ impl Session {
 
     /// The ids of the profiles the world allows (`view.hud_profiles`; empty allows all), in
     /// the order of [`Session::hud_all`].
-    fn hud_allowed(&self) -> Vec<String> {
+    pub(crate) fn hud_allowed(&self) -> Vec<String> {
         let narrowed = &self.current_world().view.hud_profiles;
         self.hud_all()
             .iter()

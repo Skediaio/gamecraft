@@ -63,6 +63,7 @@ mod marks;
 mod nav_cmds;
 mod params;
 mod parts_cmds;
+pub mod pause;
 pub mod plants;
 mod plate_cmds;
 mod play_cmds;

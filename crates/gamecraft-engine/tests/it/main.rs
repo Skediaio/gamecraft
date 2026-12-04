@@ -44,6 +44,7 @@ mod orientation;
 mod pace_cmds;
 mod panic_hunt;
 mod parts_cmds;
+mod pause_menu;
 mod penetration;
 mod plate_wear;
 mod play_cmds;
