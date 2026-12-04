@@ -3575,7 +3575,10 @@ impl WorldRenderer {
     /// A path with `..` in it is resolved first (`models/../textures/x.png` is
     /// `textures/x.png`). A model whose file this replaces, or that refers to it, is read and
     /// uploaded again at the next [`WorldRenderer::sync`]. The host reads the files (the CLI
-    /// and the window from the open project, the browser by fetching them).
+    /// and the window from the open project, the browser by fetching them). A state machine
+    /// graph of the open project is handed over the same way, by its path in a pack
+    /// (`graphs/<id>.json`, `docs/design/state-machines.md`): a model whose
+    /// `asset.extras.gamecraft.locomotion_graph` names it runs its locomotion on it.
     pub fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let plain = resolve_uri("", path).unwrap_or_else(|_| path.to_string());
         let path = plain.as_str();
@@ -7513,7 +7516,7 @@ fn read_model(
     if joint_map.is_some() {
         used.borrow_mut().push(map_path);
     }
-    let data = model::parse_mapped(
+    let data = model::parse_with_graphs(
         bytes,
         &|f: &str| {
             // A URI is against the model's folder; a texture of the store is `../textures/...`.
@@ -7538,6 +7541,17 @@ fn read_model(
         hidden,
         parts,
         joint_map.map(Vec::as_slice),
+        // A state machine graph the model names (`asset.extras.gamecraft.locomotion_graph`),
+        // handed over by its path in a pack: one the model is read from, so a new version of
+        // it reads the model again. Not handed is no error here: the parse says it.
+        &|id: &str| {
+            let key = gamecraft_project::graphs::graph_path(id);
+            let found = files.get(&key).cloned();
+            if found.is_some() {
+                used.borrow_mut().push(key);
+            }
+            found
+        },
     );
     let data = match data {
         Ok(data) => data,
