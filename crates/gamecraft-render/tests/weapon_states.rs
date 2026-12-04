@@ -622,6 +622,7 @@ fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
         r.set_hidden_character(None);
         r.set_held(None);
         sync(&mut r, &world, &hf);
+        let _ = picture(&mut r, over());
         r.hold_of(id).expect("held").weapon.as_dmat4()
     };
     let bore = |w: DMat4| w.transform_vector3(DVec3::NEG_Z).normalize();
@@ -651,6 +652,8 @@ fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
     ] {
         r.set_down(BTreeMap::from([(id, down)]));
         sync(&mut r, &world, &hf);
+        let p = picture(&mut r, over());
+        save(&format!("down-third-{name}.png"), &p);
         let held = r.hold_of(id).expect("held");
         let w = held.weapon.as_dmat4();
         let pitch = bore(w).y.asin().to_degrees();
@@ -659,8 +662,6 @@ fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
             "{name}: the muzzle is {pitch} degrees from level"
         );
         heights.push((name, w.w_axis.y));
-        let p = picture(&mut r, over());
-        save(&format!("down-third-{name}.png"), &p);
         let p = picture(&mut r, side());
         save(&format!("down-third-side-{name}.png"), &p);
     }
