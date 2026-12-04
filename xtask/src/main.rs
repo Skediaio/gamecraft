@@ -8,7 +8,7 @@ mod release_check;
 mod wasm_hash;
 
 use std::collections::BTreeMap;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|appimage>
   layers        check the layer table, forbidden dependencies and workspace lints
@@ -23,7 +23,7 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 T1g: picture tests when render, window or CLI pictures change
   ci [--no-gpu-tests] [--nextest]
                 T2: full gate, once per integration batch, not per task
-                fmt, clippy, tests, layers and wasm, stopping at the first failure; with
+                lockfile, fmt, clippy, tests, layers and wasm, stopping at the first failure; with
                 --no-gpu-tests (alias for ci-fast) GPU binaries are left out; --nextest uses
                 cargo-nextest and runs doc tests separately
   gpu-build <empty-dir>
@@ -256,6 +256,26 @@ fn run_nextest(with_gpu: bool) -> Result<(), String> {
     run_cargo(&["test", "--workspace", "--doc"])
 }
 
+fn locked_metadata_command(cargo: &str) -> Command {
+    let mut command = Command::new(cargo);
+    command
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn check_lockfile() -> Result<(), String> {
+    let status = locked_metadata_command(&cargo()).status().map_err(|e| {
+        format!("Could not start `cargo metadata`: {e}; check that cargo is installed and on PATH.")
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("The lock file is out of date; run `cargo metadata` or a build locally and commit `Cargo.lock`.".to_owned())
+    }
+}
+
 /// `cargo xtask ci`; without `with_gpu` the test step leaves out the binaries of
 /// [`gpu_tests`], which `cargo xtask gpu-tests` runs.
 fn run_ci(flags: CiFlags) -> Result<(), String> {
@@ -292,12 +312,17 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
         ("cargo xtask layers", run_layers),
         ("cargo xtask wasm", run_wasm),
     ];
+    println!(
+        "== ci step 1/{}: cargo metadata --locked --format-version 1",
+        steps.len() + 1
+    );
+    check_lockfile()?;
     for (index, (name, step)) in steps.iter().enumerate() {
-        println!("== ci step {}/{}: {name}", index + 1, steps.len());
+        println!("== ci step {}/{}: {name}", index + 2, steps.len() + 1);
         step().map_err(|e| {
             format!(
                 "{e}\nci: step {} ({name}) failed; fix it and run `cargo xtask ci` again.",
-                index + 1
+                index + 2
             )
         })?;
     }
@@ -309,6 +334,22 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xtask_alias_preserves_the_lockfile() {
+        let config = include_str!("../../.cargo/config.toml");
+        assert!(config.contains("xtask = \"run --locked "));
+    }
+
+    #[test]
+    fn lockfile_check_uses_locked_metadata() {
+        let command = locked_metadata_command("cargo");
+        assert_eq!(command.get_program(), "cargo");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["metadata", "--locked", "--format-version", "1"]
+        );
+    }
 
     #[test]
     fn ci_arguments() {

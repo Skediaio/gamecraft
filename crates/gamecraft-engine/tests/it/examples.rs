@@ -151,7 +151,15 @@ const NEEDS_SCREEN: &str = "ui.";
 
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
-    if needs_timer {
+    if name == "script.remove" {
+        let mut world = example().document().clone();
+        world.scripts.push(gamecraft_world::Script {
+            id: "count".into(),
+            when: gamecraft_world::ScriptWhen::Scenario(gamecraft_world::When::Start),
+            source: "emit(\"var.set\", #{name: \"count\", add: 1});".into(),
+        });
+        Session::new(world)
+    } else if needs_timer {
         session_with_timer(scope == Scope::Play)
     } else if name.starts_with(NEEDS_INVENTORY) {
         common::with_inventory(scope == Scope::Play)

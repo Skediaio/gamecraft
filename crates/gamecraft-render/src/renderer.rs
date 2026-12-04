@@ -23,10 +23,12 @@ use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
 use crate::pose::Motion;
+use crate::reload::ReloadPose;
 use crate::reticle;
 use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
+use crate::scope::ScopeFrame;
 use crate::shadows::{self, ShadowFilter};
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
@@ -120,6 +122,10 @@ const LYING_DEG: f64 = 90.0;
 /// How far one picture's clock runs a character's locomotion at most, seconds: the time since
 /// the picture before, cut here, so that a pause or a hitch does not make the clips race on.
 const POSE_DT_MAX_S: f64 = 0.25;
+/// How far below the world the model of a telescopic optic is put while the eye looks through
+/// it ([`crate::scope`]), metres: out of every cascade and every frustum, back in place the
+/// frame the eye leaves its line.
+const HELD_LENS_BELOW_M: f32 = 10_000.0;
 
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1475,6 +1481,8 @@ fn hold_kit(
             left_socket,
             sight,
             eye_relief_m: carried.hold.eye_relief_m as f32,
+            well: frame(crate::reload::WELL_SOCKET),
+            handle: frame(crate::reload::HANDLE_SOCKET),
             butt,
         },
         note,
@@ -1886,6 +1894,8 @@ pub struct WorldRenderer {
     /// The inventory screen, drawn over everything in the HUD's place while it is open
     /// ([`WorldRenderer::set_inventory`]).
     inventory: Option<crate::inventory::InventoryFrame>,
+    /// The pause menu, drawn over everything while it is open ([`WorldRenderer::set_pause`]).
+    pause: Option<crate::pause::PauseFrame>,
     /// The interface layer: egui's context and painters and the pack images it shows.
     ui: crate::ui::Ui,
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
@@ -1912,6 +1922,13 @@ pub struct WorldRenderer {
     /// What the hidden character carries (its weapon, how it is held, its sight), worked out
     /// at the last sync ([`held::carried`]).
     carried: Option<Carried>,
+    /// The eyepiece of a telescopic sight the eye looks through, as the last placing of the
+    /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else.
+    scope: Option<ScopeFrame>,
+    /// The optic looked through, where it would be drawn if it were (its group, its place in
+    /// the group's list, its matrix), as the last [`Self::place_held`] left it: the model is
+    /// out of the picture, but its dot is drawn from there, on the sight's line.
+    held_lens_frame: Option<(usize, usize, Mat4)>,
     /// For every model shown on the hidden character's weapon, its frame relative to the
     /// weapon's own ([`attachments::relative`]), by mount, at the last sync: the weapon itself
     /// at the identity, and what is mounted on it. A slot's model has nothing mounted on it.
@@ -2015,6 +2032,13 @@ pub struct WorldRenderer {
     /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
     /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
     raised: BTreeMap<EntityId, f32>,
+    /// The reloads under way, by entity ([`Self::set_reloads`]).
+    reloads: BTreeMap<EntityId, ReloadPose>,
+    /// How far each character's weapon is down, by entity ([`Self::set_down`]).
+    downs: BTreeMap<EntityId, hold::Down>,
+    /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
+    /// and node ([`Self::reload_offsets`]).
+    reload_offsets: BTreeMap<(EntityId, String), Vec3>,
     /// What the last frame or picture did for the characters that hold a weapon in the right
     /// hand, by entity ([`WorldRenderer::hold_of`]).
     holds: BTreeMap<EntityId, HeldPose>,
@@ -2506,6 +2530,7 @@ impl WorldRenderer {
             hud: None,
             ui: crate::ui::Ui::new(),
             inventory: None,
+            pause: None,
             held_view_problem: None,
             map: None,
             map_problems: Vec::new(),
@@ -2520,6 +2545,8 @@ impl WorldRenderer {
             hidden: None,
             held: None,
             carried: None,
+            scope: None,
+            held_lens_frame: None,
             held_frames: Vec::new(),
             hands: BTreeMap::new(),
             held_groups: Vec::new(),
@@ -2558,6 +2585,9 @@ impl WorldRenderer {
             setup_problems,
             bodies: BTreeMap::new(),
             raised: BTreeMap::new(),
+            reloads: BTreeMap::new(),
+            downs: BTreeMap::new(),
+            reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
             held_parts: BTreeMap::new(),
@@ -2767,6 +2797,14 @@ impl WorldRenderer {
         self.inventory = frame;
     }
 
+    /// The pause menu to draw over every live frame and picture from now on, or `None` for
+    /// none (`docs/design/ui.md`): what it shows comes from the engine and the host
+    /// (`ui.state`), laid out by [`crate::pause`] in the place of the HUD's widgets (its
+    /// screen effects stay under it). A window hands the pointer's place for the rows to light.
+    pub fn set_pause(&mut self, frame: Option<crate::pause::PauseFrame>) {
+        self.pause = frame;
+    }
+
     /// The egui textures of `paths` that the files handed over have, by path.
     fn ui_images(&mut self, paths: Vec<String>) -> BTreeMap<String, (egui::TextureId, [f32; 2])> {
         let mut found = BTreeMap::new();
@@ -2833,7 +2871,23 @@ impl WorldRenderer {
     /// pixels (in the order to draw them) and, from the images' side, what of them cannot be
     /// drawn.
     fn overlays_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
-        let (mut quads, held_problems) = self.held_view_on(width, height);
+        let (mut quads, mut held_problems) = self.held_view_on(width, height);
+        // A telescopic sight the eye looks through: its reticle image and its eyepiece, under
+        // everything else.
+        if let Some(frame) = self.scope.clone() {
+            let (scope_quads, problems) = {
+                let files = &self.asset_files;
+                let textures = &mut self.sprite_textures;
+                let mut size_of = |image: &str| textures.size_of(image, files);
+                frame.quads(width.max(1), height.max(1), &mut size_of)
+            };
+            let unreadable = scope_quads
+                .iter()
+                .find_map(|quad| self.sprite_textures.problem(&quad.image));
+            quads.splice(..0, scope_quads);
+            held_problems.extend(problems);
+            held_problems.extend(unreadable);
+        }
         // The HUD's screen effects, under its widgets (`ui_frame_on` paints those).
         if let Some(frame) = &self.hud {
             quads.extend(crate::hud::effect_quads(
@@ -2857,6 +2911,12 @@ impl WorldRenderer {
     ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
         if self.map.is_some() {
             return None;
+        }
+        if let Some(menu) = self.pause.clone() {
+            let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+                crate::pause::paint(painter, &menu, [width.max(1) as f32, height.max(1) as f32]);
+            });
+            return Some((built, Vec::new()));
         }
         if let Some(screen) = self.inventory.clone() {
             let found = self.ui_images(screen.images());
@@ -3367,6 +3427,7 @@ impl WorldRenderer {
             hands,
             ..
         } = self;
+        let lens_frame = self.held_lens_frame;
         let eye = DVec3::from_array(camera.position);
         let kick_of = |entity: EntityId| -> Mat4 {
             playback
@@ -3424,6 +3485,12 @@ impl WorldRenderer {
                             && held_groups.contains(&(g, listed))
                         {
                             if let Some(&frame) = group.instances.get(listed) {
+                                // The optic looked through is drawn far below the world, and
+                                // its dot would be too: it is drawn where the optic would be.
+                                let frame = match lens_frame {
+                                    Some((lg, la, plain)) if lg == g && la == listed => plain,
+                                    _ => frame,
+                                };
                                 frames.push((id, frame, true));
                             }
                             continue;
@@ -3759,14 +3826,21 @@ impl WorldRenderer {
         (view, proj, eye)
     }
 
-    /// The near and far planes of a view from `camera` ([`Camera::planes`]): a view that
+    /// The near and far planes of a view from `camera` ([`Camera::planes_past`]): a view that
     /// leaves a character out is one through its eyes; the scene is the box of the last
     /// build, the endless planes the ground and the sea.
     fn planes(&self, camera: &Camera) -> Planes {
-        camera.planes(
+        // Aimed through an aperture sight held as a weld, the near plane goes past the rear
+        // sight (`held::sight_near_m`); nothing else moves it.
+        let aim = self.held.as_ref().map_or(0.0, |held| held.aim);
+        let past = (self.hidden.is_some())
+            .then(|| held::sight_near_m(aim, self.carried.as_ref()))
+            .filter(|near| *near > held::NEAR_EYE_M);
+        camera.planes_past(
             self.scene,
             [self.ground, self.sea_level].into_iter().flatten(),
             self.hidden.is_some(),
+            past,
         )
     }
 
@@ -3983,6 +4057,43 @@ impl WorldRenderer {
         self.out = out;
     }
 
+    /// The reloads under way, by entity (`docs/design/held-weapon.md`, *A visible reload*):
+    /// from the next frame on, each character's weapon is tilted and its support hand plays
+    /// the reload over the reload's own time; a weapon whose file has a clip for it plays
+    /// that clip, fitted to the time, and one without has its magazine and charging handle
+    /// moved by hand ([`crate::reload`]). From what the simulation says
+    /// (`gamecraft_sim::Sim::reload_of`); nothing of it is kept in a document or hashed.
+    /// Replaces what was set; nothing is set at first.
+    pub fn set_reloads(&mut self, reloads: BTreeMap<EntityId, ReloadPose>) {
+        self.reloads = reloads;
+    }
+
+    /// How far each character's weapon is down, by entity
+    /// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): from the next
+    /// frame on, a character whose weapon is lowered on a toggle holds it low against its
+    /// chest with the muzzle down, and one whose weapon is down by a run holds it low and
+    /// across; both off the sights whatever the aim says, each by its amount (0 up to 1
+    /// down, met over the weapon's raise time as it comes up). From what the simulation says
+    /// (`gamecraft_sim::Sim::weapon_down`); the amounts are the host's, nothing is kept.
+    /// Replaces what was set; nothing is set at first.
+    pub fn set_down(&mut self, downs: BTreeMap<EntityId, hold::Down>) {
+        self.downs = downs;
+    }
+
+    /// What was set for `id`'s weapon ([`Self::set_down`]): the amounts drawn, `None` while
+    /// nothing was set for it.
+    pub fn down_of(&self, id: EntityId) -> Option<hold::Down> {
+        self.downs.get(&id).copied()
+    }
+
+    /// What the last frame or picture moved of the weapons' nodes for a reload played by
+    /// hand (a file without a clip for it): the magazine's and the charging handle's offsets
+    /// from their rest, in the weapon's own axes, by entity and node (by base name). Empty
+    /// while nothing reloads, and for a weapon whose clip plays it.
+    pub fn reload_offsets(&self) -> &BTreeMap<(EntityId, String), Vec3> {
+        &self.reload_offsets
+    }
+
     /// How many items draw loose parts now (a count for tests).
     pub fn loose_items(&self) -> usize {
         self.loose_items.len()
@@ -4083,6 +4194,8 @@ impl WorldRenderer {
             hands,
             hidden,
             raised,
+            reloads,
+            downs,
             holds,
             gear,
             ..
@@ -4129,10 +4242,11 @@ impl WorldRenderer {
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
                 // A character that holds a weapon in its right hand holds it (not one that is
-                // down): at the hip, or at the shoulder while its input aims. The one the first
-                // person is seen through takes the pose of the weapon its held view drew, where
-                // that weapon is, with its right eye on the camera: its arms follow it every
-                // frame.
+                // down): at the hip, or at the shoulder while its input aims, tilted while it
+                // reloads and low while its weapon is down. The one the first person is seen
+                // through takes the pose of the weapon its held view drew, where that weapon
+                // is (lowered, running or reloading as the view drew it), with its right eye
+                // on the camera: its arms follow it every frame.
                 if let Some(w) = world
                     && let Some(e) = w.entity(*id)
                     && !e.is_down()
@@ -4153,6 +4267,26 @@ impl WorldRenderer {
                                     .inverse()
                                     .transform_point3(view_eye),
                             );
+                            // Down as its view drew the weapon (lowered on a toggle, or by a
+                            // run): the body is off the sights, its hands on that weapon. A
+                            // reload as the simulation says it (the weapon is tilted where its
+                            // view drew it): the support hand goes to the reload's places.
+                            let down = hold::Down {
+                                lowered: held.down as f32,
+                                run: held.run as f32,
+                            };
+                            let reload = reloads
+                                .get(id)
+                                .map(|r| hold::Reload {
+                                    done: r.done as f32,
+                                    empty: r.empty,
+                                })
+                                .or_else(|| {
+                                    held.reload.map(|done| hold::Reload {
+                                        done: done as f32,
+                                        empty: false,
+                                    })
+                                });
                             rig.skeleton.hold_given(
                                 &mut drawn,
                                 &motion,
@@ -4160,6 +4294,8 @@ impl WorldRenderer {
                                 weapon,
                                 held.aim as f32,
                                 viewer,
+                                reload,
+                                down,
                             )
                         })
                     } else {
@@ -4169,7 +4305,13 @@ impl WorldRenderer {
                             None => f32::from(target),
                         };
                         raised.insert(*id, amount);
-                        rig.skeleton.hold(&mut drawn, &motion, &kit, amount)
+                        let reload = reloads.get(id).map(|r| hold::Reload {
+                            done: r.done as f32,
+                            empty: r.empty,
+                        });
+                        let down = downs.get(id).copied().unwrap_or(hold::Down::UP);
+                        rig.skeleton
+                            .hold(&mut drawn, &motion, &kit, amount, reload, down)
                     };
                     if let Some(report) = report {
                         held_now.insert(*id, report);
@@ -4621,6 +4763,7 @@ impl WorldRenderer {
     /// would be, as [`Self::move_characters`] put it.
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
         self.held_groups.clear();
+        self.held_lens_frame = None;
         // Nothing held from here on: the muzzle of what was held the frame before is not
         // where a flash of this frame shows.
         self.held_muzzle = None;
@@ -4635,6 +4778,7 @@ impl WorldRenderer {
             held.lower = held.lower.max(hands.lower());
         }
         let Some(carried) = self.carried.clone() else {
+            self.scope = None;
             return;
         };
         let eye = DVec3::from_array(camera.position);
@@ -4646,8 +4790,13 @@ impl WorldRenderer {
             ..carried.hold
         };
         let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
+            self.scope = None;
             return;
         };
+        // The eyepiece of a telescopic sight the eye is on the line of, if any: what is
+        // looked through is not drawn ([`Self::scope_frame`]).
+        self.scope = self.scope_frame(&carried, camera, eye, root);
+        let looking_through = self.scope.is_some();
         let (pitch, back) = self.playback.recoil_of(hidden, time_s);
         let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
             * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
@@ -4670,7 +4819,10 @@ impl WorldRenderer {
         // weapon itself (the slot in its hands, or the mount on its body), and what is mounted
         // on a mounted one.
         let held_frames = &self.held_frames;
-        let moved: Vec<(usize, usize, Mat4)> = self
+        let left_out: Option<&Mount> = looking_through
+            .then_some(&carried)
+            .and_then(|carried| carried.lens_model.as_ref());
+        let moved: Vec<(usize, usize, Mat4, Option<Mat4>)> = self
             .built
             .characters
             .iter()
@@ -4687,12 +4839,24 @@ impl WorldRenderer {
                             .iter()
                             .find(|(m, _)| m == mount)
                             .map(|(_, f)| *f)?;
-                        Some((g, group.listed_at(at)?, (root * frame).as_mat4() * kick))
+                        let plain = (root * frame).as_mat4() * kick;
+                        // The optic looked through is out of the picture: far below the world.
+                        // Where it would be is kept for its dot.
+                        let matrix = if looking_through && left_out == Some(mount) {
+                            Mat4::from_translation(Vec3::new(0.0, -HELD_LENS_BELOW_M, 0.0)) * plain
+                        } else {
+                            plain
+                        };
+                        let looked_through = (matrix != plain).then_some(plain);
+                        Some((g, group.listed_at(at)?, matrix, looked_through))
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.held_groups = moved.iter().map(|(g, at, _)| (*g, *at)).collect();
+        self.held_groups = moved.iter().map(|(g, at, _, _)| (*g, *at)).collect();
+        self.held_lens_frame = moved
+            .iter()
+            .find_map(|(g, at, _, plain)| plain.map(|plain| (*g, *at, plain)));
         // Where the weapon itself was drawn, for the parts that come loose from it: only when
         // something was drawn on the frame.
         self.held_frame = (!moved.is_empty()).then_some(root * weapon_frame * kick_d);
@@ -4702,7 +4866,7 @@ impl WorldRenderer {
             posed,
             ..
         } = self;
-        for (g, at, matrix) in moved {
+        for (g, at, matrix, _) in moved {
             let Some(group) = built.characters.get_mut(g) else {
                 continue;
             };
@@ -4724,6 +4888,32 @@ impl WorldRenderer {
                 *slot = matrix;
             }
         }
+    }
+
+    /// The eyepiece of the sight of `carried` the eye looks through, for a weapon drawn on
+    /// `root` ([`held::root_frame`]) and a camera at `eye`: a telescopic lens
+    /// ([`Lens::is_telescopic`]) whose sight point is on the view's axis
+    /// ([`held::eye_at_the_eyepiece`]); `None` for anything else.
+    fn scope_frame(
+        &self,
+        carried: &Carried,
+        camera: &Camera,
+        eye: DVec3,
+        root: DMat4,
+    ) -> Option<ScopeFrame> {
+        let lens = carried.lens.as_ref().filter(|lens| lens.is_telescopic())?;
+        let forward = DVec3::from_array(camera.target) - eye;
+        if !held::eye_at_the_eyepiece(eye, forward, root, carried.sight_m) {
+            return None;
+        }
+        let sight = root.transform_point3(DVec3::from_array(carried.sight_m)) - eye;
+        let sight = sight.try_normalize()?;
+        Some(ScopeFrame {
+            lens: lens.clone(),
+            eye_relief_m: carried.hold.eye_relief_m,
+            camera: *camera,
+            sight,
+        })
     }
 
     /// Puts back every instance a play or a kick moved at the frame before.
@@ -4864,9 +5054,101 @@ impl WorldRenderer {
         }
         // What the simulation holds and what is out in the world win over the plays, except
         // a part a play is moving at this time: its clip shows until it is over.
+        self.reload_rows();
         self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
+    }
+
+    /// Plays the reloads under way ([`Self::set_reloads`]) on the weapon's own model: a file
+    /// with a clip for it plays the clip from where the reload is, fitted to the reload's time
+    /// as a shot's clip is to its cycle ([`playback::fit`]); a file without one has its
+    /// magazine and its charging handle moved by the procedural sequence ([`crate::reload`]).
+    fn reload_rows(&mut self) {
+        if self.reloads.is_empty() {
+            return;
+        }
+        let Self {
+            renderer,
+            built,
+            models,
+            playback: _,
+            posed,
+            reloads,
+            reload_offsets,
+            hands,
+            last_world,
+            ..
+        } = self;
+        reload_offsets.clear();
+        for (entity, reload) in reloads {
+            for row in built.rows_of(
+                *entity,
+                true,
+                true,
+                picture_slot(last_world.as_ref(), hands, *entity),
+            ) {
+                let Some(Ok(m)) = models.get(row.asset) else {
+                    continue;
+                };
+                let Some(animation) = &m.animation else {
+                    continue;
+                };
+                let has = |name: &str| animation.clip(name).is_some();
+                match crate::reload::clip_name(reload.empty, has) {
+                    Some(name) => {
+                        let Some(clip) = animation.clip(name).and_then(|i| animation.clips.get(i))
+                        else {
+                            continue;
+                        };
+                        let fit = playback::fit(f64::from(clip.duration), Some(reload.total_s));
+                        let since = reload.done * reload.total_s;
+                        if since.is_finite() && since >= 0.0 {
+                            pose_row(
+                                renderer,
+                                row,
+                                &m.movers,
+                                Some((&animation.rig, clip, fit.clip_time(since), false)),
+                                None,
+                                posed,
+                            );
+                        }
+                    }
+                    None => {
+                        // The magazine's node: the one the launcher's `drops` names, else the
+                        // agreed name.
+                        let magazine = last_world
+                            .as_ref()
+                            .and_then(|w| {
+                                w.entity(*entity)
+                                    .and_then(|e| crate::held_item::launcher_of(w, e))
+                            })
+                            .and_then(|launcher| launcher.drops.as_ref())
+                            .map(|d| d.node.as_str())
+                            .filter(|node| !node.is_empty())
+                            .unwrap_or(crate::reload::MAGAZINE_NODE);
+                        let phase = crate::reload::pose_at(reload.done as f32, reload.empty);
+                        for (base, offset) in [
+                            (magazine, phase.magazine_offset()),
+                            (crate::reload::HANDLE_NODE, phase.handle_offset()),
+                        ] {
+                            let Some(node) = node_of(animation, base) else {
+                                continue;
+                            };
+                            if offset.length_squared() <= 0.0 {
+                                continue;
+                            }
+                            reload_offsets.insert((*entity, base.to_owned()), offset);
+                            let mut space = animation.rig.rest_space();
+                            if let Some(at) = space.get_mut(node) {
+                                *at = Mat4::from_translation(offset) * *at;
+                            }
+                            pose_row_space(renderer, row, &m.movers, node, &space, posed);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Puts every held part of a launcher's model at the last pose of its state's clip
@@ -6142,7 +6424,11 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
             top_round(&mut out, asset);
         }
     }
+    // The nodes a reload by hand moves, where the file has them: the magazine's and the
+    // charging handle's ([`crate::reload`]), for a weapon without a clip for it.
     for nodes in out.values_mut() {
+        nodes.push(crate::reload::MAGAZINE_NODE.to_owned());
+        nodes.push(crate::reload::HANDLE_NODE.to_owned());
         nodes.sort();
         nodes.dedup();
     }
@@ -6709,6 +6995,37 @@ fn pose_row(
             (Some(_), None) => with_kick,
         };
         if matrix != rest {
+            r.set_instance(item.item, index as usize, matrix);
+            posed.push((item.item, index, rest));
+        }
+    }
+}
+
+/// Puts the items of `row` that move with the animated node `node` where the rig's nodes at
+/// `space` have it (the rest with the node moved); the other items as they are.
+fn pose_row_space(
+    r: &mut vc::Renderer,
+    row: RowRef<'_>,
+    movers: &[Mover],
+    node: usize,
+    space: &[Mat4],
+    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+) {
+    let Some(&rest) = row.instances.get(row.at) else {
+        return;
+    };
+    let Some(mover) = movers.iter().find(|m| m.node == node) else {
+        return;
+    };
+    for item in row.items {
+        if item.mover != Some(node) {
+            continue;
+        }
+        let Some(&index) = item.order.get(row.at) else {
+            continue;
+        };
+        let matrix = rest * mover.motion(space);
+        if matrix.is_finite() && matrix != rest {
             r.set_instance(item.item, index as usize, matrix);
             posed.push((item.item, index, rest));
         }

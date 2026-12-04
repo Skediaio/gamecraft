@@ -863,3 +863,143 @@ fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
     );
     assert!(s.finish());
 }
+
+/// Copies a folder tree.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Pixels of a rectangle that are darker than the same pixel of `other`.
+fn dimmed(
+    a: &(u32, u32, Vec<u8>),
+    b: &(u32, u32, Vec<u8>),
+    (x0, y0, x1, y1): (u32, u32, u32, u32),
+) -> usize {
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * a.0 + x) * 4) as usize;
+            if i32::from(a.2[i]) < i32::from(b.2[i])
+                && i32::from(a.2[i + 1]) < i32::from(b.2[i + 1])
+            {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn view_render_draws_the_pause_menu_over_the_picture() {
+    let dir = Temp::new("pause-menu");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-write-root",
+            &root,
+            "--automation-read-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    // The HUD demo pack: two profiles of its own over the engine's.
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-demo");
+    copy_tree(&demo, &dir.path("hud-demo"));
+    s.ok("project.open", json!({"path": "hud-demo"}));
+    s.ok("sim.start", json!({}));
+    let params = |ui: bool, file: &str| {
+        let mut p = json!({"width": 1280, "height": 720, "path": file});
+        if ui {
+            p["ui"] = json!("pause");
+        }
+        p
+    };
+    let plain = s.reply("view.render", params(false, "plain.png"));
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    // The menu: a rebind waiting for its key, a refusal shown, the list scrolled.
+    let shown = s.ok("ui.open", json!({"screen": "pause"}));
+    assert_eq!(shown["screen"], "pause");
+    assert!(shown["profiles"].as_array().unwrap().len() >= 3, "{shown}");
+    s.ok("ui.act", json!({"op": "rebind", "action": "run"}));
+    let refused = s.ok("ui.act", json!({"op": "hud", "profile": "nope"}));
+    assert_eq!(refused["sent"][0]["ok"], json!(false), "{refused}");
+    assert!(refused["refusal"].is_string(), "{refused}");
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["rebinding"], json!("run"));
+    let with = s.reply("view.render", params(true, "pause.png"));
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["ui"]["screen"], json!("pause"));
+    assert_eq!(
+        with["result"]["ui"]["drawn"],
+        json!(2 + 3 + state["actions"].as_array().unwrap().len()),
+        "{with}"
+    );
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (plain, with) = (pic("plain.png"), pic("pause.png"));
+    // The rest of the picture is dimmed; the panel in the middle is drawn over the world.
+    let w = (plain.0 * plain.1) as usize;
+    assert!(
+        dimmed(&with, &plain, (0, 0, 1280, 720)) > w * 9 / 10,
+        "dimmed"
+    );
+    assert!(
+        differing(&plain, &with, (420, 120, 860, 600)) > 90_000,
+        "the panel"
+    );
+    // A screen takes the HUD's place: the two are not asked together.
+    let mut over = params(true, "over.png");
+    over["hud"] = json!("sparse");
+    let over = s.reply("view.render", over);
+    assert_eq!(over["ok"], false, "{over}");
+    assert!(
+        over["error"].as_str().unwrap().contains("`hud` and `ui`"),
+        "{over}"
+    );
+    // The list scrolled: the rows shown are the later ones.
+    s.ok("ui.act", json!({"op": "scroll", "by": 4}));
+    assert_eq!(s.ok("ui.state", json!({}))["scroll"], json!(4));
+    let scrolled = s.reply("view.render", params(true, "scrolled.png"));
+    assert_eq!(scrolled["ok"], true, "{scrolled}");
+    assert!(
+        differing(
+            &pic("pause.png"),
+            &pic("scrolled.png"),
+            (420, 120, 860, 600)
+        ) > 2000
+    );
+    // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
+    s.ok("ui.act", json!({"op": "resume"}));
+    assert_eq!(s.ok("ui.state", json!({}))["open"], json!(false));
+    let again = s.reply("view.render", params(true, "closed.png"));
+    assert_eq!(again["result"]["ui"]["screen"], json!("pause"));
+    assert!(s.finish());
+    // The still, for a person to look at: in `GAMECRAFT_OUT_DIR`, else the work's evidence
+    // folder next to the checkout (both outside git).
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/req-map-menu-evidence/after"),
+        PathBuf::from,
+    );
+    if std::fs::create_dir_all(&out).is_ok() {
+        let _ = std::fs::copy(dir.path("pause.png"), out.join("pause-menu.png"));
+        let _ = std::fs::copy(
+            dir.path("scrolled.png"),
+            out.join("pause-menu-scrolled.png"),
+        );
+        let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
+        println!("wrote {}", out.join("pause-menu.png").display());
+    }
+}

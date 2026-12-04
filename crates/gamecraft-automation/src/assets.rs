@@ -32,6 +32,8 @@ use gamecraft_project::{
     record_path,
 };
 use gamecraft_world::attachments::visit_assets;
+use gamecraft_world::held::LENS_MAGNIFICATION_MIN;
+use gamecraft_world::held::Lens;
 use gamecraft_world::{
     Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, Socket, World, is_image_path,
     is_model_path,
@@ -187,7 +189,7 @@ pub(crate) fn held(catalog: &Catalog) -> gamecraft_world::HeldModels {
     catalog
         .iter()
         .filter_map(|(path, a)| match &a.summary {
-            Some(Ok(s)) if !s.held.is_empty() => Some((path.clone(), s.held)),
+            Some(Ok(s)) if !s.held.is_empty() => Some((path.clone(), s.held.clone())),
             _ => None,
         })
         .collect()
@@ -210,7 +212,30 @@ fn held_json(s: &ModelSummary) -> Value {
             .held
             .lens_focus
             .map(|focus| json!({"zoom": focus.zoom, "steady": focus.steady})),
+        // What the lens is as a telescope, when it declares anything of the kind.
+        "lens": s.held.lens.as_ref().map(lens_json),
     })
+}
+
+/// What a lens declares of itself as a telescope, for `asset.list`: only what it declares.
+fn lens_json(lens: &Lens) -> Value {
+    let mut out = serde_json::Map::new();
+    if lens.magnification != LENS_MAGNIFICATION_MIN {
+        out.insert("magnification".into(), json!(lens.magnification));
+    }
+    if let Some(field) = lens.field_of_view_deg {
+        out.insert("field_of_view_deg".into(), json!(field));
+    }
+    if let Some(image) = &lens.reticle_image {
+        out.insert("reticle_image".into(), json!(image));
+    }
+    if let Some(diameter) = lens.eyepiece_diameter_m {
+        out.insert("eyepiece_diameter_m".into(), json!(diameter));
+    }
+    if let Some(relief) = lens.eye_relief_m {
+        out.insert("eye_relief_m".into(), json!(relief));
+    }
+    Value::Object(out)
 }
 
 /// What the sockets of a model hide, for `asset.list`: per socket that declares something,
@@ -241,25 +266,33 @@ fn declared_json<'a>(s: &'a ModelSummary, declared: fn(&'a Socket) -> &'a [Strin
 /// The reticles of a model, for `asset.list`: per node that declares one, what it says of the
 /// dot and where its lens is in the asset's own axes.
 fn reticles_json(s: &ModelSummary) -> Value {
-    Value::Array(
-        s.reticles
-            .iter()
-            .map(|r| {
-                json!({
-                    "node": r.name,
-                    "shape": r.shape.name(),
-                    "radius_moa": r.radius_moa,
-                    "color_srgb": r.color_srgb,
-                    "brightness": r.brightness,
-                    "aperture_m": r.aperture_m,
-                    "position": r.centre(),
-                    "axis": r.axis(),
-                    "focus_zoom": r.focus.zoom,
-                    "focus_steady": r.focus.steady,
-                })
+    let mut out: Vec<Value> = s
+        .reticles
+        .iter()
+        .map(|r| {
+            json!({
+                "node": r.name,
+                "shape": r.shape.name(),
+                "radius_moa": r.radius_moa,
+                "color_srgb": r.color_srgb,
+                "brightness": r.brightness,
+                "aperture_m": r.aperture_m,
+                "position": r.centre(),
+                "axis": r.axis(),
+                "focus_zoom": r.focus.zoom,
+                "focus_steady": r.focus.steady,
             })
-            .collect(),
-    )
+        })
+        .collect();
+    // What each lens is as a telescope, when it declares anything of the kind.
+    for (json, r) in out.iter_mut().zip(&s.reticles) {
+        if r.lens.is_declared()
+            && let (Some(out), Some(lens)) = (json.as_object_mut(), lens_json(&r.lens).as_object())
+        {
+            out.extend(lens.clone());
+        }
+    }
+    Value::Array(out)
 }
 
 /// What the file says of a model's skins, for `asset.list` ([`gamecraft_project::skin`]):
@@ -460,7 +493,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               mounts on those while it is there; `sockets` names them), and the reticles its \
               nodes declare (`reticles`: an optic's dot, the lens it is seen through and the \
               sight's line, in the asset's own axes; a broken field is a warning and takes the nearest \
-              value, a reticle that cannot be drawn is a warning and none), its skins (`skeleton`:
+              value, a reticle that cannot be drawn is a warning and none; and, when its reticle \
+              declares the lens a telescope, what it declares of it: `magnification`, \
+              `field_of_view_deg`, `reticle_image`, `eyepiece_diameter_m`, `eye_relief_m`; the \
+              same as `held.lens`), its skins (`skeleton`:
               the joints, their root and names, how many influences a vertex has and whether
               the bind pose is the rest pose; a skin that cannot be read is refused, said in
               its `warnings`, and its meshes are measured as rigid ones;
@@ -481,8 +517,11 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
               [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
               hip_deg, eye_relief_m, sight_m, focus_zoom, focus_steady} | null, lens_m: [x, y, z] | \
-              null, lens_focus: {zoom, steady} | null}, reticles: [{node, shape, radius_moa, \
-              color_srgb, brightness, aperture_m, position, axis, focus_zoom, focus_steady}], \
+              null, lens_focus: {zoom, steady} | null, lens: {magnification?, field_of_view_deg?, \
+              reticle_image?, eyepiece_diameter_m?, eye_relief_m?} | null}, reticles: [{node, shape, \
+              radius_moa, color_srgb, brightness, aperture_m, position, axis, focus_zoom, \
+              focus_steady, magnification?, field_of_view_deg?, reticle_image?, \
+              eyepiece_diameter_m?, eye_relief_m?}], \
               skeleton: \
              {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
              depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
@@ -762,6 +801,16 @@ impl Host {
         wanted.extend(self.session.hud_images());
         // And the inventory screen's: its layout's backgrounds and the items' icons.
         wanted.extend(self.session.ui_images());
+        // The reticle images of the telescopic sights among the models that were wanted: the
+        // lens of each declares its own (`extras.gamecraft.reticle.reticle_image`).
+        let reticles: Vec<String> = wanted
+            .iter()
+            .filter_map(|path| self.assets.get(path))
+            .filter_map(|asset| asset.summary.as_ref())
+            .filter_map(|summary| summary.as_ref().ok())
+            .flat_map(|summary| summary.reticle_images().map(str::to_string))
+            .collect();
+        wanted.extend(reticles);
         for path in wanted {
             if self.provided.contains(&path) {
                 continue;

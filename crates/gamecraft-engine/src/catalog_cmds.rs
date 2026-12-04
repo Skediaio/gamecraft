@@ -916,6 +916,14 @@ const LAUNCHER_FIELDS: &[Field] = &[
          chamber), 0 to 3600; a reload with rounds left takes `reload_s`. Only a launcher on an \
          item with a magazine well uses it. Written only when set. Default `reload_s`.",
     ),
+    field(
+        "raise_s",
+        "number",
+        Some("s"),
+        "Seconds the weapon takes to come up, from lowered or from the run's pose: nothing \
+         fires until it is up, and a shot asked meanwhile fires once it is. Above 0 and at \
+         most 3600. Written only when set. Default 0.25.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -1106,7 +1114,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
+        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "raise_s": 0.3, "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
     },
     Kind {
         kind: "weapons",

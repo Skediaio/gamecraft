@@ -730,6 +730,14 @@ fn unknown_input(name: &str) -> String {
 /// Checks that `binding` fits the action `id` of `kind`; the error names the action, the input
 /// and what fits.
 fn check_fits(id: &str, action_kind: Kind, binding: &Binding) -> Result<(), String> {
+    if id == "stance_cycle"
+        && (binding.input.kind() != InputKind::Button || binding.trigger != Trigger::Press)
+    {
+        return Err(
+            "`stance_cycle` needs a button with the `press` trigger; it handles click and hold itself"
+                .to_string(),
+        );
+    }
     let fits = match action_kind {
         Kind::Button => matches!(binding.input.kind(), InputKind::Button | InputKind::Wheel),
         Kind::Axis => matches!(binding.input.kind(), InputKind::Button | InputKind::Stick),
@@ -1066,6 +1074,15 @@ pub const ACTIONS: &[Action] = &[
     action(
         "prone",
         "Go prone",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "stance_cycle",
+        "Cycle stance by tap or hold",
         Group::Movement,
         Kind::Button,
         Output::Input,
@@ -2765,19 +2782,36 @@ impl Resolver {
         };
         for listed in map.listed() {
             for (binding, _) in listed.bindings {
-                let index = resolver.effective.len();
-                resolver.effective.push((listed.action.clone(), binding));
-                resolver.state.push(BindingState::default());
-                resolver
-                    .by_input
-                    .entry(binding.input)
-                    .or_default()
-                    .push(index);
-                resolver
-                    .by_action
-                    .entry(listed.action.id.to_string())
-                    .or_default()
-                    .push(index);
+                let mut bindings = vec![(listed.action.clone(), binding)];
+                if listed.action.id == "stance_cycle" {
+                    if let Some((_, click)) = bindings.first_mut() {
+                        click.trigger = Trigger::Click;
+                    }
+                    let mut hold_action = listed.action.clone();
+                    hold_action.id = Cow::Borrowed("$stance_cycle_hold");
+                    bindings.push((
+                        hold_action,
+                        Binding {
+                            trigger: Trigger::Hold,
+                            ..binding
+                        },
+                    ));
+                }
+                for (action, binding) in bindings {
+                    let index = resolver.effective.len();
+                    resolver
+                        .by_input
+                        .entry(binding.input)
+                        .or_default()
+                        .push(index);
+                    resolver
+                        .by_action
+                        .entry(action.id.to_string())
+                        .or_default()
+                        .push(index);
+                    resolver.effective.push((action, binding));
+                    resolver.state.push(BindingState::default());
+                }
             }
         }
         resolver
@@ -3009,9 +3043,11 @@ impl Resolver {
     /// What a release at `now_ms` does to the binding `index`; `forced` when the window let
     /// the button go itself (the pointer was released), which is nobody's click.
     fn release(&mut self, index: usize, now_ms: f64, forced: bool) {
-        let Some(binding) = self.effective.get(index).map(|(_, b)| *b) else {
+        let Some((action, binding)) = self.effective.get(index) else {
             return;
         };
+        let cycle = action.id == "stance_cycle";
+        let binding = *binding;
         let mut state = self.state.get(index).copied().unwrap_or_default();
         state.held = false;
         let outcome = match binding.trigger {
@@ -3029,11 +3065,15 @@ impl Resolver {
                     && now_ms >= state.since_ms
                     && now_ms - state.since_ms < self.hold_ms =>
             {
-                state.latched = !state.latched;
-                if state.latched {
-                    Outcome::On
+                if cycle {
+                    Outcome::Pulse
                 } else {
-                    Outcome::Off
+                    state.latched = !state.latched;
+                    if state.latched {
+                        Outcome::On
+                    } else {
+                        Outcome::Off
+                    }
                 }
             }
             Trigger::Click => Outcome::Nothing,

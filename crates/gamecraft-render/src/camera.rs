@@ -29,7 +29,7 @@ const EMPTY_HALF_EXTENT_M: f64 = 10.0;
 /// Smallest radius framed, metres.
 const FRAMING_MIN_RADIUS_M: f64 = 1.0;
 /// Vertical field of view of [`Camera::first_person`], degrees.
-const FIRST_PERSON_FOV_DEG: f64 = 70.0;
+pub(crate) const FIRST_PERSON_FOV_DEG: f64 = 70.0;
 /// How far ahead [`Camera::first_person`] puts its target, metres.
 const LOOK_AHEAD_M: f64 = 10.0;
 /// Vertical field of view of [`Camera::third_person`], degrees.
@@ -70,7 +70,7 @@ pub(crate) struct Planes {
     /// plane is at infinity.
     pub far: f64,
     /// Whether the projection has no far plane (an infinite one): a view through a character's
-    /// eyes, whose near plane is the nearest of all ([`Camera::planes`]).
+    /// eyes, whose near plane is the nearest of all ([`Camera::planes_past`]).
     pub infinite_far: bool,
 }
 
@@ -314,15 +314,21 @@ impl Camera {
     /// for its resolution, and the ground must keep running to the horizon. A scene box or a
     /// scene so far that the numbers are not finite counts as no scene, and the near plane
     /// never reaches half the far plane.
-    pub(crate) fn planes(
+    /// For a view through the eyes whose near plane goes past its own when `eye_near_m` says
+    /// so (an aperture sight aimed through as a weld is: [`crate::held::sight_near_m`]):
+    /// never nearer than [`NEAR_EYE_M`], and nothing to a view from anywhere else.
+    pub(crate) fn planes_past(
         &self,
         scene: Option<(DVec3, DVec3)>,
         floors: impl IntoIterator<Item = f64>,
         from_the_eyes: bool,
+        eye_near_m: Option<f64>,
     ) -> Planes {
         let eye = DVec3::from_array(self.position);
         let inside = if from_the_eyes {
-            NEAR_EYE_M
+            eye_near_m
+                .filter(|near| near.is_finite() && *near >= NEAR_EYE_M)
+                .unwrap_or(NEAR_EYE_M)
         } else {
             NEAR_SCENE_M
         };

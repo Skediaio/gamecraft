@@ -180,7 +180,12 @@ fn lantern_is_lost_by_standing_still() {
 /// static part of the hash covers, now holds the layers, rules and edits, and the player's and
 /// the enemies' feet follow the sculpted ground where they cross the road. Every entity stands
 /// where it stood (the square stops short of the houses) and the playthrough wins as before.
-const SKIRMISH_HASH: &str = "d6ea8fda4b83e06d";
+///
+/// Moved on 2026-12-04 from d6ea8fda4b83e06d: a weapon down by a run fires nothing until it
+/// is up (0.25 s after the run stops; `design/held-weapon.md`, *The run pose*), and the
+/// scripted player's fights fire for 30 ticks instead of 12, so its first shot at each enemy
+/// goes 15 ticks after it arrives. The player still clears the village and stays alive.
+const SKIRMISH_HASH: &str = "d5208cebf98281f4";
 
 #[test]
 fn skirmish_is_won_by_the_playthrough_and_replays_to_the_same_hash() {

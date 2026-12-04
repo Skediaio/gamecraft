@@ -34,7 +34,7 @@ the body, as ever).
 |---|---|---|
 | `hip_m` | where the model's origin sits at the hip, metres in the view's axes (+X right, +Y up, -Z forward: the glTF axes) | `[0.14, -0.2, -0.2]`: 14 cm right, 20 cm below, 20 cm ahead of the eye |
 | `hip_deg` | its turn there, `[pitch, yaw, roll]` about the view's X, Y and Z, applied as yaw, then pitch, then roll; up, to the left and with the top to the left are positive | `[0, 2, 4]`: level, the muzzle converging 2 degrees, the top tilted 4 degrees towards the eye |
-| `eye_relief_m` | aimed, how far the eye is behind the sight point | `0.2`: a comfortable weld; the near plane of a view through the eyes is 1 cm since 2026-12-01, so the rear of a sight is in the picture at any real relief (5 cm and more) |
+| `eye_relief_m` | aimed, how far the eye is behind the sight point: the weapon's own, per weapon (2026-12-04, *An aperture sight*) | `0.2`: at arm's length; the near plane of a view through the eyes is 1 cm since 2026-12-01, so the rear of a sight is in the picture at any real relief (5 cm and more). Through an optic whose reticle declares its own `eye_relief_m` (*Magnification*), that one is used |
 | `sight` | the name of the node whose origin is the model's sight point | none: the default sight line |
 | `focus_zoom` | while the aim button is held past a click (*Focus*), the share of the view's field of view that is left, 0.3 to 1.0 (1: no zoom): at the hip, and through the model's own sights when no optic is mounted | `FOCUS_ZOOM_DEFAULT` 0.67: an estimate, to be matched by a play test |
 | `focus_steady` | then, the share of the weapon's sway that is left, 0 to 1 | `1.0`: no change |
@@ -148,6 +148,22 @@ then the body was left out and the weapon floated on its own.
   body was welded around an eye of its own, 0.20 m from the camera (inside the head), and
   looking down aimed showed its own shoulder from inside. The view has to be through the
   character's eyes: a camera further than 1 m away (a picture of somebody else) moves nothing.
+- **A reload, and a weapon down** (2026-12-04, as the weapon states and the sights were
+  merged under this): the held view's poses are the body's. While the weapon reloads it is
+  tilted where the view drew it (*A visible reload*: `tilt_first_person`, brought
+  `PULL_FIRST_M`), and the support hand goes through the reload's places on that weapon (the
+  magazine well, the pouch, the charging handle), as the third person's does: the pose takes
+  the reload from the simulation (`WorldRenderer::set_reloads`) and the down from what the
+  view drew (`Held::down`, `Held::running`). Aimed, the right eye stays at the camera within
+  2 mm at every phase of the reload, for a weapon that ran empty and one that did not, and
+  both hands are on the weapon: on the mannequin 0.0000 m off the camera, the fist 0.0000 m
+  off the grip and the palm 0.0000 m from the reload's place, at the hip and aimed (a CPU
+  test, `weapon_hold.rs`). Lowered on a toggle or in the run's pose, the weapon keeps the
+  view's own pose (`DOWN_M`, `RUN_M`) and the body is off the sights by how far the weapon
+  is down, as the third person is: no weld, nothing moved for its eye, both hands on it
+  (0.0000 m off the grip and the handguard, standing and crouched; the handguard 0.48 m
+  from the support shoulder standing, 0.35 m crouched). Half way down with the aim on, half
+  a weld, and the body moved 0.09 m for its eye.
 - **Gear.** Gear skinned on the skeleton is drawn with the body's palette, so a helmet bound
   to the head disappears with it. A rigid item worn on a socket under a hidden joint (a helmet
   on `socket_head`) is left out of the viewer's picture with the joint, and is drawn again
@@ -178,7 +194,8 @@ then the body was left out and the weapon floated on its own.
 
 ## The motions
 
-All of it is for the picture only: the simulation never hears of it.
+Except the two the simulation keeps (the weapon lowered on a toggle and the run's pose, both
+below), all of it is for the picture only: the simulation never hears of it.
 
 | Motion | Number |
 |---|---|
@@ -190,8 +207,11 @@ All of it is for the picture only: the simulation never hears of it.
 | the eye aimed | `AIM_EYE_FOLLOW` 0.6 (an **estimate**): aimed, the camera turns by that share of the weapon's sway (times the aim's amount) and the weapon by the whole of it, so the sight's axis is `1 - AIM_EYE_FOLLOW` of the sway off the view's axis (*Aimed, the eye is steadier than the weapon*) |
 | the walk's sway | `WALK_SWAY_DEG` 0.3 degrees (an **estimate**) at `WALK_SPEED_MPS`, aimed only (times the aim's amount), on the bob's cadence and its cap (`BOB_RUN_SHARE`); added to the lag |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
-| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
+| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon turns about the end of its stock (`LOWER_PIVOT_M`: up and behind its origin), its muzzle coming down `LOWER_DEG` 40 degrees, and drops `LOWER_M` 0.2 m, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29; turned about the stock's end since 2026-12-04, so the stock stays by the shoulder instead of swinging into the eye) |
+| lowered on a toggle | the simulation's (`sim.input {raise_held: true}`, a toggle; *Lowered on a toggle*): third person `LOWERED_PITCH_DEG` -65 and `LOWERED_YAW_DEG` 50 degrees, the grip brought towards the middle and down (`LOWERED_GRIP_M`) and stepped towards the support hand's shoulder until that hand reaches the handguard, over the launcher's `raise_s` (0.25 s by default); crouched `LOWERED_CROUCHED_DEG` -50 and 10 beside the knees, blended by how upright the body is; first person a pose of its own, `DOWN_M` `[0.14, -0.30, -0.30]` m from the eye and `DOWN_DEG` `[-35, 30, 0]` degrees: the weapon lies across the lower view from the right, its stock turned out past the right edge (all **estimates**) |
+| the run's pose | the simulation's too (*The run pose*): third person `RUN_PITCH_DEG` -45 and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`, low and across the chest; first person `RUN_M` `[0.14, -0.32, -0.34]` m and `RUN_DEG` `[-35, 40, 10]` degrees: lower and further ahead, turned further across, the muzzle out of the view at the lower left (all **estimates**) |
 | the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
+| the reload | below, *A visible reload*: the weapon tilted (`TILT_YAW_DEG` 20, `TILT_PITCH_DEG` 30, `TILT_ROLL_DEG` -25 degrees, an **estimate**) and brought in `PULL_M` 0.12 m towards the body's middle, over the reload's own time |
 
 The bob's numbers come from a play test (2026-11-29): with the bob proportional to the speed,
 up to twice, and its rate the speed over the stride, running swung the weapon twice as far and
@@ -295,6 +315,93 @@ is held or not. The sway's lag is scaled by `1 - (1 - steady) * Focusing::amount
 never narrows; a picture (`view.render`) is settled and never focuses (nobody holds a button
 there).
 
+## Magnification
+
+Built 2026-12-04 for a game's request (its ACOG drew as a window with a red dot at 1x):
+a telescopic sight magnifies the view aimed through it, and is looked through.
+
+**Where it is declared:** in the lens's reticle, `extras.gamecraft.reticle` on the reticle
+node (`attachments.md`, *A reticle*), where `focus_zoom` and `focus_steady` of the optic
+already are. Not in the hold: the hold is the weapon's, a lens is the optic's, and a weapon
+carries whatever optic is mounted on it; the reader of the reticle already refuses a field out
+of its range there, and `asset.list` lists it under the lens. Every field is optional; one out
+of its range or not a number is refused like the focus: said in the model's warnings, and left
+out.
+
+| Field | Means | Range, default |
+|---|---|---|
+| `magnification` | how many times as many pixels an object spans aimed through the lens as in the same aimed view at 1x | 1 to 50; left out, 1 (a red dot magnifies nothing) |
+| `field_of_view_deg` | the true vertical field of the lens: when it is declared, the view aimed through the lens has exactly that field | 1 to 120 degrees; left out, the field comes from the magnification |
+| `reticle_image` | the image of the reticle, a PNG with alpha, its path inside the pack's `assets/`: drawn fixed in the sight, its centre on the sight line; then the dot is not drawn | left out: the dot |
+| `eyepiece_diameter_m` | the clear diameter of the eyepiece: the view ends in a dark round edge of that diameter seen from the eye relief | 0.002 to 0.1 m; left out, no edge |
+| `eye_relief_m` | the optic's own eye relief, in place of the hold's while it is aimed through | 0.01 to 1 m; left out, the hold's |
+
+**The field of view** aimed through the lens is the aimed field narrowed through the tangent
+(`gamecraft_render::held::fov_lens_deg`), so an object spans `magnification` times the pixels
+of the same aimed view at 1x, whatever its distance:
+
+- the aimed field as before, `fov_deg(base, aim)`, 61.6 degrees on the sights from the base 70;
+- the tangent of half of it over the magnification met along the aim's way, `1 + (m - 1) x
+  Aim::amount` (nothing at the hip, the whole of it on the sights): `2 atan(tan(half) / m)`. A
+  4x lens gives 16.95 degrees, a 2.7x lens 24.9;
+- then the focus's share of what is left, as it narrows the plain view: `x (1 - (1 - zoom) x
+  Focusing::amount)`: 11.36 degrees with the default focus on the 4x lens;
+- a lens that declares `field_of_view_deg` shows exactly that field on the sights, and its
+  magnification is what that field comes to against the aimed one (`tan(30.8) / tan(half the
+  true field)`): a 13 degree lens on the 70 degree base is 5.2x. A true field as wide as the
+  aimed view or wider magnifies nothing.
+
+A lens that magnifies nothing leaves the field exactly as `fov_focused_deg` gives it. The third
+person never magnifies. The window and `view.render` report the field they drew
+(`camera.fov_y_deg`), so a headless proof reads the magnification off the picture's answer.
+
+**Looking through the eyepiece.** A lens with a `reticle_image` or an `eyepiece_diameter_m` is
+a telescope, and while the eye is on its sight line (the sight point within `LOOK_THROUGH_OFFSET_M`
+7.5 mm of the view's axis: on the sights, not at the hip nor with the weapon lagging beside a
+fast turn) the first person does not draw the optic's own model: the eye would be inside its
+eyepiece. Over the picture, as sprites like a held view's (`gamecraft-render/src/scope.rs`),
+in a window and in a still alike, it draws what the eye sees:
+
+1. the world at the lens's field of view (above);
+2. the image of the reticle, in the first focal plane: its height is the lens's true field
+   against the field of the picture, so it scales with the view (a focus held through a 4x
+   lens grows it by 1 / 0.67); its centre is the sight line, so it follows the hold, the sway,
+   the bob and the kick, like the dot did;
+3. the **eyecup**: outside the disc of the eyepiece, `atan(diameter / 2 / eye relief)` around
+   the sight line, the picture is black. Black, not blurred: a blur would cost a pass over
+   the whole picture and show nothing the black does not, and the black is what an eye at the
+   eyepiece sees. The HUD and a held view stay on top of it.
+
+A telescope that declares no `reticle_image` keeps the dot as its reticle: it is drawn on the
+sight line from where the optic's model would stand, though that model is out of the picture.
+The engine ships no reticle image; each telescopic sight of a pack brings its own (recorded
+like any asset of the pack, CC0 or CC-BY). The tests draw one of their own making. Measured
+(`crates/gamecraft-render/tests/held.rs`, `a_telescopic_sight_magnifies_the_aimed_view_and_shows_its_eyepiece`;
+`apps/gamecraft-cli/tests/sights.rs`): a 1 m cube 10 m ahead is 30.2 pixels at 1x and 120.8
+through a 4x lens over 360 lines; the eyepiece's edge is where the formula puts it, within
+the polygon's 48 sides; the corners of the picture are black; the centre of the reticle is the
+target through the gap of the cross.
+
+## An aperture sight
+
+Built 2026-12-04 for the same request (the M249's rear aperture and the RPG-7's leaf were a
+solid face over the middle of the view): the eye relief is the weapon's, in its hold
+(`eye_relief_m`, default `0.2` at arm's length as before, so nothing else moves; an optic may
+declare its own in its reticle). A sight without a lens (an aperture or a leaf: no `reticle`
+node) at a declared weld, an eye relief of `IRON_WELD_MAX_M` 0.10 m or less, is looked through:
+the eye sits at the relief on the sight line, and the near plane of the view goes past the rear
+sight, to the relief and `IRON_NEAR_MARGIN_M` 2 cm (a rear sight's block is a couple of
+centimetres deep around its sight point), met along the aim's way
+(`gamecraft_render::held::sight_near_m`, `Camera::planes_past`). So the rear sight, which
+stands within that of the eye, is not drawn over the middle of the view, and what stands past
+it (the front post, the receiver's top, the sight's ears) still is. The near plane of 1 cm
+stays for everything else: the hip, a lens (the eyepiece is at the relief and must be drawn),
+a relief over 0.10 m, the third person. Measured on the repository's example weapon with a
+hold of 7 cm behind `socket_sight`: the sight point is 7 cm ahead of the eye on its line, and
+the middle of the picture is the target but for the front post, 2 pixels wide; at arm's length
+the rear sight's face covers the lower half of it (`crates/gamecraft-render/tests/held.rs`,
+`an_aperture_sight_at_a_weld_is_drawn_around_the_view_not_over_it`).
+
 ## Out of the walls and off the ground
 
 Built 2026-11-29 from the owner's play test: walking into a wall drew the optic and the
@@ -340,9 +447,103 @@ standing does; its eye is high enough.
 Nothing is cast while nothing plays (the index is the simulation's): in a stopped world the
 weapon is held as the picture's pose says.
 
+## A visible reload
+
+Asked for by the owner on 2026-12-04 (the weapon reloaded without anything moving). A reload
+plays a pose sequence over **the reload's own time**, in the third person and in the first,
+driven by the simulation's reload: the simulation keeps it (a weapon held as an item: the
+weapon slots' reload, `reload_s` or `reload_empty_s` plus the `access_s` of the slot the
+magazine comes from; a plain launcher: the reload its last round starts), and
+`gamecraft_sim::Sim::reload_of` reads how far it is (`done`, 0 to 1), its whole time and
+whether the weapon was empty. `sim.state` lists it under the character as
+`reload: {done, total_s, left_s, empty}`, only while one is. No state is kept twice, so no
+hash moved. The window and `view.render` hand it to the renderer every frame
+(`WorldRenderer::set_reloads`, and `RenderRequest.reload` for what the first person holds).
+
+**The sequence** (`gamecraft_render::reload`, a pure function of the phase): the weapon tilts
+about its grip, so the right hand keeps it, turned to the left and up and rolled so that the
+well faces the support hand, and is brought in towards the body's middle, that the hand
+reaches; the support hand leaves the handguard for the magazine well (0.16 of the reload),
+draws the magazine (0.28), carries it to the pouch and is back at the well with the full one
+at the half, seats it (0.64) and goes back to the handguard; a weapon that ran empty goes on
+to the charging handle (0.76), pulls it (0.86) and lets it go (0.93). The magazine part moves
+with the hand while it is drawn, carried and seated (its node, the one `drops` names or
+`magazine`); the charging handle (the node `charging_handle`) moves back 0.10 m with the
+pull. The numbers are **estimates**, to be matched by looking at the picture
+(`tests/weapon_states.rs` writes five stills of a reload in each person).
+
+**The sockets.** The support hand finds the well at `socket_magazine_well` and the handle at
+`socket_charging_handle` of the weapon's file, as the handguard is `socket_handguard`; a
+weapon without them keeps its support hand on the handguard while it reloads.
+
+**A clip instead.** A weapon whose file has a clip named `reload` (or `reload_empty`, played
+for a weapon that ran empty where the file has it) plays that clip instead, from where the
+reload is, fitted to the reload's time as a shot's clip is to its cycle (*Its clips*): the
+window no longer starts the clip from the shot that began the reload, it follows the
+simulation's phase, so a picture at any tick shows the reload as it is. A file without a clip
+plays the sequence by hand.
+
+## Lowered on a toggle
+
+Asked for by the owner on 2026-12-04 (the play test's item 54: a key that lowers the weapon,
+as military simulators have). With a weapon in its hands, **`raise_held` is a toggle the
+simulation keeps**: a press lowers the weapon, the next raises it over the launcher's
+`raise_s` (a field of the `launcher`, above 0 and at most 60 s, 0.25 s by default, rounded to
+whole ticks as a switch's time is), and a press while it comes up puts it back down. A
+character without a weapon in its hands spends the press without effect. **Nothing fires
+until the weapon is up**, whatever the trigger does: a trigger clicked or held while it is
+down is a shot asked for, made once in the tick the weapon is up (a click, or the first tick
+of a hold). The first tick of a raise counts for itself, so a press at tick N has the weapon
+up at N plus the raise's ticks, and the shot asked for goes in that tick. A run that starts
+before the weapon is up puts it back down, and the shot asked for goes with the raise: it
+fires when the weapon comes up, not at the end of a run nobody aimed. (The Skirmish's
+scripted player fires for half a second a fight for this reason: it arrives running, and its
+first shot goes 15 ticks after the run stops.) The simulation
+keeps who is down, who is coming up and who asked for a shot (`gamecraft_sim::lower`),
+hashed after its own mark and only while any of them is, so a world and a script that never
+lower a weapon keep every hash. `sim.state` lists it under the character as
+`weapon_down: {by, raising_s, raise_s}` (`by` is `"lowered"` or `"run"`, *The run pose*;
+`raising_s` is 0 while it stays down), only while it is; `Sim::weapon_down` is what the
+window and `view.render` read each frame (`WorldRenderer::set_down`, and `RenderRequest.down`
+for the first person), as the reload is read (*A visible reload*). The key is the held view's
+too (*Held view*): with a view item in the hands it raises the view; with a weapon it lowers
+the weapon.
+
+**The pose** (`gamecraft_render::hold`): lowered, the weapon turns its muzzle 65 degrees down
+and 50 degrees across the body, its grip coming down and towards the middle
+(`LOWERED_GRIP_M`), and is stepped towards the support hand's shoulder until that hand
+reaches the handguard (a weapon with a long handguard stays closer to the shoulder). Crouched,
+the knees are in the way, so it is less steep and less across (`LOWERED_CROUCHED_DEG`,
+blended by how upright the body is). The weapon is off the sights whatever the aim says: the
+aim's amount is scaled by how far it is down. Through the eyes the weapon has a pose of its
+own (`DOWN_M`, `DOWN_DEG`): it lies across the lower view from the right, its muzzle down
+towards the left and its stock turned out past the right edge of the view (a stock rises
+behind the origin as the muzzle drops, and beside the eye it would fill the view), from
+wherever it was, the sights included. A lying body is never drawn lowered. All of it
+**estimates**, for the play test.
+
+## The run pose
+
+Asked for by the owner on 2026-12-04 (item 55: a running character carries its weapon across
+its chest, not at the aim). **The simulation says when**: a character that runs (its input's
+`run`, with a way to go, standing: `stance.md`) has its weapon down by the run
+(`by: "run"`), and the toggle's rule holds: nothing fires while it is down, and the weapon
+comes up over `raise_s` once the run stops, so the first shot after a run waits for the
+raise; a trigger held through a run fires on the first tick the weapon is up. A trigger
+clicked while it runs is a shot asked for, as for the toggle. The run's pose is kept apart
+from a toggle's (`by`), and with both on the run's is drawn. Prone never runs, so it is never
+down by the run; a character without a weapon runs as it did.
+
+**The pose**: low and across the chest, the muzzle to the left and down (`RUN_PITCH_DEG` -45
+and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`), the weapon's frame and with it where the hands
+are put; through the eyes the weapon lies lower and further ahead than lowered, turned
+further across to the left with its muzzle out of the view at the lower left (`RUN_M`,
+`RUN_DEG`), off the sights. All **estimates**, for the play test.
+
 ## The simulation
 
-Nothing of the picture reaches the simulation except one input field: `sim.input {aiming: true}`
+Besides the two the simulation keeps (*Lowered on a toggle* and *The run pose*), nothing of
+the picture reaches the simulation except one input field: `sim.input {aiming: true}`
 (*The control protocol*) makes the character's shots disperse over `AIM_DISPERSION_SHARE` 0.25
 of its launcher's cone (the same draw in a narrower cone; hip fire is four times as wide). The
 share is taken of what the posture's spread leaves (`stance.md`: a crouched character that aims
@@ -374,9 +575,10 @@ action.
 ## Its clips
 
 The held weapon's own clips are named and driven like any weapon's (`clips.md`): `fire` plays
-from the shot, fitted to the launcher's `rate_s`, a reload from the shot that emptied the
-magazine, fitted to `reload_s`, and the moving parts (a bolt carrier, a charging handle, a
-trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
+from the shot, fitted to the launcher's `rate_s`; a reload (`reload`, or `reload_empty` for a
+weapon that ran empty) follows the simulation's reload from its first tick to its last, fitted
+to the reload's own time (*A visible reload*), and the moving parts (a bolt carrier, a
+charging handle, a trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
 opens, the bolt held back on an empty magazine) and its loose ones (spent cases, the magazine
 let fall) are drawn in the first person as in any picture (`clips.md`, *Held part states* and
 *Loose parts*), from the same `PartsState`. The simulation throws a loose part from the
@@ -392,8 +594,10 @@ kicked whole (`place_held`): the kick moves the root, the clip its parts.
 
 `view.render` with `follow: {view: "first_person"}` draws what the followed character carries
 as the window does: at the hip, or aimed when the character's stored input holds `aiming` (the
-answer's camera then has the narrowed field of view). A picture has no solids index: nothing
-keeps the weapon out of a wall in it (below).
+answer's camera then has the narrowed field of view), and tilted while its weapon reloads, as
+the simulation says the reload is (*A visible reload*); the other characters' weapons reload
+in the picture too. A picture has no solids index: nothing keeps the weapon out of a wall in
+it (below).
 
 ## Held view: looking through what the character carries
 
@@ -443,7 +647,9 @@ them beside the models; one that is missing is not drawn and is a problem line.
 
 `raise_held` (B, the pad's north button: a key nothing was on, the first letter of what the view
 is for; held by default, a `toggle` where a controls file binds it so, `controls.md`) raises the
-view while it is on. The window raises it when the player looks through its own character's eyes
+view while it is on. With a weapon in the hands and nothing that has a view of its own, the
+key is the simulation's toggle that lowers the weapon (*Lowered on a toggle*): the window
+sends the press for its tick and the simulation keeps the state. The window raises it when the player looks through its own character's eyes
 (the first person, not the game master's camera), the character's hands are free (not on a
 vault) and it is not down; the stance does not matter, lying is how binoculars are used in the
 field. It lowers with the key, with another item in the hands (a swap), with the third person,
@@ -599,9 +805,14 @@ picture. The window's sound of a shot takes the launcher and model of the slot i
   point (152 body and 925 gear pixels within 64 px of it, none within 32). The hand takes the
   socket's rotation, which is the weapon file's to place (the wrist straight along the
   forearm there, the fingers over the handguard).
-- The eye relief per optic: a stated constant until a pack needs an optic with its own. The
+- ~~The eye relief per optic: a stated constant until a pack needs an optic with its own. The
   field of view per optic is the focus's `focus_zoom` (2026-12-01, *Focus*); a true
   magnification (a picture seen through the optic at a narrower field than the eye's view
-  around it, a tube with a view of its own) is not built: the focus narrows the whole view.
+  around it, a tube with a view of its own) is not built: the focus narrows the whole view.~~
+  Done 2026-12-04: the eye relief is the hold's per weapon, an optic's reticle may declare its
+  own (*An aperture sight*), and a lens magnifies the aimed view (*Magnification*).
+- A telescopic sight's eyepiece is a flat disc at one eye relief: the lens's distortion, a
+  depth of field and the parallax of a reticle image are not drawn; the edge of the eyecup
+  is black (*Magnification*).
 - Several things mounted on one character's model are all drawn on the one held frame: a
   sidearm beside a rifle needs a second hold (a name in the declaration) when a pack has both.

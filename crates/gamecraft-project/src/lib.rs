@@ -57,6 +57,7 @@ pub mod model;
 pub mod model_check;
 mod pack;
 mod paths;
+pub mod pause_ui;
 mod project;
 mod resolve;
 pub mod reticle;

@@ -14,9 +14,13 @@
 )]
 
 use gamecraft_render::held::{self, Held};
-use gamecraft_render::hold::{HoldKit, HoldReport};
+use gamecraft_render::hold::{
+    Down, HoldKit, HoldReport, LOWERED_CROUCHED_DEG, LOWERED_PITCH_DEG, LOWERED_YAW_DEG,
+    RUN_PITCH_DEG, RUN_YAW_DEG, Reload,
+};
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, StancePose};
+use gamecraft_render::reload::{AT_POUCH, HANDLE_PULL_M, MAGAZINE_HOLD_M, MAGAZINE_OUT_M, PULLED};
 use gamecraft_render::rig::{BodyMotion, CharacterRig};
 use gamecraft_world::held::Hold;
 use gamecraft_world::{Character, Socket};
@@ -120,6 +124,8 @@ impl Scene {
             left_socket: local(&self.body_sockets["hand_l"]),
             sight,
             eye_relief_m: 0.2,
+            well: self.weapon_sockets.get("magazine_well").map(frame),
+            handle: self.weapon_sockets.get("charging_handle").map(frame),
             butt: Some(Vec3::new(0.0, 0.5 * sight.y, behind)),
         }
     }
@@ -170,6 +176,12 @@ impl Scene {
     /// rig's axes, as the renderer hands it to `Skeleton::hold_given` (the world's frame
     /// undone by the fit).
     fn first_person_weapon(&self, motion: &Motion, aim: f64) -> Mat4 {
+        self.first_person_weapon_as(motion, Held { aim, ..Held::HIP })
+    }
+
+    /// The same, held as `held` says: aimed, reloading (the weapon tilted as the view tilts
+    /// it), lowered or in the run's pose.
+    fn first_person_weapon_as(&self, motion: &Motion, held: Held) -> Mat4 {
         let turn = Quat::from_rotation_y(motion.head_yaw_deg.to_radians())
             * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
         let forward = turn * Vec3::NEG_Z;
@@ -181,7 +193,7 @@ impl Scene {
                 f64::from(forward.y),
                 f64::from(forward.z),
             ),
-            Held { aim, ..Held::HIP },
+            held,
             // Aimed on the weapon's own sight socket, as the renderer aims it (`sight_of`).
             &Hold {
                 sight_m: self.weapon_sockets["sight"].position,
@@ -230,7 +242,7 @@ fn hold(
     let report = scene
         .rig()
         .skeleton
-        .hold(&mut drawn, &motion, &kit, aim)
+        .hold(&mut drawn, &motion, &kit, aim, None, Down::UP)
         .expect("the mannequin holds a weapon");
     (drawn, motion, kit, report)
 }
@@ -328,7 +340,7 @@ fn the_sight_is_at_the_eye_when_aimed() {
             let report = scene
                 .rig()
                 .skeleton
-                .hold(&mut drawn, &motion, &kit, 1.0)
+                .hold(&mut drawn, &motion, &kit, 1.0, None, Down::UP)
                 .unwrap();
             let w = scene.weapon_frame(&drawn, &kit);
             let sight = w.transform_point3(kit.sight);
@@ -418,6 +430,53 @@ fn torso(scene: &Scene, drawn: &StancePose) -> Vec<[Vec3; 3]> {
             let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
             (is_torso(heaviest(a)) && is_torso(heaviest(b)) && is_torso(heaviest(c)))
                 .then(|| [at(a), at(b), at(c)])
+        })
+        .collect()
+}
+
+/// The posed triangles of the mannequin except its arms and hands (which wrap the weapon's
+/// grip): a closed enough mesh that the parity of [`inside`] is right for a point under the
+/// chest's open bottom too (the torso region alone is open there).
+fn body_mesh(scene: &Scene, drawn: &StancePose) -> Vec<[Vec3; 3]> {
+    let sk = &scene.rig().skeleton;
+    let globals = sk.globals(&drawn.pose);
+    let is_arm = |j: u16| {
+        let n = &sk.joints[usize::from(j)].name;
+        n.starts_with("upperarm_")
+            || n.starts_with("lowerarm_")
+            || n.starts_with("hand_")
+            || ["thumb", "index", "middle", "ring", "pinky"]
+                .iter()
+                .any(|f| n.starts_with(f))
+    };
+    scene
+        .body
+        .prims
+        .iter()
+        .flat_map(|prim| {
+            let heaviest = |v: usize| prim.joints[v][0];
+            let at = |v: usize| {
+                let influences: Vec<(usize, f32)> = prim.joints[v]
+                    .iter()
+                    .zip(prim.weights[v])
+                    .map(|(&j, w)| (usize::from(j), w))
+                    .collect();
+                sk.skin_point(
+                    &globals,
+                    Mat4::IDENTITY,
+                    &influences,
+                    Vec3::from(prim.positions[v]),
+                )
+            };
+            prim.indices
+                .chunks(3)
+                .filter(|t| {
+                    !is_arm(heaviest(t[0] as usize))
+                        && !is_arm(heaviest(t[1] as usize))
+                        && !is_arm(heaviest(t[2] as usize))
+                })
+                .map(move |t| [at(t[0] as usize), at(t[1] as usize), at(t[2] as usize)])
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -516,7 +575,7 @@ fn the_pose_is_deterministic_and_safe() {
         let (mut drawn, motion) = scene.stance(1.0, pitch, yaw, 0.0);
         let kit = scene.kit(true);
         let sk = &scene.rig().skeleton;
-        let _ = sk.hold(&mut drawn, &motion, &kit, aim);
+        let _ = sk.hold(&mut drawn, &motion, &kit, aim, None, Down::UP);
         assert!(
             sk.rig
                 .space(&drawn.pose.locals)
@@ -529,7 +588,158 @@ fn the_pose_is_deterministic_and_safe() {
     let mut kit = scene.kit(true);
     kit.in_hand = Mat4::ZERO;
     let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
-    let _ = scene.rig().skeleton.hold(&mut drawn, &motion, &kit, 1.0);
+    let _ = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, &kit, 1.0, None, Down::UP);
+}
+
+/// The pose of a body holding `kit` while its weapon reloads at `done` (empty or not): what
+/// the pose did, where the weapon is, and the support hand's palm in the weapon's own axes.
+fn reloading(scene: &Scene, kit: &HoldKit, done: f32, empty: bool) -> (HoldReport, Mat4, Vec3) {
+    let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+    let report = scene
+        .rig()
+        .skeleton
+        .hold(
+            &mut drawn,
+            &motion,
+            kit,
+            0.0,
+            Some(Reload { done, empty }),
+            Down::UP,
+        )
+        .expect("the mannequin holds a weapon");
+    let weapon = scene.weapon_frame(&drawn, kit);
+    let palm = scene.socket_at(&drawn, "hand_l", "hand_l");
+    (report, weapon, weapon.inverse().transform_point3(palm))
+}
+
+/// A reload under way (`docs/design/held-weapon.md`, *A visible reload*): the weapon is
+/// tilted and brought in while the reload is, the support hand is at the magazine well
+/// halfway through (it reaches), and away with the magazine at the pouch during the swap; the
+/// right fist keeps the grip throughout.
+#[test]
+fn the_support_hand_plays_the_reload_over_the_phase() {
+    let scene = scene();
+    let kit = scene.kit(true);
+    let well = kit
+        .well
+        .expect("the example weapon has a magazine well socket");
+    let played = |done: f32, empty: bool| {
+        let (report, weapon, palm_in_weapon) = reloading(&scene, &kit, done, empty);
+        let palm = weapon.transform_point3(palm_in_weapon);
+        (report, weapon, palm)
+    };
+    let (level, palm_guard) = {
+        let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+        scene
+            .rig()
+            .skeleton
+            .hold(&mut drawn, &motion, &kit, 0.0, None, Down::UP)
+            .unwrap();
+        (
+            scene.weapon_frame(&drawn, &kit),
+            scene.socket_at(&drawn, "hand_l", "hand_l"),
+        )
+    };
+    // The start and the end are the hold as it was.
+    for done in [0.0, 1.0] {
+        let (report, weapon, palm) = played(done, false);
+        assert!(report.right_miss_m < 1e-6, "{done}");
+        assert!((palm - palm_guard).length() < 1e-4, "{done}: {palm}");
+        assert!((weapon.w_axis.truncate() - level.w_axis.truncate()).length() < 1e-4);
+    }
+    // Halfway: the hand is back at the well with the new magazine, as far out as it was drawn.
+    let (report, weapon, palm) = played(0.5, false);
+    assert!(report.right_miss_m < 1e-6, "the right fist keeps the grip");
+    assert!(
+        report.left_reached,
+        "the support hand reaches the magazine: {}",
+        report.left_miss_m
+    );
+    let wanted = weapon.transform_point3(
+        well.w_axis.truncate() + Vec3::new(0.0, -(MAGAZINE_OUT_M + MAGAZINE_HOLD_M), 0.0),
+    );
+    assert!(
+        (palm - wanted).length() < 0.01,
+        "the palm is at the magazine: {palm} against {wanted}"
+    );
+    assert!(
+        (weapon.w_axis.truncate() - level.w_axis.truncate()).length() > 0.05,
+        "brought in"
+    );
+    // The weapon is tilted: its bore is off the level hold's by the tilt's angle.
+    let bore = |w: Mat4| w.transform_vector3(Vec3::NEG_Z).normalize();
+    let angle = bore(weapon)
+        .dot(bore(level))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    assert!((25.0..60.0).contains(&angle), "tilted by {angle} degrees");
+    // At the pouch: the hand and the magazine are away from the well.
+    let (report, weapon, palm) = played(AT_POUCH, false);
+    assert!(report.left_reached, "{}", report.left_miss_m);
+    let at_well = weapon.transform_point3(well.w_axis.truncate());
+    assert!(
+        (palm - at_well).length() > MAGAZINE_OUT_M + 0.05,
+        "away: {}",
+        (palm - at_well).length()
+    );
+}
+
+/// A weapon that ran empty is charged: with a socket for its charging handle, the support
+/// hand is on it, as far back as it is pulled, towards the end of the reload; a weapon
+/// without the socket keeps the hand on the handguard there.
+#[test]
+fn an_empty_weapon_has_its_charging_handle_pulled_by_hand() {
+    let mut scene = scene();
+    let handle = Socket {
+        position: [-0.02, 0.155, -0.045],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        joint: None,
+        local: gamecraft_world::attachments::LocalFrame {
+            position: [-0.02, 0.155, -0.045],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        },
+        hides: Vec::new(),
+        covers: Vec::new(),
+    };
+    scene
+        .weapon_sockets
+        .insert("charging_handle".into(), handle);
+    let kit = scene.kit(true);
+    let handle = kit.handle.expect("the handle's socket");
+    let (report, _, palm) = reloading(&scene, &kit, PULLED, true);
+    assert!(report.left_reached, "{}", report.left_miss_m);
+    let wanted = handle.w_axis.truncate() + Vec3::new(0.0, 0.0, HANDLE_PULL_M);
+    assert!(
+        (palm - wanted).length() < 0.05,
+        "the hand is on the handle: {palm} against {wanted}"
+    );
+    // Not empty: the hand is back on the handguard there.
+    let on_guard = kit.handguard.unwrap().w_axis.truncate();
+    let (_, _, palm) = reloading(&scene, &kit, PULLED, false);
+    assert!(
+        (palm - on_guard).length() < 0.02,
+        "not empty: on the handguard: {palm} against {on_guard}"
+    );
+    // Without the socket: the handguard, empty or not.
+    scene.weapon_sockets.remove("charging_handle");
+    let kit = scene.kit(true);
+    assert!(kit.handle.is_none());
+    for empty in [true, false] {
+        let (report, _, palm) = reloading(&scene, &kit, PULLED, empty);
+        assert!(
+            report.supported && report.left_reached,
+            "{empty}: {}",
+            report.left_miss_m
+        );
+        assert!(
+            (palm - on_guard).length() < 0.02,
+            "{empty}: {palm} against {on_guard}"
+        );
+    }
 }
 
 /// The weapon pose changes nothing the simulation has: a pose is a function of the posture
@@ -570,6 +780,8 @@ fn in_the_first_person_both_hands_are_on_the_weapon() {
                 weapon,
                 aim,
                 Some(Scene::camera(&motion)),
+                None,
+                Down::UP,
             )
             .expect("the mannequin holds a weapon");
         let at = |rig: Vec3| drawn.fit.transform_point3(rig).as_dvec3();
@@ -625,6 +837,8 @@ fn in_the_first_person_the_right_eye_is_the_camera() {
                     weapon,
                     1.0,
                     Some(Scene::camera(&motion)),
+                    None,
+                    Down::UP,
                 )
                 .expect("the mannequin holds a weapon");
             // The eye as the body is drawn, and the sight as the view drew it: over the entity.
@@ -677,17 +891,271 @@ fn in_the_first_person_the_right_eye_is_the_camera() {
         let without = scene
             .rig()
             .skeleton
-            .hold_given(&mut plain, &motion, &kit, weapon, aim, None)
+            .hold_given(&mut plain, &motion, &kit, weapon, aim, None, None, Down::UP)
             .unwrap();
         let (mut drawn, _) = scene.stance(1.0, 0.0, 0.0, 0.0);
         let report = scene
             .rig()
             .skeleton
-            .hold_given(&mut drawn, &motion, &kit, weapon, aim, camera)
+            .hold_given(
+                &mut drawn,
+                &motion,
+                &kit,
+                weapon,
+                aim,
+                camera,
+                None,
+                Down::UP,
+            )
             .unwrap();
         assert_eq!(drawn.fit, stance.fit, "{what}: the fit moved");
         assert_eq!(drawn.pose, plain.pose, "{what}: the pose changed");
         assert_eq!(report, without, "{what}: the report changed");
+    }
+}
+
+/// A reload in the first person, at the hip and aimed: the weapon is where its view drew it,
+/// tilted as the view tilts it, and the body follows it. Aimed, the right eye stays at the
+/// camera within 2 mm all through the reload; the right fist stays on the grip and the support
+/// hand is on the weapon, at the handguard or where the reload has it (the magazine in the
+/// well, the pouch, the charging handle), as the third person's is
+/// (`the_support_hand_plays_the_reload_over_the_phase`). At the hip nothing of the body moves
+/// for its eye, as when nothing reloads.
+#[test]
+fn in_the_first_person_a_reload_keeps_the_eye_at_the_camera_and_the_hands_on_the_reload() {
+    use gamecraft_render::reload::{AT_HANDLE, Place, SEATED, TO_MAGAZINE, pose_at};
+    // How far the palm may be from the reload's place (measured 0.0000 m at every phase).
+    let left_at_place_m = 0.02f32;
+    let mut scene = scene();
+    let handle = Socket {
+        position: [-0.02, 0.155, -0.045],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        joint: None,
+        local: gamecraft_world::attachments::LocalFrame {
+            position: [-0.02, 0.155, -0.045],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        },
+        hides: Vec::new(),
+        covers: Vec::new(),
+    };
+    scene
+        .weapon_sockets
+        .insert("charging_handle".into(), handle);
+    let kit = scene.kit(true);
+    let well = kit
+        .well
+        .expect("the example weapon has a magazine well socket");
+    let handle = kit.handle.expect("the handle's socket");
+    // Where a place has the support hand's palm, in the weapon's own axes (as the pose does).
+    let palm_at = |place: &Place| -> Vec3 {
+        match place {
+            Place::Handguard => kit.handguard.unwrap().w_axis.truncate(),
+            Place::Magazine { .. } | Place::Pouch => {
+                well.w_axis.truncate()
+                    + place.magazine_offset()
+                    + Vec3::new(0.0, -MAGAZINE_HOLD_M, 0.0)
+            }
+            Place::Handle { pull } => {
+                handle.w_axis.truncate() + Vec3::new(0.0, 0.0, HANDLE_PULL_M * pull)
+            }
+        }
+    };
+    for aim in [0.0f32, 1.0] {
+        for empty in [false, true] {
+            for done in [
+                0.0,
+                TO_MAGAZINE,
+                0.5,
+                AT_POUCH,
+                SEATED,
+                AT_HANDLE,
+                PULLED,
+                1.0,
+            ] {
+                let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+                let stance_fit = drawn.fit;
+                let held = Held {
+                    aim: f64::from(aim),
+                    ..Held::HIP
+                }
+                .reloading(Some(f64::from(done)));
+                let weapon = scene.first_person_weapon_as(&motion, held);
+                // The weapon as the view drew it, over the entity: the fit before the pose.
+                let view = stance_fit.as_dmat4();
+                let report = scene
+                    .rig()
+                    .skeleton
+                    .hold_given(
+                        &mut drawn,
+                        &motion,
+                        &kit,
+                        weapon,
+                        aim,
+                        Some(Scene::camera(&motion)),
+                        Some(Reload { done, empty }),
+                        Down::UP,
+                    )
+                    .expect("the mannequin holds a weapon");
+                let at = |rig: Vec3| drawn.fit.transform_point3(rig).as_dvec3();
+                // The eye as the body is drawn.
+                let eye = at(report.eye);
+                let camera = Scene::camera(&motion);
+                let off = (eye - camera).length();
+                // The fist against the grip.
+                let fist = at(scene.socket_at(&drawn, "hand_r", "hand_r"));
+                let grip = view.transform_point3((weapon * kit.grip).w_axis.truncate().as_dvec3());
+                let right = (fist - grip).length();
+                // The palm against the reload's place, between the two it travels.
+                let hand = pose_at(done, empty).hand;
+                let wanted = palm_at(&hand.from).lerp(palm_at(&hand.to), hand.part);
+                let place = view.transform_point3(weapon.transform_point3(wanted).as_dvec3());
+                let palm = at(scene.socket_at(&drawn, "hand_l", "hand_l"));
+                let left = (palm - place).length();
+                println!(
+                    "first person aim {aim} empty {empty} reload {done:.2}: the right eye {off:.4} m from the camera (the body moved {:.3} m), the fist {right:.4} m off the grip, the palm {left:.4} m from {:?} to {:?} ({:.2}), reached {} ({:.4} m), relief {:.3} m",
+                    report.eye_shift_m,
+                    hand.from,
+                    hand.to,
+                    hand.part,
+                    report.left_reached,
+                    report.left_miss_m,
+                    report.relief_m
+                );
+                if aim == 1.0 {
+                    assert!(
+                        off < 0.002,
+                        "empty {empty} reload {done}: the right eye is {off:.4} m from the camera"
+                    );
+                    assert!(
+                        report.eye_shift_m > 0.01,
+                        "empty {empty} reload {done}: the body did not move for its eye"
+                    );
+                } else {
+                    assert_eq!(
+                        drawn.fit, stance_fit,
+                        "empty {empty} reload {done}: the fit moved at the hip"
+                    );
+                    assert_eq!(report.eye_shift_m, 0.0);
+                }
+                assert!(
+                    right < 0.02,
+                    "aim {aim} empty {empty} reload {done}: the fist is {right:.3} m off the grip"
+                );
+                assert!(
+                    left < f64::from(left_at_place_m),
+                    "aim {aim} empty {empty} reload {done}: the palm is {left:.3} m from {:?} to {:?}",
+                    hand.from,
+                    hand.to
+                );
+            }
+        }
+    }
+}
+
+/// A weapon lowered on a toggle, half way down, or in the run's pose, in the first person: the
+/// weapon keeps the held view's own pose (`held::DOWN_M`, `held::RUN_M`) and the body follows
+/// it as it follows any weapon the view drew: off the sights whatever the aim says (no weld,
+/// nothing moved for the eye), the right fist on the grip and the support hand on the
+/// handguard, at the hip and with the aim on.
+#[test]
+fn in_the_first_person_a_lowered_or_running_weapon_is_held_with_both_hands() {
+    // How far the palm may be from the handguard (measured 0.0000 m in every case).
+    let left_at_handguard_m = 0.02f32;
+    let scene = scene();
+    let kit = scene.kit(true);
+    for aim in [0.0f32, 1.0] {
+        for (name, down) in [
+            (
+                "lowered",
+                Down {
+                    lowered: 1.0,
+                    run: 0.0,
+                },
+            ),
+            (
+                "half way down",
+                Down {
+                    lowered: 0.5,
+                    run: 0.0,
+                },
+            ),
+            (
+                "running",
+                Down {
+                    lowered: 0.0,
+                    run: 1.0,
+                },
+            ),
+        ] {
+            for (stance, upright) in &STANCES[..2] {
+                let (mut drawn, motion) = scene.stance(*upright, 0.0, 0.0, 0.0);
+                let stance_fit = drawn.fit;
+                let held = Held {
+                    aim: f64::from(aim),
+                    ..Held::HIP
+                }
+                .down(down);
+                let weapon = scene.first_person_weapon_as(&motion, held);
+                // The weapon as the view drew it, over the entity: the fit before the pose.
+                let view = stance_fit.as_dmat4();
+                let report = scene
+                    .rig()
+                    .skeleton
+                    .hold_given(
+                        &mut drawn,
+                        &motion,
+                        &kit,
+                        weapon,
+                        aim,
+                        Some(Scene::camera(&motion)),
+                        None,
+                        down,
+                    )
+                    .expect("the mannequin holds a weapon");
+                let at = |rig: Vec3| drawn.fit.transform_point3(rig).as_dvec3();
+                let fist = at(scene.socket_at(&drawn, "hand_r", "hand_r"));
+                let grip = view.transform_point3((weapon * kit.grip).w_axis.truncate().as_dvec3());
+                let right = (fist - grip).length();
+                let palm = at(scene.socket_at(&drawn, "hand_l", "hand_l"));
+                let guard = view.transform_point3(
+                    (weapon * kit.handguard.expect("a handguard"))
+                        .w_axis
+                        .truncate()
+                        .as_dvec3(),
+                );
+                let left = (palm - guard).length();
+                let sk = &scene.rig().skeleton;
+                let shoulder = at(sk.rig.space(&drawn.pose.locals)
+                    [sk.node(sk.joint("upperarm_l")).unwrap()]
+                .w_axis
+                .truncate());
+                println!(
+                    "first person {stance} {name}, aim {aim}: aim share {:.2}, the fist {right:.4} m off the grip, the palm {left:.4} m off the handguard ({:.3} m from the support shoulder), reached {} ({:.4} m), the body moved {:.3} m for its eye",
+                    report.aim,
+                    (guard - shoulder).length(),
+                    report.left_reached,
+                    report.left_miss_m,
+                    report.eye_shift_m
+                );
+                // Off the sights by how far the weapon is down, as the third person is: all
+                // the way down there is no weld and nothing moves for the eye.
+                let share = aim * (1.0 - down.lowered.max(down.run));
+                assert!((report.aim - share).abs() < 1e-5, "{name}: {}", report.aim);
+                assert_eq!(report.down, down);
+                if share == 0.0 {
+                    assert_eq!(drawn.fit, stance_fit, "{name}: the fit moved");
+                    assert_eq!(report.eye_shift_m, 0.0);
+                }
+                assert!(
+                    right < 0.02,
+                    "{name} aim {aim}: the fist is {right:.3} m off the grip"
+                );
+                assert!(
+                    left < f64::from(left_at_handguard_m),
+                    "{name} aim {aim}: the palm is {left:.3} m off the handguard"
+                );
+            }
+        }
     }
 }
 
@@ -705,7 +1173,7 @@ fn aimed_the_head_rolls_towards_the_stock() {
             let report = scene
                 .rig()
                 .skeleton
-                .hold(&mut drawn, &motion, &kit, 1.0)
+                .hold(&mut drawn, &motion, &kit, 1.0, None, Down::UP)
                 .unwrap();
             let sk = &scene.rig().skeleton;
             let g = sk.rig.space(&drawn.pose.locals);
@@ -826,7 +1294,7 @@ fn aimed_the_butt_is_in_the_shoulder_pocket() {
                 let report = scene
                     .rig()
                     .skeleton
-                    .hold(&mut drawn, &motion, kit, 1.0)
+                    .hold(&mut drawn, &motion, kit, 1.0, None, Down::UP)
                     .unwrap();
                 let w = scene.weapon_frame(&drawn, kit);
                 let butt = w.transform_point3(kit.butt.unwrap());
@@ -878,4 +1346,263 @@ fn aimed_the_butt_is_in_the_shoulder_pocket() {
         worst <= WELD_TOLERANCE_M,
         "the worst butt is {worst:.3} m from the pocket"
     );
+}
+
+/// The pose of a body holding `kit` with its weapon `down`, aimed `aim`: what the pose did
+/// and where the weapon is.
+fn held_down(
+    scene: &Scene,
+    kit: &HoldKit,
+    upright: f32,
+    aim: f32,
+    down: Down,
+) -> (HoldReport, StancePose) {
+    let (mut drawn, motion) = scene.stance(upright, 0.0, 0.0, 0.0);
+    let report = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, kit, aim, None, down)
+        .expect("the mannequin holds a weapon");
+    (report, drawn)
+}
+
+/// Where the bore points, degrees: its pitch (negative below level) and its yaw to the left
+/// (positive left).
+fn bore_of(w: Mat4) -> (f32, f32) {
+    let b = w.transform_vector3(Vec3::NEG_Z).normalize();
+    (b.y.asin().to_degrees(), (-b.x).atan2(-b.z).to_degrees())
+}
+
+/// Lowered on a toggle: the weapon is low against the chest with its muzzle down, further
+/// down and nearer the middle than the low ready, off the sights whatever the aim says, by
+/// halves over the way, clear of the torso, and never when the body lies
+/// (`docs/design/held-weapon.md`, *Lowered on a toggle*).
+#[test]
+fn a_lowered_weapon_is_low_against_the_chest_and_its_muzzle_down() {
+    let scene = scene();
+    let kit = scene.kit(true);
+    let (low, low_drawn) = held_down(&scene, &kit, 1.0, 0.0, Down::UP);
+    assert_eq!(low.aim, 0.0);
+    let low_at = scene.weapon_frame(&low_drawn, &kit).w_axis.truncate();
+    let (low_pitch, low_yaw) = bore_of(scene.weapon_frame(&low_drawn, &kit));
+    let (report, drawn) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        1.0,
+        Down {
+            lowered: 1.0,
+            run: 0.0,
+        },
+    );
+    assert_eq!(report.aim, 0.0, "off the sights though the aim is on");
+    assert_eq!(report.down.lowered, 1.0);
+    assert!(report.supported && report.left_reached, "{report:?}");
+    let w = scene.weapon_frame(&drawn, &kit);
+    let at = w.w_axis.truncate();
+    let (pitch, yaw) = bore_of(w);
+    assert!(
+        (pitch - LOWERED_PITCH_DEG).abs() < 2.0 && (yaw - LOWERED_YAW_DEG).abs() < 2.0,
+        "the muzzle is {pitch} degrees from level and {yaw} across"
+    );
+    println!(
+        "lowered: grip {at}, muzzle {pitch} down, {yaw} across; low ready {low_at}, {low_pitch}, {low_yaw}"
+    );
+    assert!(
+        pitch < low_pitch - 20.0,
+        "lower than the low ready ({low_pitch}): {pitch}"
+    );
+    assert!(
+        yaw > low_yaw + 5.0,
+        "more across than the low ready ({low_yaw}): {yaw}"
+    );
+    assert!(
+        at.z < low_at.z - 0.02 && at.x < low_at.x,
+        "in front of the chest, in from the low ready ({low_at}): {at}"
+    );
+    // The right fist stays on the grip and the left on the handguard.
+    assert!(
+        report.right_miss_m < 1e-3 && report.left_miss_m < 0.05,
+        "{report:?}"
+    );
+    // Half way is half of each.
+    let (_, half) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        0.0,
+        Down {
+            lowered: 0.5,
+            run: 0.0,
+        },
+    );
+    let half_w = scene.weapon_frame(&half, &kit);
+    let (half_pitch, _) = bore_of(half_w);
+    let mid = low_at.lerp(at, 0.5);
+    assert!(
+        (half_w.w_axis.truncate() - mid).length() < 0.02,
+        "half way: {} against {mid}",
+        half_w.w_axis.truncate()
+    );
+    assert!(
+        (half_pitch - (low_pitch + pitch) * 0.5).abs() < 3.0,
+        "{half_pitch}"
+    );
+    // Clear of the torso, standing and crouched; crouched, the muzzle is less steep.
+    for (name, upright) in &STANCES[..2] {
+        let (report, drawn) = held_down(
+            &scene,
+            &kit,
+            *upright,
+            0.0,
+            Down {
+                lowered: 1.0,
+                run: 0.0,
+            },
+        );
+        let (c_pitch, c_yaw) = bore_of(scene.weapon_frame(&drawn, &kit));
+        let standing = ((upright - 0.55) / 0.45).clamp(0.0, 1.0);
+        let expected =
+            LOWERED_CROUCHED_DEG[0] + (LOWERED_PITCH_DEG - LOWERED_CROUCHED_DEG[0]) * standing;
+        assert!(
+            (c_pitch - expected).abs() < 2.0,
+            "{name}: {c_pitch} against {expected}"
+        );
+        let expected_yaw =
+            LOWERED_CROUCHED_DEG[1] + (LOWERED_YAW_DEG - LOWERED_CROUCHED_DEG[1]) * standing;
+        assert!(
+            (c_yaw - expected_yaw).abs() < 2.0,
+            "{name}: {c_yaw} against {expected_yaw}"
+        );
+        println!("{name} lowered: {report:?}");
+        assert!(
+            report.left_reached || report.left_miss_m < 0.08,
+            "{name}: the support hand near the handguard: {report:?}"
+        );
+        let tris = body_mesh(&scene, &drawn);
+        let points = weapon_points(&scene, scene.weapon_frame(&drawn, &kit));
+        let bad: Vec<&Vec3> = points.iter().filter(|p| inside(&tris, **p)).collect();
+        println!(
+            "{name} lowered: {} of {} points inside the torso",
+            bad.len(),
+            points.len()
+        );
+        assert!(
+            bad.is_empty(),
+            "{name}: lowered, inside the torso: {:?}",
+            &bad[..bad.len().min(5)]
+        );
+    }
+    // A body that lies is never down: prone, the weapon is aimed as it always is.
+    let (prone, _) = held_down(
+        &scene,
+        &kit,
+        0.2,
+        0.0,
+        Down {
+            lowered: 1.0,
+            run: 1.0,
+        },
+    );
+    assert!(
+        (prone.aim - 1.0).abs() < 1e-5,
+        "prone, the weapon is aimed, lowered or not"
+    );
+    assert_eq!(prone.down.lowered, 1.0, "what was handed over is said back");
+}
+
+/// The run's pose: low and across the chest, the muzzle down, the support hand on the
+/// handguard (`docs/design/held-weapon.md`, *The run pose*).
+#[test]
+fn a_running_character_carries_its_weapon_low_and_across() {
+    let scene = scene();
+    let kit = scene.kit(true);
+    let (low, low_drawn) = held_down(&scene, &kit, 1.0, 0.0, Down::UP);
+    let _ = low;
+    let low_at = scene.weapon_frame(&low_drawn, &kit).w_axis.truncate();
+    let (report, drawn) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        1.0,
+        Down {
+            lowered: 0.0,
+            run: 1.0,
+        },
+    );
+    assert_eq!(report.aim, 0.0, "off the sights though the aim is on");
+    assert_eq!(report.down.run, 1.0);
+    assert!(report.supported && report.left_reached, "{report:?}");
+    let w = scene.weapon_frame(&drawn, &kit);
+    let at = w.w_axis.truncate();
+    let (pitch, yaw) = bore_of(w);
+    assert!(
+        (pitch - RUN_PITCH_DEG).abs() < 2.5 && (yaw - RUN_YAW_DEG).abs() < 2.5,
+        "the muzzle is {pitch} degrees from level and {yaw} across"
+    );
+    assert!(
+        at.x < low_at.x - 0.08 && at.y < low_at.y - 0.06,
+        "across, in front of the chest, lower than the low ready ({low_at}): {at}"
+    );
+    println!("running: grip {at}, muzzle {pitch} down, {yaw} across");
+    assert!(
+        report.right_miss_m < 1e-3 && report.left_miss_m < 0.05,
+        "{report:?}"
+    );
+    // Both on: the run's pose is drawn.
+    let (both, _) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        0.0,
+        Down {
+            lowered: 1.0,
+            run: 1.0,
+        },
+    );
+    assert_eq!(
+        both.down,
+        Down {
+            lowered: 1.0,
+            run: 1.0
+        }
+    );
+    // Clear of the torso, standing: only a standing body runs.
+    for (name, upright) in &STANCES[..1] {
+        let (_, drawn) = held_down(
+            &scene,
+            &kit,
+            *upright,
+            0.0,
+            Down {
+                lowered: 0.0,
+                run: 1.0,
+            },
+        );
+        let tris = body_mesh(&scene, &drawn);
+        let points = weapon_points(&scene, scene.weapon_frame(&drawn, &kit));
+        let bad: Vec<&Vec3> = points.iter().filter(|p| inside(&tris, **p)).collect();
+        println!(
+            "{name} running: {} of {} points inside the torso",
+            bad.len(),
+            points.len()
+        );
+        assert!(
+            bad.is_empty(),
+            "{name}: running, inside the torso: {:?}",
+            &bad[..bad.len().min(5)]
+        );
+    }
+    // Amounts that are not finite draw the weapon up.
+    let (nan, _) = held_down(
+        &scene,
+        &kit,
+        1.0,
+        0.0,
+        Down {
+            lowered: f32::NAN,
+            run: f32::NAN,
+        },
+    );
+    assert!(nan.down.is_up());
 }

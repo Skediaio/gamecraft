@@ -50,8 +50,8 @@ use gamecraft_world::HeightField;
 use gamecraft_world::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use rapier::dynamics::{RigidBody, RigidBodyBuilder, RigidBodyHandle};
 use rapier::geometry::{
-    Array2, ColliderBuilder, ColliderHandle, HeightField as LibraryHeightField,
-    HeightFieldCellStatus, HeightFieldFlags, Ray, RayCast, SharedShape,
+    Array2, ColliderBuilder, ColliderHandle, Group, HeightField as LibraryHeightField,
+    HeightFieldCellStatus, HeightFieldFlags, InteractionGroups, Ray, RayCast, SharedShape,
 };
 use rapier::math::{Rotation, Vector};
 use rapier::pipeline::PhysicsWorld;
@@ -94,6 +94,15 @@ pub const MAX_TORQUE_IMPULSE_NMS: f64 = 1.0e9;
 /// Coulomb friction of the terrain: the library's own default, as the ground of the physics
 /// spike.
 pub const TERRAIN_FRICTION: f64 = 0.5;
+
+/// A walking character can push bodies up to this mass.
+const CHARACTER_PUSH_MASS_KG: f64 = 100.0;
+/// Upper bound on the force a blocked walking character applies to a body.
+const CHARACTER_PUSH_FORCE_N: f64 = 250.0;
+/// Collision groups between the kinematic capsules and bodies they can move.
+const CHARACTER_GROUP: Group = Group::GROUP_1;
+const PUSHABLE_GROUP: Group = Group::GROUP_2;
+const HEAVY_GROUP: Group = Group::GROUP_3;
 
 /// The components of a vector, then a quaternion's `w`, for the sentences.
 const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
@@ -278,6 +287,8 @@ pub struct Physics {
     world: PhysicsWorld,
     /// Every body, fixed and dynamic, by the entity it belongs to: id order when read.
     bodies: BTreeMap<EntityId, RigidBodyHandle>,
+    /// Kinematic body, capsule and its dimensions by character id.
+    characters: BTreeMap<EntityId, CharacterCollider>,
     /// Every ground, a fixed triangle mesh that is nobody's collider, by entity.
     grounds: BTreeMap<EntityId, ColliderHandle>,
     /// The terrain, one fixed collider that is nobody's: the ground under everything.
@@ -288,6 +299,14 @@ pub struct Physics {
     /// ([`Physics::refuse_next_terrain`]).
     #[cfg(test)]
     refuse_terrain: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CharacterCollider {
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    radius: f64,
+    half_segment: f64,
 }
 
 impl Default for Physics {
@@ -327,6 +346,7 @@ impl Clone for Physics {
         Self {
             world,
             bodies: self.bodies.clone(),
+            characters: self.characters.clone(),
             grounds: self.grounds.clone(),
             terrain: self.terrain,
             dynamic: self.dynamic,
@@ -347,6 +367,7 @@ impl Physics {
         Self {
             world,
             bodies: BTreeMap::new(),
+            characters: BTreeMap::new(),
             grounds: BTreeMap::new(),
             terrain: None,
             dynamic: 0,
@@ -744,6 +765,109 @@ impl Physics {
             .map(|(id, _)| *id)
     }
 
+    /// Discard capsules for characters that left the simulation and all capsules when
+    /// the world no longer has dynamic bodies.
+    pub(crate) fn retain_characters(&mut self, keep: impl Fn(EntityId) -> bool) {
+        let world = &mut self.world;
+        self.characters.retain(|&id, capsule| {
+            if keep(id) {
+                true
+            } else {
+                world.remove_body(capsule.body);
+                false
+            }
+        });
+    }
+
+    /// Keep a position-based kinematic capsule at the current character pose. Use the
+    /// same posture height as the walker, shrinking the radius when the posture is low.
+    pub(crate) fn place_character(
+        &mut self,
+        id: EntityId,
+        feet: [f64; 3],
+        radius: f64,
+        height: f64,
+    ) {
+        let radius = radius.min(height * 0.5);
+        let half_segment = height * 0.5 - radius;
+        let [x, y, z] = feet;
+        let translation = Vector::new(x, y + height * 0.5, z);
+        if !translation.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return;
+        }
+        if let Some(capsule) = self.characters.get_mut(&id) {
+            if (capsule.radius, capsule.half_segment) != (radius, half_segment)
+                && let Some(collider) = self.world.colliders.get_mut(capsule.collider)
+            {
+                collider.set_shape(SharedShape::capsule_y(half_segment, radius));
+                capsule.radius = radius;
+                capsule.half_segment = half_segment;
+            }
+            if let Some(body) = self.world.bodies.get_mut(capsule.body)
+                && body.translation() != translation
+            {
+                body.set_translation(translation, true);
+            }
+            return;
+        }
+        if self.characters.len() >= MAX_BODIES {
+            return;
+        }
+        let body = RigidBodyBuilder::kinematic_position_based()
+            .translation(translation)
+            .build();
+        let collider = ColliderBuilder::capsule_y(half_segment, radius)
+            .collision_groups(
+                InteractionGroups::all()
+                    .with_memberships(CHARACTER_GROUP)
+                    .with_filter(PUSHABLE_GROUP),
+            )
+            .friction(0.0)
+            .build();
+        let (body, collider) = self.world.insert(body, collider);
+        self.characters.insert(
+            id,
+            CharacterCollider {
+                body,
+                collider,
+                radius,
+                half_segment,
+            },
+        );
+    }
+
+    /// A blocked character drives a body toward walking speed with a capped impulse.
+    pub(crate) fn push_from_character(&mut self, id: EntityId, wanted: [f64; 2]) {
+        let Ok(handle) = self.dynamic_handle(id) else {
+            return;
+        };
+        let pushable = self
+            .world
+            .bodies
+            .get(handle)
+            .and_then(|body| body.colliders().first())
+            .and_then(|&collider| self.world.colliders.get(collider))
+            .is_some_and(|collider| collider.collision_groups().memberships == PUSHABLE_GROUP);
+        if !pushable {
+            return;
+        }
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return;
+        };
+        let [x, z] = wanted;
+        let speed = (x * x + z * z).sqrt();
+        let mass = body.mass();
+        if speed <= 0.0 || !speed.is_finite() {
+            return;
+        }
+        let direction = Vector::new(x / speed, 0.0, z / speed);
+        let missing = speed - body.linvel().dot(direction);
+        let impulse = (mass * missing).clamp(0.0, CHARACTER_PUSH_FORCE_N * DT);
+        if impulse > 0.0 {
+            body.apply_impulse(direction * impulse, true);
+        }
+    }
+
     /// Advances the world by one tick: [`DT`] seconds in [`SUBSTEPS`] substeps.
     pub fn step(&mut self) {
         self.world.step();
@@ -1010,7 +1134,14 @@ impl Physics {
                         shape.volume_m3()
                     )));
                 }
-                collider = collider.density(density);
+                let group = if mass_kg <= CHARACTER_PUSH_MASS_KG {
+                    PUSHABLE_GROUP
+                } else {
+                    HEAVY_GROUP
+                };
+                collider = collider
+                    .density(density)
+                    .collision_groups(InteractionGroups::all().with_memberships(group));
                 dynamic_body(pose, velocity)
             }
         };

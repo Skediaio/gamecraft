@@ -328,12 +328,13 @@ with the equivalent triple, which is the same rotation. (Done so, 2026-11-29.) A
 ### The fixed step and the order of a tick
 
 One step of the library per tick, `dt = DT`, with four substeps; a frame rate never reaches it.
-In `Sim::step`, after the behaviours decide and the characters have moved and before the
-launchers fire and the projectiles fly: the characters of tick *n* push the bodies of tick *n*,
-and a body moved in tick *n* is where the characters of tick *n + 1* meet it. The order is
-written down once and is the same in replay. **As built (2026-11-29):** the step runs only
-while the world has a dynamic body; a world without one has no physics in its tick at all,
-and no collider in the library's world.
+After behaviours decide, characters move in entity id order against the current body poses.
+Blocked movement can queue a push. The simulation applies the pushes in character id order,
+places the kinematic capsules at the characters' new positions, and records the bodies
+supporting their feet. After physics steps, it writes back the body poses, refreshes the moving
+solids, carries riders by their supports' translation and resolves new overlaps before launchers
+and projectiles advance. Replay uses the same order. A world without dynamic bodies skips the
+physics step and keeps no kinematic capsules.
 
 ### The hash
 
@@ -405,27 +406,21 @@ ticks (the test of `take_over` with bodies).
 
 ### Characters stay ours
 
-The M0 movement is GameCraft's own, deterministic in f64, with closed-form oracles. It stays.
-A dynamic body becomes a moving solid for it: after each step, the body's collider is a solid in
-the spatial index at its current pose. The existing rules then hold unchanged for a box at rest
-or in motion under a yaw: the circle of a character is pushed out of its footprint, a low box is
-a step to stand on, a high one a wall. A character that a high box holds back steps up onto a
-low one its circle meets, when its whole capsule fits there, and is not lowered from that edge
-into what pushes below (2026-11-29, `decisions.md`). Three small additions close the gap:
+The M0 movement is GameCraft's own, deterministic in f64. Dynamic bodies supply moving solids
+from their current poses. Boxes and model bounds use the same tilted-box footprint and
+surface columns as static boxes. Balls and upright cylinders use their round footprints. A
+tipped cylinder uses its oriented bounding box for character movement. A rider follows the
+body's translation while grounded, and the surface beneath its new position gives its support
+height.
 
-- ~~a tipped box: its footprint is the convex hull of its corners projected on the ground plane,
-  and the push is circle against convex polygon (a generalisation of `solid.rs`'s
-  rectangle)~~ done with step 2 (2026-11-28), by the corners of the box and the column of it
-  under a point (`solid.rs`, `Tilted`), so a body's collider can be a solid at any pose;
-- standing on a body: the character is grounded on the body's top face and is carried by the
-  body's displacement of the tick;
-- pushing a body: when a character's step is refused by a dynamic solid, the adapter applies the
-  body an impulse at the height of the character's chest, in the wanted direction, with a force
-  a pack sets per character (a strong one moves a crate, a weak one does not), capped per tick.
-
-Rapier's `KinematicCharacterController` (slopes, stairs, snapping, and impulses to dynamic
-bodies) is the fallback if the three additions grow hard; it would replace the movement code,
-and the M0 oracles would have to be re-pinned.
+**Decision (2026-12-04).** Each character has a position-based kinematic capsule sized for its
+current posture. The walking controller blocks against bodies of any mass. The capsule only
+contacts bodies of up to 100 kg, so walking cannot impart a solver impulse to heavier bodies.
+A blocked step can also impart an explicit horizontal impulse to a body of up to 100 kg,
+applied at its centre of mass. It brings the body toward the requested movement speed with a
+per-character limit of 250 N for that tick. Capsules are placed once per tick, with a separate
+budget of 65 536 capsules in entity id order. The walking controller still checks moving
+solids for characters beyond that budget.
 
 ### Loose parts: a world of their own (2026-12-02)
 
@@ -566,10 +561,12 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
    its entity's base; a body that cannot be built is a problem, not a refusal; impulses act at
    once; a body's frame keeps the document's numbers until it moves (*Who owns the poses*,
    *Commands*).
-5. **Characters and bodies.** Bodies as moving solids; the tipped footprint; carried by a body;
-   pushing a body. Oracles: a character walks onto a low crate and stands on it; a walking
-   character pushes a light crate a stated distance and a heavy one not at all; the M0 hashes
-   of the worlds without bodies do not move.
+5. **Characters and bodies: done 2026-12-04.** Bodies act as moving solids with the
+   current pose and carry grounded walkers by their translation. Walkers climb tilted boxes;
+   their kinematic capsules contact light bodies and blocked steps impart bounded pushes.
+   Command tests cover ramp and crate supports, obstruction and push by mass and journal replay.
+   The `character-body-lanes` scenario checks the feet against a one-metre crate and hashes
+   the boarding, pushing and blocking lanes natively and in wasm.
 6. **Queries.** `query.shape_cast` and `query.contacts`; `query.raycast` reaches bodies.
 7. **Joints.** The `joint` component and its commands; a door that stops at its limit, a
    pendulum with the period of its length, a drawer that slides.

@@ -201,6 +201,59 @@ pub struct BodyState {
     pub aiming: bool,
 }
 
+/// How far a weapon is down, as the picture draws it (`docs/design/held-weapon.md`, *Lowered
+/// on a toggle* and *The run pose*): 0 (up) to 1, from what the simulation says
+/// ([`DownState::of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DownState {
+    /// Lowered on a toggle: low against the chest, the muzzle down.
+    pub lowered: f64,
+    /// Down because the character runs: low and across the chest.
+    pub run: f64,
+}
+
+impl DownState {
+    /// Up.
+    pub const UP: DownState = DownState {
+        lowered: 0.0,
+        run: 0.0,
+    };
+
+    /// The amounts for a weapon the simulation says is down or coming up
+    /// (`gamecraft_sim::Sim::weapon_down`): down by what put it down, and that much of the
+    /// way up while it comes up (`raising_s` of the whole `raise_s`).
+    pub fn of(down: gamecraft_sim::WeaponDown) -> DownState {
+        let part = if down.raise_s > 0.0 {
+            (down.raising_s / down.raise_s).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let amount = if down.raising_s > 0.0 { part } else { 1.0 };
+        match down.by {
+            gamecraft_sim::DownBy::Lowered => DownState {
+                lowered: amount,
+                run: 0.0,
+            },
+            gamecraft_sim::DownBy::Run => DownState {
+                lowered: 0.0,
+                run: amount,
+            },
+        }
+    }
+}
+
+/// A reload under way, as the picture plays it (`docs/design/held-weapon.md`, *A visible
+/// reload*): what the simulation says of it (`gamecraft_sim::Sim::reload_of`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReloadState {
+    /// How far the reload is: 0 as it starts, 1 as it ends.
+    pub done: f64,
+    /// The weapon was empty when the reload began: the charging handle is pulled at the end.
+    pub empty: bool,
+    /// The reload's whole time, seconds: what a clip of the weapon's file is fitted to.
+    pub total_s: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderRequest {
     /// Picture width, pixels, 16 to 4096.
@@ -221,6 +274,15 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// The reload under way for the character the camera follows in the first person, as the
+    /// simulation says ([`ReloadState`]): what it carries tilts by it. A renderer applies it
+    /// to `gamecraft_render::WorldRenderer::set_held`'s pose. `None` otherwise.
+    pub reload: Option<ReloadState>,
+    /// How far what the followed character holds is down, in the first person, as the
+    /// simulation says ([`DownState`]): what it carries is drawn low and across, off the
+    /// sights. A renderer applies it to `gamecraft_render::WorldRenderer::set_held`'s pose
+    /// (`gamecraft_render::held::Held::lowered`/`running`). `None` when it is up.
+    pub down: Option<DownState>,
     /// Settled or partial visual focus requested for a first-person picture, 0 to 1.
     /// Focus is window-local, not simulation input.
     pub focus: f64,
@@ -245,6 +307,14 @@ pub struct RenderRequest {
     /// (`environment.set`); `None`, the world's, as the window shows it. A renderer applies it
     /// as `gamecraft_render::PictureRequest::exposure`.
     pub exposure: Option<f64>,
+    /// The reloads under way, by entity ([`ReloadState`]), as the window hands them to
+    /// `gamecraft_render::WorldRenderer::set_reloads`: each character's weapon is tilted and
+    /// its support hand plays the reload. Empty when nothing plays.
+    pub reloads: Vec<(EntityId, ReloadState)>,
+    /// How far each character's weapon is down, by entity ([`DownState`]), as the window
+    /// hands it to `gamecraft_render::WorldRenderer::set_down`: low against the chest, or low
+    /// and across while it runs. Empty when every weapon is up.
+    pub downs: Vec<(EntityId, DownState)>,
     /// What the simulation has of each character's body ([`BodyState`]), by entity; empty
     /// when nothing plays. A renderer poses a model skinned on the canonical skeleton with it,
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
@@ -287,6 +357,17 @@ pub struct RenderRequest {
     /// `None` for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_inventory`.
     pub ui: Option<UiRequest>,
+    /// `view.render`'s `ui: "pause"`: the pause menu over the picture (what it shows with the
+    /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
+    /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
+    pub pause: Option<PauseRequest>,
+}
+
+/// The pause menu over a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PauseRequest {
+    /// What the menu shows.
+    pub view: gamecraft_project::pause_ui::PauseView,
 }
 
 /// The inventory screen over a picture.

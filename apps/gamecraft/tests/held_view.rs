@@ -628,9 +628,19 @@ fn a_controls_file_makes_the_key_a_toggle_and_the_view_lowers_with_a_swap_or_the
     assert_eq!(game.camera(aspect).fov_y_deg, 70.0);
 }
 
+/// The example world with nothing in the Scout's hands: no launcher, no weapon slots.
+fn unarmed_world() -> World {
+    let mut world = example_world();
+    let scout = world.find("Scout").unwrap();
+    let entity = world.entity_mut(scout).unwrap();
+    let _ = entity.remove_component("launcher");
+    let _ = entity.remove_component("weapons");
+    world
+}
+
 #[test]
 fn a_press_with_nothing_that_has_a_view_is_said_once() {
-    let mut game = playing(example_world());
+    let mut game = playing(unarmed_world());
     let _ = game.take_notices();
     game.key(Key::RaiseHeld, true);
     game.frame(0.0);
@@ -656,4 +666,37 @@ fn a_press_with_nothing_that_has_a_view_is_said_once() {
     game.key(Key::RaiseHeld, true);
     game.frame(0.0);
     assert!(game.take_notices().is_empty());
+}
+
+/// With a weapon in the hands and nothing that has a view, the key says nothing and lowers
+/// the weapon on a toggle (`sim.input`'s `raise_held`; `design/held-weapon.md`, *Lowered on
+/// a toggle*); with both, the view is raised, as before.
+#[test]
+fn with_a_weapon_in_the_hands_the_key_lowers_it_and_says_nothing() {
+    let mut game = playing(example_world());
+    let _ = game.take_notices();
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.1);
+    assert!(
+        game.take_notices().is_empty(),
+        "the weapon is lowered instead"
+    );
+    let player = scout(&game);
+    assert_eq!(
+        game.weapon_down().get(&player).map(|d| d.lowered),
+        Some(1.0),
+        "lowered by the toggle"
+    );
+    assert!(!game.held_view_asked_now());
+    game.key(Key::RaiseHeld, false);
+    // Both: the view is raised, the weapon stays up.
+    let mut game = playing(world_with_binoculars_and_a_gun());
+    let _ = game.take_notices();
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.5);
+    assert_eq!(game.held_view_raised(), 1.0, "the view is raised");
+    assert!(
+        !game.weapon_down().contains_key(&player),
+        "the weapon stays up"
+    );
 }

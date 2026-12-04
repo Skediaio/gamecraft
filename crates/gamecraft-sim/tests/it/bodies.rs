@@ -16,7 +16,7 @@
 
 use crate::common;
 
-use common::{add_character, flat_world, noise_world, pos, settle, walk};
+use common::{add_character, flat_world, noise_world, pos, walk};
 use gamecraft_sim::{DT, GRAVITY_MPS2, Sim};
 use gamecraft_world::{
     Body, Component, EntityDraft, EntityId, Model, ModelBounds, Scale, Shape, ShapeKind,
@@ -878,27 +878,27 @@ fn a_model_becomes_a_body_once_its_asset_is_measured() {
 }
 
 #[test]
-fn a_body_on_a_character_is_not_one_and_a_world_keeps_its_tick_without_one() {
-    // The document refuses a body on a character; the simulation never meets one. A world
-    // with a character and a body steps both, each by its own rules.
+fn a_character_stops_at_a_heavy_body_without_waking_it() {
     let mut world = flat_world(GROUND);
-    let hero = add_character(&mut world, [0.0, GROUND, 0.0]);
-    let cube = cube(&mut world, 1.0, 0.0);
+    let hero = add_character(&mut world, [-2.0, GROUND, 0.0]);
+    let cube = cube(&mut world, 2000.0, 0.0);
     let mut sim = Sim::new(world).unwrap();
-    settle(&mut sim);
-    // The character walks east, straight through where the cube stands: a body's shape is
-    // no solid to it yet.
+    sim.step(300);
+    assert!(sim.rigid_body(cube).unwrap().sleeping);
+    let rest = base(&sim, cube);
+    // The character walks east into a crate too heavy to push.
     sim.set_input(hero, walk(270.0)).unwrap();
     for _ in 0..120 {
         sim.step(1);
     }
     assert!(
-        (pos(&sim, hero)[0] - 3.2).abs() < 0.01,
+        close(pos(&sim, hero)[0], -0.8, 0.01),
         "{:?}",
         pos(&sim, hero)
     );
+    assert_eq!(base(&sim, cube), rest);
     assert!(sim.rigid_body(cube).unwrap().sleeping);
-    assert!(sim.rigid_bodies().count() == 1);
+    assert_eq!(sim.rigid_bodies().count(), 1);
     // The hash covers the body and the character each.
     let hash = sim.state_hash();
     sim.impulse_body(cube, [2.0, 0.0, 0.0], [0.0; 3], None)

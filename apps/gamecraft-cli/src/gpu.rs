@@ -262,6 +262,39 @@ impl Pictures for GpuPictures {
         );
         gpu.renderer
             .set_out_nodes(request.parts.out.iter().cloned().collect());
+        // The weapons that are down: low against the chest, or low and across while it runs.
+        gpu.renderer.set_down(
+            request
+                .downs
+                .iter()
+                .map(|(id, d)| {
+                    (
+                        *id,
+                        gamecraft_render::hold::Down {
+                            lowered: d.lowered as f32,
+                            run: d.run as f32,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        // The reloads under way: each weapon tilted, its support hand on the reload.
+        gpu.renderer.set_reloads(
+            request
+                .reloads
+                .iter()
+                .map(|(id, r)| {
+                    (
+                        *id,
+                        gamecraft_render::ReloadPose {
+                            done: r.done,
+                            empty: r.empty,
+                            total_s: r.total_s,
+                        },
+                    )
+                })
+                .collect(),
+        );
         // The streaks of the projectiles in flight, in the look of their rounds.
         gpu.renderer.set_effects(&gamecraft_render::Effects {
             tracers: request
@@ -294,9 +327,16 @@ impl Pictures for GpuPictures {
         });
         // Through that character's eyes its weapon is held to the eye: aimed when its input
         // says so, and the view narrowed with it.
-        let held = request
-            .hidden
-            .map(|_| gamecraft_render::held::Held::settled(request.aiming));
+        let held = request.hidden.map(|_| {
+            gamecraft_render::held::Held::settled(request.aiming)
+                .reloading(request.reload.map(|r| r.done))
+                .down(request.down.map_or(gamecraft_render::hold::Down::UP, |d| {
+                    gamecraft_render::hold::Down {
+                        lowered: d.lowered as f32,
+                        run: d.run as f32,
+                    }
+                }))
+        });
         gpu.renderer.set_held(held);
         let mut camera = match held {
             Some(held) => {
@@ -312,17 +352,22 @@ impl Pictures for GpuPictures {
                     });
                     gamecraft_render::held::carried_in(world, entity, slot)
                 });
-                let (hip, sight) = carried.map_or_else(
+                // Aimed through a telescopic sight the lens magnifies the view
+                // (`docs/design/held-weapon.md`, *Magnification*), and the eyepiece is drawn
+                // over the picture when the eye is on its line.
+                let lens = carried.as_ref().and_then(|carried| carried.lens.as_ref());
+                let (hip, sight) = carried.as_ref().map_or_else(
                     || (Default::default(), Default::default()),
                     |carried| (carried.focus_hip, carried.focus_sight),
                 );
                 Camera {
-                    fov_y_deg: gamecraft_render::held::fov_focused_deg(
+                    fov_y_deg: gamecraft_render::held::fov_lens_deg(
                         camera.fov_y_deg,
                         held.aim,
                         request.focus,
                         hip,
                         sight,
+                        lens,
                     ),
                     ..camera
                 }
@@ -383,6 +428,13 @@ impl Pictures for GpuPictures {
                 layout: ui.layout.clone(),
                 pointer: None,
                 dragging: None,
+            }
+        }));
+        // The pause menu over the picture (`ui: "pause"`): what the host says it shows.
+        gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
+            gamecraft_render::pause::PauseFrame {
+                view: std::sync::Arc::new(menu.view.clone()),
+                pointer: None,
             }
         }));
         // The scene is built (or checked against the world) here: how long that took is said

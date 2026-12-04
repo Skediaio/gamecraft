@@ -139,3 +139,75 @@ last pack that has one lays the screen out.
 - A slot box with more items than fit in the box shows only those that fit; the lists scroll,
   the boxes do not.
 - A stack is moved whole; splitting a stack on the screen is not built.
+
+# The pause menu
+
+A small menu on Escape, on the same egui layer as the inventory
+screen and the HUD, driven only by commands an agent can send. Status: built 2026-12-04.
+
+## What it shows
+
+A panel in the middle of the picture, the rest dimmed:
+
+- **Resume**, which closes the menu.
+- **HUD profile**: one row per profile the world allows (`hud.list`'s `profiles`), the one in
+  use marked; a row's name is the profile's.
+- **Controls**: every action of the host's controls (`input.actions`) as a row, its label at
+  the left and what is bound to it at the right as a person reads it (`W / S / PadLeftStickY`,
+  `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is scrolled. The action
+  whose key is being pressed waits in a lit row that says `press a key`.
+- The last refusal, in red, in its own words (`hud.set: ...`, `input.bind: ...`).
+- **Quit**, which asks the window to close.
+
+`ui.state` reports all of this as JSON; the renderer draws exactly that (`view.render` with
+`ui: "pause"`). The menu is **window state**: in neither the document, the state hash nor the
+journal. A host has one screen: the menu and the inventory screen replace each other.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `ui.open {screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
+| `ui.close {}` | Closes it |
+| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, actions, rebinding, refusal, scroll, quit}` |
+| `ui.act {op, profile?, action?, key?, by?}` | `resume`, `hud` (`profile`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `quit` |
+| `view.render {ui: "pause"}` | A picture with the menu over it, open or not; the answer's `ui` says `{screen: "pause", drawn}` |
+
+## Every operation is a command
+
+The menu has no door of its own into the world. Its operations are the host's, because the
+controls are the host's (`gamecraft-automation/src/pause.rs`):
+
+| On the menu | Sent |
+|---|---|
+| A profile's row | `hud.set {profile}` |
+| A control's row, then a key or button pressed; or `key` given | `input.bind {action, binding: key, replace: true}` |
+
+Each is run through the host's own `execute`, as an agent would send it, and answered under
+`sent` with its result or error; a refused one is the menu's `refusal`. `resume` is `ui.close`;
+`scroll` sends nothing; `quit` sets `ui.state`'s `quit`, which the window takes once and closes.
+From the engine alone (`gamecraft_engine`) the menu's `ui.act` is an error that says the
+operations are a host's, and `ui.state` lists no controls.
+
+## The window
+
+- Escape opens the menu and closes it. Escape closes one thing at a time: the game master's
+  camera or placing, the map, the inventory screen, then the menu; with none open it opens the
+  menu. The inventory key closes the menu (the screen replaces it) and vice versa.
+- While a rebind waits, the next key or button pressed is bound to its action (`MouseRight` is
+  a key too); Escape calls the rebind off and keeps the menu open; the same row again too.
+- While the menu is open the pointer is free, the character stands still and does not fire
+  (the window sends a still input record), and the simulation runs on: **the session has no
+  pause**, so the menu lies over a running world. The window's own pause (`P`,
+  `Game::is_paused`) is separate and is not used by the menu.
+- A click on a row is the row's operation; the wheel scrolls the controls list three rows a
+  notch, no further than its end. `gamecraft_render::pause::place` lays the menu out and
+  `Placed::hit` says what is under the pointer, as the inventory screen does; the window and
+  its tests need no egui context.
+
+## Approximations and open points
+
+- A refusal is cut to one line with `...`; the whole sentence is in `ui.state`.
+- The menu does not pause: a pause in the session would be a decision of its own (the
+  simulation is deterministic and shared; see `docs/decisions.md`).
+- Quit closes the window; a browser page cannot close itself, so there it only ends the loop.

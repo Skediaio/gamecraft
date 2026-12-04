@@ -63,7 +63,9 @@ moves the bullet by about a centimetre, so the script needs no wind correction. 
 fixed list and cannot use the answer of a query; an agent that plays over MCP can ask
 `query.aim {"from": "Player", "to": "Hill Sentry"}` for the exact yaw and pitch against drag
 and wind (and `drop_m`, `drift_m`, `time_of_flight_s`) and send them as `yaw_deg` and
-`pitch_deg`.
+`pitch_deg`. Each fight fires for 30 ticks, half a second: the player arrives running, and
+a weapon that was down by the run comes up first (`raise_s`, 0.25 s by default), so the first
+shot goes 15 ticks after the run stops (`design/held-weapon.md`, *The run pose*).
 
 The triggers count the enemies down in one message (`"{target} is down, {var:enemies_left}
 left"`), and the end triggers read the objectives: the village is only cleared while `alive`

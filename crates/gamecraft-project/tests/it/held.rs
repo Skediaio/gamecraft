@@ -379,3 +379,99 @@ fn the_focus_is_declared_by_a_hold_and_by_a_reticle_and_what_is_broken_keeps_the
     );
     assert!(s.warnings().is_empty(), "{:?}", s.warnings());
 }
+
+/// An optic with one reticle on an empty node of its scene, `reticle` declared.
+fn optic(reticle: Value) -> Model {
+    Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("tube", Some(0)).children(&[1]),
+            Node::new("lens", None)
+                .at(0.0, 0.034, -0.039)
+                .extras(json!({"gamecraft": {"reticle": reticle}})),
+        ],
+        &[0],
+    )
+}
+
+#[test]
+fn a_lens_declares_what_it_is_as_a_telescope_and_what_is_broken_is_left_out() {
+    use gamecraft_world::held::Lens;
+    // A telescopic sight: 2.7x, a true field of 13 degrees, the image of its reticle, an
+    // eyepiece 30 mm across and its own eye relief. It gives no `aperture_m` and its node has
+    // no scale: the eyepiece is the lens the eye looks through.
+    let s = optic(json!({
+        "magnification": 2.7, "field_of_view_deg": 13, "reticle_image": "ui/reticles/crosshair.png",
+        "eyepiece_diameter_m": 0.03, "eye_relief_m": 0.07
+    }))
+    .inspect()
+    .unwrap();
+    let lens = s.held.lens.clone().expect("a telescope");
+    assert_eq!(
+        lens,
+        Lens {
+            magnification: 2.7,
+            field_of_view_deg: Some(13.0),
+            reticle_image: Some("ui/reticles/crosshair.png".into()),
+            eyepiece_diameter_m: Some(0.03),
+            eye_relief_m: Some(0.07),
+        }
+    );
+    assert!(lens.is_telescopic());
+    assert!(s.held.is_valid(), "{:?}", s.held);
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    assert_eq!(s.reticles.len(), 1, "the reticle is drawn");
+    assert_eq!(
+        s.reticles[0].aperture_m, 0.015,
+        "the eyepiece's clear radius is the lens's"
+    );
+    assert_eq!(s.reticles[0].lens, lens);
+    assert_eq!(
+        s.reticle_images().collect::<Vec<_>>(),
+        ["ui/reticles/crosshair.png"]
+    );
+    // A red dot that declares only its dot is no telescope: nothing is declared.
+    let dot = optic(json!({"shape": "dot", "aperture_m": 0.013}))
+        .inspect()
+        .unwrap();
+    assert_eq!(dot.held.lens, None);
+    assert!(dot.held.is_valid());
+    // Every field out of range or not a number is refused: a warning names it, and the field
+    // is left out (the magnification goes back to 1).
+    let broken = optic(json!({
+        "shape": "dot", "aperture_m": 0.013,
+        "magnification": 0, "field_of_view_deg": 0.5, "reticle_image": "../outside.png",
+        "eyepiece_diameter_m": 0.5, "eye_relief_m": 0
+    }))
+    .inspect()
+    .unwrap();
+    // Nothing usable is left, so the lens is no telescope: as if nothing was declared.
+    assert_eq!(broken.held.lens, None, "nothing declared is none");
+    assert!(!broken.held.is_empty(), "the lens itself is still measured");
+    assert_eq!(broken.reticles.len(), 1, "the dot is still drawn");
+    assert_eq!(broken.reticles[0].lens, Lens::PLAIN);
+    assert!(!broken.reticles[0].lens.is_declared());
+    let warnings = broken.warnings().join("\n");
+    for field in [
+        "reticle.magnification",
+        "reticle.field_of_view_deg",
+        "reticle.reticle_image",
+        "reticle.eyepiece_diameter_m",
+        "reticle.eye_relief_m",
+    ] {
+        assert!(
+            warnings.contains(&format!("extras.gamecraft.{field}")),
+            "{warnings}"
+        );
+    }
+    assert_eq!(broken.warnings().len(), 5, "{warnings}");
+    // The key of a field that is not read is said, as before.
+    let unknown = optic(json!({"shape": "dot", "aperture_m": 0.013, "zoom": 4}))
+        .inspect()
+        .unwrap();
+    let warnings = unknown.warnings().join("\n");
+    assert!(
+        warnings.contains("`extras.gamecraft.reticle.zoom` is not known"),
+        "{warnings}"
+    );
+}
