@@ -171,8 +171,9 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   follows the joint: its frame is the socket's frame in the body, moved by how far the joint
   moved from its rest and by the body's fit. A chain past the first socket (an NVG on a
   helmet's own socket) composes as before on top of the posed first frame. The hidden
-  character's own body is left out of its skinned item, and its gear is drawn with its
-  palette. The worn list (*Gear on the wearer*) adds the slots, layers, `covers`, variants and
+  character's own body is drawn without its head and neck since 2026-12-04, posed by the
+  weapon it holds (`held-weapon.md`, *The body in the first person*; before, it was left out
+  of its skinned item), and its gear is drawn with its palette. The worn list (*Gear on the wearer*) adds the slots, layers, `covers`, variants and
   the first-person rule of `skeleton.md`'s table on top of it.
 - **The weapon pose** (built 2026-12-03, M6 (e); `gamecraft-render/src/hold.rs`). A character
   whose weapon is in its right hand (the slot whose `held_socket` lies under the `hand_r` joint,
@@ -314,9 +315,10 @@ Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`)
 - **Gear from the inventory**: the container slot with `worn: true` will fill the worn list
   (*Gear on the wearer*); nothing links them yet. A gear file's rig is checked at import and by
   `model.check` (*A rig checked at import* in `skeleton.md`).
-- **The first-person body**, **foot IK**, a rigid far level or impostor of a skinned body (its
-  levels of detail are built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`,
-  `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).
+- **Foot IK**, a rigid far level or impostor of a skinned body (its levels of detail are
+  built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`, `anim.state`,
+  `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`). The
+  first-person body is built (`held-weapon.md`, *The body in the first person*, 2026-12-04).
 - **Prone locomotion** of the body (`prone_idle`, `crawl`): not authored; a prone
   character is drawn still in its stance pose, and the two fallback sentences are said at load.
   Directional variants (`walk_left`, ...), turns in place, jumps and landings are not authored

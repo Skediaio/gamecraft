@@ -20,6 +20,7 @@ binary_id(=gamecraft-render::far_cells_bench) |
 binary_id(=gamecraft-render::far_items) |
 binary_id(=gamecraft-render::far_shadows) |
 binary_id(=gamecraft-render::flashlight) |
+binary_id(=gamecraft-render::first_person_arms) |
 binary_id(=gamecraft-render::fp_loose) |
 binary_id(=gamecraft-render::gpu) |
 binary_id(=gamecraft-render::ground_bounce) |

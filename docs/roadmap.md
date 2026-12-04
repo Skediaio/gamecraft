@@ -853,14 +853,20 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 `walk`, `run`, `crouch_idle`, `crouch_walk`; `tools/characters/README.md`), so a character in it
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
-follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
-first-person body, foot IK, retargeted mocap for the clips, and `anim.*`.
+follow their joint (the palette remap by name is ready), the hidden-under-layer rules, foot
+IK, retargeted mocap for the clips, and `anim.*`.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
 wearer's palette, rigid gear on its socket, layers, `hides`, `covers`, variants,
 `first_person`; a soldier holds his weapon by its grip, low and aimed in every stance, the
 support hand on `socket_handguard`. Left of this paragraph: (b), (c), (d).
+
+**Done 2026-12-04: the first-person body** (asked for by the sandbox game, requests 47 and
+53; `design/held-weapon.md`, *The body in the first person*): the character the view looks
+through draws its own body without its head and neck, back faces culled, posed by the weapon
+the held view drew, both hands on it at the hip and aimed; a helmet, skinned or rigid, draws
+nothing in its own view. The third person's pictures are byte-identical to the commit before.
 
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that

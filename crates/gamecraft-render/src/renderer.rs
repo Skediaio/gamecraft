@@ -3839,6 +3839,24 @@ impl WorldRenderer {
         // where each model shown on its weapon sits relative to the weapon's own frame: what
         // [`Self::place_held`] needs of the world between syncs.
         let hidden = self.hidden;
+        // The joints the viewer's first person hides of its own body, by name: the head and
+        // the neck of a body skinned on the canonical skeleton (none for any other body,
+        // which is left out as a whole). A rigid item worn on a socket under one of them is
+        // left out of the viewer's picture with the joint.
+        let hidden_joints: Vec<String> = hidden
+            .and_then(|id| world.entity(id))
+            .and_then(|e| e.model())
+            .and_then(|m| self.models.get(&m.asset))
+            .and_then(|m| m.as_ref().ok())
+            .and_then(|m| m.rig.as_ref())
+            .map(|rig| {
+                rig.skeleton
+                    .head_and_neck()
+                    .into_iter()
+                    .filter_map(|j| rig.skeleton.joints.get(j).map(|j| j.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let carried = hidden
             .and_then(|id| world.entity(id))
             .and_then(|e| held::carried_in(world, e, Some(hands_of(&self.hands, e).held())));
@@ -3874,26 +3892,6 @@ impl WorldRenderer {
             characters, models, ..
         } = &mut self.built;
         for group in characters {
-            // The joints the viewer's first person hides of its own body: none for a body that
-            // is not skinned on the canonical skeleton, which is left out as a whole.
-            let hidden_joints: Vec<String> = group
-                .model
-                .and_then(|i| models.get(i))
-                .and_then(|row| self.models.get(&row.asset))
-                .and_then(|m| m.as_ref().ok())
-                .filter(|_| group.items.iter().any(|item| item.skin.is_some()))
-                .and_then(|m| m.rig.as_ref())
-                .map(|rig| {
-                    let arms = rig.skeleton.arms();
-                    rig.skeleton
-                        .joints
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !arms.contains(i))
-                        .map(|(_, j)| j.name.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
             let (instances, left_out) = group.placed_in(world, hidden, &self.hands, &hidden_joints);
             if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
@@ -4099,15 +4097,14 @@ impl WorldRenderer {
             let Some(rig) = &m.rig else {
                 continue;
             };
-            // The joints of this body its viewer's first person hides (the rest of it is
-            // drawn): none when nobody looks through it.
-            let own_hidden: Option<Vec<usize>> =
-                group.ids.iter().any(|id| Some(*id) == *hidden).then(|| {
-                    let arms = rig.skeleton.arms();
-                    (0..rig.skeleton.joints.len())
-                        .filter(|j| !arms.contains(j))
-                        .collect()
-                });
+            // The joints of this body its viewer's first person hides, the head and the neck
+            // (the rest of it is drawn, as a body seen from outside): none when nobody looks
+            // through it.
+            let own_hidden: Option<Vec<usize>> = group
+                .ids
+                .iter()
+                .any(|id| Some(*id) == *hidden)
+                .then(|| rig.skeleton.head_and_neck());
             group.last.clear();
             group.posed.clear();
             for (at, id) in group.ids.iter().enumerate() {
@@ -4339,7 +4336,31 @@ impl WorldRenderer {
                     && self.hidden == Some(*id)
                     && self.held_frames.iter().any(|(held, _)| held == mount)
                 {
-                    continue;
+                    // The viewer's own weapon is drawn by the held view
+                    // ([`Self::place_held`], at `held_frame`): the pose it gave the body is
+                    // reported with it, the eye as the body is drawn.
+                    if let (Some(report), Some(frame)) = (held_now.get(id), held_frame)
+                        && let Some(e) = world.and_then(|w| w.entity(*id))
+                        && let Some(fit) = bodies_posed
+                            .get(id)
+                            .and_then(|&wi| characters.get(wi))
+                            .and_then(|g| g.ids.iter().position(|&w| w == *id))
+                            .and_then(|own_at| group.posed.get(own_at))
+                            .and_then(|p| p.as_ref())
+                            .map(|p| p.0)
+                    {
+                        let own = character_pose(e, group.body);
+                        holds_now.insert(
+                            *id,
+                            HeldPose {
+                                report: hold::HoldReport {
+                                    eye: (own * fit).transform_point3(report.eye),
+                                    ..*report
+                                },
+                                weapon: frame.as_mat4(),
+                            },
+                        );
+                    }
                 }
                 let Some(e) = world.and_then(|w| w.entity(*id)) else {
                     continue;

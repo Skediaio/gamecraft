@@ -14,12 +14,14 @@ view holds what the character carries relative to the eye*; *One button, a click
 
 ## The recipe
 
-In the first person the window and `view.render` leave the followed character's own body out
-(as before, `gamecraft_automation::hidden_body`), and from now on draw everything mounted on
-its `model` component (the rifle on its `rifle` socket, and what is mounted on the rifle)
-relative to the eye. Other characters and the third person are unchanged: there an attachment
-follows the body. A character whose model has nothing mounted on it carries nothing in the
-picture (a rifle baked into the body's mesh leaves the picture with the body).
+In the first person the window and `view.render` draw everything mounted on the followed
+character's `model` component (the rifle on its `rifle` socket, and what is mounted on the
+rifle) relative to the eye. The character's own body is drawn without its head and neck and
+takes the pose of that weapon (*The body in the first person*, 2026-12-04); until then it was
+left out whole (`gamecraft_automation::hidden_body`). Other characters and the third person
+are unchanged: there an attachment follows the body. A character whose model has nothing
+mounted on it carries nothing in the picture (a rifle baked into the body's mesh is drawn with
+the body, as ever).
 
 **What a model declares** in the `extras.gamecraft` of a node of its glTF file:
 
@@ -108,6 +110,43 @@ v0.2.4, which resolves `2^-24 x distance` at any near plane (0.03 mm at 400 m), 
 world's depth tests hold with it (`tests/depth.rs`). The simulation keeps the eye 12 cm from
 what is solid (`EYE_CLEARANCE_M`), so the nearer plane never looks into a wall. What still
 follows: the lift of the decals, sized for the standard buffer (`decals.rs`), can shrink.
+
+## The body in the first person
+
+Built 2026-12-04 (asked for by the sandbox game: requests 47 and 53). The character the view
+looks through draws its own body, everything but the head, posed by the weapon it holds. Until
+then the body was left out and the weapon floated on its own.
+
+- **What is drawn.** The body's skinned mesh, but the triangles of the head's subtree (the
+  head, the eyes, a jaw) and of the neck between the chest and the head (`neck_01` to
+  `neck_03` on the mannequin): those joints' palette rows shrink to a point
+  (`Skeleton::palette_hiding`), so the body closes where the neck began instead of ending in an
+  open ring; the chest's own joint stays. The body is drawn single-sided as its file says
+  (the mannequin's material is), so from the eye its back faces are culled: looking down, the
+  chest and what is worn on it are closed surfaces. The near plane of a view through a
+  character's eyes is `camera::NEAR_EYE_M`, 1 cm, with no far plane (2026-12-01): the chest is
+  at least 30 cm from the eye when the look is 60 degrees down, so nothing of it is cut, and a
+  receiver 5 cm from the eye is still whole.
+- **The pose** is the third person's (`characters.md`, *The weapon pose*), solved for the
+  weapon where the held view drew it (`Skeleton::hold_given`): the right hand on
+  `socket_grip_r`, the support hand on `socket_handguard`, at the hip and aimed (0.0000 m off
+  on the mannequin, a CPU test for each; the GPU stills say the same from the renderer's own
+  report). At the hip the chest turns towards the grip, at most `FACE_MAX_DEG` 45 degrees, so
+  the support hand reaches; aimed, it turns as it does in the third person.
+- **Gear.** Gear skinned on the skeleton is drawn with the body's palette, so a helmet bound
+  to the head disappears with it. A rigid item worn on a socket under a hidden joint (a helmet
+  on `socket_head`) is left out of the viewer's picture with the joint, and is drawn again
+  from outside. Gear with `first_person: third` is not drawn in the first person, as before.
+- **A body without a rig** (not skinned on the canonical skeleton) is left out as before: the
+  weapon alone. Nothing is drawn of a box that was a stand-in for a body.
+- **Nobody else changes.** The third person's pictures of the commit before are byte-identical:
+  69 stills of `pose_gear`, `held`, `held_item`, `held_view`, `parts`, `clips`, `fp_loose` and
+  `vault_picture`, low ready and aimed alike.
+- **Evidence**, 1280x720, by `tests/first_person_arms.rs` into `out/arms-evidence/` (or
+  `GAMECRAFT_OUT_DIR`): `fp-rifle-hip.png`, `fp-rifle-aimed.png`, `fp-rifle-lowered.png`,
+  `fp-look-down.png` (the look 60 degrees down at the chest and the carrier) and
+  `fp-rifle-aimed-look-down.png`. The gear in them is built in code: a box for a carrier, for
+  gloves and for helmets.
 
 ## The motions
 
@@ -506,8 +545,9 @@ picture. The window's sound of a shot takes the launcher and model of the slot i
 - A held view's readouts are bitmap fonts of the pack; text of the engine's own waits for the
   versatile engine track's text drawing. `grid` as a raised view's readout waits for a way to
   name the sheet a card refers to (the map screen writes the reference itself, `map.md`).
-- A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
-  the height of its sight, nothing else.
+- ~~A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
+  the height of its sight, nothing else.~~ The body takes the pose of the weapon since
+  2026-12-04 (*The body in the first person*). A lean of the torso with the look is not there.
 - `view.render` does not keep the weapon out of a wall: a picture has no solids index. The
   window does.
 - A pack's model whose muzzle is not known (no `muzzle` socket, no measured bounds) is not

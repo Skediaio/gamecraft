@@ -255,13 +255,24 @@ impl Skeleton {
         self.solve(drawn, motion, kit, aim, Some(rigid(weapon)))
     }
 
-    /// The joints of the skeleton that are the arms: each clavicle and everything under it.
-    pub fn arms(&self) -> Vec<usize> {
-        ["clavicle_l", "clavicle_r"]
-            .iter()
-            .filter_map(|n| self.joint(n))
-            .flat_map(|root| self.under(root))
-            .collect()
+    /// The joints of the body its own first person leaves out: the head's subtree (the eyes,
+    /// a jaw, among them) and the neck between the chest and the head (`neck_01` to `neck_03`
+    /// on the mannequin: the chest's joint is the base of the neck). The chest's own joint
+    /// stays, so the body closes where the neck began instead of ending in an open ring
+    /// ([`Skeleton::palette_hiding`]). Empty for a skeleton without a head or a chest.
+    pub fn head_and_neck(&self) -> Vec<usize> {
+        let joint = |role: Option<usize>| {
+            role.and_then(|node| self.joints.iter().position(|j| j.node == node))
+        };
+        let (Some(head), Some(chest)) = (
+            joint(self.node(self.roles.head)),
+            joint(self.node(self.roles.chest)),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = self.chain_under(chest, head);
+        out.extend(self.under(head));
+        out
     }
 
     /// What [`Skeleton::hold`] and [`Skeleton::hold_given`] share: `given`, the frame of a

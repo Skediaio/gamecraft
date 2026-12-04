@@ -545,7 +545,11 @@ impl Skeleton {
     pub fn chain_under(&self, above: usize, below: usize) -> Vec<usize> {
         let mut out = Vec::new();
         let top = self.joints.get(above).map(|j| j.node);
-        let mut at = self.joints.get(below).map(|j| j.node);
+        let mut at = self
+            .joints
+            .get(below)
+            .map(|j| j.node)
+            .and_then(|node| self.rig.parents.get(node).copied().flatten());
         for _ in 0..=self.rig.parents.len() {
             let Some(node) = at else {
                 break;
