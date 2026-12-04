@@ -6,7 +6,8 @@ use crate::attachments::{
     Attachment, Attachment as A, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
     MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, entity_frame,
     frame_below, hidden_nodes, hidden_nodes_in, in_the_way, is_node_name, is_socket_name,
-    list_sockets, place, shown, shown_in, socket_name_of, visit_assets, walk, walk_in,
+    list_sockets, place, shown, shown_in, socket_frame, socket_name_of, socket_place, visit_assets,
+    walk, walk_in,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -270,6 +271,50 @@ fn a_chain_below_a_foreign_model_is_place_without_the_entity() {
         ),
         hidden_nodes(model, sockets, &one)
     );
+}
+
+/// A socket's rest frame is where a mount on it lands before its own scale: `socket_place` is
+/// `place` with that scale taken off, on a chain too, bitwise; its scale is the entity's and
+/// the chain's mounts' (the optic on the rail is twice the size), not the mount's own; a
+/// socket nothing is mounted on has one as well, where `place` has nothing; an empty path, or
+/// a name that is no socket, none.
+#[test]
+fn a_socket_is_placed_where_a_mount_on_it_lands() {
+    let mut world = World::new("w", 1);
+    let rifle = rifle(&mut world);
+    let model = rifle.model().unwrap();
+    let sockets = world.all_model_sockets();
+    let one = ["rail_top".to_string()];
+    let two = ["rail_top".to_string(), "top".to_string()];
+    for (path, scale) in [(&one[..], 2.0), (&two[..], 0.5)] {
+        let placed = place(&rifle, model, sockets, path).unwrap();
+        let socket = socket_place(&rifle, model, sockets, path).unwrap();
+        assert_eq!(socket.position, placed.position, "{path:?}");
+        assert_eq!(socket.rotation, placed.rotation, "{path:?}");
+        // The scale without the mount's own, up to round-off.
+        let (Some([a, b, c]), Some([x, y, z])) = (socket.scale, placed.scale) else {
+            panic!()
+        };
+        for (without, with) in [(a, x), (b, y), (c, z)] {
+            assert!(
+                (without - with / scale).abs() < 1e-9,
+                "{path:?}: {without} against {with} over {scale}"
+            );
+        }
+        let expected =
+            DMat4::from_cols_array(&socket.matrix) * DMat4::from_scale(DVec3::splat(scale));
+        assert_eq!(expected.to_cols_array(), placed.matrix, "{path:?}");
+    }
+    // A socket nothing is mounted on: its frame, as the entity's frame and the socket's make it.
+    let left = ["rail_left".to_string()];
+    assert!(place(&rifle, model, sockets, &left).is_none());
+    let socket = socket_place(&rifle, model, sockets, &left).unwrap();
+    let expected = entity_frame(&rifle, model) * socket_frame(&sockets[&model.asset]["rail_left"]);
+    assert_eq!(socket.matrix, expected.to_cols_array());
+    // Nothing: an empty path, a name that is no socket, one below a chain.
+    assert!(socket_place(&rifle, model, sockets, &[]).is_none());
+    assert!(socket_place(&rifle, model, sockets, &["nope".into()]).is_none());
+    assert!(socket_place(&rifle, model, sockets, &["rail_top".into(), "nope".into()]).is_none());
 }
 
 #[test]

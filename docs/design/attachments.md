@@ -193,8 +193,11 @@ that lies under a joint, or is one (`socket_hand_r` under `hand_r`), is measured
 it lies under: `Socket.joint` is the joint's name and `Socket.local` the socket's frame in the
 joint (its position and rotation, so that the joint's model-space transform followed by the
 frame is the socket's). `attachment.list` lists them per model under `under_joint`
-(`{socket: joint}`). A mount is placed by the socket's place in the model as before; an
-attachment that follows the joint while the skeleton is posed is a stage of M6.
+(`{socket: joint}`). A mount is placed by the socket's place in the model as before; a rigid
+item on a bone socket of a posed body follows the joint since M6 (`characters.md`, *Gear on
+the wearer*), and `attachment.posed` (2026-12-04, a host command beside `view.render`, since
+only a renderer poses a body) says where the pose puts each socket now, beside its rest
+frame: the joint's transform under the animation and the weapon pose, then the socket's frame.
 
 ## A reticle
 

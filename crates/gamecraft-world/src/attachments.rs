@@ -418,7 +418,7 @@ pub fn entity_frame(entity: &Entity, model: &Model) -> DMat4 {
 }
 
 /// The socket's frame as a matrix: its rotation, then its position.
-fn socket_frame(socket: &Socket) -> DMat4 {
+pub(crate) fn socket_frame(socket: &Socket) -> DMat4 {
     DMat4::from_rotation_translation(
         DQuat::from_array(socket.rotation),
         DVec3::from_array(socket.position),
@@ -484,6 +484,50 @@ pub fn place(entity: &Entity, model: &Model, sockets: &Sockets, path: &[String])
         return None;
     }
     let (frame, rotation) = compose(entity, model, sockets, path)?;
+    placed(frame, rotation)
+}
+
+/// Where the socket `path` names lands, world axes: the chain of attachments below `entity`'s
+/// model (every name but the last, as [`place`] walks them) to the model that has the socket,
+/// then the socket's own frame there: the rest frame a mount on it gets before its own scale
+/// (where [`place`] puts a mount, less that scale), and what a posed body moves. `None` for an
+/// empty `path`, and as [`place`] when a name names no attachment or socket, or a socket was
+/// not measured.
+pub fn socket_place(
+    entity: &Entity,
+    model: &Model,
+    sockets: &Sockets,
+    path: &[String],
+) -> Option<Placed> {
+    let (name, below) = path.split_last()?;
+    let chain = walk(model, below)?;
+    let (mut frame, mut turn) = (
+        entity_frame(entity, model),
+        entity.orientation().quaternion(),
+    );
+    let mut asset = model.asset.as_str();
+    for attachment in chain {
+        let socket = sockets.get(asset)?.get(&attachment.socket)?;
+        frame *= socket_frame(socket);
+        frame *= DMat4::from_scale(DVec3::splat(attachment.scale));
+        turn *= DQuat::from_array(socket.rotation);
+        asset = attachment.asset.as_str();
+    }
+    let socket = sockets.get(asset)?.get(name)?;
+    frame *= socket_frame(socket);
+    turn *= DQuat::from_array(socket.rotation);
+    let length_sq = turn.length_squared();
+    if !length_sq.is_finite() || length_sq <= 0.0 {
+        return None;
+    }
+    if length_sq != 1.0 {
+        turn *= 1.0 / length_sq.sqrt();
+    }
+    placed(frame, turn)
+}
+
+/// [`Placed`] of a chain's matrix and turn, `None` when a number is not finite.
+fn placed(frame: DMat4, rotation: DQuat) -> Option<Placed> {
     let position = frame.w_axis.truncate().to_array();
     let matrix = frame.to_cols_array();
     // The frame's axes: their lengths are the scale along the attachment's own axes when the

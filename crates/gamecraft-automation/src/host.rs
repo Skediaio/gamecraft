@@ -360,6 +360,38 @@ pub struct Rendered {
     pub info: Value,
 }
 
+/// A frame in the world: where its origin is, world metres, and its turn as a unit quaternion
+/// `[x, y, z, w]`, as the documents write a rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SocketFrame {
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+/// What `attachment.posed` asks a renderer: for each character, the sockets of its own model
+/// it wants the frames of (`None` for all of them), and the frame of the weapon it holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseRequest<'a> {
+    /// The character, and the sockets of its model asked for by name; `None`: every socket
+    /// its model has.
+    pub entity: EntityId,
+    pub sockets: Option<&'a [String]>,
+}
+
+/// What a renderer answers [`Pictures::pose`]: per character, each socket asked for with its
+/// frame as the last picture would have posed the body (missing when the model has no such
+/// socket or the body was not posed), and the frame of the weapon in its hands.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PoseAnswer {
+    /// The posed frame of each socket, by name, in world axes.
+    pub sockets: BTreeMap<String, Option<SocketFrame>>,
+    /// The frame the weapon in the character's hands is drawn at; `None` when it holds none.
+    pub weapon: Option<SocketFrame>,
+    /// Whether the body was posed by a rig (a model skinned on the canonical skeleton); a
+    /// rigid model's sockets have their rest frames.
+    pub posed: bool,
+}
+
 /// Draws pictures for a [`Host`] (the CLI's is `gamecraft-render` on a headless GPU device).
 pub trait Pictures {
     /// Draws `world` with its height field (`None` without terrain). `view_revision` changes
@@ -371,6 +403,27 @@ pub trait Pictures {
         view_revision: u64,
         request: &RenderRequest,
     ) -> Result<Rendered, String>;
+
+    /// Poses `world` as a picture drawn with `request` now would (the same bodies, hands and
+    /// clock; nothing is kept as a picture) and gives the frames [`PoseRequest`] asks for:
+    /// a socket's as the animation and the weapon pose put it, beside which the host gives the
+    /// document's rest frame. The default refuses: a renderer that does not pose bodies
+    /// cannot say.
+    fn pose(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+        ask: &PoseRequest<'_>,
+    ) -> Result<PoseAnswer, String> {
+        let _ = (world, heights, view_revision, request, ask);
+        Err(
+            "this host's renderer does not pose sockets; run gamecraft-cli on a machine with a \
+             GPU adapter, which sets one up"
+                .into(),
+        )
+    }
 
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their

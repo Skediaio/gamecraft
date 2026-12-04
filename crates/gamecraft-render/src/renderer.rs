@@ -2022,6 +2022,9 @@ pub struct WorldRenderer {
     /// Where each rigid item a character wears was drawn, by entity and item of its `wears`
     /// ([`WorldRenderer::worn_frame_of`]).
     gear: BTreeMap<(EntityId, usize), Mat4>,
+    /// Where the last frame or picture put each socket of a posed body's model, by entity
+    /// and socket ([`WorldRenderer::socket_frame_of`]).
+    socket_frames: BTreeMap<(EntityId, String), Mat4>,
     /// The parts each launcher's model holds at a state, by entity
     /// ([`Self::set_held_parts`]).
     held_parts: BTreeMap<EntityId, Vec<parts::HeldPart>>,
@@ -2568,6 +2571,7 @@ impl WorldRenderer {
             raised: BTreeMap::new(),
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
+            socket_frames: BTreeMap::new(),
             held_parts: BTreeMap::new(),
             held_separable: Vec::new(),
             loose: Vec::new(),
@@ -4028,6 +4032,20 @@ impl WorldRenderer {
         self.gear.get(&(entity, index)).copied()
     }
 
+    /// The frame the last frame or picture put the socket `socket` of the character `entity`'s
+    /// model at, world space from the socket's own axes: where a mount on it is drawn. For a
+    /// socket under a joint of a body skinned on the canonical skeleton, the joint's, moved by
+    /// the animation (the stance, the clip playing, the lean and the look) and by the weapon
+    /// pose (the right hand is on the grip of what it holds), with the socket's own place in
+    /// the model, as [`gamecraft_world::attachments::socket_place`] has it at rest; for a
+    /// socket under no joint, and for a model that is not posed, the entity's frame. `None`
+    /// before the first frame or for a socket the model does not have.
+    pub fn socket_frame_of(&self, entity: EntityId, socket: &str) -> Option<Mat4> {
+        self.socket_frames
+            .get(&(entity, socket.to_owned()))
+            .copied()
+    }
+
     /// The joint palette the last frame or picture gave the body of the character `entity`,
     /// in the order of its skeleton's joints ([`rig::CharacterRig`]): what the renderer handed
     /// VisionCraft. `None` when its model is not posed, or before the first frame.
@@ -4084,6 +4102,7 @@ impl WorldRenderer {
             raised,
             holds,
             gear,
+            socket_frames,
             ..
         } = self;
         let mut characters = std::mem::take(&mut built.characters);
@@ -4216,6 +4235,58 @@ impl WorldRenderer {
                 *moved = levels != group.skin_levels;
             }
             group.skin_levels = levels;
+        }
+
+        // The sockets of every posed body, as the animation and the weapon pose put them
+        // ([`WorldRenderer::socket_frame_of`]): the entity's frame, the body's fit, how far
+        // the socket's joint moved from its rest, and the socket's own frame in the model; a
+        // socket under no joint of the body keeps the entity's frame.
+        socket_frames.clear();
+        for group in characters.iter() {
+            let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
+                continue;
+            };
+            let Some(Ok(m)) = models.get(&row.asset) else {
+                continue;
+            };
+            let Some(rig) = &m.rig else {
+                continue;
+            };
+            for (at, id) in group.ids.iter().enumerate() {
+                let Some((fit, globals)) = group.posed.get(at).and_then(|p| p.as_ref()) else {
+                    continue;
+                };
+                let (Some(w), Some(e)) = (world, world.and_then(|w| w.entity(*id))) else {
+                    continue;
+                };
+                let Some(model) = e.model() else {
+                    continue;
+                };
+                let own = character_pose(e, group.body);
+                for (name, socket) in sockets
+                    .and_then(|s| s.get(&model.asset))
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(rel) = attachments::socket_relative(w, e, model, name) else {
+                        continue;
+                    };
+                    let moved = socket.joint.as_deref().and_then(|joint| {
+                        let j = rig.skeleton.joint(joint)?;
+                        let rest = rig
+                            .skeleton
+                            .node(Some(j))
+                            .and_then(|node| rig.skeleton.rig.rest_space().get(node).copied())
+                            .unwrap_or(Mat4::IDENTITY);
+                        Some(globals.get(j).copied().unwrap_or(Mat4::IDENTITY) * rest.inverse())
+                    });
+                    let frame = match moved {
+                        Some(moved) => (own * fit * moved).as_dmat4() * rel,
+                        None => own.as_dmat4() * rel,
+                    };
+                    socket_frames.insert((*id, name.clone()), frame.as_mat4());
+                }
+            }
         }
 
         // Gear on the skeleton: each entry with its wearer's palette, by joint name. What is
