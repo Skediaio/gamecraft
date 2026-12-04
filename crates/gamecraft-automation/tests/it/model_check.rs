@@ -259,38 +259,38 @@ fn model_check_reads_a_model_through_a_link_inside_the_root() {
     let dir = TempDir::new("model-check-link");
     let elsewhere = TempDir::new("model-check-target");
     let weapon = std::fs::read(repo().join("examples/models/example-weapon.glb")).unwrap();
-    std::fs::write(elsewhere.join("akm.glb"), &weapon).unwrap();
+    std::fs::write(elsewhere.join("rifle.glb"), &weapon).unwrap();
     if std::os::unix::fs::symlink(elsewhere.path(), dir.join("assets")).is_err() {
         println!("skipped: this platform does not let the test make a symlink");
         return;
     }
     let mut h = host_in(&dir);
-    let report = ok(&mut h, "model.check", json!({"path": "assets/akm.glb"}));
+    let report = ok(&mut h, "model.check", json!({"path": "assets/rifle.glb"}));
     assert_eq!(report["verdict"], "ok", "{report}");
-    assert_eq!(report["file"], "assets/akm.glb");
+    assert_eq!(report["file"], "assets/rifle.glb");
     assert!(report["nodes"].as_array().unwrap().len() > 10, "{report}");
     // A link to one file, outside the root, from inside it.
-    std::os::unix::fs::symlink(elsewhere.join("akm.glb"), dir.join("linked.glb")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("rifle.glb"), dir.join("linked.glb")).unwrap();
     let report = ok(&mut h, "model.check", json!({"path": "linked.glb"}));
     assert_eq!(report["verdict"], "ok", "{report}");
     // Out of the root by `..`, by an absolute path, or through a folder that is no link:
     // refused.
-    let e = err(&mut h, "model.check", json!({"path": "../akm.glb"}));
+    let e = err(&mut h, "model.check", json!({"path": "../rifle.glb"}));
     assert!(e.contains("`..` is not allowed"), "{e}");
     let e = err(
         &mut h,
         "model.check",
-        json!({"path": elsewhere.path().join("akm.glb").display().to_string()}),
+        json!({"path": elsewhere.path().join("rifle.glb").display().to_string()}),
     );
     assert!(e.contains("outside the read root"), "{e}");
-    let e = err(&mut h, "model.check", json!({"path": "elsewhere/akm.glb"}));
+    let e = err(&mut h, "model.check", json!({"path": "elsewhere/rifle.glb"}));
     assert!(
         e.contains("does not exist") || e.contains("cannot be read"),
         "{e}"
     );
     // A link is no licence to write: `file.save` over a link out of the root is refused as
     // before.
-    std::os::unix::fs::symlink(elsewhere.join("akm.glb"), dir.join("linked.gamecraft")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("rifle.glb"), dir.join("linked.gamecraft")).unwrap();
     let e = err(
         &mut h,
         "file.save",
