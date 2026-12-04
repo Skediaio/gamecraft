@@ -213,9 +213,11 @@ fn check_hold(r: &WorldRenderer, id: EntityId, pitch_deg: f32, aimed: bool) {
     println!("bore {:?} report {:?}", bore, held.report);
     assert!(held.report.supported);
     assert!(held.report.right_miss_m < 0.003, "{:?}", held.report);
-    // The support palm is on the handguard; prone it may fall a little short, and says so.
+    // The support palm is on the handguard; prone it may fall a little short, and says so:
+    // 3.7 cm aiming 5 degrees up since the prone stance lies on the ground as high as its
+    // chest is thick (the stance lay in the ground when it was 3 cm).
     assert!(
-        held.report.left_reached || held.report.left_miss_m < 0.03,
+        held.report.left_reached || held.report.left_miss_m < 0.04,
         "{:?}",
         held.report
     );
