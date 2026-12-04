@@ -50,18 +50,21 @@ pub mod heightmap;
 pub mod hud;
 pub mod inventory_ui;
 mod layer;
+pub mod locale;
 pub mod lod;
 mod manifest;
 pub mod map;
 pub mod model;
 pub mod model_check;
 mod pack;
+pub mod palette;
 mod paths;
 pub mod pause_ui;
 mod project;
 mod resolve;
 pub mod reticle;
 pub mod rig_check;
+pub mod settings;
 pub mod skin;
 pub mod sound_events;
 mod terrain;
@@ -83,6 +86,12 @@ pub use heightmap::{
     read_tiles, tile_file_name, tile_path, tile_problem,
 };
 pub use layer::LAYER_FORMAT;
+pub use locale::{
+    Catalog, Category, Fallback, LANG_DIR, LANG_FORMAT, LANG_KEY, LANG_VERSION, LangFile,
+    MAX_KEY_CHARS, MAX_LANG_BYTES, MAX_LANGS, MAX_MESSAGES, Message, REFERENCE, Report, Table,
+    canonical_tag, categories, format_str, is_key, is_language_tag, language_file, language_of,
+    number_text, pack_tables, plural_category, system_language, tag_of_file,
+};
 pub use lod::{
     DRAW_COVERAGE, Levels, LodDistances, LodOverride, LodSource, MIN_MODEL_SIZE_M,
     REFERENCE_FOV_Y_DEG, REFERENCE_HEIGHT_PX, SWITCH_COVERAGE, check_coverage, coarser_check,
@@ -103,6 +112,7 @@ pub use model::{
     ModelSummary, inspect, is_collider_name,
 };
 pub use pack::{MAX_LAYERS, PackSource};
+pub use palette::{CONTRAST_MIN, Chrome, Kind, MACHADO, Palette, Role, contrast, simulate};
 pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
@@ -112,6 +122,11 @@ pub use project::{
     manifests, pack_assets,
 };
 pub use reticle::Reticle;
+pub use settings::{
+    DEFAULT_UI_SCALE, MAX_SETTINGS_BYTES, PALETTE_NAMES, SETTINGS_FILE, SETTINGS_FORMAT,
+    SETTINGS_KEY, SETTINGS_VERSION, Settings, UI_SCALE_CHOICES, UI_SCALE_RANGE, lang_parse,
+    palette_parse, reduce_motion_parse, ui_scale_parse,
+};
 pub use skin::{AnimationSummary, INFLUENCES, MAX_JOINTS, SkeletonSummary, SkinSummary};
 pub use sound_events::{
     ENVIRONMENT_FROM_SHOOTER_DEFAULT_M, FirstPerson, LayerFile, LevelFrom, LevelLaw,
