@@ -190,6 +190,7 @@ const MODULES: &[&[Registration]] = &[
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
+    crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
@@ -341,6 +342,9 @@ pub struct Session {
     /// The open screen of the window (the inventory screen) and its layout: the window's,
     /// outside the world, the hash and the journal (`ui_cmds`).
     pub(crate) ui: crate::ui_cmds::Screen,
+    /// The language files, the language in use and the player's settings: the player's own,
+    /// outside the world, the hash and the journal (`locale_cmds`).
+    pub(crate) locale: crate::locale_cmds::Locale,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -389,6 +393,7 @@ impl Session {
             hud: crate::hud_cmds::Setup::default(),
             debug: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
+            locale: crate::locale_cmds::Locale::default(),
         }
     }
 

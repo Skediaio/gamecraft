@@ -99,17 +99,18 @@ impl Session {
             .is_some_and(|p| std::mem::take(&mut p.quit))
     }
 
-    /// The HUD profiles the menu lists (the ones the world allows), the one in use and the
-    /// default.
+    /// The HUD profiles the menu lists (the ones the world allows), their names in the
+    /// language in use, the one in use and the default.
     pub fn pause_profiles(&self) -> (Vec<ProfileRow>, String, Option<String>) {
         let allowed = self.hud_allowed();
+        let texts = self.texts();
         let profiles = self
             .hud_all()
             .iter()
             .filter(|e| allowed.contains(&e.profile.id))
             .map(|e| ProfileRow {
                 id: e.profile.id.clone(),
-                name: e.profile.name.clone(),
+                name: e.profile.display_name(&texts),
                 pack: e.pack.clone(),
             })
             .collect();

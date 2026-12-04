@@ -271,7 +271,7 @@ impl Session {
         let values = who.map_or_else(BTreeMap::new, |who| bindings(self, who));
         let lookup = |name: &str| values.get(name).cloned().unwrap_or(Value::Null);
         let keys = |action: &str| self.hud.keys.get(action).cloned();
-        let shown = evaluate(&profile, view, &lookup, &keys);
+        let shown = evaluate(&profile, view, &lookup, &keys, &self.texts());
         Ok(HudShown {
             profile,
             who,
@@ -483,7 +483,13 @@ fn list(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let profiles: Vec<Value> = session
         .hud_all()
         .iter()
-        .map(|e| json!({"id": e.profile.id, "name": e.profile.name, "pack": e.pack}))
+        .map(|e| {
+            json!({
+                "id": e.profile.id,
+                "name": e.profile.display_name(&session.texts()),
+                "pack": e.pack,
+            })
+        })
         .collect();
     Ok(json!({
         "profiles": profiles,
@@ -549,9 +555,10 @@ fn state_spec() -> CommandSpec {
         "What the HUD would draw for a character now, without pixels: the profile, and for each \
          widget its kind, its binding and the bound value (null for a binding that has none: \
          a widget bound to null is not drawn), the words, image and strength it shows and \
-         whether it is drawn. The renderer draws exactly this (`view.render`'s `hud`). A world \
-         that is not played reads the document: a full magazine, no memory of shots or hits, \
-         no interactable.",
+         whether it is drawn. The renderer draws exactly this (`view.render`'s `hud`); the words \
+         are in the language in use (`lang`, docs/design/locale.md), each by its key where the \
+         profile names one. A world that is not played reads the document: a full magazine, no \
+         memory of shots or hits, no interactable.",
         vec![
             param(
                 "for",
@@ -573,8 +580,9 @@ fn state_spec() -> CommandSpec {
             .allowed(&["first", "third"])
             .default(json!("first")),
         ],
-        "{profile, name, for (entity id | null), view, widgets: [{index, kind, bind, value, \
-         text?, image?, strength?, key?, drawn}]}",
+        "{profile, name, lang, missing (keys the language lacked), for (entity id | null), \
+         view, widgets: [{index, kind, bind, value, text?, text_key? (the key of the language \
+         files the words came from), image?, strength?, key?, drawn}]}",
         json!({"for": "Scout"}),
     )
 }
@@ -593,11 +601,13 @@ fn state(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let shown = session
         .hud_shown(profile, who, view)
         .map_err(|why| bad(format!("`profile`: {why}")))?;
-    Ok(shown_json(&shown, view))
+    Ok(shown_json(session, &shown, view))
 }
 
-/// A [`HudShown`] as `hud.state` answers it.
-pub fn shown_json(shown: &HudShown, view: ViewKind) -> Value {
+/// A [`HudShown`] as `hud.state` answers it: the language in use, the profile's name in it,
+/// and per widget its words and, for a text by key, the key they came from.
+pub fn shown_json(session: &Session, shown: &HudShown, view: ViewKind) -> Value {
+    let texts = session.texts();
     let widgets: Vec<Value> = shown
         .shown
         .iter()
@@ -609,6 +619,9 @@ pub fn shown_json(shown: &HudShown, view: ViewKind) -> Value {
             w.insert("value".into(), s.value.clone());
             if let Some(text) = &s.text {
                 w.insert("text".into(), json!(text));
+            }
+            if let Some(key) = &s.text_key {
+                w.insert("text_key".into(), json!(key));
             }
             if let Some(image) = &s.image {
                 w.insert("image".into(), json!(image));
@@ -625,7 +638,9 @@ pub fn shown_json(shown: &HudShown, view: ViewKind) -> Value {
         .collect();
     json!({
         "profile": shown.profile.id,
-        "name": shown.profile.name,
+        "name": shown.profile.display_name(&texts),
+        "lang": session.language(),
+        "missing": session.locale_missing(),
         "for": shown.who.map(|id| id.0),
         "view": view.name(),
         "widgets": widgets,

@@ -27,6 +27,7 @@ use gamecraft_project::inventory_ui::{
     ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS, RefusalView, SCREENS,
     ScreenOp, ScreenView, Scroll, SlotView,
 };
+use gamecraft_project::locale::Translate;
 use gamecraft_project::pause_ui::SCREEN as PAUSE;
 use gamecraft_sim::{DT, Event, EventKind};
 use gamecraft_world::inventory::NESTING_MAX;
@@ -271,7 +272,13 @@ impl Session {
                 .map(str::to_string),
             _ => None,
         };
-        refusal_view(self.ui.layout.as_deref(), reason, message, item)
+        refusal_view(
+            self.ui.layout.as_deref(),
+            reason,
+            message,
+            item,
+            &self.texts(),
+        )
     }
 
     /// Remembers when the player's moves under way were first seen, for their progress, and
@@ -301,9 +308,10 @@ fn refusal_view(
     reason: Option<String>,
     message: String,
     item: Option<u64>,
+    texts: &dyn Translate,
 ) -> RefusalView {
     let text = match layout {
-        Some(l) => l.refusal_text(reason.as_deref(), &message),
+        Some(l) => l.refusal_text(reason.as_deref(), &message, texts),
         None => message.clone(),
     };
     RefusalView {
@@ -334,6 +342,7 @@ pub(crate) fn note(session: &mut Session, events: &[Event]) {
                 Some(reason.clone()),
                 format!("{reason}: {message}"),
                 Some(item.0),
+                &session.texts(),
             );
             if let Some(open) = session.ui.open.as_mut() {
                 open.refusal = Some(refusal);
@@ -434,6 +443,7 @@ fn name_of(e: &Entity) -> String {
 struct Show<'a> {
     world: &'a World,
     profile: Option<Arc<gamecraft_project::hud::Profile>>,
+    texts: &'a dyn Translate,
     notes: MassNotes,
 }
 
@@ -459,7 +469,7 @@ impl Show<'_> {
                 0.0
             };
             if let Some(profile) = &self.profile {
-                view.feel = profile.magazine_feel(share).map(str::to_string);
+                view.feel = profile.magazine_feel(share, self.texts);
                 if profile.inventory_rounds {
                     view.rounds = Some(rounds);
                     view.capacity = Some(magazine.capacity);
@@ -536,9 +546,11 @@ fn screen_view(
         .entity(who)
         .ok_or_else(|| format!("no entity has the id {who}"))?;
     let profile = session.hud_profile(&session.hud_current_id());
+    let texts = session.texts();
     let mut show = Show {
         world,
         profile,
+        texts: &texts,
         notes: MassNotes::default(),
     };
     let own = show.container_pane(player);
@@ -762,6 +774,17 @@ fn plan(
 
 /// `ui.state`'s answer.
 fn state_json(session: &Session) -> Value {
+    let mut out = screen_json(session);
+    if let (Value::Object(screen), Value::Object(locale)) = (&mut out, session.ui_texts()) {
+        for (key, value) in locale {
+            screen.insert(key, value);
+        }
+    }
+    out
+}
+
+/// The open screen, before the language's part is added.
+fn screen_json(session: &Session) -> Value {
     if session.pause_open() {
         return session.pause_json(None);
     }
@@ -912,7 +935,11 @@ fn state_spec() -> CommandSpec {
          only where the profile sets `inventory_rounds`), the player's moves under way with \
          their progress, the last refusal with the pack's words for its reason, and how far \
          each pane's list is scrolled down (`scroll`, in rows). What the \
-         renderer draws is exactly this. Closed: `open` false and, when it closed by itself, \
+         renderer draws is exactly this. In every state: the language in use and how it was \
+         chosen (`lang`, `source`), the player's settings (`settings`: lang, ui_scale, palette, \
+         reduce_motion; docs/design/locale.md), the engine's own words for the screens in that \
+         language by key (`texts`: the menus' and the palettes' names) and the layout's \
+         refusals by reason (`refusals`). Closed: `open` false and, when it closed by itself, \
          why (`out_of_reach`, `down`, `gone`, `not_lootable`).",
         vec![],
         "{open, screen (inventory | pause)}, the pause menu {profiles: [{id, name, pack}], \
@@ -924,7 +951,8 @@ fn state_spec() -> CommandSpec {
          held}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
          to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
          null, scroll: {own, other}, time_s}, or closed {open: false, screen: null, layout, \
-         closed}",
+         closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion}, \
+         texts: {key: text}, refusals: {reason: text}}",
         json!({}),
     )
     .query()

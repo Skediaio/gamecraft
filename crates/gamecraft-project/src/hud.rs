@@ -158,9 +158,6 @@ pub enum Arg {
     Bind(String),
 }
 
-/// Most arguments a keyed text names.
-pub const MAX_ARGS: usize = 8;
-
 impl Words {
     /// The key, for a keyed text.
     pub fn key(&self) -> Option<&str> {
@@ -239,10 +236,10 @@ impl Words {
                             ),
                         ));
                     };
-                    if given.len() > MAX_ARGS {
+                    if given.len() > locale::MAX_ARGS {
                         return Err(at.fail(
                             &format!("{path}.args"),
-                            format!("names more than {MAX_ARGS} arguments"),
+                            format!("names more than {} arguments", locale::MAX_ARGS),
                         ));
                     }
                     for (name, v) in given {
@@ -1851,6 +1848,8 @@ pub struct Shown {
     pub value: Value,
     /// The words drawn, for a text or a prompt.
     pub text: Option<String>,
+    /// The key of the language files `text` came from, for a text by key.
+    pub text_key: Option<String>,
     /// The image drawn, for an icon or a marker.
     pub image: Option<String>,
     /// How strong: a bar's fill, a screen effect's strength, a marker's opacity, 0 to 1.
@@ -1981,6 +1980,7 @@ fn show(
         bind: widget.bind.clone(),
         value: value.clone(),
         text: None,
+        text_key: None,
         image: None,
         strength: None,
         key: None,
@@ -1991,23 +1991,29 @@ fn show(
     let bound = widget.bind.is_none() || !value.is_null();
     match &widget.kind {
         Kind::Text { format, bands, .. } => {
-            let words = if bands.is_empty() {
-                value.clone()
-            } else {
-                match value.as_f64() {
-                    Some(n) => bands
-                        .iter()
-                        .find(|b| n >= b.threshold)
-                        .map_or(Value::Null, |b| b.text.to_value()),
-                    None => Value::Null,
-                }
+            // The words a format works on: the value, or a band's words for a number with
+            // bands (the number is the band's `{value}`); a number no band holds gives null.
+            let band = value
+                .as_f64()
+                .filter(|_| !bands.is_empty())
+                .and_then(|n| bands.iter().find(|b| n >= b.threshold).map(|b| (n, b)));
+            if let Some((_, band)) = &band {
+                shown.text_key = band.text.key().map(str::to_string);
+            }
+            let words = match &band {
+                Some((n, band)) => Value::String(band.text.resolve(&json!(n), lookup, texts)),
+                None if bands.is_empty() => value.clone(),
+                None => Value::Null,
             };
             let text = match (format, widget.bind.is_some() && words.is_null()) {
                 (_, true) => None,
-                (Some(f), false) => match f {
-                    Words::Literal(f) => Some(apply_format(f, &words, lookup)),
-                    Words::Key { .. } => Some(f.resolve(&words, lookup, texts)),
-                },
+                (Some(f), false) => {
+                    shown.text_key = f.key().map(str::to_string);
+                    match f {
+                        Words::Literal(f) => Some(apply_format(f, &words, lookup)),
+                        Words::Key { .. } => Some(f.resolve(&words, lookup, texts)),
+                    }
+                }
                 (None, false) => Some(display(&words)),
             };
             shown.drawn = allowed && bound && text.as_ref().is_some_and(|t| !t.is_empty());

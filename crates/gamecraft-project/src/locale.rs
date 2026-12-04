@@ -784,6 +784,78 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A text by key as a command's parameter gives it: `{"key": "...", "args": {...}}`, every
+/// argument a plain value (a binding is the HUD's, not a command's). `Ok(None)` for a literal
+/// string; the error says what is wrong and what is allowed.
+pub fn keyed(value: &Value) -> Result<Option<(String, Vec<(String, Value)>)>, String> {
+    match value {
+        Value::String(_) => Ok(None),
+        Value::Object(map) => {
+            if let Some(unknown) = map.keys().find(|k| *k != "key" && *k != "args") {
+                return Err(format!(
+                    "`{unknown}` is not a field of a text by key; the fields are key and args"
+                ));
+            }
+            let key = map
+                .get("key")
+                .and_then(Value::as_str)
+                .filter(|k| is_key(k))
+                .ok_or_else(|| {
+                    format!(
+                        "`key` is {}; it is a plain key: 1 to {MAX_KEY_CHARS} ASCII letters, \
+                         digits, `.`, `_`, `-` and `:`, like \"notice.message\"",
+                        map.get("key")
+                            .map_or("missing".to_string(), |v| { format!("{v:.0}") })
+                    )
+                })?
+                .to_string();
+            let mut args = Vec::new();
+            if let Some(given) = map.get("args").filter(|v| !v.is_null()) {
+                let Value::Object(given) = given else {
+                    return Err(
+                        "`args` must be an object from a placeholder's name to its value, like \
+                         {\"count\": 3}"
+                            .to_string(),
+                    );
+                };
+                if given.len() > MAX_ARGS {
+                    return Err(format!("`args` names more than {MAX_ARGS} arguments"));
+                }
+                for (name, v) in given {
+                    if !is_placeholder_name(name) {
+                        return Err(format!(
+                            "`args.{name}` is not a placeholder's name; it is 1 to \
+                             {MAX_NAME_CHARS} ASCII letters, digits and `_`"
+                        ));
+                    }
+                    if v.is_object() || v.is_array() {
+                        return Err(format!(
+                            "`args.{name}` must be a value (text, a number or true or false), \
+                             not {}",
+                            if v.is_array() { "a list" } else { "an object" }
+                        ));
+                    }
+                    args.push((name.clone(), v.clone()));
+                }
+            }
+            Ok(Some((key, args)))
+        }
+        _ => Err(format!(
+            "it must be text or {{\"key\": \"...\", \"args\": {{...}}}}, not {}",
+            match value {
+                Value::Null => "null".to_string(),
+                Value::Bool(b) => format!("true or false ({b})"),
+                Value::Number(n) => format!("a number ({n})"),
+                Value::Array(_) => "a list".to_string(),
+                _ => "that".to_string(),
+            }
+        )),
+    }
+}
+
+/// Most arguments a keyed text names.
+pub const MAX_ARGS: usize = 8;
+
 /// How a key of the language files becomes text, in the language in use: what the engine
 /// hands the HUD's evaluation and the screens' views ([`crate::hud::Words::resolve`]).
 pub trait Translate {
@@ -1173,8 +1245,10 @@ pub fn engine_tables() -> BTreeMap<String, Table> {
         (include_str!("lang/en.json"), "the engine's en"),
         (include_str!("lang/nl-BE.json"), "the engine's nl-BE"),
     ] {
+        // Infallible: the files are the engine's own, compiled in, and a unit test parses them.
+        #[allow(clippy::expect_used)]
         let parsed = LangFile::parse(text, file)
-            .unwrap_or_else(|e| panic!("the engine's own language file is wrong: {e}"));
+            .expect("the engine's own language files are parsed by a unit test");
         out.insert(parsed.lang.clone(), parsed.messages);
     }
     out

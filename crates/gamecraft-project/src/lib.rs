@@ -87,10 +87,10 @@ pub use heightmap::{
 };
 pub use layer::LAYER_FORMAT;
 pub use locale::{
-    Catalog, Category, Fallback, LANG_DIR, LANG_FORMAT, LANG_KEY, LANG_VERSION, LangFile,
+    Catalog, Category, Fallback, LANG_DIR, LANG_FORMAT, LANG_KEY, LANG_VERSION, LangFile, MAX_ARGS,
     MAX_KEY_CHARS, MAX_LANG_BYTES, MAX_LANGS, MAX_MESSAGES, Message, REFERENCE, Report, Table,
-    canonical_tag, categories, format_str, is_key, is_language_tag, language_file, language_of,
-    number_text, pack_tables, plural_category, system_language, tag_of_file,
+    canonical_tag, categories, format_str, is_key, is_language_tag, keyed, language_file,
+    language_of, number_text, pack_tables, plural_category, system_language, tag_of_file,
 };
 pub use lod::{
     DRAW_COVERAGE, Levels, LodDistances, LodOverride, LodSource, MIN_MODEL_SIZE_M,
