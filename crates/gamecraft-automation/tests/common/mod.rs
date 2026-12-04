@@ -10,7 +10,9 @@ pub mod models;
 #[path = "../../../gamecraft-engine/tests/common/mounts.rs"]
 pub mod mounts;
 
-use gamecraft_automation::{Access, Frame, Host, Pictures, RenderRequest, Rendered, mcp, rpc};
+use gamecraft_automation::{
+    Access, Frame, Host, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered, mcp, rpc,
+};
 use gamecraft_world::{HeightField, World};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -143,7 +145,8 @@ pub struct Seen {
     pub view_revision: u64,
 }
 
-/// Returns [`PNG_1X1`] and remembers every request.
+/// Returns [`PNG_1X1`] and remembers every request. It poses nothing: every socket asked
+/// for is left out, so the host answers with the document's frames.
 pub struct FakePictures {
     pub seen: Rc<RefCell<Vec<Seen>>>,
 }
@@ -165,6 +168,28 @@ impl Pictures for FakePictures {
         Ok(Rendered {
             png: PNG_1X1.to_vec(),
             info: json!({"renderer": "fake", "entities": world.entity_count()}),
+        })
+    }
+
+    fn pose(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+        ask: &PoseRequest<'_>,
+    ) -> Result<PoseAnswer, String> {
+        self.render(world, heights, view_revision, request)?;
+        let sockets = ask
+            .sockets
+            .into_iter()
+            .flatten()
+            .map(|name| (name.clone(), None))
+            .collect();
+        Ok(PoseAnswer {
+            sockets,
+            weapon: None,
+            posed: false,
         })
     }
 }

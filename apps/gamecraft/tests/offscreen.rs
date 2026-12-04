@@ -567,6 +567,7 @@ fn live_window_draws_the_switched_slot_and_an_unmodelled_slot() {
                             model: Some("weapon.glb".into()),
                             held_socket: None,
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 0.8,
                         },
                         WeaponSlot {
@@ -575,6 +576,7 @@ fn live_window_draws_the_switched_slot_and_an_unmodelled_slot() {
                             model: None,
                             held_socket: None,
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 0.8,
                         },
                     ],

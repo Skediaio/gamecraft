@@ -1,7 +1,10 @@
 //! Pictures for the host: `gamecraft-render` on a headless device made at the first picture
 //! and kept for the next ones.
 
-use gamecraft_automation::{CameraRequest, MapRequest, Pictures, RenderRequest, Rendered};
+use gamecraft_automation::{
+    CameraRequest, MapRequest, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered,
+    SocketFrame,
+};
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
@@ -9,6 +12,7 @@ use gamecraft_render::{
     headless_gpu,
 };
 use gamecraft_world::{EntityId, HeightField, World};
+use glam::Mat4;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -546,6 +550,50 @@ impl Pictures for GpuPictures {
                 "exposure": json!(exposure),
                 "problems": Value::from(picture.problems),
             }),
+        })
+    }
+
+    fn pose(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+        ask: &PoseRequest<'_>,
+    ) -> Result<PoseAnswer, String> {
+        // The body is posed as a picture poses it: the smallest picture there is, drawn for
+        // its pose alone and kept by nobody.
+        let mut request = request.clone();
+        request.width = 16;
+        request.height = 16;
+        self.render(world, heights, view_revision, &request)?;
+        let Some(Ok(gpu)) = self.gpu.as_ref() else {
+            return Err("the GPU was lost between two pictures".into());
+        };
+        let frame = |m: Mat4| {
+            let (_, rotation, position) = m.to_scale_rotation_translation();
+            SocketFrame {
+                position: position.to_array().map(f64::from),
+                rotation: rotation.to_array().map(f64::from),
+            }
+        };
+        let sockets: BTreeMap<String, Option<SocketFrame>> = ask
+            .sockets
+            .into_iter()
+            .flatten()
+            .map(|name| {
+                let posed = gpu.renderer.socket_frame_of(ask.entity, name).map(frame);
+                (name.clone(), posed)
+            })
+            .collect();
+        let posed = sockets.values().any(Option::is_some);
+        Ok(PoseAnswer {
+            sockets,
+            weapon: gpu
+                .renderer
+                .hold_of(ask.entity)
+                .map(|held| frame(held.weapon)),
+            posed,
         })
     }
 }

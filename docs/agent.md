@@ -442,6 +442,10 @@ drops the earlier layer of its name).
   draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
   entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
   takes one off, which shows the nodes again (`docs/design/attachments.md`).
+  `attachment.list` is the document's view; `attachment.posed {entity, sockets?}` says where
+  the sockets of a character's model are as a picture drawn now would pose them (the right hand
+  on the grip of what it holds, aimed or at the low ready; `weapon` is the frame of what it
+  holds), each beside its `rest` frame; it needs a renderer, and nothing is drawn or kept.
 - `asset.list` says of a model its levels of detail: `lods` (`level`, `triangles`, `until_m`,
   one row per level that draws), `draw_distance_m`, `lod_source` and `lod_warnings`. A glTF node
   (or mesh) named `<object>_LOD<n>` is level `n` of its object, and at a level only that level

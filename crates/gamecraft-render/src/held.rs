@@ -329,10 +329,18 @@ pub struct Held {
     /// solids; a pose that does not carry it holds the weapon where it is.
     pub obstruct: Obstruct,
     /// How far the weapon is lowered out of the view, 0 to 1: the character's hands are
-    /// busy (it is on a vault), so the weapon drops [`LOWER_M`] and its muzzle comes down
-    /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
-    /// character's body is on a vault.
+    /// busy (it is on a vault), so the weapon turns about the end of its stock
+    /// ([`LOWER_PIVOT_M`]), its muzzle comes down [`LOWER_DEG`] and it drops [`LOWER_M`].
+    /// Nothing of the simulation says it: the window lowers while the character's body is on
+    /// a vault.
     pub lower: f64,
+    /// How far the weapon in the hands is lowered over a switch of weapon slot, 0 to 1
+    /// ([`Hands::lower`]): it drops [`LOWER_M`] about its own origin and its muzzle comes
+    /// down [`LOWER_DEG`], as [`lowered`] lowers it in the third person; out of the view at
+    /// the half of the switch, where the slot put away gives way to the slot drawn, and in
+    /// the view until well on, where its `holster` and `draw` clips play. A switch is not a
+    /// vault: the hands carry the weapon down, its stock does not stay by the shoulder.
+    pub switching: f64,
     /// How far the weapon is lowered on a toggle, 0 to 1 (`docs/design/held-weapon.md`,
     /// *Lowered on a toggle*): its own low pose, [`DOWN_M`] and [`DOWN_DEG`], whatever the
     /// aim says. What the simulation says of it is handed over by the window
@@ -359,6 +367,7 @@ impl Held {
         lying: 0.0,
         obstruct: Obstruct::NONE,
         lower: 0.0,
+        switching: 0.0,
         down: 0.0,
         run: 0.0,
         reload: None,
@@ -391,6 +400,12 @@ impl Held {
         }
     }
 
+    /// The same, `switching` of the way the switch of slot lowers the weapon in the hands
+    /// (0 to 1; [`Held::switching`]).
+    pub fn switching(self, switching: f64) -> Held {
+        Held { switching, ..self }
+    }
+
     /// The same, while the weapon reloads: `done` (0 to 1) of the reload's own time, `None`
     /// when nothing does.
     pub fn reloading(self, done: Option<f64>) -> Held {
@@ -411,7 +426,8 @@ impl Held {
     }
 
     /// The same, as far down as [`hold::Down`] says: lowered on a toggle (its low pose) and
-    /// in the run's pose; apart from [`Held::lower`], the drop of a vault or a switch.
+    /// in the run's pose; apart from [`Held::lower`], the drop of a vault, and
+    /// [`Held::switching`], that of a switch.
     pub fn down(self, down: crate::hold::Down) -> Held {
         Held {
             down: f64::from(down.lowered),
@@ -666,9 +682,10 @@ pub fn view_frame(eye: DVec3, forward: DVec3, lag_deg: [f64; 2]) -> Option<DMat4
 /// frame, the bob, and the model between its hip offset and its aimed one by `held.aim`; a
 /// body that lies rests it at the height of its sight (`held.lying`); what keeps it out of a
 /// solid in front of the eye draws it back and turns it up about its origin, and lifts it off
-/// the ground (`held.obstruct`, [`crate::obstruct`]); lowered while the character vaults, it
-/// drops and its muzzle comes down (`held.lower`). `hold` is the model's hold. `None` for
-/// numbers that are not finite ([`view_frame`] too).
+/// the ground (`held.obstruct`, [`crate::obstruct`]); lowered while the character vaults it
+/// turns about the end of its stock (`held.lower`), and over a switch of slot it drops about
+/// its own origin (`held.switching`). `hold` is the model's hold. `None` for numbers that are
+/// not finite ([`view_frame`] too).
 pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option<DMat4> {
     let [lag_pitch, lag_yaw] = held.lag_deg;
     let [bob_right, bob_up] = held.bob_m;
@@ -681,6 +698,7 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         bob_right,
         bob_up,
         held.lower,
+        held.switching,
         held.reload.unwrap_or(0.0),
         obstruct.back_m,
         obstruct.raise_deg,
@@ -764,8 +782,16 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
             ),
         );
     }
-    // Lowered while the character vaults or a slot changes: turned about the end of its
-    // stock, so the stock stays by the shoulder, and dropped out of the view.
+    // Lowered over a switch of slot: the weapon drops about its own origin and its muzzle
+    // comes down, as the third person's does ([`lowered`]); in the view until well on, so
+    // its holster and draw clips are seen, and out of it at the half.
+    let switching = held.switching.clamp(0.0, 1.0);
+    if switching > 0.0 {
+        turn *= DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * switching);
+        at -= DVec3::Y * (LOWER_M * switching);
+    }
+    // Lowered while the character vaults: turned about the end of its stock, so the stock
+    // stays by the shoulder, and dropped out of the view.
     let lower = held.lower.clamp(0.0, 1.0);
     if lower > 0.0 {
         let turn_lower = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
@@ -812,10 +838,12 @@ pub enum Mount {
     /// entity's model, one per step of the mount.
     Attached(Vec<String>),
     /// The model of slot `index` of the entity's `weapons`
-    /// ([`gamecraft_world::WeaponSlot::model`]), at the socket of the entity's model the slot
-    /// is at: its `held_socket` while the slot is the one in the hands, else its
-    /// `stowed_socket`. Nowhere while that socket is not declared.
-    Slot(usize),
+    /// ([`gamecraft_world::WeaponSlot::model`]), or the attachment at `path` below it (each
+    /// name a socket of the model it is mounted on, as [`Mount::Attached`]'s are of the
+    /// entity's model; [`gamecraft_world::WeaponSlot::attachments`]), at the socket of the
+    /// entity's model the slot is at: its `held_socket` while the slot is the one in the hands,
+    /// else its `stowed_socket`. Nowhere while that socket is not declared.
+    Slot(usize, Vec<String>),
     /// Gear the entity wears: item `index` of its model's `wears` ([`gamecraft_world::gear`]),
     /// on the wearer's skeleton or at the socket of the wearer's model the item is mounted on.
     Worn(usize),
@@ -827,12 +855,22 @@ impl Mount {
         matches!(self, Mount::Own)
     }
 
-    /// The attachment's chain of socket names; empty for the entity's own model and for a
-    /// slot's model.
+    /// The attachment's chain of socket names from the entity's model; empty for the entity's
+    /// own model, for gear, and for all a slot shows (a slot's chain is below its model, not
+    /// the entity's: [`Mount::slot_below`]).
     pub fn path(&self) -> &[String] {
         match self {
-            Mount::Own | Mount::Slot(_) | Mount::Worn(_) => &[],
+            Mount::Own | Mount::Slot(..) | Mount::Worn(_) => &[],
             Mount::Attached(path) => path,
+        }
+    }
+
+    /// What a slot shows below its model: the slot's index and the chain of socket names below
+    /// that model (empty for the model itself). `None` for all that is not a slot's.
+    pub fn slot_below(&self) -> Option<(usize, &[String])> {
+        match self {
+            Mount::Slot(index, path) => Some((*index, path)),
+            Mount::Own | Mount::Attached(_) | Mount::Worn(_) => None,
         }
     }
 
@@ -844,11 +882,22 @@ impl Mount {
         }
     }
 
-    /// The slot whose model this shows, if it is a slot's.
+    /// The slot whose model this shows, itself or what is mounted on it, if it is a slot's.
     pub fn slot(&self) -> Option<usize> {
         match self {
-            Mount::Slot(index) => Some(*index),
+            Mount::Slot(index, _) => Some(*index),
             _ => None,
+        }
+    }
+
+    /// The mount of what the weapon is listed with below it (`carried_on`): a slot's model
+    /// takes the attachment at `path` below it (a socket of the slot's model, then of what is
+    /// mounted there), as the first person draws it ([`Mount::Slot`]); a model mounted on the
+    /// entity's own takes the one at `path` from the entity's model.
+    pub fn below(&self, path: &[String]) -> Mount {
+        match self {
+            Mount::Slot(index, _) => Mount::Slot(*index, path.to_vec()),
+            Mount::Own | Mount::Attached(_) | Mount::Worn(_) => Mount::Attached(path.to_vec()),
         }
     }
 }
@@ -928,22 +977,21 @@ pub fn lower_over(progress: f64) -> f64 {
     1.0 - (2.0 * progress.clamp(0.0, 1.0) - 1.0).abs()
 }
 
-/// The frame a model is drawn on while it is lowered `lower` (0 to 1) where it would otherwise
-/// sit at `frame`, in a parent whose +Y is up and whose -Z is forward (a view): turned about
-/// the end of its stock ([`LOWER_PIVOT_M`] from its origin), its muzzle [`LOWER_DEG`] down, and
-/// dropped [`LOWER_M`] down the parent's, as [`root_frame`] lowers a held weapon.
+/// The frame a model is drawn on while a switch of slot lowers it `lower` (0 to 1) where it
+/// would otherwise sit at `frame`, in a parent whose +Y is up (a character's model): dropped
+/// [`LOWER_M`] down the parent's, and its muzzle turned [`LOWER_DEG`] down about its own
+/// origin, whatever the frame's place in the parent, as [`root_frame`] lowers a held weapon
+/// over a switch ([`Held::switching`]). A vault's lowering, which turns about the end of the
+/// stock ([`LOWER_PIVOT_M`]), is the first person's alone: the third person's vault is the
+/// body's pose.
 pub fn lowered(frame: DMat4, lower: f64) -> DMat4 {
     if !(lower.is_finite() && lower > 0.0) {
         return frame;
     }
     let lower = lower.clamp(0.0, 1.0);
-    let turn = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
-    let stock = frame.w_axis.truncate() + DVec3::from(LOWER_PIVOT_M);
     DMat4::from_translation(DVec3::new(0.0, -LOWER_M * lower, 0.0))
-        * DMat4::from_translation(stock)
-        * DMat4::from_rotation_translation(turn, DVec3::ZERO)
-        * DMat4::from_translation(-(stock - frame.w_axis.truncate()))
         * frame
+        * DMat4::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower)
 }
 
 /// What a character carries, for the first person: its weapon, how the weapon is held, and the
@@ -988,16 +1036,22 @@ pub struct Carried {
 /// for a chain whose sockets were not measured (nothing of it is drawn then).
 ///
 /// A character that carries `weapons` holds the model of the slot in its hands (`slot`: its
-/// index; `None`, the document's `active`): nothing mounted on the character's model is held
-/// then, and a slot without a model holds nothing. Any other entity holds the first model
-/// mounted on its own model, in the order of the file, with all that is mounted on it.
+/// index; `None`, the document's `active`), with what is mounted on it: nothing else mounted
+/// on the character's model is held then, and a slot without a model holds what the
+/// character's model mounts at the held socket (`carried_in`). Any other entity holds the
+/// first model mounted on its own model, in the order of the file, with all that is mounted
+/// on it.
 pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
     carried_in(world, entity, None)
 }
 
 /// What `entity` carries in `slot`, or in its document's active slot when `slot` is absent.
 /// A character with weapon slots carries the item in the slot it holds, mounted on its hand
-/// ([`crate::held_item::in_hands`]).
+/// ([`crate::held_item::in_hands`]). A character with `weapons` carries the model of the slot,
+/// with what is mounted on it ([`gamecraft_world::WeaponSlot::attachments`]); a slot without a
+/// model holds what the character's own model mounts at the held socket (the slot's
+/// `held_socket`, else [`crate::held_item::HELD_SOCKET`]), as a `launcher` character's weapon is
+/// held, and nothing when nothing is mounted there.
 pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
     let shown = crate::held_item::in_hands(world, entity);
     let entity = &*shown;
@@ -1005,49 +1059,111 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
     if let Some(weapons) = entity.weapons() {
         let index = slot.unwrap_or(weapons.active);
         let slot = weapons.slots.get(index)?;
-        let asset = slot.model.as_deref()?;
-        let measured = world.model_held(asset);
-        let mut hold = measured.map_or_else(Hold::default, HeldModel::hold);
-        let lens = measured.and_then(|m| m.lens_m);
-        // An optic that is the weapon itself (a lens its own model declares) may say how far
-        // the eye is behind it.
-        if let Some(relief) = measured
-            .and_then(|m| m.lens.as_ref())
-            .and_then(|lens| lens.eye_relief_m)
-        {
-            hold.eye_relief_m = relief;
+        if let Some(asset) = &slot.model {
+            // The slot's model with what is mounted on it, in the model's own axes.
+            let sockets = world.all_model_sockets();
+            let mounts = &slot.attachments;
+            return carried_on(
+                world,
+                Mount::Slot(index, Vec::new()),
+                asset,
+                &attachments::shown_in(mounts),
+                &mut |path| attachments::frame_below(asset, mounts, sockets, path),
+                muzzle_below(world, asset, mounts),
+            );
         }
-        return Some(Carried {
-            weapon: Mount::Slot(index),
-            hold,
-            sight_m: lens.unwrap_or(hold.sight_m),
-            muzzle_m: muzzle_of_asset(world, asset),
-            sight_is_lens: lens.is_some(),
-            focus_hip: hold.focus,
-            focus_sight: measured
-                .and_then(|m| lens.and(m.lens_focus))
-                .unwrap_or(hold.focus),
-            lens: lens.and_then(|_| measured.and_then(|m| m.lens.clone())),
-            lens_model: lens.map(|_| Mount::Slot(index)),
-        });
+        // A slot without a model: what the character's own model mounts at the held socket.
+        let socket = held_socket_of(slot);
+        if !model.attachments.iter().any(|a| a.socket == socket) {
+            return None;
+        }
+        let root = [socket.to_string()];
+        return carried_attached(world, entity, model, &root);
     }
     let shown = attachments::shown(model);
-    let weapon = shown.first()?;
-    let weapon_path = weapon.path.clone();
-    let weapon_root = crate::attachments::relative(world, entity, model, &weapon_path)?;
-    let mut hold = world
-        .model_held(&weapon.asset)
-        .map_or_else(Hold::default, HeldModel::hold);
-    // An optic anywhere below the weapon that declares a lens: the first in the file's order.
-    let mut sight_m = hold.sight_m;
-    let mut sight_is_lens = false;
+    let first = shown.first()?;
+    carried_attached(world, entity, model, &first.path)
+}
+
+/// The socket of a character's model a slot's weapon is held at: the slot's `held_socket`,
+/// else the hand ([`crate::held_item::HELD_SOCKET`]).
+pub(crate) fn held_socket_of(slot: &gamecraft_world::WeaponSlot) -> &str {
+    slot.held_socket
+        .as_deref()
+        .unwrap_or(crate::held_item::HELD_SOCKET)
+}
+
+/// The weapon at `root` (a socket of the entity's model, with what is mounted below it): the
+/// first model mounted there, in the order of the file, and all that is mounted on it.
+fn carried_attached(
+    world: &World,
+    entity: &Entity,
+    model: &gamecraft_world::Model,
+    root: &[String],
+) -> Option<Carried> {
+    let shown = attachments::shown(model);
+    let weapon = shown.iter().find(|s| s.path == root)?;
+    let weapon_root = crate::attachments::relative(world, entity, model, &weapon.path)?;
+    carried_on(
+        world,
+        Mount::Attached(weapon.path.clone()),
+        &weapon.asset,
+        &shown,
+        &mut |path| {
+            Some(weapon_root.inverse() * crate::attachments::relative(world, entity, model, path)?)
+        },
+        muzzle_below(world, &weapon.asset, below_of(model, root)),
+    )
+}
+
+/// What is mounted on the attachment at `path` below `model` (the model's own list for an
+/// empty `path`).
+fn below_of<'a>(model: &'a gamecraft_world::Model, path: &[String]) -> &'a [Attachment] {
+    attachments::walk(model, path)
+        .and_then(|chain| chain.last().map(|a| a.attachments.as_slice()))
+        .unwrap_or(&model.attachments)
+}
+
+/// The weapon of asset `asset` shown as `weapon`, with what is mounted below it (`listed`: the
+/// mounts below it, depth first; those under the weapon's own root are looked through for an
+/// optic): `frame_of` gives the frame of a mount below the weapon, in the weapon's own axes
+/// (the weapon itself is the identity); `muzzle` is its muzzle, in its own axes.
+fn carried_on(
+    world: &World,
+    weapon: Mount,
+    asset: &str,
+    listed: &[attachments::Shown],
+    frame_of: &mut dyn FnMut(&[String]) -> Option<DMat4>,
+    muzzle: Option<[f64; 3]>,
+) -> Option<Carried> {
+    let measured = world.model_held(asset);
+    let mut hold = measured.map_or_else(Hold::default, HeldModel::hold);
+    let centre = measured.and_then(|m| m.lens_m);
+    // The weapon itself, when its file declares a lens, is the sight; else an optic anywhere
+    // below it that declares one: the first in the file's order.
+    let mut sight_m = centre.unwrap_or(hold.sight_m);
+    let mut sight_is_lens = centre.is_some();
+    // An optic that is the weapon itself (a lens its own model declares) may say how far
+    // the eye is behind it.
+    if let Some(relief) = measured
+        .and_then(|m| m.lens.as_ref())
+        .and_then(|lens| lens.eye_relief_m)
+    {
+        hold.eye_relief_m = relief;
+    }
+    // What the lens aimed through declares of itself as a telescope, and the model that
+    // declares it.
+    let mut lens = centre.and_then(|_| measured.and_then(|m| m.lens.clone()));
+    let mut lens_model = centre.map(|_| weapon.clone());
     // Through its own iron sights the weapon's focus is the hold's; through an optic it is
-    // the optic's, and the optic's lens says what it is as a telescope.
-    let mut focus_sight = hold.focus;
-    let mut lens: Option<Lens> = None;
-    let mut lens_model: Option<Mount> = None;
-    for below in shown.iter().skip(1) {
-        if !below.path.starts_with(&weapon_path) {
+    // the optic's (the weapon's own lens too, when it is the sight), and the optic's lens
+    // says what it is as a telescope.
+    let mut focus_sight = centre
+        .and_then(|_| measured.and_then(|m| m.lens_focus))
+        .unwrap_or(hold.focus);
+    let root = weapon.path();
+    for below in listed {
+        if below.path.len() <= root.len() || !below.path.starts_with(root) {
             continue;
         }
         let Some(measured) = world.model_held(&below.asset) else {
@@ -1056,29 +1172,27 @@ pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option
         let Some(centre) = measured.lens_m else {
             continue;
         };
-        let Some(below_root) = crate::attachments::relative(world, entity, model, &below.path)
-        else {
+        let Some(below_root) = frame_of(&below.path) else {
             continue;
         };
-        sight_m = (weapon_root.inverse() * below_root)
+        sight_m = below_root
             .transform_point3(DVec3::from_array(centre))
             .to_array();
         focus_sight = measured.lens_focus.unwrap_or_default();
         sight_is_lens = true;
         lens = measured.lens.clone();
-        lens_model = Some(Mount::Attached(below.path.clone()));
+        lens_model = Some(weapon.below(&below.path));
         break;
     }
     // An optic with an eye relief of its own is aimed from that one, in both persons.
     if let Some(relief) = lens.as_ref().and_then(|lens| lens.eye_relief_m) {
         hold.eye_relief_m = relief;
     }
-    let muzzle_m = muzzle_of(world, model, &weapon_path, &weapon.asset);
     Some(Carried {
-        weapon: Mount::Attached(weapon_path),
+        weapon,
         hold,
         sight_m,
-        muzzle_m,
+        muzzle_m: muzzle,
         sight_is_lens,
         focus_hip: hold.focus,
         focus_sight,
@@ -1096,18 +1210,12 @@ pub(crate) fn socket_frame(socket: &gamecraft_world::Socket) -> DMat4 {
     )
 }
 
-/// The muzzle of the weapon at `weapon_path` (whose asset is `asset`), in the weapon's own
+/// The muzzle of the weapon of asset `asset` with `below` mounted on it, in the weapon's own
 /// axes: along the `muzzle` sockets from the weapon down through what is mounted on them; the
-/// front of the weapon's box when it has no such socket. `None` when neither is known.
-fn muzzle_of(
-    world: &World,
-    model: &gamecraft_world::Model,
-    weapon_path: &[String],
-    asset: &str,
-) -> Option<[f64; 3]> {
+/// front of the last model's box when it has no such socket. `None` when neither is known.
+fn muzzle_below(world: &World, asset: &str, below: &[Attachment]) -> Option<[f64; 3]> {
     let mut frame = DMat4::IDENTITY;
-    let mut current: Option<&Attachment> =
-        attachments::walk(model, weapon_path).and_then(|c| c.last().copied());
+    let mut current: Option<&Attachment> = below.iter().find(|m| m.socket == "muzzle");
     let mut asset = asset.to_string();
     let mut depth = 0usize;
     loop {
@@ -1119,8 +1227,7 @@ fn muzzle_of(
             break;
         };
         frame *= socket_frame(muzzle);
-        let Some(next) = current.and_then(|a| a.attachments.iter().find(|m| m.socket == "muzzle"))
-        else {
+        let Some(next) = current else {
             return Some(frame.w_axis.truncate().to_array());
         };
         if depth >= gamecraft_world::MAX_ATTACHMENT_DEPTH {
@@ -1131,15 +1238,6 @@ fn muzzle_of(
         current = Some(next);
     }
     world.model_bounds(asset.as_str()).and_then(front_of_box)
-}
-
-/// The muzzle of the model asset `asset` on its own, in its own axes: its `muzzle` socket, else
-/// the front of its box. `None` when neither is known.
-fn muzzle_of_asset(world: &World, asset: &str) -> Option<[f64; 3]> {
-    if let Some(muzzle) = world.model_sockets(asset).and_then(|s| s.get("muzzle")) {
-        return Some(socket_frame(muzzle).w_axis.truncate().to_array());
-    }
-    world.model_bounds(asset).and_then(front_of_box)
 }
 
 /// The middle of the front face (the -Z end) of a model's box.
@@ -1260,6 +1358,162 @@ mod tests {
         assert!((up.w_axis.y - over.w_axis.y - (up.w_axis.y - down.w_axis.y)).abs() < 1e-9);
         assert!(lowered(f64::NAN).is_none());
         assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
+    }
+
+    /// The top of the test rifle's barrel at its muzzle: 5 cm over its origin, 50 cm ahead.
+    fn muzzle_top(frame: DMat4) -> DVec3 {
+        frame.transform_point3(DVec3::new(0.0, 0.052, -0.5)) - EYE
+    }
+
+    /// A switch of slot lowers the weapon in the hands about its own origin
+    /// ([`Held::switching`]): at the half of the lowering the origin has dropped half of
+    /// [`LOWER_M`] and its muzzle has come down half of [`LOWER_DEG`], the stock's end with it
+    /// (a switch is not a vault, whose lowering turns about the stock's end: that one has taken
+    /// the weapon out of the view by then); the top of the barrel at the muzzle is still in a
+    /// 70 degree view, lower than at rest and at the right, where its holster and draw clips
+    /// are seen; at the whole of the lowering it is out of the view.
+    #[test]
+    fn a_switch_lowers_the_weapon_about_its_own_origin_and_keeps_it_in_view_until_well_on() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let switching = |switching: f64| {
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held {
+                    switching,
+                    ..Held::HIP
+                },
+                &level,
+            )
+        };
+        let half = switching(0.5).unwrap();
+        // The origin drops half the drop, and moves no other way.
+        assert!(
+            (up.w_axis.y - half.w_axis.y - 0.5 * LOWER_M).abs() < 1e-9
+                && (up.w_axis.x - half.w_axis.x).abs() < 1e-9
+                && (up.w_axis.z - half.w_axis.z).abs() < 1e-9,
+            "the origin at the half: {} against {}",
+            up.w_axis,
+            half.w_axis
+        );
+        let (_, up_pitch) = pointing(up);
+        let (_, half_pitch) = pointing(half);
+        assert!(
+            (up_pitch - half_pitch - 0.5 * LOWER_DEG).abs() < 1e-9,
+            "its muzzle comes down half way: {half_pitch}"
+        );
+        // The stock's end moves with the weapon: it is not what the weapon turns about.
+        let stock = |f: DMat4| f.transform_point3(DVec3::from(LOWER_PIVOT_M));
+        assert!(
+            (stock(up) - stock(half)).length() > 0.05,
+            "the stock's end goes down with the weapon: {} against {}",
+            stock(up),
+            stock(half)
+        );
+        // The top of the barrel at the muzzle: in the view at the half, lower than at rest and
+        // at the right; out of it at the whole.
+        let (rest, now) = (muzzle_top(up), muzzle_top(half));
+        assert!(in_view(now), "at the half of the switch: {now}");
+        assert!(
+            now.y < rest.y && now.x > 0.0,
+            "lower than at rest, at the right: {now} against {rest}"
+        );
+        assert!(
+            !in_view(muzzle_top(switching(1.0).unwrap())),
+            "at the whole of the switch the muzzle is out of the view"
+        );
+        // A vault's lowering by the same amount: turned about the stock's end, the muzzle is
+        // out of the view already.
+        let vault = root_frame(
+            EYE,
+            look(0.0, 0.0),
+            Held {
+                lower: 0.5,
+                ..Held::HIP
+            },
+            &level,
+        )
+        .unwrap();
+        assert!(
+            !in_view(muzzle_top(vault)),
+            "a vault: {}",
+            muzzle_top(vault)
+        );
+        assert_eq!(Held::HIP.switching, 0.0);
+        assert_eq!(Held::HIP.switching(0.25).switching, 0.25);
+        // Both at once: the switch's drop, then the vault's turn about the stock's end of
+        // what is left.
+        let both = root_frame(
+            EYE,
+            look(0.0, 0.0),
+            Held {
+                lower: 0.5,
+                switching: 0.5,
+                ..Held::HIP
+            },
+            &level,
+        )
+        .unwrap();
+        assert!(!in_view(muzzle_top(both)));
+        assert!(
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held {
+                    switching: f64::NAN,
+                    ..Held::HIP
+                },
+                &level
+            )
+            .is_none()
+        );
+    }
+
+    /// The third person's lowering over a switch ([`lowered`]) drops the weapon about its own
+    /// origin wherever it is mounted: a model at a socket 1.7 m up (a head) has dropped 10 cm
+    /// at half the lowering, its muzzle 20 degrees down, and has moved no other way (turned
+    /// about a stock's end fixed in the parent's axes, a weapon up there would swing away by
+    /// more than a metre); the whole of it drops the whole, beyond it no further, nothing and
+    /// a number that is not finite lower nothing.
+    #[test]
+    fn the_third_person_lowers_a_switching_weapon_about_its_own_origin_wherever_it_is_mounted() {
+        let frame = DMat4::from_translation(DVec3::new(0.2, 1.7, -0.05));
+        let half = lowered(frame, 0.5);
+        assert!(
+            (half.w_axis.truncate() - DVec3::new(0.2, 1.6, -0.05)).length() < 1e-9,
+            "the origin at the half: {}",
+            half.w_axis
+        );
+        let bore = half.transform_vector3(DVec3::NEG_Z);
+        assert!(
+            (bore.y + 20.0_f64.to_radians().sin()).abs() < 1e-9
+                && (bore.z + 20.0_f64.to_radians().cos()).abs() < 1e-9,
+            "its muzzle comes down 20 degrees: {bore}"
+        );
+        // A mount of its own turn (a socket on the back, the muzzle up) is dropped the same in
+        // its parent: down, and turned 20 degrees further about its own origin.
+        let back = frame * DMat4::from_rotation_x(deg_to_rad(90.0));
+        let back_half = lowered(back, 0.5);
+        assert!(
+            (back_half.w_axis.truncate() - DVec3::new(0.2, 1.6, -0.05)).length() < 1e-9,
+            "{}",
+            back_half.w_axis
+        );
+        let bore = back_half.transform_vector3(DVec3::NEG_Z);
+        assert!(
+            (bore.x).abs() < 1e-9 && (bore.z + 20.0_f64.to_radians().sin()).abs() < 1e-9,
+            "{bore}"
+        );
+        let whole = lowered(frame, 1.0);
+        assert!((whole.w_axis.truncate() - DVec3::new(0.2, 1.7 - LOWER_M, -0.05)).length() < 1e-9);
+        assert_eq!(lowered(frame, 7.0), whole);
+        assert_eq!(lowered(frame, 0.0), frame);
+        assert_eq!(lowered(frame, -1.0), frame);
+        assert_eq!(lowered(frame, f64::NAN), frame);
     }
 
     #[test]
@@ -2185,7 +2439,7 @@ mod tests {
     #[test]
     fn an_aperture_sight_held_as_a_weld_moves_the_near_plane_past_the_rear_sight() {
         let iron = Carried {
-            weapon: Mount::Slot(0),
+            weapon: Mount::Slot(0, Vec::new()),
             hold: Hold {
                 eye_relief_m: 0.07,
                 ..Hold::default()
@@ -2281,5 +2535,290 @@ mod tests {
         let moved = tilted.w_axis.truncate() - level.w_axis.truncate();
         assert!(moved.x < 0.0 && moved.y < 0.0 && moved.z > 0.0, "{moved}");
         assert!(root_frame(eye, forward, Held::HIP.reloading(Some(f64::NAN)), &hold).is_none());
+    }
+
+    use gamecraft_world::held::HeldModels;
+    use gamecraft_world::{Component, EntityId, Launcher, WeaponSlot, Weapons};
+    use std::collections::BTreeMap;
+
+    /// The assets of the scope tests: the soldier's body, a rifle and the optic on its rail.
+    const BODY: &str = "models/soldier.glb";
+    const RIFLE: &str = "models/rifle.glb";
+    const SCOPE: &str = "models/scope.glb";
+    /// Where the optic's lens is in its own axes: 34 mm over its clamp.
+    const LENS_M: [f64; 3] = [0.0, 0.034, -0.039];
+
+    /// A socket at `position`, turned a quarter about the up axis (so that no frame here is
+    /// the identity, and the chain is composed), under no joint.
+    fn quarter_turn(position: [f64; 3]) -> gamecraft_world::Socket {
+        gamecraft_world::Socket {
+            position,
+            rotation: DQuat::from_rotation_y(deg_to_rad(90.0)).to_array(),
+            joint: None,
+            local: Default::default(),
+            hides: Vec::new(),
+            covers: Vec::new(),
+        }
+    }
+
+    /// What the host measured for the first person: the rifle is held at the default relief;
+    /// the optic on its rail has its lens at [`LENS_M`], a focus of its own and a 4x telescope
+    /// with an eyepiece 40 mm across, `relief` its eye relief when it declares one.
+    fn measured(relief: Option<f64>) -> HeldModels {
+        HeldModels::from([
+            (
+                RIFLE.into(),
+                HeldModel {
+                    hold: Some(Hold::default()),
+                    lens_m: None,
+                    lens_focus: None,
+                    lens: None,
+                },
+            ),
+            (
+                SCOPE.into(),
+                HeldModel {
+                    hold: None,
+                    lens_m: Some(LENS_M),
+                    lens_focus: Some(Focus {
+                        zoom: 1.0,
+                        steady: 0.25,
+                    }),
+                    lens: Some(Lens {
+                        magnification: 4.0,
+                        eyepiece_diameter_m: Some(0.04),
+                        eye_relief_m: relief,
+                        ..Lens::PLAIN
+                    }),
+                },
+            ),
+        ])
+    }
+
+    /// A soldier at the origin with `model` and `more` beside its `character`, the sockets of
+    /// the models measured: its hand a metre up, the rifle's `rail_top` 10 cm over the rifle's
+    /// origin, each turned a quarter; `held` is what the host measured of the models.
+    fn soldier(
+        model: gamecraft_world::Model,
+        more: Vec<Component>,
+        held: HeldModels,
+    ) -> (World, EntityId) {
+        use gamecraft_world::EntityDraft;
+        let mut world = World::new("scoped", 1);
+        let rail = quarter_turn([0.0, 0.1, 0.0]);
+        world.set_model_sockets(BTreeMap::from([
+            (
+                BODY.into(),
+                BTreeMap::from([("hand_r".into(), quarter_turn([0.0, 1.0, 0.0]))]),
+            ),
+            (
+                RIFLE.into(),
+                BTreeMap::from([("rail_top".into(), rail.clone())]),
+            ),
+        ]));
+        world.set_model_holds(held);
+        let mut components = vec![
+            Component::Character(Default::default()),
+            Component::Model(model),
+        ];
+        components.extend(more);
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Soldier".into(),
+                components,
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (world, id)
+    }
+
+    /// The rifle with the optic on its rail, in the slot `name` of a `weapons` component.
+    fn slot_with_scope(name: &str) -> Component {
+        Component::Weapons(Weapons {
+            slots: vec![WeaponSlot {
+                name: name.into(),
+                launcher: Launcher::default(),
+                model: Some(RIFLE.into()),
+                held_socket: Some("hand_r".into()),
+                stowed_socket: Some("back".into()),
+                attachments: vec![Attachment::new("rail_top", SCOPE)],
+                switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+            }],
+            active: 0,
+        })
+    }
+
+    /// Where the sight of the optic comes to, in the rifle's own axes: the rail's frame (its
+    /// turn and its 10 cm) around the lens.
+    fn sight_through_the_rail() -> [f64; 3] {
+        socket_frame(&quarter_turn([0.0, 0.1, 0.0]))
+            .transform_point3(DVec3::from_array(LENS_M))
+            .to_array()
+    }
+
+    /// A telescopic optic mounted on a slot's model is looked through as it is on a character's
+    /// own mounts (`docs/design/held-weapon.md`, *Magnification*): the sight is its lens, the
+    /// view magnifies by what it declares, the eye relief is the optic's when it declares one
+    /// and the weapon's when it does not, and the model left out of the first person is the
+    /// optic, below the slot ([`Mount::below`]). A slot's model that is itself a lens gives
+    /// its eye relief, as on a slot before mounts were drawn.
+    #[test]
+    fn a_scope_on_a_slot_s_model_is_looked_through_as_on_the_character_s_own_mounts() {
+        use gamecraft_world::Model;
+        use gamecraft_world::held::{DEFAULT_EYE_RELIEF_M, DEFAULT_SIGHT_M};
+        let optic_focus = Focus {
+            zoom: 1.0,
+            steady: 0.25,
+        };
+        for relief in [Some(0.09), None] {
+            // The rifle a slot's model, the optic through the slot's `attachments`; and the
+            // same rifle mounted on a plain `launcher` character's own model.
+            let (slot_world, slot) = soldier(
+                Model::of(BODY),
+                vec![slot_with_scope("rifle")],
+                measured(relief),
+            );
+            let (mounted_world, mounted) = soldier(
+                Model {
+                    attachments: vec![Attachment {
+                        attachments: vec![Attachment::new("rail_top", SCOPE)],
+                        ..Attachment::new("hand_r", RIFLE)
+                    }],
+                    ..Model::of(BODY)
+                },
+                vec![Component::Launcher(Launcher::default())],
+                measured(relief),
+            );
+            let through_slot = carried_in(&slot_world, slot_world.entity(slot).unwrap(), Some(0))
+                .expect("the slot's rifle is carried");
+            let through_mount = carried(&mounted_world, mounted_world.entity(mounted).unwrap())
+                .expect("the mounted rifle is carried");
+            assert!(
+                through_slot.sight_is_lens && through_mount.sight_is_lens,
+                "{relief:?}"
+            );
+            let lens = measured(relief)[SCOPE].lens.clone();
+            assert_eq!(
+                through_slot.lens, lens,
+                "the slot looks through the telescope"
+            );
+            assert_eq!(through_mount.lens, lens);
+            assert_eq!(through_slot.sight_m, sight_through_the_rail());
+            // The mount's is the hand's frame undone around the rail's: equal up to round-off.
+            let apart = through_slot
+                .sight_m
+                .iter()
+                .zip(through_mount.sight_m)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(apart < 1e-9, "{apart}");
+            // 10 cm up the rail and 34 mm to the lens: the quarter turn took the lens aside.
+            assert!((through_slot.sight_m[1] - 0.134).abs() < 1e-12);
+            assert!((through_slot.sight_m[0] + 0.039).abs() < 1e-12);
+            assert_eq!(through_slot.focus_sight, optic_focus);
+            assert_eq!(through_slot.focus_hip, Focus::default());
+            // The optic's own eye relief when it declares one, else the hold's.
+            assert_eq!(
+                through_slot.hold.eye_relief_m,
+                relief.unwrap_or(DEFAULT_EYE_RELIEF_M),
+                "{relief:?}"
+            );
+            assert_eq!(
+                through_slot.hold.eye_relief_m,
+                through_mount.hold.eye_relief_m
+            );
+            // What is left out of the first person while the eye is at the eyepiece: the
+            // optic, where it is mounted in each case.
+            assert_eq!(
+                through_slot.weapon,
+                Mount::Slot(0, Vec::new()),
+                "the slot's model is the weapon"
+            );
+            assert_eq!(
+                through_slot.lens_model,
+                Some(Mount::Slot(0, vec!["rail_top".into()])),
+                "the optic below the slot"
+            );
+            assert_eq!(through_mount.weapon, Mount::Attached(vec!["hand_r".into()]));
+            assert_eq!(
+                through_mount.lens_model,
+                Some(Mount::Attached(vec!["hand_r".into(), "rail_top".into()]))
+            );
+            assert_eq!(
+                Mount::Slot(1, Vec::new()).below(&["rail_top".into(), "ring".into()]),
+                Mount::Slot(1, vec!["rail_top".into(), "ring".into()])
+            );
+            assert_eq!(
+                Mount::Attached(vec!["hand_r".into()]).below(&["rail_top".into()]),
+                Mount::Attached(vec!["rail_top".into()])
+            );
+        }
+        // A slot whose model is itself a telescope (a pair of binoculars held in a slot): the
+        // lens is its own, in its own axes, and its eye relief is the one to aim from.
+        let own = HeldModel {
+            hold: None,
+            lens_m: Some(LENS_M),
+            lens_focus: Some(Focus {
+                zoom: 1.0,
+                steady: 0.25,
+            }),
+            lens: Some(Lens {
+                magnification: 4.0,
+                eye_relief_m: Some(0.06),
+                ..Lens::PLAIN
+            }),
+        };
+        let (world, id) = soldier(
+            Model::of(BODY),
+            vec![Component::Weapons(Weapons {
+                slots: vec![WeaponSlot {
+                    name: "binoculars".into(),
+                    launcher: Launcher::default(),
+                    model: Some(SCOPE.into()),
+                    held_socket: Some("hand_r".into()),
+                    stowed_socket: None,
+                    attachments: Vec::new(),
+                    switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+                }],
+                active: 0,
+            })],
+            HeldModels::from([(SCOPE.into(), own)]),
+        );
+        let carried = carried_in(&world, world.entity(id).unwrap(), Some(0)).unwrap();
+        assert!(carried.sight_is_lens);
+        assert_eq!(carried.sight_m, LENS_M);
+        assert_eq!(carried.hold.eye_relief_m, 0.06);
+        assert_eq!(carried.lens.as_ref().map(|l| l.magnification), Some(4.0));
+        assert_eq!(carried.lens_model, Some(Mount::Slot(0, Vec::new())));
+        assert_eq!(
+            carried.focus_sight,
+            Focus {
+                zoom: 1.0,
+                steady: 0.25
+            }
+        );
+        assert_eq!(carried.focus_hip, Focus::default());
+        // A slot without a model and nothing mounted at the hand carries nothing; the default
+        // sight line is a lens in no case.
+        let (world, id) = soldier(
+            Model::of(BODY),
+            vec![Component::Weapons(Weapons {
+                slots: vec![WeaponSlot {
+                    name: "rifle".into(),
+                    launcher: Launcher::default(),
+                    model: Some(RIFLE.into()),
+                    held_socket: Some("hand_r".into()),
+                    stowed_socket: None,
+                    attachments: Vec::new(),
+                    switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+                }],
+                active: 0,
+            })],
+            measured(None),
+        );
+        let plain = carried_in(&world, world.entity(id).unwrap(), Some(0)).unwrap();
+        assert!(!plain.sight_is_lens && plain.lens.is_none() && plain.lens_model.is_none());
+        assert_eq!(plain.sight_m, DEFAULT_SIGHT_M);
+        assert_eq!(plain.focus_sight, Focus::default());
     }
 }

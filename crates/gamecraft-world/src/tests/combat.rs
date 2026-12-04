@@ -648,6 +648,87 @@ fn carried_weapons_round_trip_and_wrap() {
 }
 
 #[test]
+fn a_slot_carries_what_is_mounted_on_its_model() {
+    // Left out, a slot mounts nothing and writes nothing of it.
+    let plain: Component =
+        serde_json::from_str(r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{}}]}"#)
+            .unwrap();
+    let Component::Weapons(weapons) = &plain else {
+        panic!()
+    };
+    assert!(weapons.slots[0].attachments.is_empty());
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("attachments")
+    );
+    // An optic on the rifle's sight rail, and what is mounted on the optic in turn.
+    let said: Component = serde_json::from_str(
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},
+            "model":"models/rifle.glb",
+            "attachments":[{"socket":"rail_top","asset":"models/optic.glb","attachments":[
+                {"socket":"cap","asset":"models/cap.glb"}]}]},
+            {"name":"pistol","launcher":{}}]}"#,
+    )
+    .unwrap();
+    let Component::Weapons(weapons) = &said else {
+        panic!()
+    };
+    let rifle = &weapons.slots[0].attachments;
+    assert_eq!(rifle.len(), 1);
+    assert_eq!(rifle[0].asset, "models/optic.glb");
+    assert_eq!(rifle[0].attachments[0].asset, "models/cap.glb");
+    assert!(weapons.slots[1].attachments.is_empty());
+    let back: Component = serde_json::from_str(&serde_json::to_string(&said).unwrap()).unwrap();
+    assert_eq!(back, said);
+    let text = serde_json::to_string(&said).unwrap();
+    assert_eq!(text.matches("attachments").count(), 2, "{text}");
+    // Two mounts on one socket of the slot's model: refused, naming the slot's field, as a
+    // model component's are.
+    let validate = |json: &str| {
+        let c: Component = serde_json::from_str(json).unwrap();
+        let mut w = World::new("Carried", 1);
+        w.add_entity(EntityDraft {
+            components: vec![c],
+            ..EntityDraft::default()
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    let error = validate(
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},"attachments":[
+            {"socket":"muzzle","asset":"models/a.glb"},{"socket":"muzzle","asset":"models/b.glb"}]}]}"#,
+    );
+    assert!(
+        error.contains("weapons.slots[0].attachments[1].socket"),
+        "{error}"
+    );
+    let error = validate(
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},"attachments":[
+            {"socket":"muzzle","asset":"nowhere.png"}]}]}"#,
+    );
+    assert!(
+        error.contains("weapons.slots[0].attachments[0].asset"),
+        "{error}"
+    );
+    let error = validate(
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},"attachments":[
+            {"socket":"a","asset":"models/a.glb","attachments":[
+              {"socket":"b","asset":"models/b.glb","attachments":[
+                {"socket":"c","asset":"models/c.glb","attachments":[
+                  {"socket":"d","asset":"models/d.glb","attachments":[
+                    {"socket":"e","asset":"models/e.glb","attachments":[
+                      {"socket":"f","asset":"models/f.glb","attachments":[
+                        {"socket":"g","asset":"models/g.glb","attachments":[
+                          {"socket":"h","asset":"models/h.glb"}]}]}]}]}]}]}]}]}]}"#,
+    );
+    assert!(
+        error.contains("levels deep") && error.contains("weapons.slots[0].attachments"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_slot_declares_how_long_switching_to_it_takes() {
     // Left out, a slot takes the default and writes nothing of it.
     let plain: Component =

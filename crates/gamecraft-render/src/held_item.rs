@@ -1,9 +1,11 @@
 //! The weapon a character holds, and how to draw it (`docs/design/held-weapon.md`, *Which
 //! weapon*): one resolution step every picture of a held weapon goes through.
 //!
-//! **Sources, in order.** A character with its own `launcher` or `weapons` draws as it always
-//! did: the first model mounted on its own model, or the model of the slot in its hands
-//! ([`crate::held::carried`]); nothing here changes it. Else a character with weapon slots
+//! **Sources, in order.** A character with its own `launcher` draws as it always did: the
+//! first model mounted on its own model. A character with `weapons` holds the model of the
+//! slot in its hands with what is mounted on it, and a slot without a model what the
+//! character's own model mounts at [`HELD_SOCKET`] ([`crate::held::carried_in`]): the same
+//! mount, so the same picture. Else a character with weapon slots
 //! (`docs/design/inventory.md`, *Weapons*) holds the item in the slot its container's `held`
 //! names: that item's own `model` component, with the item's `launcher` (its separable parts,
 //! its top round, its muzzle) and what is mounted on the item's model. `held: null`, an empty
@@ -28,7 +30,9 @@ use gamecraft_world::{Entity, EntityId, Launcher, Model, World};
 use std::borrow::Cow;
 
 /// The socket of a holder's model a held item is mounted on: the right hand of the base
-/// body (`docs/design/held-weapon.md`).
+/// body (`docs/design/held-weapon.md`). The socket a `weapons` slot without a `held_socket`
+/// is held at too, and where a slot without a `model` finds its weapon
+/// ([`crate::held::carried_in`]).
 pub const HELD_SOCKET: &str = "hand_r";
 
 /// The item a character with weapon slots holds, as it is drawn ([`held_item`]).

@@ -1468,12 +1468,14 @@ const CONTAINER_FIELDS: &[Field] = &[
 const WEAPONS_FIELDS: &[Field] = &[
     field(
         "slots",
-        "[{name, launcher, model?, held_socket?, stowed_socket?, switch_s?}, ...]",
+        "[{name, launcher, model?, attachments?, held_socket?, stowed_socket?, switch_s?}, ...]",
         None,
         "1 to 8 carried weapons. Each: `name` (1 to 32 characters, unique), `launcher` (a launcher \
-         component's fields), `model` (an asset path), `held_socket` and `stowed_socket` (socket \
-         names on the character), `switch_s` (how long drawing it takes, 0.8 by default). \
-         Required.",
+         component's fields), `model` (an asset path) with `attachments` (what is mounted on that \
+         model's own sockets, as a model component's `attachments`: written only when there is \
+         one; picture only), `held_socket` and `stowed_socket` (socket names on the character; a \
+         slot held without a `held_socket` is at `hand_r`), `switch_s` (how long drawing it \
+         takes, 0.8 by default). Required.",
     ),
     field(
         "active",

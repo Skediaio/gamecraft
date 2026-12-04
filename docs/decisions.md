@@ -4028,8 +4028,8 @@ stance clips. Built in `tools/characters/base_body.py` (`tools/characters/README
   length. The head's top per clip is reported: the walk keeps it within 7 cm of standing, the
   run 16 cm (the engine warns at 20 cm).
 - **Not yet:** prone clips (`prone_idle`, `crawl`: the stance pose plays, still, and the two
-  fallbacks are said at load), directional variants, turns, jumps and landings, arm twist, a
-  run without foot sliding, and all of mocap.
+  fallbacks are said at load; authored 2026-12-04, below), directional variants, turns, jumps
+  and landings, arm twist, a run without foot sliding, and all of mocap.
 
 ### 2026-12-01: Gear is an attachment whose model is skinned on the wearer's skeleton
 
@@ -4898,6 +4898,61 @@ weapon should lower on a toggle; a run should have its pose). Decisions:
 - **The poses' numbers are estimates** (how far down and across, the grip's move, the first
   person's drop and turn), stated as such, for the play test; the stills of
   `tests/weapon_states.rs` show them in both persons.
+
+### 2026-12-04: A slot's model with its mounts, posed sockets, prone clips
+
+Three engine requests from a game built on the engine, each its own commit. Decisions:
+
+- **A weapon slot's model is drawn with what is mounted on it (request 46), through the one
+  code path that draws an entity's mounts.** `WeaponSlot.attachments` is the same tree as a
+  model component's, at most two levels under the slot, each mount validated and placed as
+  `attachment.add` would: an optic on the slot model's top rail is the rifle's sight, so a
+  red dot's reticle is drawn in the first person and the held frame and muzzle are those of a
+  plain `launcher` character with the same mounts on its own model. A slot without a model
+  holds what the character's own model mounts at the slot's `held_socket` (`hand_r` by
+  default), nothing when nothing is mounted there. The weapon pose follows the selected
+  slot's model: a launcher's for a launcher. A red dot was drawn once more on every rebuild
+  of the scene because its reticle rows were never cleared with the scene's rows; they are.
+- **`attachment.posed` is a host command (request 48), beside `view.render`.** Only a
+  renderer poses a body (the animation, the weapon pose), and the engine knows nothing of
+  it, so the command asks the host's `Pictures::pose`, whose default refuses, as a host
+  without a renderer does. The body is posed by the smallest picture there is (16 by 16,
+  drawn for its pose and kept by nobody); every socket asked for is answered with its
+  `posed` frame, world axes, beside its `rest` frame from the document (the new
+  `World::socket_place`, `place` without the mount's own scale), and `weapon` is the frame
+  of what the character holds. `attachment.list` stays the document's view. A socket under
+  no joint of the body, or of a model that is not skinned on the canonical skeleton, has
+  its rest frame as the posed one. The document does not change.
+- **The mannequin's prone clips are authored in its maths (request 49).** `prone_idle` is a
+  breath, 4 s: the chest rises a centimetre and settles, the head with it. `crawl` moves the
+  diagonal pairs together (the left forearm with the right knee, then the other two), 2 s a
+  cycle for 0.32 m/s (a fifth of the walk), the body rolling 2 degrees with each reach, the
+  legs keeping 96 % of their reach so a knee never locks; the prone height of the stance is
+  bisected from the lowest skinned vertex, 4 mm over the ground, through a callback so the
+  stance maths stays usable without the mesh. The file is rebuilt on the build host, twice
+  into the same bytes; `base-body.glb` is not rebuilt (its generator needs the Anny body and
+  torch, which the build host has not, and nothing reads its clips).
+
+### 2026-12-04: A switch lowers the weapon about its own origin; only a vault turns it about the stock's end
+
+From the release gate of `integration/s57` (2026-12-04): three GPU tests that passed at
+showcase.25 failed once the weapon states and the sights were merged. Decisions:
+
+- **A switch of slot lowers the weapon in the hands about its own origin**
+  (`Held::switching`), as at showcase.25: dropped `LOWER_M`, its muzzle down `LOWER_DEG`, in
+  the first person as in the third, out of the view at the half of the switch and in it until
+  well on, so the `holster` and `draw` clips are seen. The vault's lowering (`Held::lower`)
+  alone turns about the end of its stock (`LOWER_PIVOT_M`), as the fix of the stock in the eye
+  decided: a switch is the hands carrying the weapon down, not a shouldered weapon pivoting.
+  Lowered about the stock's end, the weapon had left the view by a fifth of the switch, so
+  `tests/slots.rs` found no weapon at a quarter (`switching_lowers_the_weapon_in_the_hands`)
+  and no clip of a part (`switch_animation_of_a_part_parent_keeps_the_held_part_state`).
+- **The third person's `held::lowered` had a wrong pivot.** Turned about a "stock's end"
+  counted from the parent's origin instead of the mount's, it swung a model at a socket 1.7 m
+  up (a helmet at a head) more than a metre away from where it was: `tests/skinned.rs` saw
+  none of its clip (`bone_mounted_slot_keeps_its_authored_animation_and_part_state`, 0
+  pixels). It lowers about the weapon's own origin again, wherever it is mounted; unit tests
+  of `held.rs` pin both lowerings.
 
 ## Open
 

@@ -8,7 +8,10 @@
 
 use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
-use crate::host::{BodyState, CameraRequest, Eye, Host, PictureShadowFilter, RenderRequest};
+use crate::host::{
+    BodyState, CameraRequest, Eye, Host, PictureShadowFilter, PoseRequest, RenderRequest,
+    SocketFrame,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
@@ -247,6 +250,38 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "attachment.posed",
+            "Posed sockets",
+            "Where the sockets of a character's model are now, as a picture drawn now would \
+             pose them: by the animation of its body at the simulation's current tick (its \
+             stance, the clip playing, its lean and where its head looks) and by the weapon \
+             pose of what it holds (the right hand is on the weapon's grip, aimed or at the \
+             low ready). Beside each `posed` frame stands the socket's `rest` frame from the \
+             document (where attachment.list puts a mount on it), and the `weapon` is the \
+             frame of what the character holds, null when nothing. A socket under no joint \
+             of the body has its rest frame. Frames are world axes. attachment.list stays the \
+             document's view: this one needs a renderer, which poses the body as view.render \
+             does and keeps no picture; the document does not change.",
+            vec![
+                param(
+                    "entity",
+                    T::Entity,
+                    "The character whose model's sockets are asked for: its id as a number, or \
+                     its name as a string. It needs a `model` component.",
+                )
+                .required(),
+                param(
+                    "sockets",
+                    T::Array,
+                    "The sockets to report, by the name attachment.list gives them (hand_r); \
+                     left out, every socket its model has.",
+                ),
+            ],
+            "{entity, tick, time_s, playing, weapon: {position, rotation} | null, sockets: \
+             {socket: {joint, rest: {position, rotation}, posed: {position, rotation}}}}",
+            json!({"entity": "Rifle", "sockets": ["rail_top"]}),
+        ),
+        host_spec(
             "project.query",
             "Query Project",
             "Runs one read-only SQL SELECT on the index of the open project (rebuilt first when \
@@ -434,6 +469,9 @@ impl Host {
             "view.render" if self.pictures.is_none() => {
                 Err("this host has no renderer, and a picture needs one".into())
             }
+            "attachment.posed" if self.pictures.is_none() => {
+                Err("this host has no renderer, and posing a body needs one".into())
+            }
             "view.screenshot" if self.frame.is_none() => Err(
                 "this host has no window, so there is no frame to take; over the bridge to a \
                  window (gamecraft-cli mcp --bridge) it is the window's"
@@ -600,6 +638,7 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "attachment.posed" => self.attachment_posed(p),
             #[cfg(not(target_arch = "wasm32"))]
             "file.new" => self.file_new(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -668,6 +707,280 @@ impl Host {
         };
         outcome.map_err(|e| e.to_string())?;
         Ok(json!({"can_undo": self.session.can_undo(), "can_redo": self.session.can_redo()}))
+    }
+
+    /// `attachment.posed`: the sockets of a character's model as the body is posed now, and
+    /// their rest frames from the document ([`Pictures::pose`]).
+    fn attachment_posed(&mut self, p: &Fields) -> Result<Value, String> {
+        let world = self.session.current_world();
+        let value = p
+            .get("entity")
+            .ok_or("`entity`: give the character whose sockets are asked for")?;
+        let entity = entity_of("`entity`", value, world)?;
+        let e = world
+            .entity(entity)
+            .ok_or_else(|| format!("no entity has the id {}", entity.0))?;
+        let model = e.model().ok_or_else(|| {
+            format!("entity {entity} has no `model` component, so it carries no sockets")
+        })?;
+        let sockets = world.all_model_sockets();
+        let of_model = sockets.get(&model.asset);
+        // The sockets asked for by name, as attachment.list names them; all of them when
+        // left out.
+        let not_measured = || {
+            format!(
+                "`sockets`: the sockets of model `{}` were not measured (a world opened \
+                 alone, without its pack), so none can be posed",
+                model.asset
+            )
+        };
+        let asked: Vec<String> = match p.array("sockets")? {
+            None => match of_model {
+                Some(s) => s.keys().cloned().collect(),
+                None => return Err(not_measured()),
+            },
+            Some(items) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    let name = item.as_str().ok_or_else(|| {
+                        format!("`sockets`: a socket's name, got {}", describe(item))
+                    })?;
+                    let bare = name.strip_prefix("socket_").unwrap_or(name);
+                    if of_model.is_some_and(|s| s.contains_key(bare)) {
+                        names.push(bare.to_owned());
+                        continue;
+                    }
+                    let known: Vec<&str> = of_model
+                        .map(|s| s.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    return Err(match known.first() {
+                        Some(_) => format!(
+                            "`sockets`: model `{}` has no socket `{name}`; its sockets are {}",
+                            model.asset,
+                            known
+                                .iter()
+                                .map(|k| format!("`{k}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        None => not_measured(),
+                    });
+                }
+                names
+            }
+        };
+        // The rest frame of each socket from the document: where a mount on it lands, and
+        // the joint of the body it lies under, if any.
+        let mut rest: Vec<(String, Option<String>, Option<SocketFrame>)> =
+            Vec::with_capacity(asked.len());
+        for socket in &asked {
+            let placed = gamecraft_world::attachments::socket_place(
+                e,
+                model,
+                sockets,
+                std::slice::from_ref(socket),
+            );
+            let frame = placed.map(|placed| SocketFrame {
+                position: placed.position,
+                rotation: placed.rotation,
+            });
+            let joint = of_model
+                .and_then(|s| s.get(socket))
+                .and_then(|s| s.joint.clone());
+            rest.push((socket.clone(), joint, frame));
+        }
+        let (name, asset, at) = (e.name.clone(), model.asset.clone(), e.position);
+        // The picture that is not drawn: the world as view.render would show it now, from
+        // beside the character, the smallest picture there is.
+        let camera = CameraRequest::LookAt {
+            position: [at[0] + 3.0, at[1] + 2.0, at[2] + 3.0],
+            target: at,
+            fov_y_deg: DEFAULT_FOV_Y_DEG,
+        };
+        let time_s = self.session.live().map_or(0.0, |sim| sim.time_s());
+        let bodies = self.live_bodies();
+        let request = RenderRequest {
+            width: u32::try_from(PICTURE_MIN_SIDE).unwrap_or(16),
+            height: u32::try_from(PICTURE_MIN_SIDE).unwrap_or(16),
+            camera,
+            time_s,
+            hidden: None,
+            aiming: false,
+            focus: 0.0,
+            held_view: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            map: None,
+            #[cfg(target_arch = "wasm32")]
+            map: None,
+            // Nothing is held in the first person here; every character's weapon is posed
+            // as a picture poses it: lowered, or tilting in a reload.
+            reload: None,
+            down: None,
+            shadow_filter: None,
+            shadow_radius_m: None,
+            exposure: None,
+            reloads: self.live_reloads(),
+            downs: self.live_downs(),
+            bodies,
+            hands: self.live_hands(),
+            lamps: std::collections::BTreeMap::new(),
+            lamp_look: None,
+            parts: self
+                .session
+                .live()
+                .map(gamecraft_engine::parts_state)
+                .unwrap_or_default(),
+            tracers: Vec::new(),
+            marks: Vec::new(),
+            tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
+            hud: None,
+            debug_shapes: self.session.debug_shapes(),
+            ui: None,
+            pause: None,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.provide_assets();
+        let Some(pictures) = self.pictures.as_mut() else {
+            return Err(
+                "this host has no renderer, and a renderer is needed to pose a body; run \
+                 gamecraft-cli on a machine with a GPU adapter, which sets one up"
+                    .into(),
+            );
+        };
+        let names = asked.clone();
+        let answer = pictures.pose(
+            self.session.current_world(),
+            self.session.current_heights(),
+            self.session.view_revision(),
+            &request,
+            &PoseRequest {
+                entity,
+                sockets: Some(&names),
+            },
+        )?;
+        let frame = |f: &SocketFrame| json!({"position": f.position, "rotation": f.rotation});
+        let mut shown = serde_json::Map::new();
+        for (socket, joint, rest) in &rest {
+            // Posed by the body; a body that is not posed has the document's frame; a socket
+            // the body's pose does not reach is left out.
+            let posed = answer
+                .sockets
+                .get(socket)
+                .copied()
+                .flatten()
+                .or_else(|| (!answer.posed).then_some(rest.as_ref().copied()).flatten());
+            if posed.is_none() {
+                continue;
+            }
+            shown.insert(
+                socket.clone(),
+                json!({
+                    "joint": joint,
+                    "rest": rest.as_ref().map(frame),
+                    "posed": posed.as_ref().map(frame),
+                }),
+            );
+        }
+        Ok(json!({
+            "entity": entity,
+            "name": name,
+            "asset": asset,
+            "tick": request.tick,
+            "time_s": time_s,
+            "playing": self.session.is_playing(),
+            "weapon": answer.weapon.as_ref().map(frame),
+            "sockets": Value::Object(shown),
+        }))
+    }
+
+    /// What the simulation has of each character's body, for a renderer to pose a model
+    /// skinned on the canonical skeleton; nothing when nothing plays.
+    fn live_bodies(&self) -> Vec<(EntityId, BodyState)> {
+        let world = self.session.current_world();
+        self.session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, body)| {
+                        let character = world.entity(id)?.character()?;
+                        let posture = body.posture;
+                        Some((
+                            id,
+                            BodyState {
+                                upright: posture.upright,
+                                lean: posture.lean,
+                                head_yaw_deg: posture.head_yaw_deg,
+                                head_pitch_deg: posture.head_pitch_deg,
+                                reach_m: posture.reach(character),
+                                velocity_mps: body.velocity,
+                                grounded: body.grounded,
+                                run: sim.input(id).is_some_and(|i| i.run),
+                                aiming: sim.input(id).is_some_and(|i| i.aiming),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Each character's selected weapon and its current switch from the simulation; nothing
+    /// when nothing plays.
+    fn live_hands(&self) -> std::collections::BTreeMap<EntityId, crate::host::HandsState> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.carried_weapons()
+                    .map(|(id, carried)| {
+                        (
+                            id,
+                            crate::host::HandsState {
+                                active: carried.active,
+                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The reloads under way, as the simulation says of them, for a renderer to pose every
+    /// character's weapon; nothing when nothing plays.
+    fn live_reloads(&self) -> Vec<(EntityId, crate::host::ReloadState)> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        let r = sim.reload_of(id)?;
+                        Some((
+                            id,
+                            crate::host::ReloadState {
+                                done: r.done,
+                                empty: r.empty,
+                                total_s: r.total_s,
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The weapons that are down (lowered on a toggle, or by a run), as the simulation says
+    /// of them, for a renderer to pose them; nothing when nothing plays.
+    fn live_downs(&self) -> Vec<(EntityId, crate::host::DownState)> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
@@ -777,25 +1090,7 @@ impl Host {
         // The reloads under way, as the simulation says of them: the followed character's
         // for what it holds in the first person, and every character's for the pose.
         let followed = hidden.and_then(|_| camera.followed().map(|(id, _)| id));
-        let reloads = self
-            .session
-            .live()
-            .map(|sim| {
-                sim.bodies()
-                    .filter_map(|(id, _)| {
-                        let r = sim.reload_of(id)?;
-                        Some((
-                            id,
-                            crate::host::ReloadState {
-                                done: r.done,
-                                empty: r.empty,
-                                total_s: r.total_s,
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let reloads = self.live_reloads();
         let reload = self.session.live().and_then(|sim| {
             followed
                 .filter(|_| hidden.is_some())
@@ -807,17 +1102,7 @@ impl Host {
                 })
         });
         // The weapons that are down, as the simulation says of them.
-        let downs = self
-            .session
-            .live()
-            .map(|sim| {
-                sim.bodies()
-                    .filter_map(|(id, _)| {
-                        Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let downs = self.live_downs();
         let down = self.session.live().and_then(|sim| {
             followed
                 .filter(|_| hidden.is_some())
@@ -826,33 +1111,7 @@ impl Host {
         });
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton; nothing when nothing plays.
-        let world = self.session.current_world();
-        let bodies = self
-            .session
-            .live()
-            .map(|sim| {
-                sim.bodies()
-                    .filter_map(|(id, body)| {
-                        let character = world.entity(id)?.character()?;
-                        let posture = body.posture;
-                        Some((
-                            id,
-                            BodyState {
-                                upright: posture.upright,
-                                lean: posture.lean,
-                                head_yaw_deg: posture.head_yaw_deg,
-                                head_pitch_deg: posture.head_pitch_deg,
-                                reach_m: posture.reach(character),
-                                velocity_mps: body.velocity,
-                                grounded: body.grounded,
-                                run: sim.input(id).is_some_and(|i| i.run),
-                                aiming: sim.input(id).is_some_and(|i| i.aiming),
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let bodies = self.live_bodies();
         // The lamps the `flashlight` action switched, and where the character seen through
         // looks: its spot points that way.
         let (lamps, lamp_look) = self.session.live().map_or_else(
@@ -1019,19 +1278,7 @@ impl Host {
             downs,
             down,
             bodies,
-            hands: self.session.live().map_or_else(Default::default, |sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        (
-                            id,
-                            crate::host::HandsState {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
-                            },
-                        )
-                    })
-                    .collect()
-            }),
+            hands: self.live_hands(),
             lamps,
             lamp_look,
             parts,

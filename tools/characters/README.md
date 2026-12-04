@@ -8,7 +8,7 @@ never CI's).
 | File | What it is |
 |---|---|
 | `canonical-humanoid.json` | The canonical humanoid skeleton as data: the 74 joints in palette order with parent, stance role, VRM name, body region, the Anny bones each one takes, and `rest`, where each one stands in the rest pose (metres, model space: the base body's places, which the mannequin keeps). `docs/design/skeleton.md` explains it; this file is what scripts and tests read. |
-| `mannequin.py` | Makes `examples/characters/mannequin.glb` in headless Blender 5.2 LTS: a neutral, clothed-looking mannequin on the canonical skeleton, with the skin, the 16 body region meshes, the bone sockets, the stance clips and the locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`). **The body the engine's tests draw** (since 2026-12-03). |
+| `mannequin.py` | Makes `examples/characters/mannequin.glb` in headless Blender 5.2 LTS: a neutral, clothed-looking mannequin on the canonical skeleton, with the skin, the 16 body region meshes, the bone sockets, the stance clips and the locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle`, `crawl`). **The body the engine's tests draw** (since 2026-12-03). |
 | `base_body.py` | Generates `examples/characters/base-body.glb`: a neutral adult male on the canonical skeleton, from Anny's MakeHuman assets. Kept for now: the mannequin stands on its joints, its gait maths makes the mannequin's clips, and a test compares the two bodies joint by joint. |
 
 ## The mannequin
@@ -20,7 +20,7 @@ trousers, gloves and shoes. It replaces the generated base body as the body the 
 and it keeps everything a test or the engine relied on in that body: the 74 joints in palette
 order under the table's parents, each where the base body had it (the table's `rest`) and at
 rest with the identity rotation; the 16 body regions by name; the 8 bone sockets under their
-joints, by the same rules, on this body's skin; and the nine clips under the same names, made
+joints, by the same rules, on this body's skin; and the eleven clips under the same names, made
 by the same maths and measured by the same gates as before.
 
 What the script does, with Blender and nothing else (numpy is Blender's own; no Anny):
@@ -128,7 +128,11 @@ What the script does, with no Blender:
    the toe-off; the pelvis lowest at the double support and 5 cm higher as the stance leg
    straightens), `run` (170 steps a minute for 5 m/s, a short stance and a flight, the body
    lower and leaning, the elbows bent, the heels about 1 m apart at the touchdown) and
-   `crouch_walk` (short steps from the crouch pose, 0.4 m apart, the feet flat). Each declares
+   `crouch_walk` (short steps from the crouch pose, 0.4 m apart, the feet flat), `prone_idle`
+   (the prone pose breathing, the forearms on the ground) and `crawl` (a 2 s cycle for
+   0.32 m/s, the simulation's crawl at 0.20 of the walk: a forearm reaches 16 cm ahead as the
+   other comes back under the shoulder, the knee across from it is pulled 10 cm up, the body
+   rolls two degrees and rises a centimetre, the head level). Each declares
    the speed it was made for in `extras.gamecraft.speed_mps` and loops. The script measures
    every clip as the engine skins it, at each key and between the keys (the palette `G · IBM`
    over the mesh), and exits, writing no file, when a gate fails: the lowest vertex of the

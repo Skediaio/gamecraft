@@ -24,7 +24,8 @@ What it makes, in glTF's frame (Y up, metres, facing -Z):
   a leg under the seat) starts inside the part it comes out of, so no pose opens a gap;
 - the 8 bone sockets, by the rules of `docs/design/skeleton.md` on this body's surface;
 - the stance clips and the locomotion clips the base body has (`pose_stand`, `pose_crouch`,
-  `pose_prone`, `pose_prone_flat`, `idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`), made
+  `pose_prone`, `pose_prone_flat`, `idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`,
+  `prone_idle`, `crawl`), made
   by the same maths (`base_body.py`: its `Rig`, `stance_clips` and `locomotion_clips`, pure
   numpy) on this body's soles, and measured on this body's mesh by the same gates.
 
@@ -612,7 +613,13 @@ def measure(names, parents, pos, v, faces, region, joints4, weights4):
     vi = np.unique(np.concatenate([faces[region == r].ravel() for r in outer]))
     body = {"vertices": v[vi]}
     sock = gait.sockets(body, names, pos)
-    clips = gait.stance_clips(rig, stand_height, head_centre - head, head_radius)
+    every = np.arange(len(v))
+
+    def lowest(q, t):
+        """The body's lowest vertex under a pose, as the engine skins it."""
+        return float(gait.skin_under(gait.palette_of(rig, q, t, pos), joints4, weights4, v, every)[:, 1].min())
+
+    clips = gait.stance_clips(rig, stand_height, head_centre - head, head_radius, lowest)
     locomotion = gait.locomotion_clips(rig, clips)
     measured, refused = gait.check_clips(rig, clips, locomotion, pos, joints4, weights4, v, faces,
                                          region, head_centre - head, head_radius)

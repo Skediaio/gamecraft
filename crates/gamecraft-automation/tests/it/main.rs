@@ -1,4 +1,5 @@
 mod assets;
+mod attachment_posed;
 mod bridge;
 mod colliders;
 #[path = "../common/mod.rs"]

@@ -864,6 +864,212 @@ fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
     assert!(s.finish());
 }
 
+/// A frame of `attachment.posed` as numbers: `[position, rotation]`, of a socket's `rest` or
+/// `posed`, or of the weapon.
+fn frame_of(socket: &Value, which: &str) -> ([f64; 3], [f64; 4]) {
+    frame_at(&socket[which])
+}
+
+/// The frame at `at`: `{position, rotation}` as numbers.
+fn frame_at(at: &Value) -> ([f64; 3], [f64; 4]) {
+    (
+        [
+            at["position"][0].as_f64().unwrap(),
+            at["position"][1].as_f64().unwrap(),
+            at["position"][2].as_f64().unwrap(),
+        ],
+        [
+            at["rotation"][0].as_f64().unwrap(),
+            at["rotation"][1].as_f64().unwrap(),
+            at["rotation"][2].as_f64().unwrap(),
+            at["rotation"][3].as_f64().unwrap(),
+        ],
+    )
+}
+
+/// `frame` turned about the world's Y axis by `yaw_deg`, counter-clockwise seen from above.
+fn turned((position, rotation): ([f64; 3], [f64; 4]), yaw_deg: f64) -> ([f64; 3], [f64; 4]) {
+    // The turn, about Y, as the engine makes it: its quaternion turns the frame's rotation,
+    // its vectors its position.
+    let turn = gamecraft_math::Orientation::yaw(yaw_deg);
+    let q = turn.quaternion();
+    let r = glam::DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
+    let r = q * r;
+    (turn.turn(position), [r.x, r.y, r.z, r.w])
+}
+
+/// How far two frames are apart: the largest difference of their numbers.
+fn apart(a: ([f64; 3], [f64; 4]), b: ([f64; 3], [f64; 4])) -> f64 {
+    a.0.iter()
+        .chain(&a.1)
+        .zip(b.0.iter().chain(&b.1))
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max)
+}
+
+/// `attachment.posed` says where the sockets of a character's model are as a picture would
+/// pose them now: the right hand is elsewhere low ready than aimed, its rest frame is the
+/// document's and does not move, the weapon's frame is given too, and a character turned by
+/// its input has its sockets turned with it. Without a renderer the command says so.
+#[test]
+fn attachment_posed_says_where_the_hand_is_low_ready_aimed_and_turned() {
+    let dir = Temp::new("attachment-posed");
+    let root = dir.0.display().to_string();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    s.ok("file.new", json!({"name": "Range"}));
+    s.ok(
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    std::fs::create_dir_all(dir.path("downloads")).unwrap();
+    for file in ["mannequin.glb", "example-weapon.glb"] {
+        let from = if file == "mannequin.glb" {
+            repo.join("examples/characters")
+        } else {
+            repo.join("examples/models")
+        }
+        .join(file);
+        std::fs::copy(&from, dir.path("downloads").join(file)).unwrap();
+        s.ok(
+            "asset.import",
+            json!({"file": format!("downloads/{file}"), "to": file, "license": "CC0-1.0",
+                   "author": "GameCraft", "source_url": "https://example.org/", "title": file}),
+        );
+    }
+    s.ok(
+        "entity.add",
+        json!({"name": "Gunner", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "model", "asset": "mannequin.glb"},
+            {"type": "weapons", "slots": [{"name": "rifle", "launcher": {}, "model": "example-weapon.glb",
+                                           "held_socket": "hand_r", "stowed_socket": "back"}]}
+        ]}),
+    );
+    let ask = json!({"entity": "Gunner", "sockets": ["hand_r", "head"]});
+    let reply = s.reply("attachment.posed", ask.clone());
+    if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    // Nothing plays: the body stands in its stance as a picture of the document draws it, its
+    // hand on the weapon it holds at the low ready (not at the bind pose the document's rest
+    // frame describes), and the weapon's frame is given.
+    let still = reply["result"].clone();
+    assert_eq!(still["playing"], json!(false));
+    assert_eq!(still["tick"], json!(0));
+    assert!(still["weapon"].is_object(), "{still}");
+    let low_ready = frame_at(&still["weapon"]);
+    let rest = frame_of(&still["sockets"]["hand_r"], "rest");
+    assert_eq!(still["sockets"]["hand_r"]["joint"], json!("hand_r"));
+    let still_hand = frame_of(&still["sockets"]["hand_r"], "posed");
+    println!("hand_r still {still_hand:?}, rest {rest:?}");
+    assert!(
+        apart(still_hand, rest) > 0.05,
+        "the stance is the bind pose: {still_hand:?} against {rest:?}"
+    );
+    // The hand is on the weapon it holds.
+    let grip = (
+        still_hand.0[0] - low_ready.0[0],
+        still_hand.0[1] - low_ready.0[1],
+        still_hand.0[2] - low_ready.0[2],
+    );
+    let reach = (grip.0 * grip.0 + grip.1 * grip.1 + grip.2 * grip.2).sqrt();
+    println!("hand_r to the weapon at rest: {reach:.3} m");
+    assert!(reach < 0.15, "the hand is {reach} m from its weapon");
+    // Low ready, then aimed: the hand moves, the document does not.
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Gunner", "aiming": false}));
+    s.ok("sim.step", json!({"ticks": 40}));
+    let low = s.ok("attachment.posed", ask.clone());
+    s.ok("sim.input", json!({"entity": "Gunner", "aiming": true}));
+    s.ok("sim.step", json!({"ticks": 40}));
+    let aimed = s.ok("attachment.posed", ask.clone());
+    assert_eq!(low["playing"], json!(true));
+    assert!(low["tick"].as_u64().unwrap() >= 40);
+    let low_hand = frame_of(&low["sockets"]["hand_r"], "posed");
+    let aimed_hand = frame_of(&aimed["sockets"]["hand_r"], "posed");
+    println!("hand_r low ready {low_hand:?}, aimed {aimed_hand:?}");
+    assert!(apart(low_hand, aimed_hand) > 0.02, "the hand does not move");
+    assert_eq!(frame_of(&low["sockets"]["hand_r"], "rest"), rest);
+    assert_eq!(frame_of(&aimed["sockets"]["hand_r"], "rest"), rest);
+    // The weapon at the low ready is where it was at rest; aimed, it is at the eye.
+    let aimed_weapon = frame_at(&aimed["weapon"]);
+    // (up to the idle's sway while the simulation plays)
+    let low_weapon = frame_at(&low["weapon"]);
+    println!("weapon at the low ready {low_weapon:?}, at rest {low_ready:?}");
+    assert!(
+        apart(low_weapon, low_ready) < 0.02,
+        "the low ready moved: {low_weapon:?} against {low_ready:?}"
+    );
+    assert!(
+        apart(aimed_weapon, low_ready) > 0.02,
+        "the weapon does not aim: {aimed_weapon:?}"
+    );
+    // Turned by its input: every socket and the weapon turn with the body about its place.
+    s.ok(
+        "sim.input",
+        json!({"entity": "Gunner", "aiming": true, "yaw_deg": 90}),
+    );
+    s.ok("sim.step", json!({"ticks": 40}));
+    let turned_reply = s.ok("attachment.posed", ask.clone());
+    let turned_frame = turned(frame_of(&aimed["sockets"]["hand_r"], "posed"), 90.0);
+    let got = frame_of(&turned_reply["sockets"]["hand_r"], "posed");
+    println!("hand_r turned {got:?}, expected {turned_frame:?}");
+    assert!(
+        apart(got, turned_frame) < 0.01,
+        "{got:?} against {turned_frame:?}"
+    );
+    // The rest frame turns with the entity: the document's, turned, is the document's still.
+    let turned_rest = frame_of(&turned_reply["sockets"]["hand_r"], "rest");
+    assert!(
+        apart(turned_rest, turned(rest, 90.0)) < 1e-9,
+        "{turned_rest:?}"
+    );
+    // A socket the model does not have is refused, naming the ones it has.
+    let bad = s.reply(
+        "attachment.posed",
+        json!({"entity": "Gunner", "sockets": ["hand_x"]}),
+    );
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+    let error = bad["error"].as_str().unwrap();
+    assert!(
+        error.contains("attachment.posed")
+            && error.contains("`hand_x`")
+            && error.contains("`hand_r`"),
+        "{error}"
+    );
+    // A body that is no model of the canonical skeleton: its sockets have their rest frames.
+    s.ok(
+        "entity.add",
+        json!({"name": "Crate", "at": [3, 0], "components": [{"type": "model", "asset": "example-weapon.glb"}]}),
+    );
+    let crate_reply = s.ok("attachment.posed", json!({"entity": "Crate"}));
+    assert!(crate_reply["weapon"].is_null());
+    for (name, socket) in crate_reply["sockets"].as_object().unwrap() {
+        assert_eq!(socket["posed"], socket["rest"], "{name}");
+    }
+    assert!(s.finish());
+}
+
 /// Copies a folder tree.
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
