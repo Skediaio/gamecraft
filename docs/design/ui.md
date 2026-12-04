@@ -142,7 +142,7 @@ last pack that has one lays the screen out.
 
 # The pause menu
 
-Salvo engine request 59: a small menu on Escape, on the same egui layer as the inventory
+A small menu on Escape, on the same egui layer as the inventory
 screen and the HUD, driven only by commands an agent can send. Status: built 2026-12-04.
 
 ## What it shows
