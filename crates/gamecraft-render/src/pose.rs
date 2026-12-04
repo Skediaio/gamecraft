@@ -54,6 +54,8 @@ pub const POSE_CROUCH: &str = "pose_crouch";
 pub const POSE_PRONE: &str = "pose_prone";
 pub const POSE_PRONE_FLAT: &str = "pose_prone_flat";
 pub const POSE_STAND_UPRIGHT: f32 = 1.0;
+/// How much a hidden joint's skin shrinks ([`Skeleton::palette_hiding`]): a point wide.
+pub const HIDDEN_SCALE: f32 = 1e-3;
 pub const POSE_CROUCH_UPRIGHT: f32 = 0.55;
 pub const POSE_PRONE_UPRIGHT: f32 = 0.2;
 pub const POSE_PRONE_FLAT_UPRIGHT: f32 = 0.1;
@@ -491,6 +493,76 @@ impl Skeleton {
             .enumerate()
             .map(|(i, j)| fit * matrix(globals, i) * j.inverse_bind)
             .collect()
+    }
+
+    /// The palette as [`Skeleton::palette_with`] gives it, with the joints flagged in `hidden`
+    /// drawn as nothing: the row of each shrinks what is bound to it into a point at the
+    /// joint's own posed place ([`HIDDEN_SCALE`]), so the skin over it closes on itself instead
+    /// of leaving an open shell: the viewer's own body in the first person is drawn this way.
+    pub fn palette_hiding(&self, globals: &[Mat4], fit: Mat4, hidden: &[bool]) -> Vec<Mat4> {
+        self.joints
+            .iter()
+            .enumerate()
+            .map(|(i, j)| {
+                let row = fit * matrix(globals, i) * j.inverse_bind;
+                if hidden.get(i) == Some(&true) {
+                    let at = row.w_axis.truncate();
+                    Mat4::from_translation(at)
+                        * Mat4::from_scale(Vec3::splat(HIDDEN_SCALE))
+                        * Mat4::from_translation(-at)
+                        * row
+                } else {
+                    row
+                }
+            })
+            .collect()
+    }
+
+    /// The joints of the subtree `root` is the top of, `root` the first: every joint whose
+    /// parent chain in the rig passes through `root`'s node.
+    pub fn under(&self, root: usize) -> Vec<usize> {
+        let Some(top) = self.joints.get(root).map(|j| j.node) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, j) in self.joints.iter().enumerate() {
+            // Up the chain from the joint, through nodes that are no joint too, a step per
+            // node of the rig at most.
+            let mut at = Some(j.node);
+            for _ in 0..=self.rig.parents.len() {
+                if at == Some(top) {
+                    out.push(i);
+                    break;
+                }
+                at = at.and_then(|node| self.rig.parents.get(node).copied().flatten());
+            }
+        }
+        out
+    }
+
+    /// The joints from `below` up the parent chain to the one under `above` (that joint
+    /// itself not included), `below` the first; empty when `above` is not above it.
+    pub fn chain_under(&self, above: usize, below: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let top = self.joints.get(above).map(|j| j.node);
+        let mut at = self
+            .joints
+            .get(below)
+            .map(|j| j.node)
+            .and_then(|node| self.rig.parents.get(node).copied().flatten());
+        for _ in 0..=self.rig.parents.len() {
+            let Some(node) = at else {
+                break;
+            };
+            if Some(node) == top {
+                return out;
+            }
+            if let Some(i) = self.joints.iter().position(|j| j.node == node) {
+                out.push(i);
+            }
+            at = self.rig.parents.get(node).copied().flatten();
+        }
+        Vec::new()
     }
 
     /// Where the joint `joint` is in model space: the fit times its matrix in `globals`.
