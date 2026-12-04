@@ -4,25 +4,26 @@
 //! environment: a realism-first game starts in the first person and forbids the third, a
 //! sandbox turns the game master on, and a mod changes it with the keys of its `world.json`.
 //!
-//! The window honours it and nothing else does: a picture (`view.render`, `gamecraft-cli
-//! render`) is taken from anywhere, whoever looks at the world.
+//! The world may also supply a camera recipe for the window and pictures.
 
-use crate::WorldError;
 use crate::error::Ctx;
+use crate::{WorldCamera, WorldError};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fmt;
 
 /// The fields of a `view` object, as a file spells them.
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 6] = [
     "start",
     "third_person",
     "crosshair",
     "game_master",
     "hud_profiles",
+    "camera",
 ];
 /// What a wrong `view` object is told the keys are.
-const KEY_NAMES: &str = "`start`, `third_person`, `crosshair`, `game_master` and `hud_profiles`";
+const KEY_NAMES: &str =
+    "`start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `camera`";
 /// Longest excerpt of a wrong value quoted in an error, in characters.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -97,7 +98,7 @@ impl fmt::Display for ViewMode {
 /// [`Default`]) and a file writes only what is not the default, so a world that says nothing
 /// about it keeps its text and its hash. Read through [`View::read`], whose errors name the
 /// field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct View {
     /// The view a window starts in, and starts in again when it restarts. Default: the third
     /// person, as every window started before a world could say otherwise.
@@ -121,6 +122,9 @@ pub struct View {
     /// the window's, outside the document, the hash and the journal.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hud_profiles: Vec<String>,
+    /// Camera recipe for the world. The usual player camera and framing apply when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<WorldCamera>,
 }
 
 /// Most profiles `view.hud_profiles` lists.
@@ -158,6 +162,7 @@ impl Default for View {
             crosshair: true,
             game_master: false,
             hud_profiles: Vec::new(),
+            camera: None,
         }
     }
 }
@@ -192,12 +197,25 @@ impl View {
     }
 
     /// The view of a `view` object as a file or a command gives it: an object whose keys are
-    /// `start`, `third_person`, `crosshair` and `game_master`, each left out being the
+    /// `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `camera`, each left out being the
     /// default. A key that is
     /// `null` counts as left out too: that is how a project's `world.json` removes a key a pack
     /// it is layered over set (a JSON merge patch). The rule of [`View::validate`] is not
     /// checked here. The error names the field and what is allowed.
     pub fn read(value: &Value) -> Result<View, String> {
+        Self::read_with_camera(value, WorldCamera::read)
+    }
+
+    /// Check the keys and types of the view in an individual project layer. Validate
+    /// camera field combinations after merging the layers into a complete document.
+    pub fn validate_patch(value: &Value) -> Result<(), String> {
+        Self::read_with_camera(value, WorldCamera::read_fields).map(drop)
+    }
+
+    fn read_with_camera(
+        value: &Value,
+        read_camera: fn(&Value) -> Result<WorldCamera, String>,
+    ) -> Result<View, String> {
         // What a merge patch removes is not there.
         let given = |key: &str| object_get(value, key).filter(|v| !v.is_null());
         let excerpt = |v: &Value| {
@@ -280,10 +298,11 @@ impl View {
                 }
             }
         }
+        view.camera = given("camera").map(read_camera).transpose()?;
         Ok(view)
     }
 
-    /// Checks the rule: a world that forbids the third person starts in the first.
+    /// Checks the starting view rule and any stored camera recipe.
     pub fn validate(&self) -> Result<(), WorldError> {
         if !self.allows(self.start) {
             return Err(Ctx::WORLD.invalid(
@@ -292,6 +311,9 @@ impl View {
                 "it must be `first_person` while `view.third_person` is false; allow the \
                  third person, or start in the first",
             ));
+        }
+        if let Some(camera) = &self.camera {
+            camera.validate()?;
         }
         Ok(())
     }

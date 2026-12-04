@@ -8,7 +8,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_project::{MapNotes, MapSheet, Project};
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_world::{CameraMode, EntityId, HeightField, World, WorldCamera};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,15 @@ impl Access {
 pub enum CameraRequest {
     /// The whole world framed, from a default angle chosen by the renderer.
     Framing,
+    /// The world's camera settings or the picture's override.
+    Configured {
+        /// Validated camera settings.
+        settings: Box<WorldCamera>,
+        /// The resolved target, if this view follows one.
+        entity: Option<EntityId>,
+        /// The live eye pose of a first-person view.
+        eye: Option<Eye>,
+    },
     /// A camera at `position` looking at `target`, metres, with a vertical field of view.
     LookAt {
         /// Where the camera is, `[x, y, z]`.
@@ -400,6 +409,9 @@ impl CameraRequest {
         match self {
             CameraRequest::FirstPerson { entity, .. } => Some((*entity, true)),
             CameraRequest::ThirdPerson { entity, .. } => Some((*entity, false)),
+            CameraRequest::Configured {
+                settings, entity, ..
+            } => entity.map(|id| (id, settings.mode == CameraMode::FirstPerson)),
             CameraRequest::Framing
             | CameraRequest::LookAt { .. }
             | CameraRequest::Stored { .. } => None,

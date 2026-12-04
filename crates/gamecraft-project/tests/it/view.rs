@@ -25,6 +25,7 @@ fn strict() -> View {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        camera: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn a_mod_changes_the_view_with_the_keys_it_names() {
         crosshair: true,
         game_master: false,
         hud_profiles: Vec::new(),
+        camera: None,
     };
     let (mut project, saving) = Project::create("game", "Game", "village", &world).unwrap();
     let game = pack_of("game", &saving.plan);
@@ -234,6 +236,53 @@ fn a_world_that_forbids_the_third_person_yet_starts_in_it_is_refused() {
             crosshair: true,
             game_master: false,
             hud_profiles: Vec::new(),
+            camera: None,
         }
     );
+}
+
+#[test]
+fn the_world_camera_survives_a_project_save_and_can_be_cleared_by_a_pack() {
+    let source = pack(
+        "game",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "view": {"camera": {"mode": "fixed", "projection": "orthographic", "height_m": 12}}}"#,
+            ),
+        ],
+    );
+    let (project, loaded) = load_one("game", &source);
+    assert_eq!(loaded.view.camera.as_ref().unwrap().height_m(), 12.0);
+    assert!(project.plan_save(&loaded).unwrap().plan.is_empty());
+    let patch = pack(
+        "mod",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "mod", "depends": [{"id": "game"}]}"#,
+            ),
+            ("worlds/w/world.json", r#"{"gamecraft_world": 1}"#),
+        ],
+    );
+    let all = packs(vec![("game", source.clone()), ("mod", patch.clone())]);
+    let (project, mut world) = Project::load("mod", &all, None).unwrap();
+    let mut patch = patch;
+    world.view.camera.as_mut().unwrap().height_m = Some(8.0);
+    let saving = project.plan_save(&world).unwrap();
+    apply(&mut patch, &saving.plan);
+    let all = packs(vec![("game", source.clone()), ("mod", patch.clone())]);
+    let (project, mut world) = Project::load("mod", &all, None).unwrap();
+    assert_eq!(world.view.camera.as_ref().unwrap().height_m(), 8.0);
+
+    world.view.camera = None;
+    let saving = project.plan_save(&world).unwrap();
+    apply(&mut patch, &saving.plan);
+    let all = packs(vec![("game", source), ("mod", patch)]);
+    let (_, reloaded) = Project::load("mod", &all, None).unwrap();
+    assert!(reloaded.view.camera.is_none());
 }

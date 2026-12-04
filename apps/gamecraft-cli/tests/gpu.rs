@@ -863,3 +863,44 @@ fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
     );
     assert!(s.finish());
 }
+
+#[test]
+fn view_render_uses_the_world_camera_and_an_override() {
+    let dir = Temp::new("camera-override");
+    let root = dir.0.to_str().unwrap();
+    let mut server = Server::start("serve", &["--automation-write-root", root], &dir.0);
+    server.ok("file.new", json!({"name": "Camera"}));
+    let settings = json!({
+        "mode": "fixed", "projection": "orthographic", "height_m": 12,
+        "position": [0, 20, 0], "look_at": [0, 0, 0]
+    });
+    let configured = server.ok("camera.set", settings)["camera"].clone();
+    let picture = server.reply(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "world.png"
+        }),
+    );
+    if picture["ok"] != true && !has_gpu(picture["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(picture["result"]["camera"]["settings"], configured);
+    assert_eq!(
+        picture["result"]["camera"]["position"],
+        json!([0.0, 20.0, 0.0])
+    );
+    let override_camera = server.ok(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "override.png",
+            "camera": {"mode": "fixed", "position": [0, 3, 10], "look_at": [0, 0, 0]}
+        }),
+    );
+    assert_eq!(
+        override_camera["camera"]["position"],
+        json!([0.0, 3.0, 10.0])
+    );
+    assert_eq!(server.ok("camera.get", json!({}))["camera"], configured);
+    assert!(server.finish());
+}

@@ -14,7 +14,7 @@ use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
-use gamecraft_world::{EntityId, World, limits::EXPOSURE_STOPS_MAX};
+use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -110,8 +110,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "view.render",
             "Render",
             "Draws the current world (the running world while playing) to a PNG: the whole \
-             world framed, from a `camera` (given by position and target, or a camera of the \
-             world), or following an entity (`follow`); at most one of the two. With `path` the \
+             world framed or using its camera settings, with a `camera` override, or following \
+             an entity (`follow`); give at most one override. With `path` the \
              picture is written to a .png file inside the write root, otherwise it comes back as \
              base64 (over MCP as an image block). Needs a renderer; the document does not \
              change.",
@@ -134,7 +134,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      component: at its position, looking where it faces, with the component's \
                      field of view; entity.find {\"component\": \"camera\"} lists them). Or \
                      {\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 1 to 179 = \
-                     60}: a camera at position looking at target, metres and degrees.",
+                     60}: a camera at position looking at target, metres and degrees. A camera.set object is also accepted as a \
+                     one-picture override. Supply `mode` for fixed, follow or top_down.",
                 ),
                 param(
                     "follow",
@@ -643,6 +644,39 @@ impl Host {
         Ok(json!({"can_undo": self.session.can_undo(), "can_redo": self.session.can_redo()}))
     }
 
+    fn configured_camera(&self, settings: WorldCamera) -> Result<CameraRequest, String> {
+        let world = self.session.current_world();
+        let entity = match settings.mode {
+            CameraMode::Fixed => None,
+            CameraMode::Follow | CameraMode::TopDown => Some(
+                settings
+                    .resolve_target(world)
+                    .ok_or_else(|| {
+                        "`camera.target` does not identify an entity in the world drawn".to_string()
+                    })?
+                    .id,
+            ),
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => world
+                .entities()
+                .find(|entity| entity.character().is_some())
+                .map(|e| e.id),
+        };
+        let eye = entity
+            .filter(|_| settings.mode == CameraMode::FirstPerson)
+            .and_then(|entity| {
+                let sim = self.session.live()?;
+                Some(Eye {
+                    position: sim.eye(entity)?,
+                    looking_deg: sim.looking_deg(entity).unwrap_or(0.0),
+                })
+            });
+        Ok(CameraRequest::Configured {
+            settings: Box::new(settings),
+            entity,
+            eye,
+        })
+    }
+
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
         let width = picture_side(p, "width", RENDER_DEFAULT_WIDTH)?;
         let height = picture_side(p, "height", RENDER_DEFAULT_HEIGHT)?;
@@ -660,6 +694,32 @@ impl Host {
                     "give `camera` or `follow`, not both; give neither to frame the whole world"
                         .into(),
                 );
+            }
+            (Some(camera), None)
+                if camera.as_object().is_some_and(|fields| {
+                    fields.is_empty()
+                        || [
+                            "mode",
+                            "projection",
+                            "fov_deg",
+                            "height_m",
+                            "near_m",
+                            "far_m",
+                            "look_at",
+                            "yaw_deg",
+                            "pitch_deg",
+                            "roll_deg",
+                            "offset",
+                            "follow_height_m",
+                            "turn_with_entity",
+                        ]
+                        .iter()
+                        .any(|key| fields.contains_key(*key))
+                }) =>
+            {
+                self.configured_camera(
+                    WorldCamera::read(camera).map_err(|why| format!("`camera`: {why}"))?,
+                )?
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
             #[cfg(not(target_arch = "wasm32"))]
@@ -696,7 +756,10 @@ impl Host {
                 }
                 camera
             }
-            (None, None) => CameraRequest::Framing,
+            (None, None) => match &self.session.current_world().view.camera {
+                Some(settings) => self.configured_camera(settings.clone())?,
+                None => CameraRequest::Framing,
+            },
         };
         let time_s = match p.number("time_s").map_err(strip_owner)? {
             Some(t) if t < 0.0 => {
@@ -811,7 +874,10 @@ impl Host {
         let hud = match p.str("hud").map_err(strip_owner)? {
             Some(id) => {
                 self.sync_hud_keys();
-                let view = if matches!(camera, CameraRequest::FirstPerson { .. }) {
+                let view = if camera
+                    .followed()
+                    .is_some_and(|(_, first_person)| first_person)
+                {
                     gamecraft_project::hud::ViewKind::First
                 } else {
                     gamecraft_project::hud::ViewKind::Third

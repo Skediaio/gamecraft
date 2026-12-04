@@ -9,6 +9,7 @@ binary_id(=gamecraft-render::animation) |
 binary_id(=gamecraft-render::attachment_lod) |
 binary_id(=gamecraft-render::attachments) |
 binary_id(=gamecraft-render::cables) |
+binary_id(=gamecraft-render::cameras) |
 binary_id(=gamecraft-render::clips) |
 binary_id(=gamecraft-render::colliders) |
 binary_id(=gamecraft-render::decals) |

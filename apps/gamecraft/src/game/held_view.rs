@@ -16,7 +16,7 @@
 //! while raised it sends no fire, no aiming and no run ([`Game::send_input`]): the character
 //! walks at its pace, and a script that sends `fire` itself still fires.
 
-use super::{Game, ViewMode};
+use super::Game;
 use gamecraft_render::held_view::{Needle, Raise, Values};
 use gamecraft_render::{HeldViewFrame, Transform, held_view_fov_deg};
 use gamecraft_world::held_view::HeldView;
@@ -151,7 +151,7 @@ impl Game {
     /// carries: the first person, not the game master's camera, the character standing or
     /// lying on its own (not down) and its hands free (not on a vault).
     pub(super) fn hands_free(&self) -> bool {
-        self.view == ViewMode::FirstPerson
+        self.first_person_view()
             && self.gm_camera().is_none()
             && self.player().is_some()
             && !self.player_vaulting()
@@ -222,7 +222,7 @@ impl Game {
     /// profile evaluated by the engine, the same as `hud.state` reports and a picture draws.
     /// `None` when nothing could be worked out.
     pub fn hud_frame(&mut self) -> Option<gamecraft_render::hud::HudFrame> {
-        let view = if self.view == ViewMode::FirstPerson {
+        let view = if self.first_person_view() {
             gamecraft_project::hud::ViewKind::First
         } else {
             gamecraft_project::hud::ViewKind::Third

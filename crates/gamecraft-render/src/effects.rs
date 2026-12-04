@@ -2,7 +2,7 @@
 //! streaks, impact puffs and the crosshair. The caller (the window) fills [`Effects`] from the
 //! running simulation each frame; this crate never sees the simulation.
 
-use crate::Camera;
+use crate::{Camera, CameraView};
 use gamecraft_math::{DMat4, DVec3, Portable, deg_to_rad};
 
 /// How long an impact puff lasts, seconds: an [`Impact`] older than this is not drawn.
@@ -260,21 +260,28 @@ pub fn puff_matrix(centre: [f64; 3], radius: f64) -> glam::Mat4 {
 /// front of the eye whose length is a fixed number of pixels on a frame `height_px` tall. Dark
 /// outlines come first, the bright arms after.
 pub fn crosshair_segments(camera: &Camera, height_px: u32) -> Vec<Segment> {
-    let eye = DVec3::from_array(camera.position);
-    let forward = (DVec3::from_array(camera.target) - eye).normalize_or_zero();
-    if forward == DVec3::ZERO || height_px == 0 {
+    crosshair_segments_view(&CameraView::from(*camera), height_px)
+}
+
+pub(crate) fn crosshair_segments_view(view: &CameraView, height_px: u32) -> Vec<Segment> {
+    let Some((eye, forward, right, up)) = view.basis() else {
+        return Vec::new();
+    };
+    if height_px == 0 {
         return Vec::new();
     }
-    let up_hint = if forward.y.abs() > 0.999 {
-        DVec3::NEG_Z
-    } else {
-        DVec3::Y
-    };
-    let right = forward.cross(up_hint).normalize_or_zero();
-    let up = right.cross(forward);
-    let metres_per_px =
-        2.0 * CROSSHAIR_DEPTH_M * deg_to_rad(camera.fov_y_deg / 2.0).tan() / f64::from(height_px);
-    let centre = eye + forward * CROSSHAIR_DEPTH_M;
+    let depth = view.clip_override().map_or(CROSSHAIR_DEPTH_M, |clip| {
+        if CROSSHAIR_DEPTH_M > clip.near && CROSSHAIR_DEPTH_M < clip.far {
+            CROSSHAIR_DEPTH_M
+        } else {
+            (clip.near + clip.far) * 0.5
+        }
+    });
+    let height = view
+        .orthographic_height()
+        .unwrap_or_else(|| 2.0 * depth * deg_to_rad(view.camera.fov_y_deg / 2.0).tan());
+    let metres_per_px = height / f64::from(height_px);
+    let centre = eye + forward * depth;
     let arm = |axis: DVec3, from_px: f64, to_px: f64, rgba: [u8; 4], width_px: f32| Segment {
         from: (centre + axis * from_px * metres_per_px).to_array(),
         to: (centre + axis * to_px * metres_per_px).to_array(),

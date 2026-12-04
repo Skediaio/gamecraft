@@ -1,5 +1,5 @@
 //! How the world is seen when it is played in a window: `view.set`. The rule itself is the
-//! world's ([`gamecraft_world::View`]): the window honours it, a picture is free. The game
+//! world's ([`gamecraft_world::View`]). The game
 //! master's switch of the rule turns an extension on (`gamecraft-gm`); the commands that mode
 //! sends are the existing `gm.*` ones.
 
@@ -23,8 +23,8 @@ fn view_set_spec() -> CommandSpec {
         "Sets how the world is seen when it is played in a window: the view the window starts \
          in, whether the third person may be chosen, whether the first person draws a crosshair \
          and whether the window has the game master's mode; only the fields given change. A \
-         world that forbids the third person starts in the first person. A picture (view.render) \
-         is taken from anywhere, whatever this says.",
+         world that forbids the third person starts in the first person. The world camera recipe \
+         is managed by camera.set and camera.clear.",
         vec![
             param(
                 "start",
@@ -63,7 +63,7 @@ fn view_set_spec() -> CommandSpec {
                  window's (`hud.set`), outside the document and the hash.",
             ),
         ],
-        "{view: {start, third_person, crosshair, game_master, hud_profiles}}",
+        "{view: {start, third_person, crosshair, game_master, hud_profiles?, camera?}}",
         json!({"start": "first_person", "third_person": false}),
     )
 }
@@ -111,6 +111,11 @@ pub(crate) fn view_json(view: &View) -> Value {
         && let Some(map) = out.as_object_mut()
     {
         map.insert("hud_profiles".into(), json!(view.hud_profiles));
+    }
+    if let Some(camera) = &view.camera
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("camera".into(), json!(camera));
     }
     out
 }

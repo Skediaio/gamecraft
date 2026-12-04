@@ -978,19 +978,32 @@ fn take_picture(game: &mut Game, gpu: &mut Gpu) -> Result<Rendered, String> {
     buffer.unmap();
     let png = gamecraft_render::encode_png(&rgba, width, height)
         .map_err(|e| format!("the window's frame could not be written as a PNG: {e}"))?;
-    let view = match game.follows() {
-        Follows::Character { .. } => match game.view() {
-            crate::rig::ViewMode::FirstPerson => "first_person",
-            crate::rig::ViewMode::ThirdPerson => "third_person",
-        },
-        Follows::GameMaster => "game_master",
-        _ => "framing",
+    let (view, followed) = match game.follows() {
+        Follows::Character { id, view, .. } => (
+            match view {
+                crate::rig::ViewMode::FirstPerson => "first_person",
+                crate::rig::ViewMode::ThirdPerson => "third_person",
+            },
+            Some(id),
+        ),
+        Follows::Configured { mode, target } => (
+            match mode {
+                gamecraft_world::CameraMode::Fixed => "fixed",
+                gamecraft_world::CameraMode::Follow => "follow",
+                gamecraft_world::CameraMode::TopDown => "top_down",
+                gamecraft_world::CameraMode::FirstPerson => "first_person",
+                gamecraft_world::CameraMode::ThirdPerson => "third_person",
+            },
+            target,
+        ),
+        Follows::GameMaster => ("game_master", game.player()),
+        _ => ("framing", game.player()),
     };
     Ok(Rendered {
         png,
         info: serde_json::json!({
             "view": view,
-            "followed": game.player().map(|id| id.0),
+            "followed": followed.map(|id| id.0),
             "time_s": game.time_s(),
         }),
     })

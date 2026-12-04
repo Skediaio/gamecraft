@@ -115,7 +115,7 @@ pub(crate) fn parse_world(text: &str, file: &str) -> Result<Map<String, Value>, 
     // on the world the packs give together, since one pack may set one key and another the
     // other. `null` removes what a pack below set: no view to check.
     if let Some(view) = map.get("view").filter(|v| !v.is_null()) {
-        gamecraft_world::View::read(view).map_err(|e| {
+        gamecraft_world::View::validate_patch(view).map_err(|e| {
             ProjectError::in_file(file, format!("`view` is not a view setting: {e}"))
         })?;
     }

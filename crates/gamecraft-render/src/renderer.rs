@@ -5,7 +5,7 @@ use crate::attachments;
 use crate::blit::Blit;
 use crate::cables;
 use crate::camera::{self, Planes};
-use crate::culling;
+use crate::culling::{self, LodDistance};
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::held::{self, Carried, Hands, Held, Mount};
@@ -31,7 +31,8 @@ use crate::shadows::{self, ShadowFilter};
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
 use crate::{
-    Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
+    Camera, CameraView, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError,
+    WaterStats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
@@ -3267,8 +3268,21 @@ impl WorldRenderer {
     /// lens of, where the sight's line meets the lens, so that whatever stands between the eye
     /// and the lens hides it ([`crate::reticle`]). A picture takes them as a frame does; a
     /// world without a reticle costs a frame nothing.
-    fn place_reticle_dots(&mut self, camera: &Camera, aspect: f64, height_px: u32, time_s: f64) {
-        let near = self.planes(camera).near;
+    fn place_reticle_dots(&mut self, view: &CameraView, aspect: f64, height_px: u32, time_s: f64) {
+        // A collimated sight models rays through a single eye, so it has no dot in a plan or
+        // elevation. Clear any dots left by the preceding perspective view.
+        if view.orthographic_height().is_some() {
+            if !self.reticle_lines.is_empty() {
+                self.reticle_lines.clear();
+                self.set_tested_lines();
+            }
+            return;
+        }
+        let camera = &view.camera;
+        let near = view
+            .clip_override()
+            .unwrap_or_else(|| self.planes(camera))
+            .near;
         self.reticle_lines = self
             .reticle_dots(camera, aspect, height_px, near, time_s)
             .iter()
@@ -3591,6 +3605,18 @@ impl WorldRenderer {
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), RenderError> {
+        self.draw_view(&CameraView::from(*camera), time_s, target, encoder)
+    }
+
+    /// Draws a live frame with an authored camera pose, projection and clipping range.
+    pub fn draw_view(
+        &mut self,
+        camera_view: &CameraView,
+        time_s: f64,
+        target: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), RenderError> {
+        let camera = &camera_view.camera;
         camera.validate()?;
         if !time_s.is_finite() {
             return Err(RenderError::BadRequest(format!(
@@ -3600,21 +3626,22 @@ impl WorldRenderer {
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
-        let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
+        let (view, proj, eye) = self.aim(camera_view, aspect, time_s, self.lod_scale, cascades);
         self.restore_poses();
         self.place_held(camera, time_s);
         self.place_tracers();
-        let bone_frames = self.skin(time_s, eye, self.lod_scale);
+        let lod_distance = LodDistance::for_projection(proj, eye);
+        let bone_frames = self.skin(time_s, lod_distance, self.lod_scale);
         self.pose(time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
-        self.place_far_cells(eye, self.lod_scale, false);
-        self.place_reticle_dots(camera, aspect, self.size.1, time_s);
+        self.place_far_cells(lod_distance, self.lod_scale, false);
+        self.place_reticle_dots(camera_view, aspect, self.size.1, time_s);
         self.set_stars();
         self.adapt_exposure(DVec3::from_array(camera.position), time_s);
         self.renderer.set_camera(view, proj, eye);
         let sights: Vec<vc::LineVertex> = if self.crosshair {
-            effects::crosshair_segments(camera, self.size.1)
+            effects::crosshair_segments_view(camera_view, self.size.1)
                 .iter()
                 .flat_map(line_pair)
                 .collect()
@@ -3697,18 +3724,19 @@ impl WorldRenderer {
     /// were last told.
     fn aim(
         &mut self,
-        camera: &Camera,
+        camera: &CameraView,
         aspect: f64,
         time_s: f64,
         lod_scale: f32,
         cascades: u32,
     ) -> (Mat4, Mat4, Vec3) {
-        self.place_decals(DVec3::from_array(camera.position));
-        self.place_holes(DVec3::from_array(camera.position));
-        let reach =
-            (DVec3::from_array(camera.target) - DVec3::from_array(camera.position)).length();
+        self.place_decals(DVec3::from_array(camera.camera.position));
+        self.place_holes(DVec3::from_array(camera.camera.position));
+        let reach = (DVec3::from_array(camera.camera.target)
+            - DVec3::from_array(camera.camera.position))
+        .length();
         let distance = (reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32;
-        let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
+        let (view, proj, eye) = camera.matrices(aspect, self.planes(&camera.camera));
         let splits = shadows::Cascades::of(proj, distance, cascades, lod_scale);
         if self.cascades != Some(splits) {
             self.set_far_cascades(splits);
@@ -3756,7 +3784,7 @@ impl WorldRenderer {
     /// picture needs; in a live frame the first and then as many as one frame's budget of
     /// vertices allows, the others in the frames after, their cells' merged meshes drawing
     /// meanwhile (the same triangles).
-    fn place_far_cells(&mut self, eye: Vec3, lod_scale: f32, settled: bool) {
+    fn place_far_cells(&mut self, distance: LodDistance, lod_scale: f32, settled: bool) {
         {
             let Self {
                 built: Built { hlod, horizon, .. },
@@ -3766,7 +3794,7 @@ impl WorldRenderer {
                 place_far_level(
                     block,
                     &[block.near_m as f32, FAR_M as f32],
-                    eye,
+                    distance,
                     lod_scale,
                     settled,
                 );
@@ -3775,7 +3803,7 @@ impl WorldRenderer {
                 place_far_level(
                     cell,
                     &[cell.near_m as f32, FAR_M as f32],
-                    eye,
+                    distance,
                     lod_scale,
                     settled,
                 );
@@ -4006,7 +4034,25 @@ impl WorldRenderer {
     /// character's clips run from the picture before, by at most [`POSE_DT_MAX_S`], so a pause
     /// or a hitch does not make them race on. Nothing is drawn for a palette VisionCraft
     /// refuses: said, and the item stays as it was.
-    fn skin(&mut self, time_s: f64, eye: Vec3, lod_scale: f32) -> Vec<(usize, usize, Mat4)> {
+    fn skin(
+        &mut self,
+        time_s: f64,
+        distance: LodDistance,
+        lod_scale: f32,
+    ) -> Vec<(usize, usize, Mat4)> {
+        let levels_for = |group: &CharacterGroup, bounds, ends: &[f32]| match distance {
+            LodDistance::Eye(eye) => skinned_lod::choose(
+                eye,
+                &group.instances,
+                skinned_lod::sphere_of(bounds),
+                ends,
+                lod_scale,
+                &group.skin_levels,
+            ),
+            LodDistance::OrthographicHeight(height) => {
+                skinned_lod::choose_orthographic(height, group.instances.len(), ends, lod_scale)
+            }
+        };
         let dt = self
             .last_time_s
             .map_or(0.0, |before| (time_s - before).min(POSE_DT_MAX_S));
@@ -4090,14 +4136,7 @@ impl WorldRenderer {
                 bodies_posed.insert(*id, gi);
             }
             // The level each listed character draws its skin at ([`crate::skinned_lod`]).
-            let levels = skinned_lod::choose(
-                eye,
-                &group.instances,
-                skinned_lod::sphere_of(m.bounds),
-                &ends_of(row),
-                lod_scale,
-                &group.skin_levels,
-            );
+            let levels = levels_for(group, m.bounds, &ends_of(row));
             let moved = levels != group.skin_levels;
             group.skin_levels = levels;
             // Each skinned item gets its instances' palettes, in the order of the list.
@@ -4144,14 +4183,7 @@ impl WorldRenderer {
             let Some(Ok(m)) = models.get(&row.asset) else {
                 continue;
             };
-            let levels = skinned_lod::choose(
-                eye,
-                &group.instances,
-                skinned_lod::sphere_of(m.bounds),
-                &ends_of(row),
-                lod_scale,
-                &group.skin_levels,
-            );
+            let levels = levels_for(group, m.bounds, &ends_of(row));
             if let Some(moved) = gear_moved.get_mut(gi) {
                 *moved = levels != group.skin_levels;
             }
@@ -5241,27 +5273,39 @@ impl WorldRenderer {
     /// after the picture, drawn or not.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render(&mut self, request: &PictureRequest) -> Result<Picture, RenderError> {
-        request.validate()?;
+        self.render_view(request, &CameraView::from(request.camera))
+    }
+
+    /// Draws a native still with an authored camera. The request supplies the picture options.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_view(
+        &mut self,
+        request: &PictureRequest,
+        camera: &CameraView,
+    ) -> Result<Picture, RenderError> {
+        request.validate_options()?;
+        camera.validate()?;
         let (width, height) = (request.width, request.height);
         let aspect = f64::from(width) / f64::from(height);
         // A picture is drawn at the highest quality, with four cascades.
         let (view, proj, eye) = self.aim(
-            &request.camera,
+            camera,
             aspect,
             request.time_s,
             1.0,
             vc::Quality::HIGH.cascades,
         );
         self.restore_poses();
-        self.place_held(&request.camera, request.time_s);
+        self.place_held(&camera.camera, request.time_s);
         self.place_tracers();
-        let bone_frames = self.skin(request.time_s, eye, 1.0);
+        let lod_distance = LodDistance::for_projection(proj, eye);
+        let bone_frames = self.skin(request.time_s, lod_distance, 1.0);
         self.pose(request.time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
-        self.place_far_cells(eye, 1.0, true);
-        self.place_reticle_dots(&request.camera, aspect, height, request.time_s);
+        self.place_far_cells(lod_distance, 1.0, true);
+        self.place_reticle_dots(camera, aspect, height, request.time_s);
         // The stars of the world at the time of the last sync, as a frame has them.
         self.set_stars();
         // A picture takes the exposure its scene asks for at its own eye, at once (no eye has
@@ -5273,7 +5317,7 @@ impl WorldRenderer {
             || light::exposure_ev(&env, lamps) as f32,
             |(ev, _)| ev as f32,
         );
-        let own = self.exposure_target(DVec3::from_array(request.camera.position), request.exposure)
+        let own = self.exposure_target(DVec3::from_array(camera.camera.position), request.exposure)
             as f32;
         self.renderer.set_exposure(own);
         // A still or a photo with a skinned item draws with skinned pipelines of the picture's
@@ -5294,8 +5338,8 @@ impl WorldRenderer {
         let stats = self.renderer.stats();
         // A picture starts settled and is drawn at the highest quality: the metres as written.
         let forward_triangles = forward_triangles(&stats);
-        let models = self.account(proj * view, eye, 1.0);
-        let hlod = self.account_hlod(proj * view, eye, 1.0);
+        let models = self.account(proj * view, lod_distance, 1.0);
+        let hlod = self.account_hlod(proj * view, lod_distance, 1.0);
         let water = self.water_stats_of(&stats);
         Ok(Picture {
             width,
@@ -5394,7 +5438,7 @@ impl WorldRenderer {
     /// level of the frame before, by the side the camera came from.
     pub fn count_models(&self, camera: &Camera, aspect: f64) -> Vec<ModelStats> {
         let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
-        self.account(proj * view, eye, self.lod_scale)
+        self.account(proj * view, eye.into(), self.lod_scale)
     }
 
     /// Counts of the last live frame ([`WorldRenderer::draw`]): the instances the view drew
@@ -5420,10 +5464,10 @@ impl WorldRenderer {
         self.renderer.pipeline_builds()
     }
 
-    /// What the far levels drew from `eye` through `view_proj` by the same rule: a cell is
-    /// drawn when its box is farther than its take-over distance and within [`FAR_M`].
+    /// What the far levels drew through the view projection. For a perspective view a cell
+    /// takes over by distance to the eye; for a plan or elevation it uses the view height.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    fn account_hlod(&self, view_proj: Mat4, eye: Vec3, lod_scale: f32) -> HlodStats {
+    fn account_hlod(&self, view_proj: Mat4, distance: LodDistance, lod_scale: f32) -> HlodStats {
         let mut stats = HlodStats {
             cells: self.built.hlod.len(),
             drawn: 0,
@@ -5443,7 +5487,7 @@ impl WorldRenderer {
                 block.bounds,
                 &[block.near_m, FAR_M],
                 view_proj,
-                eye,
+                distance,
                 lod_scale,
             );
             if let Some(&(instances, triangles)) = count.levels.get(1)
@@ -5464,7 +5508,7 @@ impl WorldRenderer {
                 cell.bounds,
                 &[cell.near_m, FAR_M],
                 view_proj,
-                eye,
+                distance,
                 lod_scale,
             );
             if let Some(&(instances, triangles)) = count.levels.get(1)
@@ -5477,9 +5521,9 @@ impl WorldRenderer {
         stats
     }
 
-    /// What each model item drew from `eye` through `view_proj`, counted again by the
-    /// renderer's rule ([`culling`]).
-    fn account(&self, view_proj: Mat4, eye: Vec3, lod_scale: f32) -> Vec<ModelStats> {
+    /// What each model item drew through the view projection, counted again by the renderer's
+    /// rule ([`culling`]).
+    fn account(&self, view_proj: Mat4, distance: LodDistance, lod_scale: f32) -> Vec<ModelStats> {
         self.built
             .models
             .iter()
@@ -5490,7 +5534,7 @@ impl WorldRenderer {
                     item.bounds,
                     &item.until_m,
                     view_proj,
-                    eye,
+                    distance,
                     lod_scale,
                 );
                 ModelStats {
@@ -6253,13 +6297,19 @@ fn upload_missing(
 /// Leaves a far item at the level of this frame by its box and its ends: the level of the
 /// frame before is kept within a metre of its ends unless the frame is settled. Nothing for an
 /// item that has none.
-fn place_far_level(item: &mut HlodBuilt, ends: &[f32], eye: Vec3, lod_scale: f32, settled: bool) {
+fn place_far_level(
+    item: &mut HlodBuilt,
+    ends: &[f32],
+    distance: LodDistance,
+    lod_scale: f32,
+    settled: bool,
+) {
     if item.item.is_none() {
         return;
     }
     let current = if settled { None } else { item.level };
     item.level = Some(culling::level_from(
-        eye,
+        distance,
         item.bounds,
         ends,
         lod_scale,
