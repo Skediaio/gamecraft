@@ -83,6 +83,7 @@ mod culling;
 mod debug_draw;
 pub mod decals;
 pub mod effects;
+pub mod foot_ik;
 pub mod held;
 pub mod held_item;
 pub mod held_view;

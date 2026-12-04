@@ -8,6 +8,7 @@ use crate::camera::{self, Planes};
 use crate::culling;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
+use crate::foot_ik::FootGround;
 use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
@@ -2071,6 +2072,8 @@ pub struct WorldRenderer {
     setup_problems: Vec<String>,
     /// What the simulation has of the characters' bodies, by entity ([`Self::set_bodies`]).
     bodies: BTreeMap<EntityId, BodyMotion>,
+    /// The ground under the characters' feet, by entity ([`Self::set_feet_ground`]).
+    feet_ground: BTreeMap<EntityId, FootGround>,
     /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
     /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
     raised: BTreeMap<EntityId, f32>,
@@ -2638,6 +2641,7 @@ impl WorldRenderer {
             problems: setup_problems.clone(),
             setup_problems,
             bodies: BTreeMap::new(),
+            feet_ground: BTreeMap::new(),
             raised: BTreeMap::new(),
             reloads: BTreeMap::new(),
             downs: BTreeMap::new(),
@@ -4111,6 +4115,22 @@ impl WorldRenderer {
         self.bodies = bodies;
     }
 
+    /// The ground under the characters' feet for the frames and pictures to come
+    /// ([`FootGround`]), by entity: for each leg of the skeleton's roles, the height of the
+    /// ground over the entity's position and its normal in world axes, as the host finds it
+    /// under where each foot stood in the picture before ([`Self::character_feet`]) with the
+    /// engine's queries (`query.ground_height`, a ray down through the terrain and the
+    /// solids); `None` where it found none. From the next frame on, a character that stands
+    /// on the ground has each foot moved onto that ground by the two-bone solver, its foot
+    /// turned to the normal and its pelvis lowered as far as the lowest foot asks
+    /// (`docs/design/animation.md`, *Feet on uneven ground*); what was done is in the
+    /// pose's report. A character the map leaves out, a prone or an airborne one keeps its
+    /// clip as it is. The renderer never queries the simulation itself. Replaces what was
+    /// set; nothing is set at first, and nothing of it is kept in a document or hashed.
+    pub fn set_feet_ground(&mut self, feet: BTreeMap<EntityId, FootGround>) {
+        self.feet_ground = feet;
+    }
+
     /// The parts each launcher's model holds at a state, by entity
     /// (`docs/design/clips.md`, *Held parts*): from the next frame on, a part is drawn at
     /// the last pose of its state's clip, over what a play or a kick put. Replaces what was
@@ -4235,6 +4255,49 @@ impl WorldRenderer {
         self.built.characters.iter().find_map(|g| g.last_of(entity))
     }
 
+    /// Where the feet of the character `entity` stood in the last frame or picture, in world
+    /// axes: the ankle of each leg in the order of its skeleton's roles
+    /// ([`pose::Roles::legs`], a canonical body's left first), as the body was drawn. For
+    /// the host to find the ground under them ([`Self::set_feet_ground`]). `None` before the
+    /// first frame or picture, for a character whose model is not posed, or one that lies
+    /// down (its feet are wherever it fell).
+    pub fn character_feet(&self, entity: EntityId) -> Option<Vec<Vec3>> {
+        let group = self
+            .built
+            .characters
+            .iter()
+            .find(|g| g.ids.contains(&entity))?;
+        let at = group.ids.iter().position(|&id| id == entity)?;
+        let (fit, globals) = group.posed.get(at)?.as_ref()?;
+        let rig = group
+            .model
+            .and_then(|i| self.built.models.get(i))
+            .and_then(|r| self.models.get(&r.asset))
+            .and_then(|m| m.as_ref().ok())
+            .and_then(|m| m.rig.as_ref())?;
+        let e = self.last_world.as_ref()?.entity(entity)?;
+        if e.is_down() || !e.orientation().is_upright() {
+            return None;
+        }
+        let own = character_pose(e, group.body);
+        Some(
+            rig.skeleton
+                .roles
+                .legs
+                .iter()
+                .map(|leg| {
+                    let j = rig
+                        .skeleton
+                        .joints
+                        .get(leg.foot)
+                        .map(|j| j.node)
+                        .unwrap_or(0);
+                    (own * fit * crate::pose::matrix(globals, j)).transform_point3(Vec3::ZERO)
+                })
+                .collect(),
+        )
+    }
+
     /// The level of detail the last frame or picture drew the skinned body of the character
     /// `entity` at, finest 0 ([`crate::skinned_lod`]): `None` when its own model is not drawn
     /// by a skinned item, or before the first frame.
@@ -4282,6 +4345,7 @@ impl WorldRenderer {
             built,
             models,
             bodies,
+            feet_ground,
             hands,
             hidden,
             raised,
@@ -4333,6 +4397,19 @@ impl WorldRenderer {
                     (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
+                // The feet on the ground the host found under them ([`Self::set_feet_ground`]),
+                // before anything is held: the weapon's place is taken from the fit as it ends.
+                if let Some(ground) = feet_ground.get(id)
+                    && let Some(e) = world.and_then(|w| w.entity(*id))
+                    && !e.is_down()
+                    && e.orientation().is_upright()
+                {
+                    rig.skeleton.feet_on(
+                        &mut drawn,
+                        &ground.in_axes_of(e.orientation().yaw_deg),
+                        &motion,
+                    );
+                }
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims, tilted while it
                 // reloads and low while its weapon is down. The one the first person is seen
