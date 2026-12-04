@@ -219,16 +219,18 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
     30 degrees left): the butt within 5 cm of the pocket (measured 1.9 to 4.4 cm), both hands on
     the weapon, the sight over the right eye, the head's lean the roll. **Stated**: crouched, up
     to 6.5 cm (the stance leans the chest so far forward that the head is 24 cm ahead of the
-    pocket, and the relief bottoms out); prone, up to 12 cm (the support arm was short of the
-    handguard there before the weld, and still is); looked hard aside or down, the relief's
-    limits leave more. The third person's aimed pictures changed with this; every low-ready
+    pocket, and the relief bottoms out); prone, up to 15 cm (the support arm was short of the
+    handguard there before the weld, and still is; 14.0 cm measured 15 degrees up since the
+    prone stance lies on the ground as high as its chest is thick, 11.5 cm where it lay in
+    the ground);
+    looked hard aside or down, the relief's limits leave more. The third person's aimed pictures changed with this; every low-ready
     picture is byte-identical to the commit before.
   - *The support hand* reaches the node `socket_handguard` (the centre of the left palm,
     rotation `[-0.5, -0.5, 0.5, 0.5]`: fingers along -Z across to the weapon's +X, the palm
     facing up) by the two-bone solver, to within a millimetre when the arm is long enough. When
     it is not, the support shoulder swings further forward, then the eye relief shrinks from
     where the stock put it towards 7 cm (the weapon comes back to the shoulder), then the hand
-    reaches as far as the arm goes (prone it falls about 2 cm short) and the report
+    reaches as far as the arm goes (prone it falls about 3 cm short) and the report
     (`HoldReport::left_reached`) says false. A weapon without the node is held in the right hand
     only (the left arm stays down) and the picture's `problems` says, once,
     `Model `x` has no `socket_handguard`: a character holds it in the right hand only`.
