@@ -102,6 +102,7 @@ pub mod parts;
 mod plants;
 pub mod playback;
 pub mod pose;
+pub mod reload;
 mod renderer;
 pub mod reticle;
 pub mod rig;
@@ -148,6 +149,7 @@ pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, fit,
     recoil_offset, recoil_share,
 };
+pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]

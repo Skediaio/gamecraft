@@ -295,6 +295,12 @@ pub struct Held {
     /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
     /// character's body is on a vault.
     pub lower: f64,
+    /// A reload under way (`docs/design/held-weapon.md`, *A visible reload*): how far it is,
+    /// 0 to 1 over the reload's own time, as the simulation says
+    /// (`gamecraft_sim::Sim::reload_of`); the weapon tilts as the third person's does
+    /// ([`crate::reload::tilt_first_person`]), and its magazine and charging handle move
+    /// with it ([`crate::WorldRenderer::set_reloads`]). `None` while nothing reloads.
+    pub reload: Option<f64>,
 }
 
 impl Held {
@@ -306,6 +312,7 @@ impl Held {
         lying: 0.0,
         obstruct: Obstruct::NONE,
         lower: 0.0,
+        reload: None,
     };
 
     /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
@@ -331,6 +338,15 @@ impl Held {
     pub fn lying(self, share: f64) -> Held {
         Held {
             lying: share,
+            ..self
+        }
+    }
+
+    /// The same, while the weapon reloads: `done` (0 to 1) of the reload's own time, `None`
+    /// when nothing does.
+    pub fn reloading(self, done: Option<f64>) -> Held {
+        Held {
+            reload: done,
             ..self
         }
     }
@@ -491,6 +507,7 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         bob_right,
         bob_up,
         held.lower,
+        held.reload.unwrap_or(0.0),
         obstruct.back_m,
         obstruct.raise_deg,
         obstruct.lift_m,
@@ -523,12 +540,28 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     let hip = DVec3::new(hip_x, hip_y + (-sy - hip_y) * lying, hip_z);
     let aimed = DVec3::new(-sx, -sy, -(hold.eye_relief_m + sz));
     let aim = held.aim.clamp(0.0, 1.0);
-    let turn = turn.slerp(DQuat::IDENTITY, aim);
-    let at = hip.lerp(aimed, aim);
+    let mut turn = turn.slerp(DQuat::IDENTITY, aim);
+    let mut at = hip.lerp(aimed, aim);
     // Lowered: the weapon drops and its muzzle comes down, about the view's x axis.
     let lower = held.lower.clamp(0.0, 1.0);
-    let turn = turn * DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
-    let at = at - DVec3::Y * (LOWER_M * lower);
+    turn *= DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+    at -= DVec3::Y * (LOWER_M * lower);
+    // A reload under way: the weapon tilts as the third person's does, about its origin
+    // (where its grip is), and is brought to where the magazine is changed, by the tilt's
+    // share.
+    if let Some(done) = held.reload {
+        let phase = crate::reload::pose_at(done as f32, false);
+        let tilt = crate::reload::tilt_first_person(phase.tilt);
+        let tilt = DQuat::from_xyzw(
+            f64::from(tilt.x),
+            f64::from(tilt.y),
+            f64::from(tilt.z),
+            f64::from(tilt.w),
+        );
+        let [px, py, pz] = crate::reload::PULL_FIRST_M;
+        turn *= tilt;
+        at += DVec3::new(f64::from(px), f64::from(py), f64::from(pz)) * f64::from(phase.tilt);
+    }
     // The weapon's origin: at the hip or the sights, the bob aside, drawn back towards the
     // eye; about it the weapon is raised, and the whole of it is lifted off the ground.
     let origin = at + DVec3::new(bob_right, bob_up, obstruct.back_m);
@@ -1549,5 +1582,45 @@ mod tests {
             let [pitch, yaw] = walk_sway_deg(9.0, 1.0, f64::from(i) * 0.01);
             assert!(pitch.abs().max(yaw.abs()) <= WALK_SWAY_DEG * BOB_RUN_SHARE + 1e-9);
         }
+    }
+
+    /// A reload under way tilts the first person's weapon as the third person's is tilted,
+    /// and brings it in towards the body, by the tilt's share: nothing of it at the start and
+    /// the end, the whole of it at the tilt's height; a reload of a phase that is not a
+    /// number places nothing, as any number that is not finite does.
+    #[test]
+    fn a_reload_tilts_the_held_weapon_by_its_phase() {
+        let hold = Hold {
+            eye_relief_m: 0.2,
+            ..Hold::default()
+        };
+        let eye = DVec3::new(0.0, 1.65, 0.0);
+        let forward = DVec3::NEG_Z;
+        let frame = |held: Held| root_frame(eye, forward, held, &hold).expect("finite");
+        let level = frame(Held::HIP);
+        let bore = |f: DMat4| f.transform_vector3(DVec3::NEG_Z).normalize();
+        let at = |f: DMat4| f.w_axis.truncate();
+        for done in [0.0, 1.0] {
+            let reloaded = frame(Held::HIP.reloading(Some(done)));
+            assert!(
+                (at(reloaded) - at(level)).abs().max_element() < 1e-9,
+                "{done}"
+            );
+            assert!((bore(reloaded) - bore(level)).length() < 1e-9, "{done}");
+        }
+        let tilted = frame(Held::HIP.reloading(Some(0.5)));
+        let angle = bore(tilted)
+            .dot(bore(level))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        assert!(
+            (15.0..35.0).contains(&angle),
+            "the bore is off by {angle} degrees"
+        );
+        // Left, a little down and back, the pull's way.
+        let moved = tilted.w_axis.truncate() - level.w_axis.truncate();
+        assert!(moved.x < 0.0 && moved.y < 0.0 && moved.z > 0.0, "{moved}");
+        assert!(root_frame(eye, forward, Held::HIP.reloading(Some(f64::NAN)), &hold).is_none());
     }
 }

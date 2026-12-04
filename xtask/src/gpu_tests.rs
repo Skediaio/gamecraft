@@ -117,6 +117,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "tracers", 185),
     gpu("gamecraft-render", "vault_picture", 35),
     gpu("gamecraft-render", "water", 70),
+    gpu("gamecraft-render", "weapon_states", 120),
     gpu("gamecraft", "far_levels", 35),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "gm_pictures", 35),

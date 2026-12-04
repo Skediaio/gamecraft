@@ -20,6 +20,7 @@ use crate::pose::{
     Motion, Skeleton, StancePose, lying, matrix, matrix_to_trs, origin, rotate_node, rotation_of,
     two_bone,
 };
+use crate::reload::{self, Place};
 use glam::{Mat4, Quat, Vec3};
 
 /// The joint a weapon is held by, the weapon's node that goes into the fist and the one the
@@ -31,6 +32,9 @@ pub const HANDGUARD_SOCKET: &str = "handguard";
 pub const LEFT_SOCKET: &str = "hand_l";
 /// The weapon's own sight socket: where it is aimed from when its hold declares no sight.
 pub const SIGHT_SOCKET: &str = "sight";
+/// How far the weapon turns while it reloads, as the support hand reaches the magazine well
+/// and the charging handle ([`crate::reload`]): the reload's tilt, the whole of it.
+pub const RELOAD_TILT: f32 = 1.0;
 
 /// The time the weapon takes between the hip and the shoulder, seconds (the first person's
 /// `AIM_TIME_S`, `design/held-weapon.md`).
@@ -70,6 +74,18 @@ pub const FOREARM_ROLL_SHARE: f32 = 0.6;
 /// second, the third), degrees, and of a thumb.
 pub const FINGER_CURL_DEG: [f32; 3] = [55.0, 70.0, 45.0];
 pub const THUMB_CURL_DEG: [f32; 3] = [15.0, 25.0, 20.0];
+/// How the support hand is turned on the magazine while it reloads, and on the charging
+/// handle, in the weapon's axes: the handguard's grip turned a quarter about the weapon's
+/// fore-and-aft axis, so that the palm, up on the handguard, faces the weapon's right side
+/// and the fingers still point forward. An **estimate**, to be matched by looking at the
+/// picture.
+const MAGAZINE_PALM: Quat = Quat::from_xyzw(
+    -core::f32::consts::FRAC_1_SQRT_2,
+    0.0,
+    0.0,
+    core::f32::consts::FRAC_1_SQRT_2,
+);
+const HANDLE_PALM: Quat = MAGAZINE_PALM;
 /// The spine joints the upper body turns on, lowest first.
 const SPINE: [&str; 4] = ["spine_02", "spine_03", "spine_04", "spine_05"];
 /// The fingers of a hand, each as its three joints.
@@ -95,6 +111,22 @@ pub struct HoldKit {
     pub sight: Vec3,
     /// How far the eye is behind the sight point when aimed and the arm reaches, metres.
     pub eye_relief_m: f32,
+    /// The weapon's `socket_magazine_well`, in its own axes: where the support hand goes to
+    /// draw and seat the magazine while it reloads. `None`: a reload moves nothing.
+    pub well: Option<Mat4>,
+    /// The weapon's `socket_charging_handle`, in its own axes: where the support hand goes to
+    /// charge a weapon that ran empty. `None`: the handle is not pulled by hand.
+    pub handle: Option<Mat4>,
+}
+
+/// A reload under way, as the third person plays it over the reload's own time
+/// (`docs/design/held-weapon.md`, *A visible reload*).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reload {
+    /// How far the reload is: 0 as it starts, 1 as it ends.
+    pub done: f32,
+    /// The weapon was empty: the charging handle is pulled at the end.
+    pub empty: bool,
 }
 
 /// What a weapon pose did: how far the hands are from where the weapon asks them, in the
@@ -111,6 +143,9 @@ pub struct HoldReport {
     pub left_reached: bool,
     /// The weapon is at the shoulder: 0 at the hip, 1 aimed.
     pub aim: f32,
+    /// The reload under way, as it was played: the weapon tilted and the support hand where
+    /// the reload has it.
+    pub reload: Option<Reload>,
     /// The eye relief the aimed weapon took, metres.
     pub relief_m: f32,
     /// Where the eye was: in the body's own axes from `Skeleton::hold`, in the world in a
@@ -220,14 +255,18 @@ impl Skeleton {
     /// grip at [`LOW_GRIP_M`] from the shoulders, the muzzle [`LOW_PITCH_DEG`] down and
     /// [`LOW_YAW_DEG`] across); the right arm reaches the hand frame that puts the grip in the fist and the left
     /// the handguard, a forearm taking [`FOREARM_ROLL_SHARE`] of the wrist's turn; the fingers
-    /// close. `None` (and `drawn` as it was) for a skeleton without arms, eyes or a pelvis.
-    /// The weapon is drawn at the right hand's joint times [`HoldKit::in_hand`].
+    /// close. A reload under way ([`Reload`]) tilts the weapon about its grip and sends the
+    /// support hand to the magazine well and, for a weapon that ran empty, to the charging
+    /// handle ([`crate::reload`]). `None` (and `drawn` as it was) for a skeleton without arms,
+    /// eyes or a pelvis. The weapon is drawn at the right hand's joint times
+    /// [`HoldKit::in_hand`].
     pub fn hold(
         &self,
         drawn: &mut StancePose,
         motion: &Motion,
         kit: &HoldKit,
         aim: f32,
+        reload: Option<Reload>,
     ) -> Option<HoldReport> {
         let m = motion.sane();
         let right = Arm::of(self, 'r')?;
@@ -291,9 +330,6 @@ impl Skeleton {
         let frame = |rotation: Quat, translation: Vec3| {
             Mat4::from_scale_rotation_translation(Vec3::splat(sk), rotation, translation)
         };
-        let left_target = |w: &Mat4| -> Option<Mat4> {
-            Some(rigid(*w * kit.handguard?) * kit.left_socket.inverse())
-        };
         let eye_at = origin(&globals, eye);
         let shoulder_l = origin(&globals, left.upper);
         let shoulder_r = origin(&globals, right.upper);
@@ -307,9 +343,13 @@ impl Skeleton {
                 eye_at + dir * relief - aimed_turn * (kit.sight * sk),
             )
         };
+        // The support hand's frame on the handguard of a weapon at `w`.
+        let on_handguard_at = |w: &Mat4| -> Option<Mat4> {
+            Some(rigid(*w * kit.handguard?) * kit.left_socket.inverse())
+        };
         let mut relief = kit.eye_relief_m.clamp(RELIEF_MIN_M, RELIEF_MAX_M);
         for _ in 0..32 {
-            let reaches = match left_target(&aimed(relief)) {
+            let reaches = match on_handguard_at(&aimed(relief)) {
                 Some(t) => (t.w_axis.truncate() - shoulder_l).length() <= REACH_SHARE * l_left,
                 None => true,
             };
@@ -326,7 +366,57 @@ impl Skeleton {
         let middle = (shoulder_l + shoulder_r) * 0.5;
         let low_at = middle + Vec3::from(LOW_GRIP_M) - low_turn * (kit.grip.w_axis.truncate() * sk);
         let (aim_q, aim_t) = (rotation_of(w_aimed), w_aimed.w_axis.truncate());
-        let weapon = frame(low_turn.slerp(aim_q, a), low_at.lerp(aim_t, a));
+        let mut weapon = frame(low_turn.slerp(aim_q, a), low_at.lerp(aim_t, a));
+
+        // A reload under way: the weapon tilts about its grip, so the right hand keeps it.
+        let phase = reload.map(|r| reload::pose_at(r.done, r.empty));
+        if let Some(phase) = phase {
+            let tilt = phase.tilt * RELOAD_TILT;
+            let grip_at = weapon.transform_point3(kit.grip.w_axis.truncate() * sk);
+            let pull = Vec3::from(reload::PULL_M) * tilt;
+            weapon = Mat4::from_translation(pull)
+                * Mat4::from_rotation_translation(reload::tilt(tilt), grip_at)
+                * Mat4::from_translation(-grip_at)
+                * weapon;
+        }
+        // The support hand's frames, in the model's axes: on the handguard, and where a reload
+        // sends it (the magazine in the well, the pouch, the charging handle), between two of
+        // them by the reload's share.
+        let on_handguard = || on_handguard_at(&weapon);
+        let hand_at = |place: &Place| -> Option<Mat4> {
+            match place {
+                Place::Handguard => on_handguard(),
+                Place::Magazine { .. } | Place::Pouch => {
+                    let well = kit.well?;
+                    let at = well.w_axis.truncate()
+                        + place.magazine_offset()
+                        + Vec3::new(0.0, -reload::MAGAZINE_HOLD_M, 0.0);
+                    let palm = Mat4::from_rotation_translation(MAGAZINE_PALM, at);
+                    Some(rigid(weapon * palm) * kit.left_socket.inverse())
+                }
+                Place::Handle { pull } => {
+                    let handle = kit.handle?;
+                    let at = handle.w_axis.truncate()
+                        + Vec3::new(0.0, 0.0, reload::HANDLE_PULL_M * pull);
+                    let palm = Mat4::from_rotation_translation(HANDLE_PALM, at);
+                    Some(rigid(weapon * palm) * kit.left_socket.inverse())
+                }
+            }
+        };
+        let left_target = match phase {
+            None => on_handguard(),
+            Some(phase) => match (hand_at(&phase.hand.from), hand_at(&phase.hand.to)) {
+                (Some(from), Some(to)) => {
+                    let part = phase.hand.part.clamp(0.0, 1.0);
+                    Some(Mat4::from_rotation_translation(
+                        rotation_of(from).slerp(rotation_of(to), part),
+                        from.w_axis.truncate().lerp(to.w_axis.truncate(), part),
+                    ))
+                }
+                // A place the weapon has no socket for (no well, no handle): the handguard.
+                _ => on_handguard(),
+            },
+        };
 
         // The hands.
         let right_target = rigid(weapon * kit.in_hand.inverse());
@@ -334,7 +424,7 @@ impl Skeleton {
         let mut left_miss = 0.0;
         let mut left_reached = true;
         let supported = kit.handguard.is_some();
-        if let Some(target) = left_target(&weapon) {
+        if let Some(target) = left_target {
             left_miss = self.reach(&mut pose.locals, &mut globals, &left, target, -1.0)?;
             left_reached = left_miss < 0.01;
         }
@@ -353,6 +443,7 @@ impl Skeleton {
             supported,
             left_reached,
             aim: a,
+            reload,
             relief_m: relief,
             eye: eye_at,
         })

@@ -13,9 +13,10 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_render::hold::{HoldKit, HoldReport};
+use gamecraft_render::hold::{HoldKit, HoldReport, Reload};
 use gamecraft_render::model::{self, ModelData};
 use gamecraft_render::pose::{Motion, StancePose};
+use gamecraft_render::reload::{AT_POUCH, HANDLE_PULL_M, MAGAZINE_HOLD_M, MAGAZINE_OUT_M, PULLED};
 use gamecraft_render::rig::{BodyMotion, CharacterRig};
 use gamecraft_world::{Character, Socket};
 use glam::{Mat4, Quat, Vec3};
@@ -97,6 +98,8 @@ impl Scene {
             left_socket: local(&self.body_sockets["hand_l"]),
             sight: Vec3::from(sight),
             eye_relief_m: 0.2,
+            well: self.weapon_sockets.get("magazine_well").map(frame),
+            handle: self.weapon_sockets.get("charging_handle").map(frame),
         }
     }
 
@@ -152,7 +155,7 @@ fn hold(
     let report = scene
         .rig()
         .skeleton
-        .hold(&mut drawn, &motion, &kit, aim)
+        .hold(&mut drawn, &motion, &kit, aim, None)
         .expect("the mannequin holds a weapon");
     (drawn, motion, kit, report)
 }
@@ -249,7 +252,7 @@ fn the_sight_is_at_the_eye_when_aimed() {
             scene
                 .rig()
                 .skeleton
-                .hold(&mut drawn, &motion, &kit, 1.0)
+                .hold(&mut drawn, &motion, &kit, 1.0, None)
                 .unwrap();
             let w = scene.weapon_frame(&drawn, &kit);
             let sight = w.transform_point3(kit.sight);
@@ -426,7 +429,7 @@ fn the_pose_is_deterministic_and_safe() {
         let (mut drawn, motion) = scene.stance(1.0, pitch, yaw, 0.0);
         let kit = scene.kit(true);
         let sk = &scene.rig().skeleton;
-        let _ = sk.hold(&mut drawn, &motion, &kit, aim);
+        let _ = sk.hold(&mut drawn, &motion, &kit, aim, None);
         assert!(
             sk.rig
                 .space(&drawn.pose.locals)
@@ -439,7 +442,151 @@ fn the_pose_is_deterministic_and_safe() {
     let mut kit = scene.kit(true);
     kit.in_hand = Mat4::ZERO;
     let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
-    let _ = scene.rig().skeleton.hold(&mut drawn, &motion, &kit, 1.0);
+    let _ = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, &kit, 1.0, None);
+}
+
+/// The pose of a body holding `kit` while its weapon reloads at `done` (empty or not): what
+/// the pose did, where the weapon is, and the support hand's palm in the weapon's own axes.
+fn reloading(scene: &Scene, kit: &HoldKit, done: f32, empty: bool) -> (HoldReport, Mat4, Vec3) {
+    let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+    let report = scene
+        .rig()
+        .skeleton
+        .hold(&mut drawn, &motion, kit, 0.0, Some(Reload { done, empty }))
+        .expect("the mannequin holds a weapon");
+    let weapon = scene.weapon_frame(&drawn, kit);
+    let palm = scene.socket_at(&drawn, "hand_l", "hand_l");
+    (report, weapon, weapon.inverse().transform_point3(palm))
+}
+
+/// A reload under way (`docs/design/held-weapon.md`, *A visible reload*): the weapon is
+/// tilted and brought in while the reload is, the support hand is at the magazine well
+/// halfway through (it reaches), and away with the magazine at the pouch during the swap; the
+/// right fist keeps the grip throughout.
+#[test]
+fn the_support_hand_plays_the_reload_over_the_phase() {
+    let scene = scene();
+    let kit = scene.kit(true);
+    let well = kit
+        .well
+        .expect("the example weapon has a magazine well socket");
+    let played = |done: f32, empty: bool| {
+        let (report, weapon, palm_in_weapon) = reloading(&scene, &kit, done, empty);
+        let palm = weapon.transform_point3(palm_in_weapon);
+        (report, weapon, palm)
+    };
+    let (level, palm_guard) = {
+        let (mut drawn, motion) = scene.stance(1.0, 0.0, 0.0, 0.0);
+        scene
+            .rig()
+            .skeleton
+            .hold(&mut drawn, &motion, &kit, 0.0, None)
+            .unwrap();
+        (
+            scene.weapon_frame(&drawn, &kit),
+            scene.socket_at(&drawn, "hand_l", "hand_l"),
+        )
+    };
+    // The start and the end are the hold as it was.
+    for done in [0.0, 1.0] {
+        let (report, weapon, palm) = played(done, false);
+        assert!(report.right_miss_m < 1e-6, "{done}");
+        assert!((palm - palm_guard).length() < 1e-4, "{done}: {palm}");
+        assert!((weapon.w_axis.truncate() - level.w_axis.truncate()).length() < 1e-4);
+    }
+    // Halfway: the hand is back at the well with the new magazine, as far out as it was drawn.
+    let (report, weapon, palm) = played(0.5, false);
+    assert!(report.right_miss_m < 1e-6, "the right fist keeps the grip");
+    assert!(
+        report.left_reached,
+        "the support hand reaches the magazine: {}",
+        report.left_miss_m
+    );
+    let wanted = weapon.transform_point3(
+        well.w_axis.truncate() + Vec3::new(0.0, -(MAGAZINE_OUT_M + MAGAZINE_HOLD_M), 0.0),
+    );
+    assert!(
+        (palm - wanted).length() < 0.01,
+        "the palm is at the magazine: {palm} against {wanted}"
+    );
+    assert!(
+        (weapon.w_axis.truncate() - level.w_axis.truncate()).length() > 0.05,
+        "brought in"
+    );
+    // The weapon is tilted: its bore is off the level hold's by the tilt's angle.
+    let bore = |w: Mat4| w.transform_vector3(Vec3::NEG_Z).normalize();
+    let angle = bore(weapon)
+        .dot(bore(level))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    assert!((25.0..60.0).contains(&angle), "tilted by {angle} degrees");
+    // At the pouch: the hand and the magazine are away from the well.
+    let (report, weapon, palm) = played(AT_POUCH, false);
+    assert!(report.left_reached, "{}", report.left_miss_m);
+    let at_well = weapon.transform_point3(well.w_axis.truncate());
+    assert!(
+        (palm - at_well).length() > MAGAZINE_OUT_M + 0.05,
+        "away: {}",
+        (palm - at_well).length()
+    );
+}
+
+/// A weapon that ran empty is charged: with a socket for its charging handle, the support
+/// hand is on it, as far back as it is pulled, towards the end of the reload; a weapon
+/// without the socket keeps the hand on the handguard there.
+#[test]
+fn an_empty_weapon_has_its_charging_handle_pulled_by_hand() {
+    let mut scene = scene();
+    let handle = Socket {
+        position: [-0.02, 0.155, -0.045],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        joint: None,
+        local: gamecraft_world::attachments::LocalFrame {
+            position: [-0.02, 0.155, -0.045],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        },
+        hides: Vec::new(),
+        covers: Vec::new(),
+    };
+    scene
+        .weapon_sockets
+        .insert("charging_handle".into(), handle);
+    let kit = scene.kit(true);
+    let handle = kit.handle.expect("the handle's socket");
+    let (report, _, palm) = reloading(&scene, &kit, PULLED, true);
+    assert!(report.left_reached, "{}", report.left_miss_m);
+    let wanted = handle.w_axis.truncate() + Vec3::new(0.0, 0.0, HANDLE_PULL_M);
+    assert!(
+        (palm - wanted).length() < 0.05,
+        "the hand is on the handle: {palm} against {wanted}"
+    );
+    // Not empty: the hand is back on the handguard there.
+    let on_guard = kit.handguard.unwrap().w_axis.truncate();
+    let (_, _, palm) = reloading(&scene, &kit, PULLED, false);
+    assert!(
+        (palm - on_guard).length() < 0.02,
+        "not empty: on the handguard: {palm} against {on_guard}"
+    );
+    // Without the socket: the handguard, empty or not.
+    scene.weapon_sockets.remove("charging_handle");
+    let kit = scene.kit(true);
+    assert!(kit.handle.is_none());
+    for empty in [true, false] {
+        let (report, _, palm) = reloading(&scene, &kit, PULLED, empty);
+        assert!(
+            report.supported && report.left_reached,
+            "{empty}: {}",
+            report.left_miss_m
+        );
+        assert!(
+            (palm - on_guard).length() < 0.02,
+            "{empty}: {palm} against {on_guard}"
+        );
+    }
 }
 
 /// The weapon pose changes nothing the simulation has: a pose is a function of the posture
