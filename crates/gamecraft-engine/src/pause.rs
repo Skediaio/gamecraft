@@ -39,7 +39,7 @@ impl Session {
 
     /// Opens the pause menu: what `ui.open` does. The inventory screen closes: one screen at
     /// a time.
-    pub(crate) fn ui_open_pause(&mut self) {
+    pub fn ui_open_pause(&mut self) {
         self.ui_close_inventory();
         self.ui.closed = None;
         self.ui.pause = Some(Pause::default());

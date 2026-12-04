@@ -369,6 +369,9 @@ struct App {
     first_frame_told: bool,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
+    /// The game asked the window to close (the pause menu's Quit): the loop ends before the
+    /// next frame.
+    closing: bool,
     /// The control lines of `--stdin` and `--control` ([`Control`]).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<Control>,
@@ -401,6 +404,7 @@ impl App {
             started: None,
             first_frame_told: false,
             failure: None,
+            closing: false,
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             #[cfg(target_arch = "wasm32")]
@@ -457,6 +461,10 @@ impl App {
         }
         for line in game.take_notices() {
             tell(&line);
+        }
+        // Quit on the pause menu: the window closes as when its own close button is used.
+        if game.take_quit() {
+            self.closing = true;
         }
         // A screen the game opened by itself (the inventory on `interact`) wants the pointer.
         let free_now = game.pointer_is_free();
@@ -794,7 +802,11 @@ impl ApplicationHandler for App {
     }
 
     /// Between two frames: the control lines, then the next frame.
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.closing {
+            event_loop.exit();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.serve_control();
         if let Some(window) = &self.window {

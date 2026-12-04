@@ -92,6 +92,20 @@ impl PauseOp {
     pub const OPS: [&'static str; 6] =
         ["resume", "hud", "rebind", "cancel_rebind", "scroll", "quit"];
 
+    /// The operation as the parameters of `ui.act` (what [`PauseOp::from_params`] reads).
+    pub fn to_value(&self) -> Value {
+        match self {
+            PauseOp::Resume => serde_json::json!({"op": "resume"}),
+            PauseOp::Hud { profile } => serde_json::json!({"op": "hud", "profile": profile}),
+            PauseOp::Rebind { action, key } => {
+                serde_json::json!({"op": "rebind", "action": action, "key": key})
+            }
+            PauseOp::CancelRebind => serde_json::json!({"op": "cancel_rebind"}),
+            PauseOp::Scroll { by } => serde_json::json!({"op": "scroll", "by": by}),
+            PauseOp::Quit => serde_json::json!({"op": "quit"}),
+        }
+    }
+
     /// Reads an operation of `ui.act` on the pause screen: `{op, profile?, action?, key?, by?}`;
     /// errors name the field.
     pub fn from_params(map: &Map<String, Value>) -> Result<PauseOp, String> {
