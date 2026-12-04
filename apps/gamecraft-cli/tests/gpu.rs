@@ -792,3 +792,74 @@ fn view_render_draws_the_inventory_screen_over_the_picture() {
     assert!(far["error"].as_str().unwrap().contains("`other`"), "{far}");
     assert!(s.finish());
 }
+
+#[test]
+fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
+    let dir = Temp::new("inventory-scroll");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start("serve", &["--automation-write-root", &root], &dir.0);
+    s.ok("file.new", json!({"name": "I"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "prefab.add",
+        json!({"id": "radio_a", "name": "Radio A", "components": [
+            {"type": "item", "mass_kg": 1.2, "volume_l": 2.0, "tags": ["radio"]}]}),
+    );
+    let own = json!({"type": "container", "slots": [{"name": "hands", "max_count": 1}]});
+    s.ok(
+        "entity.add",
+        json!({"name": "Marine", "at": [0, 0], "components": [{"type": "character"}, own]}),
+    );
+    // A crate with one slot that holds more than a pane's list shows.
+    s.ok(
+        "entity.add",
+        json!({"name": "Crate", "at": [1.0, 0], "components": [
+            {"type": "container", "lootable": "always", "loot_prompt": "Search",
+             "slots": [{"name": "main"}]}]}),
+    );
+    for _ in 0..40 {
+        s.ok(
+            "inventory.spawn",
+            json!({"prefab": "radio_a", "into": {"container": "Crate", "slot": "main"}}),
+        );
+    }
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    s.ok(
+        "ui.open",
+        json!({"screen": "inventory", "for": "Marine", "other": "Crate"}),
+    );
+    let params = |file: &str| {
+        json!({"width": 1280, "height": 720, "path": file, "ui": "inventory",
+               "follow": {"entity": "Marine", "view": "first_person"}})
+    };
+    let top = s.reply("view.render", params("top.png"));
+    if top["ok"] != true && !has_gpu(top["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(top["ok"], true, "{top}");
+    assert_eq!(top["result"]["problems"], json!([]), "{top}");
+    // Ten rows down: the other pane's list shows other rows, so its picture differs; the own
+    // pane, which did not scroll, is the same.
+    let scrolled = s.ok("ui.act", json!({"op": "scroll", "pane": "other", "by": 10}));
+    assert_eq!(scrolled["scroll"]["other"], json!(10), "{scrolled}");
+    let down = s.reply("view.render", params("down.png"));
+    assert_eq!(down["ok"], true, "{down}");
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["scroll"], json!({"own": 0, "other": 10}), "{state}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (top, down) = (pic("top.png"), pic("down.png"));
+    assert!(
+        differing(&top, &down, (660, 70, 1230, 570)) > 500,
+        "the other pane's list moved"
+    );
+    assert_eq!(
+        differing(&top, &down, (40, 70, 620, 570)),
+        0,
+        "the own pane"
+    );
+    assert!(s.finish());
+}

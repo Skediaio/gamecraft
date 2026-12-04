@@ -11,7 +11,7 @@
 )]
 
 use crate::common;
-use crate::transfer::{id_of, item_of, loot_world};
+use crate::transfer::{id_of, item_of, loot_world, pickup_order_wearing};
 
 use gamecraft_engine::{CommandError, Session};
 use gamecraft_project::inventory_ui::{Layout, Pane, ScreenOp, SlotTarget};
@@ -211,6 +211,154 @@ fn moves_on_the_screen_journal_exactly_what_the_commands_do() {
         run(&mut screen, "ui.state", json!({}))["other"],
         json!(insurgent)
     );
+}
+
+#[test]
+fn the_own_pane_drops_into_the_first_slot_of_the_pickup_order_wherever_it_is_worn() {
+    let mut screen = looting();
+    let (marine, pack) = (
+        id_of(&screen, "Marine"),
+        item_of(&mut screen, "Marine", "pack_a"),
+    );
+    let grenade_b = item_of(&mut screen, "Insurgent", "grenade_b");
+    let radio = id_of(&screen, "Radio");
+    pickup_order_wearing(&mut screen, pack);
+    run(
+        &mut screen,
+        "ui.open",
+        json!({"screen": "inventory", "for": "Marine", "other": "Insurgent"}),
+    );
+    // `take` on the body's grenade: the pack's `main`, the first name, though it is the
+    // pack's slot and not the body's.
+    let sent = screen
+        .ui_apply(&ScreenOp::Take { item: grenade_b })
+        .unwrap();
+    assert_eq!(sent[0]["command"], json!("inventory.move"), "{sent:?}");
+    assert_eq!(
+        sent[0]["params"]["to"],
+        json!({"container": pack, "slot": "main"}),
+        "{sent:?}"
+    );
+    assert_eq!(sent[0]["ok"], json!(true), "{sent:?}");
+    // A ground item dropped on the own pane: `inventory.pickup` without a target, which goes
+    // where the `pickup_order` says.
+    run(&mut screen, "ui.close", json!({}));
+    run(
+        &mut screen,
+        "ui.open",
+        json!({"screen": "inventory", "for": marine}),
+    );
+    let sent = screen
+        .ui_apply(&ScreenOp::ToPane {
+            item: radio,
+            pane: Pane::Own,
+        })
+        .unwrap();
+    assert_eq!(sent[0]["command"], json!("inventory.pickup"), "{sent:?}");
+    assert!(sent[0]["params"].get("to").is_none(), "{sent:?}");
+    assert_eq!(
+        sent[0]["result"]["to"]["container"],
+        json!(pack),
+        "{sent:?}"
+    );
+    assert_eq!(sent[0]["result"]["to"]["slot"], json!("main"), "{sent:?}");
+}
+
+#[test]
+fn a_pane_with_more_rows_than_fit_scrolls_and_the_state_says_how_far() {
+    let mut s = looting();
+    // More on the ground within reach than any pane holds.
+    for i in 0..100 {
+        run(
+            &mut s,
+            "prefab.spawn",
+            json!({"prefab": "radio_a", "name": format!("Radio {i}"),
+                   "at": [-0.3 + 0.05 * f64::from(i % 10), 0.1 + 0.05 * f64::from(i / 10)]}),
+        );
+    }
+    let marine = id_of(&s, "Marine");
+    let before = s.journal().unwrap().entries.len();
+    run(
+        &mut s,
+        "ui.open",
+        json!({"screen": "inventory", "for": marine}),
+    );
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(state["scroll"], json!({"own": 0, "other": 0}), "{state}");
+    // The 100 radios and the world's own loose one.
+    let ground = state["panes"]["other"]["ground"].as_array().unwrap().len();
+    assert_eq!(ground, 101);
+    // Down five rows: nothing is sent, the journal does not grow, the state says five.
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 5}),
+    );
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+    assert_eq!(acted["scroll"], json!({"own": 0, "other": 5}), "{acted}");
+    assert_eq!(s.journal().unwrap().entries.len(), before);
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(state["scroll"], json!({"own": 0, "other": 5}), "{state}");
+    // The hash does not move: the scroll is the window's.
+    let hash_before = hash(&mut s);
+    run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 2}),
+    );
+    assert_eq!(hash(&mut s), hash_before);
+    // Kept to the rows the list has: the last row can be the first one drawn, no further.
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"]["other"], json!(ground - 1), "{acted}");
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": -1000}),
+    );
+    assert_eq!(acted["scroll"]["other"], json!(0), "{acted}");
+    // The own pane: its rows are the slots and their items (2 slots and 6 items here).
+    let state = run(&mut s, "ui.state", json!({}));
+    let rows: usize = state["panes"]["own"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| 1 + slot["items"].as_array().unwrap().len())
+        .sum();
+    let acted = run(
+        &mut s,
+        "ui.act",
+        json!({"op": "scroll", "pane": "own", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"]["own"], json!(rows - 1), "{acted}");
+    // A new screen starts unscrolled.
+    run(&mut s, "ui.close", json!({}));
+    run(
+        &mut s,
+        "ui.open",
+        json!({"screen": "inventory", "for": marine}),
+    );
+    assert_eq!(
+        run(&mut s, "ui.state", json!({}))["scroll"],
+        json!({"own": 0, "other": 0})
+    );
+    // Bad parameters name the field.
+    for (params, needle) in [
+        (json!({"op": "scroll", "by": 1}), "`pane`"),
+        (json!({"op": "scroll", "pane": "own"}), "`by`"),
+        (json!({"op": "scroll", "pane": "left", "by": 1}), "pane"),
+    ] {
+        let e = s.run("ui.act", &params).unwrap_err().to_string();
+        assert!(e.contains(needle), "{params}: `{e}` lacks `{needle}`");
+    }
+    let e = s
+        .run("ui.act", &json!({"op": "scroll", "pane": "own", "by": 1.5}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("by"), "{e}");
 }
 
 #[test]

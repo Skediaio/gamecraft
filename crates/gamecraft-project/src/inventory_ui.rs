@@ -477,6 +477,14 @@ pub struct PaneView {
     pub mass_kg: f64,
 }
 
+impl PaneView {
+    /// How many rows the pane's list has: one per slot and one per item in it, and one per
+    /// item on the ground; what a scroll of the list counts in.
+    pub fn rows(&self) -> usize {
+        self.slots.iter().map(|s| 1 + s.items.len()).sum::<usize>() + self.ground.len()
+    }
+}
+
 /// A move under way, with its progress.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MovingView {
@@ -509,6 +517,39 @@ pub struct RefusalView {
     pub item: Option<u64>,
 }
 
+/// How far the list of each pane is scrolled down, in rows: row `n` of a pane's list is
+/// the first one drawn. The window's, like the screen: not in the world or the journal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Scroll {
+    /// The own pane's list.
+    pub own: u32,
+    /// The other pane's list.
+    pub other: u32,
+}
+
+impl Scroll {
+    /// How far the list of `pane` is scrolled.
+    pub fn get(self, pane: Pane) -> u32 {
+        match pane {
+            Pane::Own => self.own,
+            Pane::Other => self.other,
+        }
+    }
+
+    /// Scrolls the list of `pane` to `rows`.
+    pub fn set(&mut self, pane: Pane, rows: u32) {
+        match pane {
+            Pane::Own => self.own = rows,
+            Pane::Other => self.other = rows,
+        }
+    }
+
+    /// Both, as `(own, other)`.
+    pub fn both(self) -> (u32, u32) {
+        (self.own, self.other)
+    }
+}
+
 /// What the inventory screen shows now.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ScreenView {
@@ -520,6 +561,8 @@ pub struct ScreenView {
     pub own: PaneView,
     /// The other pane.
     pub other: PaneView,
+    /// How far each pane's list is scrolled down, in rows.
+    pub scroll: Scroll,
     /// The moves under way of the player, oldest first.
     pub moving: Vec<MovingView>,
     /// The last refusal.
@@ -613,15 +656,22 @@ pub enum ScreenOp {
         /// The item.
         item: u64,
     },
+    /// The wheel over a pane, or a scroll key: its list moves `by` rows down (negative: up),
+    /// kept to what the list has. Nothing is sent to the world.
+    Scroll {
+        /// The pane.
+        pane: Pane,
+        /// The rows to move the list by, down; negative to move it up.
+        by: i64,
+    },
 }
 
 impl ScreenOp {
     /// Reads an operation of `ui.act`: `{op, item?, to?, pane?}`; errors name the field.
     pub fn from_params(map: &Map<String, Value>) -> Result<ScreenOp, String> {
-        let op = map
-            .get("op")
-            .and_then(Value::as_str)
-            .ok_or("`op` is missing; it is move, to_pane, activate, take, take_all or drop")?;
+        let op = map.get("op").and_then(Value::as_str).ok_or(
+            "`op` is missing; it is move, to_pane, activate, take, take_all, drop or scroll",
+        )?;
         let item = || -> Result<u64, String> {
             map.get("item")
                 .and_then(Value::as_u64)
@@ -664,8 +714,20 @@ impl ScreenOp {
             "take" => Ok(ScreenOp::Take { item: item()? }),
             "take_all" => Ok(ScreenOp::TakeAll),
             "drop" => Ok(ScreenOp::Drop { item: item()? }),
+            "scroll" => {
+                let pane = map
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .and_then(Pane::parse)
+                    .ok_or("`pane` must be \"own\" or \"other\" for scroll")?;
+                let by = map
+                    .get("by")
+                    .and_then(Value::as_i64)
+                    .ok_or("`by` (the rows to scroll down by, a whole number; negative to scroll up) is needed for scroll")?;
+                Ok(ScreenOp::Scroll { pane, by })
+            }
             other => Err(format!(
-                "`op` is {:?}; it is move, to_pane, activate, take, take_all or drop",
+                "`op` is {:?}; it is move, to_pane, activate, take, take_all, drop or scroll",
                 other.chars().take(40).collect::<String>()
             )),
         }
@@ -814,5 +876,22 @@ mod tests {
         );
         assert!(op(json!({"op": "fly"})).unwrap_err().contains("`op`"));
         assert!(op(json!({})).unwrap_err().contains("`op`"));
+        assert_eq!(
+            op(json!({"op": "scroll", "pane": "other", "by": -2})),
+            Ok(ScreenOp::Scroll {
+                pane: Pane::Other,
+                by: -2
+            })
+        );
+        assert!(
+            op(json!({"op": "scroll", "by": 1}))
+                .unwrap_err()
+                .contains("`pane`")
+        );
+        assert!(
+            op(json!({"op": "scroll", "pane": "own"}))
+                .unwrap_err()
+                .contains("`by`")
+        );
     }
 }

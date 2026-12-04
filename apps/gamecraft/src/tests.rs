@@ -4902,3 +4902,96 @@ fn a_drag_on_the_screen_sends_the_move_an_agent_would() {
     // No round was fired by the press: the screen had the button.
     assert_eq!(stored_input(&mut game)["fire"], json!(false));
 }
+
+#[test]
+fn the_wheel_scrolls_the_list_of_the_pane_under_the_pointer_and_no_further_than_its_end() {
+    use gamecraft_project::inventory_ui::Pane;
+    let (mut game, marine, _, _) = looting_game();
+    // More on the ground within reach than the ground pane's list holds.
+    for i in 0..25 {
+        execute(
+            &mut game,
+            "inventory.spawn",
+            json!({"prefab": "rifle_b", "at": [0.1 * f64::from(i % 5), -0.2 - 0.1 * f64::from(i / 5)]}),
+        );
+    }
+    game.session_mut().ui_open(marine, None).unwrap();
+    let _ = game.inventory_frame(1280, 720);
+    let placed = game.inventory_placed().unwrap();
+    let window = placed.list(Pane::Other).unwrap();
+    assert_eq!((window.first, window.total), (0, 25), "{window:?}");
+    assert!(window.fits > 3 && window.fits < 25, "{window:?}");
+    // The pointer over the other pane (the window is twice the picture): a notch down scrolls
+    // three rows, and the state says so.
+    let content = placed.pane_area(Pane::Other).unwrap();
+    let over = content.centre();
+    game.cursor(
+        f64::from(over[0]) / 2.0,
+        f64::from(over[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    let before = game.session().journal().unwrap().entries.len();
+    assert_eq!(game.wheel(false), None);
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"]["other"], json!(3), "{state}");
+    assert_eq!(state["scroll"]["own"], json!(0), "the own pane stays");
+    // To the end and no further: its last row at the bottom of the pane.
+    for _ in 0..10 {
+        game.wheel(false);
+    }
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(
+        state["scroll"]["other"],
+        json!(window.max_scroll()),
+        "{state}"
+    );
+    let placed = game.inventory_placed().unwrap();
+    assert_eq!(placed.list(Pane::Other).unwrap().first, window.max_scroll());
+    assert!(
+        !placed.rows.iter().any(|r| r.pane == Pane::Other
+            && matches!(r.kind, gamecraft_render::inventory::RowKind::More(_))),
+        "nothing is left below"
+    );
+    // And back up.
+    game.wheel(true);
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(
+        state["scroll"]["other"],
+        json!(window.max_scroll() - 3),
+        "{state}"
+    );
+    // The pointer outside both panes: no pane, no scroll.
+    game.cursor(2.0, 2.0, 640.0, 360.0);
+    game.wheel(false);
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(
+        state["scroll"]["other"],
+        json!(window.max_scroll() - 3),
+        "{state}"
+    );
+    // A scroll sends nothing to the world.
+    assert_eq!(game.session().journal().unwrap().entries.len(), before);
+    // The wheel over the own pane: its two rows fit, so there is nothing to scroll.
+    let own = placed.list(Pane::Own).unwrap();
+    assert!(own.total <= own.fits, "{own:?}");
+    let content = placed.pane_area(Pane::Own).unwrap();
+    let over = content.centre();
+    game.cursor(
+        f64::from(over[0]) / 2.0,
+        f64::from(over[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    game.wheel(false);
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["scroll"]["own"], json!(0), "{state}");
+    // ui.act scrolls the same way for an agent, kept to the rows the list has.
+    let acted = execute(
+        &mut game,
+        "ui.act",
+        json!({"op": "scroll", "pane": "other", "by": 1000}),
+    );
+    assert_eq!(acted["scroll"]["other"], json!(24), "{acted}");
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+}
