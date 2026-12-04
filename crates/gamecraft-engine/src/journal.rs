@@ -15,12 +15,21 @@
 //! [`Journal::replay`] runs a journal again from its embedded world and compares the hash
 //! after every entry: the first entry whose hash differs names the tick where the replay
 //! diverges. [`Journal::to_json`] and [`Journal::from_json`] read and write the journal file
-//! format, version [`JOURNAL_FORMAT`]: one JSON document, with the world and each entry on a
-//! line of its own so a person can read and edit it.
+//! format, version [`JOURNAL_FORMAT`]: one JSON document, with the world, the ammunition
+//! catalog and each entry on a line of their own so a person can read and edit it.
+//!
+//! The journal embeds what the simulation reads that the world's text does not hold, as far
+//! as a shot needs it: the ammunition catalog the host handed over ([`World::set_ammo_catalog`]),
+//! whose cards the rounds of a launcher's magazine fly with (`design/ballistics.md`, *The round
+//! in the shot*). It is taken when the journal starts, written as `ammo` when there is one (a
+//! journal of a host that handed none is written as before) and handed to the bare session of
+//! [`Journal::replay`], so a shot from a magazine that names catalog rounds replays from the
+//! file (2026-12-05, Salvo's request 41). The measured models and sockets are still the
+//! host's to hand again ([`Journal::replay_in`]).
 
 use crate::error::CommandError;
 use crate::session::Session;
-use gamecraft_world::World;
+use gamecraft_world::{Ammo, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -93,6 +102,9 @@ pub struct JournalEnd {
 pub struct Journal {
     /// The document the simulation started from.
     pub world: World,
+    /// The ammunition catalog the host handed the simulation ([`World::set_ammo_catalog`]), by
+    /// id: the cards the shots of the entries fly with. Empty when the host handed none.
+    pub ammo: Vec<Ammo>,
     /// The recorded commands, in order.
     pub entries: Vec<JournalEntry>,
     /// The tick and hash after the last entry (after `sim.start` when there is none).
@@ -107,6 +119,10 @@ pub struct Journal {
 struct JournalFile {
     gamecraft_journal: Value,
     world: Value,
+    /// The ammunition catalog the host handed the simulation; absent in a journal written
+    /// before it was embedded, and in one of a host that handed no catalog.
+    #[serde(default)]
+    ammo: Vec<Ammo>,
     #[serde(default)]
     entries: Vec<JournalEntry>,
     #[serde(default, rename = "final")]
@@ -148,18 +164,22 @@ pub(crate) fn hash_text(hash: u64) -> String {
 }
 
 impl Journal {
-    /// An empty journal of a simulation started from `world`.
+    /// An empty journal of a simulation started from `world`: it keeps the ammunition
+    /// catalog the host handed that world.
     pub fn new(world: World) -> Journal {
+        let ammo = world.ammo_catalog().values().cloned().collect();
         Journal {
             world,
+            ammo,
             entries: Vec::new(),
             end: None,
             truncated: false,
         }
     }
 
-    /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, entries: [...], final:
-    /// {tick, hash}, truncated?}`, with the world and every entry on a line of their own.
+    /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, ammo?: [...], entries: [...],
+    /// final: {tick, hash}, truncated?}`, with the world, the catalog and every entry on a
+    /// line of their own; `ammo` only when the host handed a catalog.
     pub fn to_json(&self) -> Result<String, String> {
         self.to_json_with_end(self.end.as_ref())
     }
@@ -177,6 +197,13 @@ impl Journal {
         let mut out = String::new();
         out.push_str(&format!("{{\"gamecraft_journal\": {JOURNAL_FORMAT},\n"));
         out.push_str(&format!("\"world\": {},\n", line(&world)?));
+        if !self.ammo.is_empty() {
+            // Written as the pack's `ammo.json` is read, not through a `Value`: a round's
+            // `meta` is kept as it stands.
+            let ammo = serde_json::to_string(&self.ammo)
+                .map_err(|e| format!("the journal's ammunition cannot be written: {e}"))?;
+            out.push_str(&format!("\"ammo\": {ammo},\n"));
+        }
         out.push_str("\"entries\": [");
         for (i, entry) in self.entries.iter().enumerate() {
             let v = serde_json::to_value(entry).map_err(|e| e.to_string())?;
@@ -217,6 +244,7 @@ impl Journal {
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
         Ok(Journal {
             world,
+            ammo: file.ammo,
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
@@ -256,15 +284,20 @@ impl Journal {
     /// state is not compared. The first difference is kept in [`Replay::divergence`]; the
     /// replay goes on after it, so the session ends where the journal ends. An error only
     /// when the simulation cannot start at all.
+    ///
+    /// The bare session gets the journal's ammunition catalog handed over first
+    /// ([`Session::set_ammo_catalog`]), so the shots fly their recorded rounds.
     pub fn replay(&self, to_tick: Option<u64>) -> Result<Replay, CommandError> {
-        self.replay_in(Session::new(self.world.clone()), to_tick)
+        let mut session = Session::new(self.world.clone());
+        session.set_ammo_catalog(self.ammo.clone());
+        self.replay_in(session, to_tick)
     }
 
     /// [`Self::replay`] in `session`: a new one the host set up on the journal's world with
-    /// what it hands a simulation and a journal does not embed (the measured models, the
-    /// ammunition the launchers name: `Session::set_model_nodes`,
-    /// `Session::set_ammo_catalog`). The simulation is started in it here; the session is
-    /// given back in the [`Replay`], still playing.
+    /// what it hands a simulation and a journal does not embed (the measured models and
+    /// sockets: `Session::set_model_nodes`). The catalog is left as the host set it: one that
+    /// hands none can give the journal's own with `Session::set_ammo_catalog`. The simulation
+    /// is started in it here; the session is given back in the [`Replay`], still playing.
     pub fn replay_in(
         &self,
         mut session: Session,
