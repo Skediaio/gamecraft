@@ -201,6 +201,18 @@ pub struct BodyState {
     pub aiming: bool,
 }
 
+/// A reload under way, as the picture plays it (`docs/design/held-weapon.md`, *A visible
+/// reload*): what the simulation says of it (`gamecraft_sim::Sim::reload_of`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReloadState {
+    /// How far the reload is: 0 as it starts, 1 as it ends.
+    pub done: f64,
+    /// The weapon was empty when the reload began: the charging handle is pulled at the end.
+    pub empty: bool,
+    /// The reload's whole time, seconds: what a clip of the weapon's file is fitted to.
+    pub total_s: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderRequest {
     /// Picture width, pixels, 16 to 4096.
@@ -221,6 +233,10 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// The reload under way for the character the camera follows in the first person, as the
+    /// simulation says ([`ReloadState`]): what it carries tilts by it. A renderer applies it
+    /// to `gamecraft_render::WorldRenderer::set_held`'s pose. `None` otherwise.
+    pub reload: Option<ReloadState>,
     /// Settled or partial visual focus requested for a first-person picture, 0 to 1.
     /// Focus is window-local, not simulation input.
     pub focus: f64,
@@ -245,6 +261,10 @@ pub struct RenderRequest {
     /// (`environment.set`); `None`, the world's, as the window shows it. A renderer applies it
     /// as `gamecraft_render::PictureRequest::exposure`.
     pub exposure: Option<f64>,
+    /// The reloads under way, by entity ([`ReloadState`]), as the window hands them to
+    /// `gamecraft_render::WorldRenderer::set_reloads`: each character's weapon is tilted and
+    /// its support hand plays the reload. Empty when nothing plays.
+    pub reloads: Vec<(EntityId, ReloadState)>,
     /// What the simulation has of each character's body ([`BodyState`]), by entity; empty
     /// when nothing plays. A renderer poses a model skinned on the canonical skeleton with it,
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left

@@ -1271,7 +1271,9 @@ impl Game {
                     self.time_s(),
                 )
             }
-            .lying(lying),
+            .lying(lying)
+            // While the weapon reloads it tilts, as the simulation says the reload is far.
+            .reloading(self.player_reload()),
         )
     }
 
@@ -1498,6 +1500,35 @@ impl Game {
     /// of a weapon's model that are out while their parts are. Nothing when nothing plays.
     pub fn parts(&self) -> gamecraft_engine::PartsState {
         self.host.session().parts()
+    }
+
+    /// The reloads under way, by entity, as the simulation says of them
+    /// ([`gamecraft_sim::Sim::reload_of`]; `design/held-weapon.md`, *A visible reload*):
+    /// for the renderer to play on each character's weapon. Empty when nothing plays.
+    pub fn reloads(&self) -> BTreeMap<EntityId, gamecraft_render::ReloadPose> {
+        let Some(sim) = self.host.session().live() else {
+            return BTreeMap::new();
+        };
+        sim.bodies()
+            .filter_map(|(id, _)| {
+                let r = sim.reload_of(id)?;
+                Some((
+                    id,
+                    gamecraft_render::ReloadPose {
+                        done: r.done,
+                        empty: r.empty,
+                        total_s: r.total_s,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// How far the player's own reload is, 0 to 1 over its own time; `None` while the weapon
+    /// does not reload.
+    fn player_reload(&self) -> Option<f64> {
+        let sim = self.host.session().live()?;
+        sim.reload_of(self.player()?).map(|r| r.done)
     }
 
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
@@ -2300,7 +2331,9 @@ impl Game {
             {
                 let kind = match kind.as_str() {
                     Some("fire") => Shot::Fire,
-                    Some("reload") => Shot::Reload,
+                    // A reload is played from the simulation's state of it, frame by frame
+                    // (`Game::reloads`), not started by the shot that began it.
+                    Some("reload") => continue,
                     Some("dry") => Shot::Dry,
                     Some("selector") => match mode {
                         Some(mode) => Shot::Selector(mode),

@@ -247,6 +247,10 @@ impl GameView {
         );
         self.renderer
             .set_out_nodes(parts.out.iter().cloned().collect());
+        // The reloads under way, as the simulation says of them: each weapon tilted and its
+        // support hand on the reload, the player's included (`design/held-weapon.md`, *A
+        // visible reload*).
+        self.renderer.set_reloads(game.reloads());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
         self.renderer.set_held(game.held_from(&camera));
