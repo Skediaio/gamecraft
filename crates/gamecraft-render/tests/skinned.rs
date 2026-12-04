@@ -1835,5 +1835,8 @@ fn a_hidden_character_is_drawn_without_its_head() {
     assert_eq!(stats.iter().find(|m| m.asset == BODY).unwrap().instances, 2);
     let head = differing(&through, &both);
     println!("the viewer's head: {head} pixels differ");
-    assert!(head > 200, "the player's head is in the picture again: {head} pixels");
+    assert!(
+        head > 200,
+        "the player's head is in the picture again: {head} pixels"
+    );
 }
