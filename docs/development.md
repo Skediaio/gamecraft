@@ -34,6 +34,11 @@ for tests and runs doc tests separately. Install it with `cargo install cargo-ne
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
 filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
 
+The first CI step runs `cargo metadata --locked --format-version 1` to check `Cargo.lock`.
+The `xtask` alias also uses `--locked`, so Cargo cannot silently update the lockfile before
+the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a build locally
+and commit `Cargo.lock`.
+
 ```sh
 cargo xtask gpu-tests --shard 1/6   # a sixth of the picture tests (CI's `gpu-tests` job)
 cargo xtask gpu-tests --shard 1/6 --dry-run   # its binaries and the seconds expected per shard
