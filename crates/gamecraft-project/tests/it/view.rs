@@ -14,7 +14,7 @@ use crate::common;
 
 use common::{apply, load_one, pack, pack_of, packs, village};
 use gamecraft_project::Project;
-use gamecraft_world::{View, ViewMode};
+use gamecraft_world::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 use serde_json::json;
 
 /// A realism-first game's rule: through the character's eyes only, no crosshair.
@@ -25,6 +25,7 @@ fn strict() -> View {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     }
 }
 
@@ -87,6 +88,7 @@ fn a_mod_changes_the_view_with_the_keys_it_names() {
         crosshair: true,
         game_master: false,
         hud_profiles: Vec::new(),
+        fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     };
     let (mut project, saving) = Project::create("game", "Game", "village", &world).unwrap();
     let game = pack_of("game", &saving.plan);
@@ -142,7 +144,7 @@ fn a_mod_changes_the_view_with_the_keys_it_names() {
 
 #[test]
 fn a_bad_view_in_a_world_json_is_refused_naming_the_file() {
-    let cases: [(&str, &[&str]); 5] = [
+    let cases: [(&str, &[&str]); 7] = [
         (
             r#"{"start": "second"}"#,
             &["view.start must be `first_person` or `third_person`, got \"second\""],
@@ -156,6 +158,14 @@ fn a_bad_view_in_a_world_json_is_refused_naming_the_file() {
         (
             r#"{"crosshair": "no"}"#,
             &["view.crosshair must be `true` or `false`"],
+        ),
+        (
+            r#"{"fov_y_deg": 200}"#,
+            &["view.fov_y_deg is 200; it must be from 30 to 120 degrees"],
+        ),
+        (
+            r#"{"fov_y_deg": "wide"}"#,
+            &["view.fov_y_deg must be a number from 30 to 120 degrees, got \"wide\""],
         ),
     ];
     for (view, needles) in cases {
@@ -177,6 +187,63 @@ fn a_bad_view_in_a_world_json_is_refused_naming_the_file() {
             assert!(e.contains(needle), "`{e}` lacks `{needle}`");
         }
     }
+}
+
+#[test]
+fn a_mod_sets_the_field_of_view_with_its_key_and_the_game_keeps_theirs() {
+    let mut world = village();
+    world.view = strict();
+    world.view.fov_y_deg = 80.0;
+    let (mut project, saving) = Project::create("game", "Game", "village", &world).unwrap();
+    let game = pack_of("game", &saving.plan);
+    project.finish_save(saving);
+    let text = &game.files["worlds/village/world.json"];
+    let fields: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        fields["view"],
+        json!({
+            "crosshair": false,
+            "fov_y_deg": 80.0,
+            "start": "first_person",
+            "third_person": false,
+        }),
+        "nested keys are sorted, as everywhere in a world.json: {text}"
+    );
+    let (project, loaded) = load_one("game", &game);
+    assert_eq!(loaded.view, world.view);
+    assert!(project.plan_save(&loaded).unwrap().plan.is_empty());
+    // A mod changes that one key; the game's others stay, and a save of the mod writes its
+    // key and nothing of the game's.
+    let mod_pack = pack(
+        "mod",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "mod", "depends": [{"id": "game"}]}"#,
+            ),
+            (
+                "worlds/village/world.json",
+                r#"{"gamecraft_world": 1, "view": {"fov_y_deg": 100}}"#,
+            ),
+        ],
+    );
+    let all = packs(vec![("game", game), ("mod", mod_pack)]);
+    let (project, loaded) = Project::load("mod", &all, None).unwrap();
+    assert_eq!(
+        loaded.view,
+        View {
+            fov_y_deg: 100.0,
+            ..strict()
+        }
+    );
+    assert!(project.plan_save(&loaded).unwrap().plan.is_empty());
+    // A world that sets the default says nothing about it in its file.
+    let mut world = village();
+    world.view.fov_y_deg = VIEW_FOV_DEFAULT_DEG;
+    let (mut project, saving) = Project::create("plain", "Plain", "village", &world).unwrap();
+    let plain = pack_of("plain", &saving.plan);
+    project.finish_save(saving);
+    assert!(!plain.files["worlds/village/world.json"].contains("fov_y_deg"));
 }
 
 #[test]
@@ -234,6 +301,7 @@ fn a_world_that_forbids_the_third_person_yet_starts_in_it_is_refused() {
             crosshair: true,
             game_master: false,
             hud_profiles: Vec::new(),
+            fov_y_deg: VIEW_FOV_DEFAULT_DEG,
         }
     );
 }

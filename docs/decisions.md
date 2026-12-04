@@ -8,6 +8,27 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
+
+Found when `main`'s ten commits of 2026-11-21 and 22 were merged into the integration line: `main`
+had a world's `fov_y_deg` and the player's `--fov` and `?fov=`; the integration line's window saw
+70 degrees, a constant of its rig (`apps/gamecraft/src/rig.rs`), with nothing for a world that
+wants another. Decisions:
+
+- **It is a key of the view rule**, `view {fov_y_deg}` of the document (30 to 120, default 70,
+  written only where it is not the default: read by `View::read`, checked by `World::validate`),
+  `view.set {fov_y_deg}`, and shown by `view.set` and `world.inspect` only where a world sets it,
+  as `hud_profiles` is. Chosen over a setting of the window alone (a game rule is the game's to
+  set, as `start` and `crosshair` are: 2026-11-27, below) and over a field of the `camera`
+  component (that is a camera an entity carries; the player's camera is the rig's).
+- **It binds the window, not a picture**: `view.render` and the CLI's `render` take the field of
+  view they are given, as with the rest of the rule. In the window it is what the aim and the
+  focus narrow, in both views; the game master's free camera keeps its own.
+- **A player's own field of view is a flag of one run**: `--fov DEG` natively and `?fov=DEG` in
+  the browser, 30 to 120, over the world's at every start, like `--view`; a bad value is refused
+  natively and told on the console in the browser, where the world's is then used.
+- **No file and no state hash move** for a world that does not set it.
+
 ### 2026-12-04: A game's own assets may carry any licence; the engine's repository holds only free ones
 
 - **The developer's rule**: GameCraft is the foundation and stays royalty-free. What people

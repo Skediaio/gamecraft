@@ -1,30 +1,39 @@
 //! How a world is seen when it is played in a window ([`View`]): the view a window starts in,
-//! whether the third person may be chosen, whether the first person draws a crosshair, and
-//! whether the game master's mode may be entered. A game rule of the document, like the
-//! environment: a realism-first game starts in the first person and forbids the third, a
-//! sandbox turns the game master on, and a mod changes it with the keys of its `world.json`.
+//! whether the third person may be chosen, whether the first person draws a crosshair, how
+//! wide the player's camera sees, and whether the game master's mode may be entered. A game
+//! rule of the document, like the environment: a realism-first game starts in the first person
+//! and forbids the third, a sandbox turns the game master on, and a mod changes it with the
+//! keys of its `world.json`.
 //!
 //! The window honours it and nothing else does: a picture (`view.render`, `gamecraft-cli
-//! render`) is taken from anywhere, whoever looks at the world.
+//! render`) is taken from anywhere, whoever looks at the world, with the field of view it is
+//! given.
 
 use crate::WorldError;
 use crate::error::Ctx;
+use crate::limits::{VIEW_FOV_MAX_DEG, VIEW_FOV_MIN_DEG};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fmt;
 
 /// The fields of a `view` object, as a file spells them.
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 6] = [
     "start",
     "third_person",
     "crosshair",
     "game_master",
     "hud_profiles",
+    "fov_y_deg",
 ];
 /// What a wrong `view` object is told the keys are.
-const KEY_NAMES: &str = "`start`, `third_person`, `crosshair`, `game_master` and `hud_profiles`";
+const KEY_NAMES: &str =
+    "`start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `fov_y_deg`";
 /// Longest excerpt of a wrong value quoted in an error, in characters.
 const MAX_EXCERPT_CHARS: usize = 40;
+
+/// The vertical field of view of the player's camera when a world sets none, degrees: what
+/// every window showed before a world could say otherwise.
+pub const VIEW_FOV_DEFAULT_DEG: f64 = 70.0;
 
 /// Which camera follows a character: from its own eyes, or from behind and above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +106,7 @@ impl fmt::Display for ViewMode {
 /// [`Default`]) and a file writes only what is not the default, so a world that says nothing
 /// about it keeps its text and its hash. Read through [`View::read`], whose errors name the
 /// field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct View {
     /// The view a window starts in, and starts in again when it restarts. Default: the third
     /// person, as every window started before a world could say otherwise.
@@ -121,6 +130,12 @@ pub struct View {
     /// the window's, outside the document, the hash and the journal.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hud_profiles: Vec<String>,
+    /// The vertical field of view of the player's camera in a window, degrees, 30 to 120: the
+    /// base the aim and the focus narrow (`docs/design/held-weapon.md`). Default
+    /// [`VIEW_FOV_DEFAULT_DEG`]. A picture takes the field of view it is given, whatever this
+    /// says.
+    #[serde(skip_serializing_if = "is_default_fov")]
+    pub fov_y_deg: f64,
 }
 
 /// Most profiles `view.hud_profiles` lists.
@@ -150,6 +165,12 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Whether `fov` is the default field of view, which no file writes (by bits, so a value that
+/// is not a number is not taken for it).
+fn is_default_fov(fov: &f64) -> bool {
+    fov.to_bits() == VIEW_FOV_DEFAULT_DEG.to_bits()
+}
+
 impl Default for View {
     fn default() -> View {
         View {
@@ -158,6 +179,7 @@ impl Default for View {
             crosshair: true,
             game_master: false,
             hud_profiles: Vec::new(),
+            fov_y_deg: VIEW_FOV_DEFAULT_DEG,
         }
     }
 }
@@ -192,8 +214,8 @@ impl View {
     }
 
     /// The view of a `view` object as a file or a command gives it: an object whose keys are
-    /// `start`, `third_person`, `crosshair` and `game_master`, each left out being the
-    /// default. A key that is
+    /// `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `fov_y_deg`,
+    /// each left out being the default. A key that is
     /// `null` counts as left out too: that is how a project's `world.json` removes a key a pack
     /// it is layered over set (a JSON merge patch). The rule of [`View::validate`] is not
     /// checked here. The error names the field and what is allowed.
@@ -280,10 +302,27 @@ impl View {
                 }
             }
         }
+        if let Some(fov) = given("fov_y_deg") {
+            let degrees = fov.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+                format!(
+                    "view.fov_y_deg must be a number from {VIEW_FOV_MIN_DEG} to {VIEW_FOV_MAX_DEG} \
+                     degrees, got {}",
+                    excerpt(fov)
+                )
+            })?;
+            if !(VIEW_FOV_MIN_DEG..=VIEW_FOV_MAX_DEG).contains(&degrees) {
+                return Err(format!(
+                    "view.fov_y_deg is {degrees}; it must be from {VIEW_FOV_MIN_DEG} to \
+                     {VIEW_FOV_MAX_DEG} degrees"
+                ));
+            }
+            view.fov_y_deg = degrees;
+        }
         Ok(view)
     }
 
-    /// Checks the rule: a world that forbids the third person starts in the first.
+    /// Checks the rule: a world that forbids the third person starts in the first, and its field
+    /// of view is one a camera can have.
     pub fn validate(&self) -> Result<(), WorldError> {
         if !self.allows(self.start) {
             return Err(Ctx::WORLD.invalid(
@@ -293,7 +332,19 @@ impl View {
                  third person, or start in the first",
             ));
         }
-        Ok(())
+        Ctx::WORLD.range(
+            "view.fov_y_deg",
+            self.fov_y_deg,
+            VIEW_FOV_MIN_DEG,
+            VIEW_FOV_MAX_DEG,
+            " degrees",
+        )
+    }
+
+    /// Whether the view leaves the field of view at its default, which no file writes and no
+    /// answer needs to show.
+    pub fn fov_is_default(&self) -> bool {
+        is_default_fov(&self.fov_y_deg)
     }
 }
 

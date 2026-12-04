@@ -197,6 +197,6 @@ pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
     REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
 };
-pub use view::{View, ViewMode};
+pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

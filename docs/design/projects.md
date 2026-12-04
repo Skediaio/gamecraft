@@ -219,9 +219,9 @@ What the files are, where it differs from the method above or adds to it:
   file without it is version 1, as in every document (`design/formats.md`).
 - **The view** (2026-11-27; `decisions.md`, *How a world is seen when it is played is a rule of
   the document*): `"view": {"start": "first_person" | "third_person", "third_person": bool,
-  "crosshair": bool}` in `world.json` or a `.gamecraft` file, each key written only where it is
-  not the default (the third person, allowed, a crosshair), so a world that says nothing about it
-  keeps its files and its hash. It is checked when the file is read, so a wrong key, a wrong
+  "crosshair": bool, "fov_y_deg": number}` in `world.json` or a `.gamecraft` file, each key
+  written only where it is not the default (the third person, allowed, a crosshair, 70 degrees),
+  so a world that says nothing about it keeps its files and its hash. It is checked when the file is read, so a wrong key, a wrong
   value or a world that forbids the third person yet starts in it is refused naming the file; a
   mod changes one key of it as any other field of `world.json` (merged key by key), and a save
   writes the root pack's keys back, with `null` for those of a pack below that it undoes.

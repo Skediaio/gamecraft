@@ -16,6 +16,7 @@ cargo run -p gamecraft --release -- --shadow-filter pcss --shadow-radius 0.1   #
 cargo run -p gamecraft --release -- --invert-look     # a gamepad's right stick up looks down
 cargo run -p gamecraft --release -- --view first PROJECT  # start in the first person
 cargo run -p gamecraft --release -- --follow Scout my.gamecraft   # whom the camera follows
+cargo run -p gamecraft --release -- --fov 90 PROJECT   # your own field of view, 30 to 120
 ```
 
 A release (a tag `v*`, `.github/workflows/release.yml`) ships the window next to the CLI:
@@ -50,12 +51,16 @@ up, not searched for, every frame: a world of half a million entities costs one 
 
 **How the world is seen** is the world's rule (`view` in the document, `view.set`,
 `world.inspect`): the view it starts in (`third_person`, the default, or `first_person`), whether
-a player may choose the third person (`third_person`, default true) and whether the first person
-draws a crosshair (`crosshair`, default true). The window starts in that view, F1 and the pad's
+a player may choose the third person (`third_person`, default true), whether the first person
+draws a crosshair (`crosshair`, default true) and how wide the player's camera sees
+(`fov_y_deg`, 30 to 120, default 70). The window starts in that view, F1 and the pad's
 select do nothing where the third person is forbidden (one line says why), and a `view.set` over
 `--stdin` while it plays applies at once. `--view first|third` starts in that view instead, at
-every start (F5 too), and is refused with a sentence where the world forbids it. A picture
-(`view.render`, `gamecraft-cli render`) is taken from anywhere: the rule binds the window.
+every start (F5 too), and is refused with a sentence where the world forbids it.
+`--fov DEG` (natively) or `?fov=DEG` (browser) is the player's own field of view, in both views,
+over the world's for one run; a value outside 30 to 120 is refused. A picture (`view.render`,
+`gamecraft-cli render`) is taken from anywhere, with the field of view it is given: the rule
+binds the window.
 
 **The controls are data** (`docs/design/controls.md`): every action the window can be asked
 for (`jump`, `fire`, `move_forward`, `stance_adjust`, ...) is bound to device inputs by an
@@ -206,8 +211,8 @@ trunk serve --release                 # http://127.0.0.1:8080
 trunk build --release                 # or a static build in apps/gamecraft/dist
 ```
 
-The page takes three query parameters: `?world=<url>` fetches a `.gamecraft` file (same origin,
-or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look. Click
+The page takes these query parameters: `?world=<url>` fetches a `.gamecraft` file (same origin,
+or one that allows it), otherwise the example world opens; `?quality=low|medium|high`; `?invert_look=1` inverts a gamepad's look; `?fov=DEG` is the player's own field of view, 30 to 120. Click
 the canvas to look around with the mouse; the keys are the same as natively, and messages go
 to the browser's console. When the browser offers no WebGPU, the page says so and how to turn
 it on.

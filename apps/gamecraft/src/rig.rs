@@ -10,8 +10,11 @@ use gamecraft_sim::stance::Stance;
 pub use gamecraft_world::ViewMode;
 use gamecraft_world::{Character, HeightField};
 
-/// Vertical field of view of both views, degrees.
-pub const FOV_DEG: f64 = 70.0;
+/// Vertical field of view of both views when a world sets none and the player overrides
+/// nothing, degrees: the view rule's default ([`gamecraft_world::VIEW_FOV_DEFAULT_DEG`]). A
+/// world's `view.fov_y_deg` and a player's own `--fov` take its place where the window makes
+/// its camera (`Game::rig_for`); these functions give the default.
+pub const FOV_DEG: f64 = gamecraft_world::VIEW_FOV_DEFAULT_DEG;
 /// How far ahead of the eyes the first-person camera looks, metres.
 const LOOK_AHEAD_M: f64 = 10.0;
 /// The third-person boom's full length from the point looked at, metres.

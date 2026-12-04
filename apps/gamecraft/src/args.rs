@@ -1,15 +1,17 @@
 //! The native command line:
 //! `gamecraft [world.gamecraft] [--stdin] [--control PATH] [--quality low|medium|high]
-//! [--shadow-filter F] [--view first|third] [--follow NAME] [--volume V] [--mute]`.
+//! [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG] [--volume V] [--mute]`.
+//! [`parse_fov`] also reads the browser's `?fov=`.
 
 use gamecraft_render::{Quality, ShadowFilter};
 use gamecraft_world::ViewMode;
+use gamecraft_world::limits::{VIEW_FOV_MAX_DEG, VIEW_FOV_MIN_DEG};
 use std::path::PathBuf;
 
 /// The usage, as `--help` prints it.
 pub const USAGE: &str = "\
 Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quality low|medium|high]
-                  [--view first|third] [--follow NAME] [--pack DIR]
+                  [--view first|third] [--follow NAME] [--fov DEG] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
                   [--volume 0..1] [--mute]
 
@@ -39,6 +41,8 @@ engine's example valley opens.
                      forbids the third person (its `view` setting) refuses --view third
   --follow NAME      the character the camera follows, by its name (default: the first
                      character by id); a name no character has is refused
+  --fov <deg>        your own vertical field of view, 30 to 120 degrees, in both views (default:
+                     the world's, `view.fov_y_deg`, else 70)
   --volume <v>       how loud the window sounds what its listener hears, 0 to 1 (default 1);
                      M mutes and unmutes while it runs
   --mute             start muted
@@ -52,13 +56,14 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 13] = [
+const FLAGS: [&str; 14] = [
     "--stdin",
     "--control",
     "--quality",
     "--invert-look",
     "--view",
     "--follow",
+    "--fov",
     "--pack",
     "--shadow-filter",
     "--shadow-radius",
@@ -92,6 +97,9 @@ pub struct Args {
     pub view: Option<ViewMode>,
     /// The character to follow by name (`--follow`); `None` is the first character by id.
     pub follow: Option<String>,
+    /// The player's own vertical field of view in degrees (`--fov`), over the world's
+    /// (`view.fov_y_deg`); `None` is the world's.
+    pub fov: Option<f64>,
     /// How loud the window sounds what its listener hears, 0 to 1. Default 1.
     pub volume: f32,
     /// Start muted.
@@ -115,6 +123,7 @@ impl Default for Args {
             invert_look: false,
             view: None,
             follow: None,
+            fov: None,
             volume: 1.0,
             mute: false,
             help: false,
@@ -167,6 +176,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                     "--follow needs a value: the name of a character of the world".to_string()
                 })?;
                 out.follow = Some(value);
+            }
+            "--fov" => {
+                let value = args.next().ok_or_else(|| {
+                    format!(
+                        "--fov needs a value: the vertical field of view in degrees, \
+                         {VIEW_FOV_MIN_DEG} to {VIEW_FOV_MAX_DEG}, like --fov 90"
+                    )
+                })?;
+                out.fov = Some(parse_fov(&value).map_err(|e| format!("--fov {e}"))?);
             }
             "--pack" => {
                 let value = args
@@ -231,6 +249,26 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(out)
 }
 
+/// A vertical field of view in degrees, 30 to 120, from text (the native `--fov` and the
+/// browser's `?fov=`). The error says what is wrong and what is allowed.
+pub fn parse_fov(text: &str) -> Result<f64, String> {
+    let value = text.trim();
+    match value.parse::<f64>() {
+        Ok(degrees)
+            if degrees.is_finite() && (VIEW_FOV_MIN_DEG..=VIEW_FOV_MAX_DEG).contains(&degrees) =>
+        {
+            Ok(degrees)
+        }
+        Ok(_) => Err(format!(
+            "{value} must be from {VIEW_FOV_MIN_DEG} to {VIEW_FOV_MAX_DEG} degrees, like 90"
+        )),
+        Err(_) => Err(format!(
+            "`{value}` is not a number of degrees; give {VIEW_FOV_MIN_DEG} to \
+             {VIEW_FOV_MAX_DEG}, like 90"
+        )),
+    }
+}
+
 /// Edit distance between two short strings.
 fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
@@ -280,6 +318,36 @@ mod tests {
         for raw in [vec!["--help"], vec![], vec!["world.gamecraft"]] {
             let args = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap();
             assert!(!args.version, "{raw:?} asks for the version");
+        }
+    }
+
+    #[test]
+    fn the_field_of_view_flag_is_read_and_refused_when_wrong() {
+        let args = parse(["--fov", "90"].map(str::to_owned)).unwrap();
+        assert_eq!(args.fov, Some(90.0));
+        let args = parse(["world.gamecraft", "--fov", " 30 "].map(str::to_owned)).unwrap();
+        assert_eq!(args.fov, Some(30.0));
+        assert_eq!(parse(Vec::new()).unwrap().fov, None, "the world's own");
+        assert_eq!(super::parse_fov("120").unwrap(), 120.0);
+        for raw in [
+            vec!["--fov"],
+            vec!["--fov", "wide"],
+            vec!["--fov", "29"],
+            vec!["--fov", "121"],
+            vec!["--fov", "nan"],
+        ] {
+            let e = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap_err();
+            assert!(
+                e.starts_with("--fov ") && e.contains("30 to 120"),
+                "{raw:?}: {e}"
+            );
+        }
+        for (text, said) in [
+            ("200", "200 must be from 30 to 120 degrees"),
+            ("wide", "`wide` is not a number of degrees; give 30 to 120"),
+        ] {
+            let e = super::parse_fov(text).unwrap_err();
+            assert!(e.contains(said), "{text}: {e}");
         }
     }
 

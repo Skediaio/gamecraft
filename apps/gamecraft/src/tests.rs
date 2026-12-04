@@ -17,7 +17,8 @@ use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
     AudioEnvironment, AudioZone, Character, Component, EntityDraft, EntityId, FireMode, Launcher,
-    Light, Objective, ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, View, ViewMode, World,
+    Light, Objective, ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, VIEW_FOV_DEFAULT_DEG,
+    View, ViewMode, World,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -3475,6 +3476,7 @@ fn strict() -> View {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     }
 }
 
@@ -3596,6 +3598,92 @@ fn a_restart_goes_back_to_the_starting_view() {
     assert_eq!(game.view(), ViewMode::ThirdPerson);
     game.key(Key::Restart, true);
     assert_eq!(game.view(), ViewMode::FirstPerson, "the flag's view");
+}
+
+#[test]
+fn the_field_of_view_is_the_worlds_in_both_views_and_the_players_own_goes_over_it() {
+    // A world that says nothing about it: what every window showed.
+    let game = Game::new(patrol(View::default()));
+    assert_eq!(game.fov_y_deg(), 70.0);
+    assert_eq!(game.fov_y_deg(), rig::FOV_DEG);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 70.0, "the third person");
+    // The world's own, in both views: what the aim and the focus narrow starts from it.
+    let wide = View {
+        fov_y_deg: 95.0,
+        ..View::default()
+    };
+    let game = Game::new(patrol(wide.clone()));
+    assert_eq!(game.fov_y_deg(), 95.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 95.0, "the third person");
+    let mut game = Game::new(patrol(wide.clone()));
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    assert!(close(game.camera(16.0 / 9.0).fov_y_deg, 95.0, 1e-9));
+    // The player's own goes over the world's, for one run, in both views.
+    let ask = Start {
+        fov: Some(80.0),
+        ..Start::default()
+    };
+    let game = Game::open(patrol(wide.clone()), &ask).unwrap();
+    assert_eq!(game.fov_y_deg(), 80.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 80.0, "the third person");
+    let mut game = game;
+    game.key(Key::ToggleView, true);
+    assert!(close(game.camera(16.0 / 9.0).fov_y_deg, 80.0, 1e-9));
+    game.key(Key::Restart, true);
+    assert_eq!(game.fov_y_deg(), 80.0, "the flag holds for every start");
+    // Set while it runs, as the browser's `?fov=` is; a number that is not one is nobody's,
+    // and nothing is the world's again.
+    let mut game = Game::new(patrol(wide));
+    game.set_fov(Some(105.0));
+    assert_eq!(game.fov_y_deg(), 105.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 105.0);
+    game.set_fov(Some(f64::NAN));
+    assert_eq!(game.fov_y_deg(), 95.0, "NaN is nobody's field of view");
+    game.set_fov(None);
+    assert_eq!(game.fov_y_deg(), 95.0);
+    // The narrowest and the widest a world may ask are the camera's.
+    for degrees in [30.0, 120.0] {
+        let rule = View {
+            fov_y_deg: degrees,
+            ..View::default()
+        };
+        assert_eq!(Game::new(patrol(rule)).fov_y_deg(), degrees);
+    }
+}
+
+#[test]
+fn a_view_set_of_the_field_of_view_applies_to_the_window_at_once_and_not_to_the_document() {
+    let mut game = Game::new(patrol(View::default()));
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 70.0);
+    let reply = game
+        .control(
+            r#"{"id": 1, "method": "engine.execute", "params": {"command": "view.set", "params": {"fov_y_deg": 100}}}"#,
+        )
+        .unwrap();
+    assert!(reply.contains("\"ok\":true"), "{reply}");
+    assert!(reply.contains("\"fov_y_deg\":100.0"), "{reply}");
+    assert_eq!(game.fov_y_deg(), 100.0, "read as it stands");
+    assert_eq!(
+        game.camera(16.0 / 9.0).fov_y_deg,
+        100.0,
+        "and by the camera at once"
+    );
+    // A value no camera can have is refused, naming the parameter, and changes nothing.
+    let reply = game
+        .control(
+            r#"{"id": 2, "method": "engine.execute", "params": {"command": "view.set", "params": {"fov_y_deg": 200}}}"#,
+        )
+        .unwrap();
+    assert!(
+        reply.contains("view.fov_y_deg") && reply.contains("30 to 120"),
+        "{reply}"
+    );
+    assert_eq!(game.fov_y_deg(), 100.0);
+    // The document is untouched until the result is kept: a restart is the world it was.
+    game.key(Key::Restart, true);
+    assert_eq!(game.fov_y_deg(), 70.0);
+    assert_eq!(game.camera(16.0 / 9.0).fov_y_deg, 70.0);
 }
 
 #[test]

@@ -653,6 +653,16 @@ impl ApplicationHandler for App {
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
                     let mut game = Game::new(world);
+                    // `?fov=<degrees>`: the player's own field of view, over the world's. A value
+                    // that is not one from 30 to 120 is told on the console; the world's is
+                    // used.
+                    match crate::web::query("fov").map(|text| crate::args::parse_fov(&text)) {
+                        Some(Ok(degrees)) => game.set_fov(Some(degrees)),
+                        Some(Err(e)) => {
+                            tell(&format!("?fov={e}; the world's field of view is used"));
+                        }
+                        None => {}
+                    }
                     // The user's own controls the page kept.
                     game.read_user_controls(crate::web::local_storage_get(
                         crate::web::CONTROLS_KEY,
