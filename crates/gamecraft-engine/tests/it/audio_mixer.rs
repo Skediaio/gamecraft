@@ -54,7 +54,8 @@ fn every_world_starts_with_the_five_buses_at_unity() {
         bus(&list, "master"),
         &json!({
             "name": "master", "parent": null, "builtin": true, "volume_db": 0.0,
-            "muted": false, "level_db": 0.0, "gain_db": 0.0, "fade": null, "ducked_by": []
+            "muted": false, "level_db": 0.0, "gain_db": 0.0, "fade": null, "ducked_by": [],
+            "player": 1.0
         })
     );
     assert_eq!(bus(&list, "music")["parent"], "master");
@@ -94,7 +95,8 @@ fn a_bus_is_added_under_another_set_and_removed_as_the_document() {
         bus(&list, "ambience"),
         &json!({
             "name": "ambience", "parent": "music", "builtin": false, "volume_db": -6.0,
-            "muted": false, "level_db": -6.0, "gain_db": -6.0, "fade": null, "ducked_by": []
+            "muted": false, "level_db": -6.0, "gain_db": -6.0, "fade": null, "ducked_by": [],
+            "player": 1.0
         })
     );
     assert_eq!(bus(&list, "rain")["parent"], "master");
@@ -476,6 +478,82 @@ fn bad_parameters_name_the_parameter() {
 }
 
 #[test]
+fn the_player_volumes_are_the_sessions_and_the_menu_lists_them() {
+    let mut s = example();
+    let r = run(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "music", "volume": 0.5}),
+    );
+    assert_eq!(r, json!({"bus": "music", "volume": 0.5}));
+    assert_eq!(
+        bus(&run(&mut s, "audio.bus.list", json!({})), "music")["player"],
+        0.5
+    );
+    assert!(s.document().audio.is_none(), "never the world's");
+    assert!(!s.can_undo(), "no undo step");
+    assert_eq!(s.player_volume("music"), 0.5);
+    assert_eq!(s.player_volume("effects"), 1.0);
+    assert_eq!(s.player_volume_revision(), 1);
+    // The same again moves nothing; another bus counts; a bus of the world's too.
+    run(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "music", "volume": 0.5}),
+    );
+    assert_eq!(s.player_volume_revision(), 1);
+    run(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "effects", "volume": 0}),
+    );
+    run(&mut s, "audio.bus.add", json!({"name": "ambience"}));
+    run(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "ambience", "volume": 0.25}),
+    );
+    assert_eq!(s.player_volume_revision(), 3);
+    assert_eq!(s.player_volume("ambience"), 0.25);
+    // The menu shows its four sliders, the player's values in them.
+    run(&mut s, "ui.open", json!({"screen": "pause"}));
+    assert_eq!(
+        run(&mut s, "ui.state", json!({}))["mixer"],
+        json!([
+            {"bus": "master", "label": "Master", "volume": 1.0},
+            {"bus": "music", "label": "Music", "volume": 0.5},
+            {"bus": "effects", "label": "Effects", "volume": 0.0},
+            {"bus": "ui", "label": "Interface", "volume": 1.0}
+        ])
+    );
+    // The errors name the field.
+    refuse(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "nope", "volume": 1}),
+        &["`bus` is \"nope\""],
+    );
+    refuse(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "music", "volume": 1.5}),
+        &["`volume` is 1.5; it must be a number from 0 (silence) to 1"],
+    );
+    refuse(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "music"}),
+        &["missing `volume` (number)"],
+    );
+    refuse(
+        &mut s,
+        "audio.player.set",
+        json!({"bus": "music", "volume": "half"}),
+        &["`volume` must be number"],
+    );
+}
+
+#[test]
 fn none_of_it_moves_the_state_hash() {
     // Buses, ducks and tracks are the world's (both worlds have them); what plays is not.
     let mut a = playing();
@@ -505,6 +583,11 @@ fn none_of_it_moves_the_state_hash() {
     run(&mut a, "music.play", json!({"track": "menu", "fade_s": 2}));
     run(&mut a, "music.stop", json!({"fade_s": 1}));
     run(&mut a, "music.play", json!({"track": "menu"}));
+    run(
+        &mut a,
+        "audio.player.set",
+        json!({"bus": "music", "volume": 0.5}),
+    );
     run(&mut b, "sim.step", json!({"ticks": 120}));
     run(&mut a, "sim.step", json!({"ticks": 120}));
     let expected = run(&mut b, "sim.state", json!({}));

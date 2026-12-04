@@ -22,6 +22,10 @@ pub(crate) const SPECS: &[Registration] = &[
         handler: Handler::World(add),
     },
     Registration {
+        spec: player_spec,
+        handler: Handler::Play(player),
+    },
+    Registration {
         spec: set_spec,
         handler: Handler::World(set),
     },
@@ -150,6 +154,30 @@ fn list_spec() -> CommandSpec {
         json!({}),
     )
     .query()
+}
+
+fn player_spec() -> CommandSpec {
+    spec(
+        "audio.player.set",
+        "Set Player Volume",
+        "Sets the player's own volume of a bus, 0 to 1: what the pause menu's sliders change. \
+         It is the session's mixer's, like what music plays: in no world, no state hash and no \
+         journal, and the window keeps it in the player's own settings (as the controls), never \
+         in a document. The bus's world volume (audio.bus.set) and the player's multiply. The \
+         pause menu has sliders for master, music, effects and ui; any bus may be set.",
+        vec![
+            param("bus", T::String, BUS_PARAM).required(),
+            param(
+                "volume",
+                T::Number,
+                "The player's volume, 0 (silence) to 1 (as the world mixes it).",
+            )
+            .required(),
+        ],
+        "{bus, volume}",
+        json!({"bus": "music", "volume": 0.5}),
+    )
+    .play()
 }
 
 fn duck_spec() -> CommandSpec {
@@ -511,7 +539,21 @@ fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 fn list(session: &Session, _: Params<'_>) -> Result<Value, CommandError> {
-    Ok(session.buses_json())
+    Ok(session.buses())
+}
+
+fn player(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let bus = bus_param(p, "bus", Audio::of(session.current_world()))?;
+    let volume = p
+        .f64("volume")?
+        .ok_or_else(|| bad("missing `volume` (number), 0 to 1"))?;
+    if !(0.0..=1.0).contains(&volume) {
+        return Err(bad(format!(
+            "`volume` is {volume}; it must be a number from 0 (silence) to 1"
+        )));
+    }
+    session.mixer_mut().set_player(&bus, volume);
+    Ok(json!({ "bus": bus, "volume": volume }))
 }
 
 fn duck(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {

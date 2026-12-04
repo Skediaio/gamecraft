@@ -929,9 +929,26 @@ impl Session {
         self.mixer.borrow().music_json()
     }
 
-    /// `audio.bus.list`'s answer.
-    pub(crate) fn buses_json(&self) -> Value {
+    /// `audio.bus.list`'s answer: every bus as the document has it and as it sounds now, for
+    /// a window that mixes by it. Nothing of the fades is in the world or in any state hash.
+    pub fn buses(&self) -> Value {
         self.mixer.borrow().buses_json(self.current_world())
+    }
+
+    /// The player's own volume of `bus`, 0 to 1 (the pause menu's sliders; `audio.player.set`).
+    pub fn player_volume(&self, bus: &str) -> f64 {
+        self.mixer.borrow().player(bus)
+    }
+
+    /// How many times a player's volume was set: a window keeps the player's settings when
+    /// it moves.
+    pub fn player_volume_revision(&self) -> u64 {
+        self.mixer.borrow().player_revision()
+    }
+
+    /// The sliders of the pause menu: `(bus, label, volume)`, the player's own.
+    pub fn pause_mixer(&self) -> Vec<(&'static str, &'static str, f64)> {
+        self.mixer.borrow().mixer_rows()
     }
 
     /// The fade of the bus under way, as `audio.bus.set` shows it.

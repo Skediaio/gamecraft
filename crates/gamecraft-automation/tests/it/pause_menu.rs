@@ -50,6 +50,46 @@ fn open(h: &mut gamecraft_automation::Host) -> Value {
     ok(h, "ui.open", json!({"screen": "pause"}))
 }
 
+/// A volume set in the menu is `audio.player.set`, sent as an agent would, and the menu
+/// shows the player's volumes.
+#[test]
+fn a_volume_in_the_menu_is_the_player_s_own_and_the_command_an_agent_would_send() {
+    let mut h = host();
+    open(&mut h);
+    let state = state(&mut h);
+    assert_eq!(state["mixer"][0]["bus"], json!("master"));
+    assert_eq!(state["mixer"][1]["volume"], json!(1.0));
+    let r = act(
+        &mut h,
+        json!({"op": "volume", "bus": "music", "volume": 0.25}),
+    );
+    assert_eq!(
+        r["sent"][0],
+        json!({"command": "audio.player.set", "params": {"bus": "music", "volume": 0.25},
+               "ok": true, "result": {"bus": "music", "volume": 0.25}})
+    );
+    assert_eq!(r["mixer"][1]["volume"], json!(0.25));
+    assert_eq!(r["refusal"], json!(null));
+    assert_eq!(h.session().player_volume("music"), 0.25);
+    assert!(h.session().document().audio.is_none(), "never the world's");
+    assert_eq!(h.pause_view().mixer.len(), 4);
+    // What the command refuses is the menu's refusal.
+    let r = act(
+        &mut h,
+        json!({"op": "volume", "bus": "nope", "volume": 0.5}),
+    );
+    assert_eq!(r["sent"][0]["ok"], json!(false), "{r}");
+    assert!(r["refusal"].as_str().unwrap().contains("`bus`"), "{r}");
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "volume", "bus": "music", "volume": 2}),
+    );
+    assert!(e.contains("`volume`"), "{e}");
+    let e = err(&mut h, "ui.act", json!({"op": "volume", "volume": 0.5}));
+    assert!(e.contains("`bus`"), "{e}");
+}
+
 fn act(h: &mut gamecraft_automation::Host, params: Value) -> Value {
     ok(h, "ui.act", params)
 }

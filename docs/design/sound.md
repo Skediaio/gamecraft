@@ -439,9 +439,21 @@ simulation state; buses, ducks and tracks are data of the world*).
   it beside its debug drawings and its screen, never in the world, so no state hash moves, no
   journal holds it, undo does not reach it and `sim.stop` keeps it; another document stops it.
   Buses, ducks and tracks are data and hash with the world, as `sound` does.
-- **The window** mixes every voice through its bus's gain (the chain, with its fade, less the
-  ducks that hold it) and plays the tracks on theirs. Without a sound device, and in every
-  test, the schedule is kept, and `audio.bus.list` and `music.state` tell it.
+- **The window** mixes by the session's table (`audio.bus.list`, every frame): each bus's
+  own gain (its level with its fade, less the ducks that hold it, times the player's volume)
+  and the bus it feeds, so a voice passes through every gain of its chain up to `master`, where
+  the output is. Natively a mixer of the window sums the voices into the device's blocks (linear
+  resampling, equal-power pan, the air's low-pass, at most 48 sample voices beside the music);
+  in the browser every bus is a gain node wired into the bus it feeds, and master's into the
+  output. A track is decoded ahead of what plays (two seconds, a bounded piece between frames),
+  loops as one stream over its files, and ends when it does not loop.
+- **The player's volumes.** `audio.player.set {bus, volume}` (0 to 1) is the player's own
+  volume of a bus, what the pause menu's four sliders change (master, music, effects, ui); it
+  multiplies the world's volume of the bus. Like what plays, it is the session's mixer's and
+  never the world's; the window keeps it in the player's own settings, with the controls (their
+  file natively, the page's local storage in the browser), and `--volume` over the saved master.
+- Without a sound device, and in every test, the schedule is kept, `audio.bus.list` and
+  `music.state` tell it, and nothing waits on a device.
 
 ## How it travels
 

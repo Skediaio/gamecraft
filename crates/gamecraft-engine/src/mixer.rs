@@ -33,6 +33,20 @@ pub(crate) struct Mixer {
     crossfade: Option<Crossfade>,
     /// The fades of the buses, by name.
     bus_fades: BTreeMap<String, BusFade>,
+    /// The player's own volumes, 0 to 1, by bus: the menu's sliders. The player's settings
+    /// keep them (the window's), never the world; a bus without one is at 1.
+    player: BTreeMap<String, f64>,
+    /// How many times a player's volume was set: the window keeps the settings when it moves.
+    player_revision: u64,
+}
+
+/// The buses the pause menu has a slider for (`gamecraft_project::pause_ui::MIXER`), as
+/// `(bus, label, volume)`.
+pub(crate) fn mixer_rows(player: &BTreeMap<String, f64>) -> Vec<(&'static str, &'static str, f64)> {
+    gamecraft_project::pause_ui::MIXER
+        .iter()
+        .map(|(bus, label)| (*bus, *label, player.get(*bus).copied().unwrap_or(1.0)))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,7 +189,37 @@ impl Mixer {
         }
     }
 
-    /// Nothing plays and every fade ends: the document was replaced.
+    /// The player's own volume of `bus`, 0 to 1; 1 for a bus the player never set.
+    pub fn player(&self, bus: &str) -> f64 {
+        self.player.get(bus).copied().unwrap_or(1.0)
+    }
+
+    /// The player's own volume of `bus` (`audio.player.set`): 0 to 1, clamped; a number that
+    /// is not one is refused by the command. The revision moves when it changed.
+    pub(crate) fn set_player(&mut self, bus: &str, volume: f64) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            return;
+        };
+        if self.player.get(bus) != Some(&volume) {
+            self.player.insert(bus.to_owned(), volume);
+            self.player_revision = self.player_revision.saturating_add(1);
+        }
+    }
+
+    /// How many times a player's volume was set since the session began.
+    pub fn player_revision(&self) -> u64 {
+        self.player_revision
+    }
+
+    /// The sliders of the pause menu: `(bus, label, volume)`.
+    pub(crate) fn mixer_rows(&self) -> Vec<(&'static str, &'static str, f64)> {
+        mixer_rows(&self.player)
+    }
+
+    /// Nothing plays and every fade ends: the document was replaced. The player's own
+    /// volumes stay: they are the player's, not the document's.
     pub(crate) fn reset(&mut self) {
         self.music = None;
         self.outgoing = None;
@@ -288,6 +332,7 @@ impl Mixer {
                     "gain_db": level_json(self.gain_db(world, &bus.name).unwrap_or(f64::NEG_INFINITY)),
                     "fade": self.bus_fade_json(&bus.name),
                     "ducked_by": ducks,
+                    "player": self.player(&bus.name),
                 })
             })
             .collect();

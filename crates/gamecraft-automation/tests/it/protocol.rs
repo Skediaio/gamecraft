@@ -330,6 +330,41 @@ fn every_listed_example_runs() {
             });
             fresh.session_mut().replace_document(world);
         }
+        // The audio.bus.remove example names a bus the example world has not (adding one would
+        // change its hash): the session gets one first.
+        if id == "audio.bus.remove" {
+            ok(
+                &mut fresh,
+                "audio.bus.add",
+                json!({"name": c["example"]["bus"]}),
+            );
+        }
+        // The audio.duck.remove example names a duck the example world has not: it gets one.
+        if id == "audio.duck.remove" {
+            ok(
+                &mut fresh,
+                "audio.duck",
+                json!({"bus": c["example"]["bus"], "under": c["example"]["under"],
+                       "amount_db": -12, "attack_s": 0.2, "release_s": 1.0}),
+            );
+        }
+        // The music commands' examples name the track `menu`: it is added first, and play
+        // and stop need a game that plays.
+        if id.starts_with("music.") && id != "music.add" {
+            let track = c["example"]
+                .get("id")
+                .or_else(|| c["example"].get("track"))
+                .cloned()
+                .unwrap_or(json!("menu"));
+            ok(
+                &mut fresh,
+                "music.add",
+                json!({"id": track, "files": ["assets/music/menu.ogg"]}),
+            );
+            if matches!(id, "music.play" | "music.stop") {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
         // The script.remove example needs a script in the active world.
         if id == "script.remove" {
             ok(

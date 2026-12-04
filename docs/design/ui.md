@@ -152,6 +152,12 @@ A panel in the middle of the picture, the rest dimmed:
 - **Resume**, which closes the menu.
 - **HUD profile**: one row per profile the world allows (`hud.list`'s `profiles`), the one in
   use marked; a row's name is the profile's.
+- **Volume**: a slider per bus of the player's own volumes, two a row (`Master`, `Music`,
+  `Effects`, `Interface`), its label at the left, the percentage at the right and the knob
+  where the volume is. A press on a slider sets its volume where the pointer is and, held,
+  the slider follows the pointer (a change of a hundredth at least); let go, it stays. Each
+  change is `audio.player.set` (`design/sound.md`, *The player's volumes*), and the window
+  keeps the volumes with the player's own settings.
 - **Controls**: every action of the host's controls (`input.actions`) as a row, its label at
   the left and what is bound to it at the right as a person reads it (`W / S / PadLeftStickY`,
   `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is scrolled. The action
@@ -169,8 +175,8 @@ journal. A host has one screen: the menu and the inventory screen replace each o
 |---|---|
 | `ui.open {screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, actions, rebinding, refusal, scroll, quit}` |
-| `ui.act {op, profile?, action?, key?, by?}` | `resume`, `hud` (`profile`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `quit` |
+| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit}`; `mixer` is `[{bus, label, volume}]` |
+| `ui.act {op, profile?, action?, key?, by?, bus?, volume?}` | `resume`, `hud` (`profile`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
 | `view.render {ui: "pause"}` | A picture with the menu over it, open or not; the answer's `ui` says `{screen: "pause", drawn}` |
 
 ## Every operation is a command
@@ -182,6 +188,7 @@ controls are the host's (`gamecraft-automation/src/pause.rs`):
 |---|---|
 | A profile's row | `hud.set {profile}` |
 | A control's row, then a key or button pressed; or `key` given | `input.bind {action, binding: key, replace: true}` |
+| A slider of the volumes | `audio.player.set {bus, volume}` |
 
 Each is run through the host's own `execute`, as an agent would send it, and answered under
 `sent` with its result or error; a refused one is the menu's `refusal`. `resume` is `ui.close`;
