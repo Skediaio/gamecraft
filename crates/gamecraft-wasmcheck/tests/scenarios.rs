@@ -51,6 +51,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vault-wall",
             "hurting-fall",
             "expressions",
+            "tick-scripts",
             "sound-crack",
             "actions-pressed",
             "weapon-switched",
@@ -697,6 +698,16 @@ fn the_plate_worn_scenario_stops_wears_fails_and_leaves_the_zone_open() {
             "fourth unprotected",
             "7 events",
             "plates",
+        ]
+    );
+}
+
+#[test]
+fn tick_scripts_checkpoint_each_tick() {
+    assert_eq!(
+        labels(&outcome("tick-scripts")),
+        [
+            "tick 0", "tick 1", "tick 2", "tick 3", "tick 4", "tick 5", "tick 6", "tick 7"
         ]
     );
 }

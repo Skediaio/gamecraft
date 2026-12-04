@@ -732,8 +732,13 @@ own. With it, the first "military" pack: weapons, ballistics, damage.
 Step 1, **expressions in triggers**, done 2026-11-29: the `if` of a trigger and the numeric
 parameters of its commands take `{"expr": "..."}`, evaluated against the running world through
 GameCraft's own portable maths (`design/scenarios.md`, *Expressions*; `expr.check`; the
-`expressions` scenario of `cargo xtask wasm-hash`). Next, step 2: statements, a `scripts`
-list, an operation budget per tick and a `tick` event.
+`expressions` scenario of `cargo xtask wasm-hash`).
+
+Step 2, **event scripts**, done 2026-12-04: statements and loops, a world `scripts` list
+edited with `script.add`, `script.remove` and `script.list`, a shared operation budget per
+tick and periodic `tick` events. Scripts queue commands as one transaction and replay from
+the journal (`design/scenarios.md`, *Scripts*; the `tick-scripts` scenario of
+`cargo xtask wasm-hash`).
 
 **Inventories, asked for on 2026-12-03** (the sandbox game's contract *Inventory, looting and a
 HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the

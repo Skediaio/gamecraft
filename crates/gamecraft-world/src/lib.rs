@@ -180,8 +180,8 @@ pub use road::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Step, TAG_PREFIX,
-    Timer, Trigger, VarValue, When,
+    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Script, ScriptWhen,
+    Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;

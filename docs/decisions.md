@@ -1465,6 +1465,19 @@ recommended):
 scripts in the simulation would put a runtime on every target, let a mod change what moves
 next behind the tick, and make the journal record script calls.
 
+### 2026-12-04: Event scripts share a tick budget and emit command transactions
+
+A script runs with a 10 000-operation cap and shares 40 000 operations with the other scripts
+in its tick. The two limits keep both an individual loop and a chain of responding scripts
+from consuming the whole tick. A single tick event is emitted after the other events when
+at least one periodic script is due. Earlier triggers keep their order and the matching
+scripts follow in id order for each event.
+
+The world stores the source and event pattern. Each invocation queues commands against a
+read-only view of the world. The session applies that queue as a transaction and re-derives
+it on replay from the journal's initiating command. Project `world.json` files carry the
+list through the existing field merge rules. Importing separate script files remains open.
+
 ### 2026-11-28: A scattered copy lies on its ground with its yaw about its own up; the lean is capped, then scaled
 
 `entity.scatter {align: "slope"}` existed since 2026-11-27 and was refused, because an entity
@@ -4740,9 +4753,8 @@ of *Separable parts*. `docs/design/clips.md`, *The first person*, has the whole.
 ### 2026-12-03: Native sound output: opt-in for development builds, on in the release binaries
 
 `native-audio` (`cpal` 0.18) stays an opt-in cargo feature of `apps/gamecraft`; it is not a
-default feature. The development hosts (the build pool's servers and the laptop) have no ALSA
-development files and must keep building and testing the default build, so the default build
-stays ALSA-free; what a person who downloads a release gets is another matter. Decisions:
+default feature. This keeps the default build usable on systems without ALSA development
+files while enabling native sound in release builds.
 
 - **Opt-in for development builds**: `cargo build -p gamecraft --features native-audio`.
   `cpal` is a dependency of the non-wasm target table only, so no wasm build sees it and
@@ -4751,10 +4763,9 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
 - **On in the release binaries and the AppImage**: `release.yml` installs `libasound2-dev` and
   builds with `--features gamecraft/native-audio`, so a downloaded window is heard. The binary
   links `libasound.so.2` dynamically (every desktop has it).
-- **Built and tested where ALSA is**: the desktop runner (`remote-build --cap audio`, often
-  off) and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
-  tests of `gamecraft` with the feature), so the feature cannot rot. `cargo xtask ci` and the
-  wasm check stay ALSA-free.
+- **Tested with ALSA**: the GitHub CI job `native-audio` installs `libasound2-dev` and runs
+  clippy with `-D warnings` and the `gamecraft` tests with the feature. `cargo xtask ci` and
+  the wasm check stay ALSA-free.
 - **Written against cpal 0.18 and compiled.** The device's own format: `f32`, `i16`, `u16`
   and `i32` are mixed and converted (NaN is silence, the rest clamped); another format is an
   error that names it.

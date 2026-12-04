@@ -171,6 +171,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::expressions,
     },
     Scenario {
+        name: "tick-scripts",
+        run: scenarios::tick_scripts,
+    },
+    Scenario {
         name: "sound-crack",
         run: scenarios::sound_crack,
     },

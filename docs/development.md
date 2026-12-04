@@ -11,9 +11,8 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
 - For sound natively (optional): `cargo build -p gamecraft --features native-audio` needs
   ALSA's development files on Linux (`libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel`
   on Fedora). The default build needs none and sounds nothing natively (the browser has Web
-  Audio). The release binaries and the AppImage are built with it. The build pool's servers
-  have no ALSA; on the desktop runner (when it is on) use
-  `remote-build --cap audio -C <worktree> cargo test -p gamecraft --features native-audio`.
+  Audio). The release binaries and the AppImage are built with it. To test it, run
+  `cargo test -p gamecraft --features native-audio` on a machine with the development files.
 
 The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/visioncraft>.
 

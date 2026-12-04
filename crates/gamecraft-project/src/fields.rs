@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 15] = [
+pub(crate) const WORLD_KEYS: [&str; 16] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -36,6 +36,7 @@ pub(crate) const WORLD_KEYS: [&str; 15] = [
     "vars",
     "objectives",
     "triggers",
+    "scripts",
     "timers",
     "materials",
     "audio_environment",
@@ -204,6 +205,9 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         "triggers".into(),
         to(serde_json::to_value(&world.triggers))?,
     );
+    if !world.scripts.is_empty() {
+        map.insert("scripts".into(), to(serde_json::to_value(&world.scripts))?);
+    }
     map.insert("timers".into(), to(serde_json::to_value(&world.timers))?);
     // The materials are written only where the world has some, so a world without keeps its
     // file; a pack's `world.json` adds to a pack below's table, merged by name.

@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
-use gamecraft_world::{Entity, EntityId, Limb, When, World, ZoneShape};
+use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape};
 use serde::Serialize;
 
 use crate::sound::{DistanceBand, SoundKind};
@@ -685,20 +685,30 @@ pub(crate) struct Watch {
     pub(crate) zones: Vec<EntityId>,
     /// Entities with an `interactable`, in id order.
     pub(crate) interactables: Vec<EntityId>,
-    /// The `at_s` of every enabled `time` trigger, ascending, each once.
+    /// The `at_s` of every enabled `time` trigger or script, ascending, each once.
     pub(crate) times: Vec<f64>,
 }
 
 impl Watch {
-    /// The `at_s` of every enabled `time` trigger of `world`, ascending, each once
+    /// The `at_s` of every enabled `time` trigger or script of `world`, ascending, each once
     /// ([`Watch::times`]). The zones and the interactables are gathered where the rest is
     /// derived from the entities, in one pass over them ([`Sim::replace_world`]).
-    pub(crate) fn times_of_triggers(world: &World) -> Vec<f64> {
+    pub(crate) fn times_of_rules(world: &World) -> Vec<f64> {
         let mut times: Vec<f64> = world
             .triggers
             .iter()
             .filter(|t| t.enabled)
-            .filter_map(|t| match t.when {
+            .map(|trigger| &trigger.when)
+            .chain(
+                world
+                    .scripts
+                    .iter()
+                    .filter_map(|script| match &script.when {
+                        ScriptWhen::Scenario(when) => Some(when),
+                        ScriptWhen::Tick { .. } => None,
+                    }),
+            )
+            .filter_map(|when| match *when {
                 When::Time { at_s } if at_s.is_finite() => Some(at_s),
                 _ => None,
             })
