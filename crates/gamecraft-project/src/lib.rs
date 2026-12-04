@@ -83,7 +83,8 @@ pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
 pub use graphs::{
-    GRAPHS_DIR, GraphEntry, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion, builtin_locomotion_text,
+    GRAPHS_DIR, GraphEntry, GraphOf, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion,
+    builtin_locomotion_text, graph_path, is_graph_id,
 };
 pub use heightmap::{
     ElevationFormat, HEIGHTMAP_DIR, MAX_ELEVATION_BYTES, TILE_BYTES, TILE_HEADER,

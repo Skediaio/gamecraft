@@ -847,13 +847,13 @@ impl Host {
         // files. Small text files, handed once like a model's files; the engine's own
         // `locomotion` needs none, the renderer has it.
         if let Some((project, _)) = self.project() {
-            for (id, machine) in project.graphs() {
-                let path = gamecraft_project::graphs::graph_path(&id);
+            for graph in project.graphs() {
+                let path = gamecraft_project::graphs::graph_path(&graph.id);
                 if self.provided.contains(&path) {
                     continue;
                 }
                 self.provided.insert(path.clone());
-                give(&path, machine.to_text().into_bytes());
+                give(&path, graph.machine.to_text().into_bytes());
             }
         }
     }

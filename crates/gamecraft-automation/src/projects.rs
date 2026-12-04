@@ -1417,6 +1417,7 @@ impl Host {
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
+        self.session.set_graphs(project.graphs());
         self.session
             .set_inventory_layout(project.inventory_layout());
         let mut world = world;

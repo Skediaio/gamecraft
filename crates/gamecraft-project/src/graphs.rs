@@ -38,6 +38,18 @@ pub enum GraphEntry {
     Removed,
 }
 
+/// A graph of a project as its packs leave it: the machine and the pack that gave it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphOf {
+    /// Its id, the name of its file.
+    pub id: String,
+    /// The id of the pack whose file gave it (the last one, of those that have it); `None`
+    /// for the engine's own.
+    pub pack: Option<String>,
+    /// The machine.
+    pub machine: Arc<Machine>,
+}
+
 /// Parses the graph file `file` of the pack `location`, whose name says `id`.
 pub(crate) fn graph_entry(text: &str, file: &str, id: &str) -> Result<GraphEntry, ProjectError> {
     let value: Value = serde_json::from_str(text)

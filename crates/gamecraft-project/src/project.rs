@@ -587,16 +587,20 @@ impl Project {
     /// replaces an earlier one's and `{"id", "removed": true}` removes it, as a prefab does
     /// (`docs/design/state-machines.md`). Without the engine's own `locomotion`
     /// ([`crate::graphs::builtin_locomotion`]), which a host adds. By id.
-    pub fn graphs(
-        &self,
-    ) -> BTreeMap<String, std::sync::Arc<gamecraft_world::statemachine::Machine>> {
-        let mut out: BTreeMap<String, std::sync::Arc<gamecraft_world::statemachine::Machine>> =
-            BTreeMap::new();
+    pub fn graphs(&self) -> Vec<crate::graphs::GraphOf> {
+        let mut out: BTreeMap<String, crate::graphs::GraphOf> = BTreeMap::new();
         for pack in &self.packs {
             for (id, entry) in &pack.graphs {
                 match entry {
                     crate::graphs::GraphEntry::Machine(machine) => {
-                        out.insert(id.clone(), machine.clone());
+                        out.insert(
+                            id.clone(),
+                            crate::graphs::GraphOf {
+                                id: id.clone(),
+                                pack: Some(pack.manifest.id.clone()),
+                                machine: std::sync::Arc::clone(machine),
+                            },
+                        );
                     }
                     crate::graphs::GraphEntry::Removed => {
                         out.remove(id);
@@ -604,7 +608,7 @@ impl Project {
                 }
             }
         }
-        out
+        out.into_values().collect()
     }
 
     /// The machine `id`: a pack's ([`Self::graphs`]), else the engine's own `locomotion`.
@@ -612,10 +616,13 @@ impl Project {
         &self,
         id: &str,
     ) -> Option<std::sync::Arc<gamecraft_world::statemachine::Machine>> {
-        if let Some(machine) = self.graphs().get(id) {
-            return Some(machine.clone());
-        }
-        (id == crate::graphs::LOCOMOTION_ID).then(crate::graphs::builtin_locomotion)
+        self.graphs()
+            .into_iter()
+            .find(|g| g.id == id)
+            .map(|g| g.machine)
+            .or_else(|| {
+                (id == crate::graphs::LOCOMOTION_ID).then(crate::graphs::builtin_locomotion)
+            })
     }
 
     /// The layout of the inventory screen: the last pack's in load order that has a

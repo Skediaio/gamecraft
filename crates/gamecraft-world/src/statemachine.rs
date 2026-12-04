@@ -535,17 +535,23 @@ impl Machine {
 
     /// Parses and checks a machine from JSON.
     pub fn from_value(value: &Json, file: &str) -> Result<Machine, String> {
-        let machine: Machine = serde_json::from_value(value.clone()).map_err(|e| {
+        let machine = Machine::unchecked(value, file)?;
+        machine
+            .check()
+            .map_err(|invalid| format!("{file}: {invalid}"))?;
+        Ok(machine)
+    }
+
+    /// Parses a machine from JSON without checking it ([`Machine::check`]): for a check that
+    /// reports the problems one by one (`graph.check`).
+    pub fn unchecked(value: &Json, file: &str) -> Result<Machine, String> {
+        serde_json::from_value(value.clone()).map_err(|e| {
             let id = value
                 .get("id")
                 .and_then(Json::as_str)
                 .map_or_else(|| "?".to_string(), str::to_string);
             format!("{file}: graph `{id}`: not a valid state machine: {e}")
-        })?;
-        machine
-            .check()
-            .map_err(|invalid| format!("{file}: {invalid}"))?;
-        Ok(machine)
+        })
     }
 
     /// What is wrong with the machine (an error) and what is odd about it (warnings), each
@@ -589,7 +595,7 @@ impl Machine {
         problems.extend(self.check_states());
         if self.state(&self.start).is_none() {
             problems.push(Finding::new(
-                "start",
+                format!("start `{}`", self.start),
                 format!(
                     "no state of that name; the states are: {}",
                     listed(&self.ids())
@@ -767,7 +773,7 @@ impl Machine {
             let field = format!("transitions[{i}]");
             if t.from != ANY && self.state(&t.from).is_none() {
                 problems.push(Finding::new(
-                    format!("{field}.from"),
+                    format!("{field}.from `{}`", t.from),
                     format!(
                         "no state of that name (or `*` for every state); the states are: {}",
                         listed(&self.ids())
@@ -776,7 +782,7 @@ impl Machine {
             }
             if self.state(&t.to).is_none() {
                 problems.push(Finding::new(
-                    format!("{field}.to"),
+                    format!("{field}.to `{}`", t.to),
                     format!(
                         "no state of that name; the states are: {}",
                         listed(&self.ids())
@@ -793,10 +799,9 @@ impl Machine {
                 let at = format!("{field}.when[{k}]");
                 match self.parameter(&c.param) {
                     None => problems.push(Finding::new(
-                        format!("{at}.param"),
+                        format!("{at}.param `{}`", c.param),
                         format!(
-                            "the machine has no parameter {:?}; the parameters are: {}",
-                            c.param,
+                            "the machine has no parameter of that name; the parameters are: {}",
                             listed(
                                 &self
                                     .parameters
@@ -1848,7 +1853,7 @@ mod tests {
         assert!(e.contains("graph `x!`"), "{e}");
         assert!(e.contains("id: an id is 1 to 64"), "{e}");
         assert!(
-            e.contains("transitions[0].to: no state of that name; the states are: a"),
+            e.contains("transitions[0].to `nope`: no state of that name; the states are: a"),
             "{e}"
         );
         assert!(
@@ -1856,7 +1861,10 @@ mod tests {
             "{e}"
         );
         assert!(
-            e.contains("transitions[0].when[1].param: the machine has no parameter \"q\""),
+            e.contains(
+                "transitions[0].when[1].param `q`: the machine has no parameter of that name; \
+                 the parameters are: p"
+            ),
             "{e}"
         );
         let e = bad(
@@ -1883,7 +1891,7 @@ mod tests {
             r#"{"gamecraft_graph": 1, "id": "x", "name": "X", "start": "zz",
             "states": [{"id": "a", "clip": "c"}], "transitions": [{"from": "*", "to": "a", "fade_s": 99.0}]}"#,
         );
-        assert!(e.contains("start: no state of that name"), "{e}");
+        assert!(e.contains("start `zz`: no state of that name"), "{e}");
         assert!(e.contains("fade_s: a fade is 0 to 10 seconds"), "{e}");
         // Unknown fields are refused, as everywhere in a pack's files.
         let e = bad(
