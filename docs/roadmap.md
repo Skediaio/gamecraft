@@ -1213,7 +1213,9 @@ nothing was on the plain wheel before). The host commands `input.actions`, `inpu
 `aim` is an action (the right mouse button and the pad's left trigger, which no longer runs),
 and the window turns the stance's, the lean's and the free look's actions into the fields
 `sim.input` has (`stance`, `stance_adjust`, `lean_adjust`, `head_yaw_deg`, `head_pitch_deg`;
-`design/controls.md`, *From the actions to the simulation's fields*). Open:
+`design/controls.md`, *From the actions to the simulation's fields*). Done 2026-12-04:
+an unbound `stance_cycle` action lets a pack bind one key for the whole stance, with taps
+and holds using `hold_ms` (`design/controls.md`, *A click and a hold on one button*). Open:
 
 - the controls menu, drawn in the window and operated through the same commands;
 - `reload`: no field of `sim.input` yet, so the window holds its value and passes none on;
