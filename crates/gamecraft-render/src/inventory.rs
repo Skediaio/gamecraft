@@ -35,6 +35,9 @@ const REFUSAL_Y: f32 = 0.935;
 const LIST_X_MAX: f32 = 0.6;
 /// Most characters of a line; the rest is left out.
 const MAX_CHARS: usize = 64;
+/// Most characters of a sentence (a refusal names the command, the parameter and the nearest
+/// value); the rest is left out.
+pub(crate) const MAX_SENTENCE_CHARS: usize = 256;
 /// Most rows a pane places; the rest are summed up in one.
 const MAX_ROWS: usize = 256;
 
@@ -468,7 +471,11 @@ pub(crate) fn color32(color: [f64; 4], scale: f32) -> Color32 {
 }
 
 fn clipped(text: &str) -> String {
-    text.chars().take(MAX_CHARS).collect()
+    clipped_to(text, MAX_CHARS)
+}
+
+fn clipped_to(text: &str, cap: usize) -> String {
+    text.chars().take(cap).collect()
 }
 
 /// The text laid out on one line at capital height `caps`, at most [`MAX_CHARS`] characters.
@@ -478,8 +485,19 @@ pub(crate) fn galley_of(
     caps: f32,
     color: Color32,
 ) -> Arc<egui::Galley> {
+    galley_capped(painter, text, caps, color, MAX_CHARS)
+}
+
+/// [`galley_of`] with its own cap on the characters.
+fn galley_capped(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    cap: usize,
+) -> Arc<egui::Galley> {
     painter.layout_no_wrap(
-        clipped(text),
+        clipped_to(text, cap),
         FontId::proportional(caps * EM_OVER_CAPS),
         color,
     )
@@ -495,12 +513,24 @@ fn cut_with_ellipsis(
     color: Color32,
     max_w: f32,
 ) -> Arc<egui::Galley> {
-    let ellipsis = galley_of(painter, "\u{2026}", caps, color);
+    cut_capped(painter, text, caps, color, max_w, MAX_CHARS)
+}
+
+/// [`cut_with_ellipsis`] with its own cap on the characters.
+fn cut_capped(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+    cap: usize,
+) -> Arc<egui::Galley> {
+    let ellipsis = galley_capped(painter, "\u{2026}", caps, color, cap);
     let room = max_w - ellipsis.size().x;
     if room <= 0.0 {
-        return galley_of(painter, "", caps, color);
+        return galley_capped(painter, "", caps, color, cap);
     }
-    let whole = galley_of(painter, text, caps, color);
+    let whole = galley_capped(painter, text, caps, color, cap);
     let mut kept = String::new();
     if let Some(row) = whole.rows.first() {
         for glyph in &row.glyphs {
@@ -511,7 +541,7 @@ fn cut_with_ellipsis(
         }
     }
     kept.push('\u{2026}');
-    galley_of(painter, &kept, caps, color)
+    galley_capped(painter, &kept, caps, color, cap)
 }
 
 /// A line of text at capital height `caps`, its left edge at `x`, centred on `mid_y`; at most
@@ -524,12 +554,44 @@ pub(crate) fn text_at(
     color: Color32,
     max_w: f32,
 ) -> f32 {
+    text_capped(painter, text, (x, mid_y), caps, color, max_w, MAX_CHARS)
+}
+
+/// [`text_at`] for a sentence: [`MAX_SENTENCE_CHARS`] characters at most.
+pub(crate) fn text_sentence(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> f32 {
+    text_capped(
+        painter,
+        text,
+        (x, mid_y),
+        caps,
+        color,
+        max_w,
+        MAX_SENTENCE_CHARS,
+    )
+}
+
+fn text_capped(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+    cap: usize,
+) -> f32 {
     if max_w <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = galley_of(painter, text, caps, color);
+    let galley = galley_capped(painter, text, caps, color, cap);
     let galley = if galley.size().x > max_w {
-        cut_with_ellipsis(painter, text, caps, color, max_w)
+        cut_capped(painter, text, caps, color, max_w, cap)
     } else {
         galley
     };
@@ -967,9 +1029,9 @@ pub fn paint(
     if let Some(refusal) = &frame.view.refusal {
         let r = placed.refusal;
         let color = color32(colors.refusal, 1.0);
-        let whole = galley_of(painter, &refusal.text, caps, color);
+        let whole = galley_capped(painter, &refusal.text, caps, color, MAX_SENTENCE_CHARS);
         let galley = if whole.size().x > r.w {
-            cut_with_ellipsis(painter, &refusal.text, caps, color, r.w)
+            cut_capped(painter, &refusal.text, caps, color, r.w, MAX_SENTENCE_CHARS)
         } else {
             whole
         };

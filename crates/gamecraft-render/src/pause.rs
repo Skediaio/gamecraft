@@ -12,7 +12,7 @@
 //! window hit-tests the same ones ([`Placed::hit`]) to turn a click or the wheel into an
 //! operation of the menu.
 
-use crate::inventory::{Area, ListWindow, text_at, text_right, text_right_cut};
+use crate::inventory::{Area, ListWindow, text_at, text_right, text_right_cut, text_sentence};
 use crate::theme::Theme;
 use egui::Color32;
 use gamecraft_project::Palette;
@@ -589,7 +589,7 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2], theme:
     }
     // The refusal, in its own words, cut to the line.
     if let Some(refusal) = &view.refusal {
-        text_at(
+        text_sentence(
             painter,
             refusal,
             (placed.refusal.x, placed.refusal.centre()[1]),
