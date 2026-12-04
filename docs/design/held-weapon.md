@@ -805,6 +805,17 @@ picture. The window's sound of a shot takes the launcher and model of the slot i
   point (152 body and 925 gear pixels within 64 px of it, none within 32). The hand takes the
   socket's rotation, which is the weapon file's to place (the wrist straight along the
   forearm there, the fingers over the handguard).
+- **Prone at the hip in the first person**: a lying body's pose is the shoulder's (it is
+  always at the shoulder, `report.aim` 1) and its weapon is the view's lying hip's: the
+  support hand is 13.5 cm short of the handguard (0.73 m from the support shoulder, on the
+  mannequin), the fist on the grip. Older than the reload and the lowered poses; it shows
+  now that the body follows the weapon through every state. Either the view puts a lying
+  body's weapon where the third person does, or the pose reaches for the lying hip's.
+- **A look down at the hip** (`fp-look-down.png`, 2026-12-04): the still after the merge of the
+  weapon states differs from the one before by a few pixels of the body and the gear (63 % of
+  the pixels, by their edges), while the hip and the aimed stills at level are byte-identical
+  and the pose and the weapon's frame for that view are the same to five decimals. What moves
+  in the picture was not found: it is in the picture, not in the pose.
 - ~~The eye relief per optic: a stated constant until a pack needs an optic with its own. The
   field of view per optic is the focus's `focus_zoom` (2026-12-01, *Focus*); a true
   magnification (a picture seen through the optic at a narrower field than the eye's view

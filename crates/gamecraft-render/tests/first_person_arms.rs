@@ -588,15 +588,20 @@ fn near(
     (found, window)
 }
 
-/// The hands of the hidden character: both on the weapon it was drawn with.
-fn check_hands(r: &WorldRenderer, id: EntityId, what: &str) {
+/// The hands of the hidden character: both on the weapon it was drawn with. A weapon a vault
+/// lowers out of the view (`Held::lower`: it drops 20 cm and turns about the end of its
+/// stock, since 2026-12-04) may leave the support hand a couple of centimetres short of the
+/// handguard (`left_reached` is false under a centimetre): the weapon is out of the picture,
+/// and the pose reaches as far as the arm goes.
+fn check_hands(r: &WorldRenderer, id: EntityId, what: &str, lowered_by_a_vault: bool) {
     let held = r.hold_of(id).expect("the viewer's own pose is reported");
     println!("{what}: {:?}", held.report);
     assert!(held.report.supported, "{what}");
     assert!(held.report.right_miss_m < 0.02, "{what}: {:?}", held.report);
+    assert!(held.report.left_miss_m < 0.02, "{what}: {:?}", held.report);
     assert!(
-        held.report.left_reached && held.report.left_miss_m < 0.02,
-        "{what}: {:?}",
+        held.report.left_reached || lowered_by_a_vault,
+        "{what}: the support hand does not reach: {:?}",
         held.report
     );
 }
@@ -764,7 +769,7 @@ fn looking_down_shows_the_chest_and_the_carrier() {
         eyes(-60.0, 0.0),
     );
     save("fp-look-down.png", &p);
-    check_hands(&r, id, "looking down");
+    check_hands(&r, id, "looking down", false);
     // The ground, as this picture shows it where nothing stands: a corner of the sky-less
     // view (60 degrees down, 35 degrees of field: the top of the frame is still ground).
     let ground = [p.rgba[8 * 4], p.rgba[8 * 4 + 1], p.rgba[8 * 4 + 2]];
@@ -872,7 +877,8 @@ fn the_head_and_the_helmet_draw_nothing_in_the_first_person() {
 }
 
 /// The stills, 1280x720: the rifle at the hip, aimed, lowered (a vault), with gloves, and
-/// the look down at the chest; both hands on the weapon in each. Aimed, the eye the renderer
+/// the look down at the chest; both hands on the weapon in each (lowered by a vault, the
+/// support hand within 2 cm: the weapon is out of the view). Aimed, the eye the renderer
 /// reports for the body is the camera. Each still has its id picture beside it
 /// (`fp-id-rifle-*.png`): the body magenta, the gear green, the weapon orange.
 #[test]
@@ -905,7 +911,7 @@ fn the_first_person_stills() {
     stills.push(("look-down", Held::HIP, body(false, -60.0), eyes(-60.0, 0.0)));
     for (name, held, motion, camera) in &stills {
         let p = first_person(&mut r, &world, &hf, id, *held, *motion, *camera);
-        check_hands(&r, id, name);
+        check_hands(&r, id, name, held.lower > 0.5);
         let still = if *name == "look-down" {
             "fp-look-down.png".to_string()
         } else {
@@ -960,7 +966,7 @@ fn aimed_nothing_of_the_body_is_between_the_eye_and_the_sight() {
     let mut with = adapter.renderer();
     let (world, hf, id) = soldier(dressed());
     let a = first_person(&mut with, &world, &hf, id, aim, look, camera);
-    check_hands(&with, id, "aimed");
+    check_hands(&with, id, "aimed", false);
     let (cx, cy) = sight_point(&with, &world, &camera);
     assert!(
         (cx as f64 - f64::from(W) / 2.0).abs() <= 1.0
