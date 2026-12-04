@@ -1054,9 +1054,10 @@ fn in_the_first_person_a_reload_keeps_the_eye_at_the_camera_and_the_hands_on_the
 
 /// A weapon lowered on a toggle, half way down, or in the run's pose, in the first person: the
 /// weapon keeps the held view's own pose (`held::DOWN_M`, `held::RUN_M`) and the body follows
-/// it as it follows any weapon the view drew: off the sights whatever the aim says (no weld,
-/// nothing moved for the eye), the right fist on the grip and the support hand on the
-/// handguard, at the hip and with the aim on.
+/// it as it follows any weapon the view drew: off the sights by how far the weapon is down (all
+/// the way down, no weld and nothing moved for the eye), the right fist on the grip and the
+/// support hand on the handguard, at the hip and with the aim on, standing and crouched. A body
+/// that lies is never drawn lowered (`held::root_frame`, as the third person is not).
 #[test]
 fn in_the_first_person_a_lowered_or_running_weapon_is_held_with_both_hands() {
     // How far the palm may be from the handguard (measured 0.0000 m in every case).
