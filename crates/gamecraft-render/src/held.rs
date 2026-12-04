@@ -90,11 +90,11 @@ pub const NEAR_EYE_M: f64 = crate::camera::NEAR_EYE_M;
 /// up to this is looked through as a weld is ([`sight_near_m`]); the default relief (0.2, at
 /// arm's length) is drawn as it always was.
 pub const IRON_WELD_MAX_M: f64 = 0.10;
-/// Through a weld, how far beyond the sight point the near plane goes, metres: the rear
-/// sight's own body (its aperture, its leaf) is no deeper than this behind its sight point,
-/// so it is not drawn over the middle of the view; what stands past it (the front post, the
-/// sight's ears) is.
-pub const IRON_NEAR_MARGIN_M: f64 = 0.005;
+/// Through a weld, how far beyond the sight point the near plane goes, metres: a rear
+/// sight's block (an aperture, a leaf) is a couple of centimetres deep around its sight
+/// point, so it is not drawn over the middle of the view; what stands past it (the front
+/// post, the sight's ears, the receiver's top) is.
+pub const IRON_NEAR_MARGIN_M: f64 = 0.02;
 /// While the sight point of a telescopic lens is nearer than this to the view's axis,
 /// metres, the eye looks through the eyepiece ([`eye_at_the_eyepiece`]): half the clear
 /// radius of a 15 mm eyepiece. About 95 % of the way from the hip to the sights with the
@@ -397,6 +397,9 @@ pub fn fov_focused_deg(base_deg: f64, aim: f64, focus: f64, hip: Focus, sight: F
 /// declares neither, or one whose true field is as wide as the plain aimed view or wider.
 pub fn lens_magnification(lens: Option<&Lens>, base_deg: f64) -> Option<f64> {
     let lens = lens?;
+    if !base_deg.is_finite() {
+        return None;
+    }
     let aimed = deg_to_rad(fov_deg(base_deg, 1.0) / 2.0).tan();
     let declared = match lens.field_of_view_deg {
         Some(field) => aimed / deg_to_rad(field / 2.0).tan(),
@@ -471,9 +474,9 @@ pub fn sight_near_m(aim: f64, carried: Option<&Carried>) -> f64 {
 }
 
 /// Whether the eye looks through the eyepiece of the sight point `sight_m` of a weapon drawn
-/// with `root` ([`root_frame`]), seen from `eye` along `forward`: the sight point is nearer
-/// than [`LOOK_THROUGH_OFFSET_M`] to the view's axis (the eye is on the sight line). Numbers
-/// that are not finite are not looking through.
+/// with `root` ([`root_frame`]), seen from `eye` along `forward`: the sight point is ahead
+/// of the eye and nearer than [`LOOK_THROUGH_OFFSET_M`] to the view's axis (the eye is on the
+/// sight line). Numbers that are not finite are not looking through.
 pub fn eye_at_the_eyepiece(eye: DVec3, forward: DVec3, root: DMat4, sight_m: [f64; 3]) -> bool {
     let Some(axis) = forward.try_normalize() else {
         return false;
@@ -488,8 +491,9 @@ pub fn eye_at_the_eyepiece(eye: DVec3, forward: DVec3, root: DMat4, sight_m: [f6
         return false;
     }
     let to_sight = root.transform_point3(DVec3::from_array(sight_m)) - eye;
-    let aside = to_sight - axis * to_sight.dot(axis);
-    aside.length() < LOOK_THROUGH_OFFSET_M
+    let ahead = to_sight.dot(axis);
+    let aside = to_sight - axis * ahead;
+    ahead > 0.0 && aside.length() < LOOK_THROUGH_OFFSET_M
 }
 
 /// The weapon's lag behind a fast turn ([`Sway`]), steadied while the view focuses: scaled
@@ -1729,16 +1733,15 @@ mod tests {
             "{}",
             at_four / at_one
         );
-        // Focused on the sights: the lens first, then the focus's share of what is left.
+        // Focused on the sights: the lens first, then the focus's share of the field that is
+        // left, as the focus narrows the plain view (a share of the field, not of its
+        // tangent): 11.36 degrees.
         let both = fov_lens_deg(BASE, 1.0, 1.0, plain, plain, Some(&four));
-        assert!(
-            (tangent(both) - tangent(aimed_plain) / 4.0 * FOCUS_ZOOM_DEFAULT).abs() < 1e-12,
-            "{both}"
-        );
         assert!(
             (both - aimed * FOCUS_ZOOM_DEFAULT).abs() < 1e-12,
             "{both} against {aimed}"
         );
+        assert!((both - 11.36).abs() < 0.01, "{both}");
         // At the hip the lens does nothing, focused or not.
         assert!((fov_lens_deg(BASE, 0.0, 0.0, plain, plain, Some(&four)) - BASE).abs() < 1e-12);
         assert!(
@@ -1783,8 +1786,22 @@ mod tests {
             ..Lens::PLAIN
         };
         assert_eq!(lens_magnification(Some(&wide), BASE), None);
-        // Numbers that are not finite: the plain view's own answer.
-        assert!(fov_lens_deg(BASE, f64::NAN, 0.0, plain, plain, Some(&four)).is_nan());
+        // Numbers that are not finite: the plain view's own answer (never a field that is
+        // not a number).
+        assert_eq!(
+            fov_lens_deg(BASE, f64::NAN, 0.0, plain, plain, Some(&four)),
+            BASE
+        );
+        assert_eq!(
+            lens_field_of_view_deg(
+                Some(&Lens {
+                    magnification: f64::NAN,
+                    ..Lens::PLAIN
+                }),
+                BASE
+            ),
+            fov_deg(BASE, 1.0)
+        );
         assert_eq!(
             lens_magnification(
                 Some(&Lens {

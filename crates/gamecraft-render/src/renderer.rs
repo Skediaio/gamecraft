@@ -1885,6 +1885,10 @@ pub struct WorldRenderer {
     /// The eyepiece of a telescopic sight the eye looks through, as the last placing of the
     /// held weapon left it ([`crate::scope`]); `None` when it looks at anything else.
     scope: Option<ScopeFrame>,
+    /// The optic looked through, where it would be drawn if it were (its group, its place in
+    /// the group's list, its matrix), as the last [`Self::place_held`] left it: the model is
+    /// out of the picture, but its dot is drawn from there, on the sight's line.
+    held_lens_frame: Option<(usize, usize, Mat4)>,
     /// For every model shown on the hidden character's weapon, its frame relative to the
     /// weapon's own ([`attachments::relative`]), by mount, at the last sync: the weapon itself
     /// at the identity, and what is mounted on it. A slot's model has nothing mounted on it.
@@ -2490,6 +2494,7 @@ impl WorldRenderer {
             held: None,
             carried: None,
             scope: None,
+            held_lens_frame: None,
             held_frames: Vec::new(),
             hands: BTreeMap::new(),
             held_groups: Vec::new(),
@@ -3352,6 +3357,7 @@ impl WorldRenderer {
             hands,
             ..
         } = self;
+        let lens_frame = self.held_lens_frame;
         let eye = DVec3::from_array(camera.position);
         let kick_of = |entity: EntityId| -> Mat4 {
             playback
@@ -3409,6 +3415,12 @@ impl WorldRenderer {
                             && held_groups.contains(&(g, listed))
                         {
                             if let Some(&frame) = group.instances.get(listed) {
+                                // The optic looked through is drawn far below the world, and
+                                // its dot would be too: it is drawn where the optic would be.
+                                let frame = match lens_frame {
+                                    Some((lg, la, plain)) if lg == g && la == listed => plain,
+                                    _ => frame,
+                                };
                                 frames.push((id, frame, true));
                             }
                             continue;
@@ -4527,6 +4539,7 @@ impl WorldRenderer {
     /// would be, as [`Self::move_characters`] put it.
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
         self.held_groups.clear();
+        self.held_lens_frame = None;
         // Nothing held from here on: the muzzle of what was held the frame before is not
         // where a flash of this frame shows.
         self.held_muzzle = None;
@@ -4584,7 +4597,7 @@ impl WorldRenderer {
         let left_out: Option<&Mount> = looking_through
             .then_some(&carried)
             .and_then(|carried| carried.lens_model.as_ref());
-        let moved: Vec<(usize, usize, Mat4)> = self
+        let moved: Vec<(usize, usize, Mat4, Option<Mat4>)> = self
             .built
             .characters
             .iter()
@@ -4601,19 +4614,24 @@ impl WorldRenderer {
                             .iter()
                             .find(|(m, _)| m == mount)
                             .map(|(_, f)| *f)?;
-                        let matrix = (root * frame).as_mat4() * kick;
+                        let plain = (root * frame).as_mat4() * kick;
                         // The optic looked through is out of the picture: far below the world.
+                        // Where it would be is kept for its dot.
                         let matrix = if looking_through && left_out == Some(mount) {
-                            Mat4::from_translation(Vec3::new(0.0, -HELD_LENS_BELOW_M, 0.0)) * matrix
+                            Mat4::from_translation(Vec3::new(0.0, -HELD_LENS_BELOW_M, 0.0)) * plain
                         } else {
-                            matrix
+                            plain
                         };
-                        Some((g, group.listed_at(at)?, matrix))
+                        let looked_through = (matrix != plain).then_some(plain);
+                        Some((g, group.listed_at(at)?, matrix, looked_through))
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.held_groups = moved.iter().map(|(g, at, _)| (*g, *at)).collect();
+        self.held_groups = moved.iter().map(|(g, at, _, _)| (*g, *at)).collect();
+        self.held_lens_frame = moved
+            .iter()
+            .find_map(|(g, at, _, plain)| plain.map(|plain| (*g, *at, plain)));
         // Where the weapon itself was drawn, for the parts that come loose from it: only when
         // something was drawn on the frame.
         self.held_frame = (!moved.is_empty()).then_some(root * weapon_frame * kick_d);
@@ -4623,7 +4641,7 @@ impl WorldRenderer {
             posed,
             ..
         } = self;
-        for (g, at, matrix) in moved {
+        for (g, at, matrix, _) in moved {
             let Some(group) = built.characters.get_mut(g) else {
                 continue;
             };

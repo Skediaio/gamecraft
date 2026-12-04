@@ -78,7 +78,9 @@ impl ScopeFrame {
             match size_of(image).map(|(w, h)| (f64::from(w), f64::from(h))) {
                 Some((w, h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => {
                     let half_h = image_px(field);
-                    let half_w = half_h.map(|h| h * w / h).filter(|w| w.is_finite());
+                    let half_w = half_h
+                        .map(|half| half * w / h)
+                        .filter(|half| half.is_finite());
                     if let (Some(half_w), Some(half_h)) = (half_w, half_h) {
                         let corners = [
                             (centre.0 - half_w, centre.1 - half_h),
@@ -148,9 +150,10 @@ fn image_quad(image: &str, [(x0, y0), (x1, y1)]: [(f64, f64); 2]) -> Quad {
 }
 
 /// The dark edge of the eyepiece: the picture outside a disc of `radius` pixels around
-/// `centre`, as straight black quads over the white pixel. Each is a triangle from the centre
-/// two radii long whose base lies on the circle: together they cover everything outside the
-/// disc and a hair inside it (the polygon's chords), so the disc shows clear to its edge.
+/// `centre`, as straight black quads over the white pixel. Each covers the strip between
+/// two neighbouring points of a polygon of [`EYEPIECE_EDGES`] sides, from the circle out to
+/// twice the picture's farthest corner, so together they cover everything outside the disc
+/// and a hair inside it (the polygon's chords): the disc shows clear to its edge.
 pub(crate) fn edge_quads(
     centre: (f64, f64),
     radius: f64,
@@ -158,8 +161,7 @@ pub(crate) fn edge_quads(
     height: u32,
 ) -> impl Iterator<Item = Quad> {
     let (cx, cy) = centre;
-    // The corners of the picture must be covered: a fan of chords two radii long reaches
-    // sqrt(3) radii from the centre at its narrowest, between the points.
+    // The corners of the picture must be covered.
     let reach = [
         (0.0, 0.0),
         (f64::from(width), 0.0),
@@ -173,15 +175,17 @@ pub(crate) fn edge_quads(
     (0..EYEPIECE_EDGES).map(move |k| {
         let a0 = core::f64::consts::TAU * (k as f64) / (EYEPIECE_EDGES as f64);
         let a1 = core::f64::consts::TAU * ((k + 1) as f64) / (EYEPIECE_EDGES as f64);
-        // The triangle's points on the circle, and its apex: the point beyond the chord's
-        // middle, away from the centre, far enough to cover the picture.
-        let mid = (a0 + a1) * 0.5;
-        let on = |angle: f64| [cx + radius * angle.cos(), cy + radius * angle.sin()];
-        let apex = [cx + far * mid.cos(), cy + far * mid.sin()];
-        let p0 = on(a0);
-        let p1 = on(a1);
-        // A quad as a triangle: the last corner repeats the third.
-        Quad::new(WHITE, [p0, p1, apex, apex], [[0.5, 0.5]; 4], 1.0).tinted([0.0, 0.0, 0.0, 1.0])
+        // The strip's corners: the two points on the circle and the two where the rays
+        // through them are far enough to cover the picture.
+        let on =
+            |angle: f64, distance: f64| [cx + distance * angle.cos(), cy + distance * angle.sin()];
+        Quad::new(
+            WHITE,
+            [on(a0, radius), on(a1, radius), on(a1, far), on(a0, far)],
+            [[0.5, 0.5]; 4],
+            1.0,
+        )
+        .tinted([0.0, 0.0, 0.0, 1.0])
     })
 }
 
@@ -194,7 +198,7 @@ mod tests {
             lens,
             eye_relief_m: relief,
             camera: Camera::first_person_from(DVec3::ZERO, 0.0),
-            sight: DVec3::Z,
+            sight: DVec3::NEG_Z,
         }
     }
 
@@ -220,29 +224,44 @@ mod tests {
 
     #[test]
     fn the_reticle_image_is_the_true_field_of_the_lens_and_sits_on_the_sight_line() {
-        // A 4x lens with a reticle image 200 x 100: the tangent of half its true field is a
-        // quarter of the tangent of half the base field, and the image is that tall.
-        let f = frame(lens(Some("ui/reticles/crosshair.png"), None), 0.09);
+        // A 4x lens with a reticle image 200 x 100, in the picture the renderer draws
+        // through it, at the lens's own field: the image's height is the lens's true field
+        // against the picture's, so it is as tall as the picture, and twice as wide.
+        let mut f = frame(lens(Some("ui/reticles/crosshair.png"), None), 0.09);
+        f.camera.fov_y_deg = crate::held::fov_lens_deg(
+            70.0,
+            1.0,
+            0.0,
+            Default::default(),
+            Default::default(),
+            Some(&f.lens),
+        );
         let mut sizes = |_: &str| Some((200u32, 100u32));
         let (quads, problems) = f.quads(1280, 720, &mut sizes);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(quads.len(), 1, "no eyepiece: the image alone");
-        let field = crate::held::lens_field_of_view_deg(Some(&f.lens), f.camera.fov_y_deg);
+        let field =
+            crate::held::lens_field_of_view_deg(Some(&f.lens), crate::camera::FIRST_PERSON_FOV_DEG);
+        assert!((field - f.camera.fov_y_deg).abs() < 1e-9, "{field}");
         let half_h =
             360.0 * deg_to_rad(field / 2.0).tan() / deg_to_rad(f.camera.fov_y_deg / 2.0).tan();
+        assert!(
+            (half_h - 360.0).abs() < 1e-9,
+            "as tall as the picture: {half_h}"
+        );
         let quad = &quads[0];
-        assert!(
-            (quad.corners[2][1] - 360.0 - half_h).abs() < 1e-3,
-            "{quad:?}"
-        );
-        assert!(
-            (quad.corners[0][1] - 360.0 + half_h).abs() < 1e-3,
-            "{quad:?}"
-        );
-        assert!(
-            (quad.corners[0][0] - 640.0 + half_h * 2.0).abs() < 1e-3,
-            "{quad:?}"
-        );
+        // Centre of the picture, as tall as it, twice as wide (200 x 100).
+        for (corner, want) in quad.corners.iter().zip([
+            (640.0 - half_h * 2.0, 360.0 - half_h),
+            (640.0 + half_h * 2.0, 360.0 - half_h),
+            (640.0 + half_h * 2.0, 360.0 + half_h),
+            (640.0 - half_h * 2.0, 360.0 + half_h),
+        ]) {
+            assert!(
+                (corner[0] - want.0).abs() < 1e-3 && (corner[1] - want.1).abs() < 1e-3,
+                "{quad:?}, half height {half_h}"
+            );
+        }
         assert_eq!(quad.image, "ui/reticles/crosshair.png");
         assert_eq!(quad.uv, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     }
@@ -285,10 +304,12 @@ mod tests {
         );
         // A point inside the disc is covered by none of them; the four corners of the
         // picture and the middle of each edge, by at least one.
+        // A quad is two triangles, along the diagonal from its first to its third corner.
         let covered = |p: (f64, f64)| {
-            quads
-                .iter()
-                .any(|q| in_triangle(p, q.corners[0], q.corners[1], q.corners[2]))
+            quads.iter().any(|q| {
+                in_triangle(p, q.corners[0], q.corners[1], q.corners[2])
+                    || in_triangle(p, q.corners[0], q.corners[2], q.corners[3])
+            })
         };
         for k in 0..EYEPIECE_EDGES {
             let a = core::f64::consts::TAU * (k as f64) / (EYEPIECE_EDGES as f64);
