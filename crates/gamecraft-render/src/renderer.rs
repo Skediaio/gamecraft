@@ -9605,7 +9605,10 @@ mod tests {
         let stowed = BTreeMap::from([(id, Hands::on_document(1))]);
         let back = mount_socket(&world, e, &optic, &stowed).unwrap();
         assert_eq!(back.0, "back");
-        assert!((back.1.w_axis.y - 0.7).abs() < 1e-12, "{back:?}");
+        // On the back's socket (0.5 m up) and the rail above the rifle's origin (0.1 m): a
+        // mount sits on its socket whatever its own scale, which is in its axes.
+        assert!((back.1.w_axis.y - 0.6).abs() < 1e-12, "{back:?}");
+        assert_eq!(back.1.x_axis.x, 2.0, "the optic's scale is its own");
         // A model without a hand holds nothing at the hand's place.
         world.set_model_sockets(BTreeMap::from([(
             "models/crate.glb".into(),
