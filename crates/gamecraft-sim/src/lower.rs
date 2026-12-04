@@ -359,10 +359,13 @@ mod tests {
         run.run = false;
         run.forward = 0.0;
         let mut ups = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..11 {
             ups.push(s.gate(id, Some(&run), &Posture::default(), 10));
         }
         assert!(ups.iter().all(|g| !g.fires), "no shot asked for is left");
-        assert!(ups[9].up, "up after the whole raise");
+        assert!(
+            !ups[9].up && ups[10].up,
+            "up after the whole raise, its first tick counting for itself"
+        );
     }
 }
