@@ -1030,6 +1030,8 @@ fn a_slots_model_is_drawn_with_its_attachments_as_the_mounted_weapon_is() {
         );
         r.set_hidden_character(None);
         r.set_held(None);
+        // A character is listed again, body and all, by the sync after it is unhidden.
+        assert!(r.sync(&loadout, Some(&hf)).is_empty());
         evidence(&format!("third-person-{name}.png"), &still(&mut r, side()));
     }
 }
@@ -1146,6 +1148,7 @@ fn a_slot_without_a_model_holds_what_the_model_mounts_at_the_hand() {
     );
     r.set_hidden_character(None);
     r.set_held(None);
+    assert!(r.sync(&loadout, Some(&hf)).is_empty());
     evidence("third-person-fallback-sidearm.png", &still(&mut r, side()));
 }
 
