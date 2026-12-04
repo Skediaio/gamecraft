@@ -626,6 +626,10 @@ fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
         r.hold_of(id).expect("held").weapon.as_dmat4()
     };
     let bore = |w: DMat4| w.transform_vector3(DVec3::NEG_Z).normalize();
+    // Where the muzzle is: 0.5 m along the bore from the weapon's origin (the example
+    // weapon is about that long).
+    let muzzle = |w: DMat4| w.transform_point3(DVec3::new(0.0, 0.0, -0.5));
+    let level_muzzle = muzzle(level);
     let mut heights = Vec::new();
     for (name, down) in [
         (
@@ -661,18 +665,18 @@ fn the_lowered_weapon_and_the_run_s_pose_show_in_both_persons() {
             pitch < -20.0,
             "{name}: the muzzle is {pitch} degrees from level"
         );
-        heights.push((name, w.w_axis.y));
+        heights.push((name, muzzle(w).y));
         let p = picture(&mut r, side());
         save(&format!("down-third-side-{name}.png"), &p);
     }
     assert!(
-        heights[0].1 < level.w_axis.y - 0.05 && heights[2].1 < level.w_axis.y - 0.05,
-        "lower than the low ready ({}): {heights:?}",
-        level.w_axis.y
+        heights[0].1 < level_muzzle.y - 0.15 && heights[2].1 < level_muzzle.y - 0.15,
+        "the muzzle lower than the low ready's ({}): {heights:?}",
+        level_muzzle.y
     );
     assert!(
         heights[1].1 > heights[0].1,
-        "half way up is higher than lowered: {heights:?}"
+        "half way up the muzzle is higher than lowered: {heights:?}"
     );
     // Through the eyes: low and off the sights, the run's pose low and across.
     for (name, down) in [

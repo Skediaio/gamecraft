@@ -79,20 +79,31 @@ pub const BOB_CADENCE_POWER: f64 = 0.3;
 /// How long the view takes to narrow into its focus, or back, seconds.
 pub const FOCUS_EASE_S: f64 = 0.2;
 /// How far the weapon drops out of the view while it is lowered (the character is on a
-/// vault: both hands on the wall), metres down at the hip.
+/// vault: both hands on the wall; a weapon slot changes), metres, once its muzzle has come
+/// down.
 pub const LOWER_M: f64 = 0.2;
 /// How far the muzzle drops while the weapon is lowered, degrees.
 pub const LOWER_DEG: f64 = 40.0;
-/// The run's pose through the eyes (`docs/design/held-weapon.md`, *The run pose*): the weapon
-/// drops this far, comes this far back and to the left, metres, and its muzzle turns this far
-/// down and this far across to the left, rolled a little, degrees. **Estimates**, to be
-/// matched by a play test.
-pub const RUN_DROP_M: f64 = 0.08;
-pub const RUN_LEFT_M: f64 = 0.05;
-pub const RUN_BACK_M: f64 = 0.03;
-pub const RUN_PITCH_DEG: f64 = 35.0;
-pub const RUN_YAW_DEG: f64 = 20.0;
-pub const RUN_ROLL_DEG: f64 = 10.0;
+/// The point the lowered weapon turns about, metres from its origin in the view's axes: the
+/// end of a stock, up and behind the origin, which stays by the shoulder while the muzzle
+/// goes down and out of the view (turned about its origin, the stock would swing up into
+/// the eye).
+pub const LOWER_PIVOT_M: [f64; 3] = [0.0, 0.12, 0.4];
+/// The weapon lowered on a toggle through the eyes (`docs/design/held-weapon.md`, *Lowered
+/// on a toggle*): where its origin sits, metres in the view's axes (+X right, +Y up, -Z
+/// forward), and its turn `[pitch, yaw, roll]` degrees. Low, the weapon lies across the
+/// lower view from the right, its muzzle down and towards the left; its stock, which rises
+/// behind the origin as the muzzle drops, is turned out past the right edge of the view, so
+/// the weapon does not fill the view from beside the eye. **Estimates**, to be matched by a
+/// play test.
+pub const DOWN_M: [f64; 3] = [0.14, -0.3, -0.3];
+pub const DOWN_DEG: [f64; 3] = [-35.0, 30.0, 0.0];
+/// The run's pose through the eyes (`docs/design/held-weapon.md`, *The run pose*): where its
+/// origin sits and its turn, as the lowered pose's: lower, further ahead and turned further
+/// across, the muzzle out of the view at the lower left. **Estimates**, to be matched by a
+/// play test.
+pub const RUN_M: [f64; 3] = [0.14, -0.32, -0.34];
+pub const RUN_DEG: [f64; 3] = [-35.0, 40.0, 10.0];
 
 /// How far something has moved between off (0) and on (1), over time, eased: what is asked
 /// starts a move from wherever it is, and the rest of the way takes the whole time in
@@ -305,6 +316,11 @@ pub struct Held {
     /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
     /// character's body is on a vault.
     pub lower: f64,
+    /// How far the weapon is lowered on a toggle, 0 to 1 (`docs/design/held-weapon.md`,
+    /// *Lowered on a toggle*): its own low pose, [`DOWN_M`] and [`DOWN_DEG`], whatever the
+    /// aim says. What the simulation says of it is handed over by the window
+    /// ([`Held::down`]).
+    pub down: f64,
     /// How far the weapon is in the run's pose, 0 to 1 (`docs/design/held-weapon.md`, *The
     /// run pose*): low and across the view, the muzzle down, as the third person's is. What
     /// the simulation says of it is handed over by the window ([`Held::running`]).
@@ -326,6 +342,7 @@ impl Held {
         lying: 0.0,
         obstruct: Obstruct::NONE,
         lower: 0.0,
+        down: 0.0,
         run: 0.0,
         reload: None,
     };
@@ -366,16 +383,21 @@ impl Held {
         }
     }
 
+    /// The same, `down` of the way into the lowered pose of a toggle (0 to 1).
+    pub fn lowered_by(self, down: f64) -> Held {
+        Held { down, ..self }
+    }
+
     /// The same, `run` of the way into the run's pose (0 to 1).
     pub fn running(self, run: f64) -> Held {
         Held { run, ..self }
     }
 
-    /// The same, as far down as [`hold::Down`] says: lowered on a toggle (dropped, its muzzle
-    /// down, as a vault lowers it) and in the run's pose.
+    /// The same, as far down as [`hold::Down`] says: lowered on a toggle (its low pose) and
+    /// in the run's pose; apart from [`Held::lower`], the drop of a vault or a switch.
     pub fn down(self, down: crate::hold::Down) -> Held {
         Held {
-            lower: self.lower.max(f64::from(down.lowered)),
+            down: f64::from(down.lowered),
             run: f64::from(down.run),
             ..self
         }
@@ -572,10 +594,32 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     let aim = held.aim.clamp(0.0, 1.0);
     let mut turn = turn.slerp(DQuat::IDENTITY, aim);
     let mut at = hip.lerp(aimed, aim);
-    // Lowered: the weapon drops and its muzzle comes down, about the view's x axis.
-    let lower = held.lower.clamp(0.0, 1.0);
-    turn *= DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
-    at -= DVec3::Y * (LOWER_M * lower);
+    // A pose of its own from wherever the weapon is: to `at` and `turn` by the amount.
+    let pose = |at: &mut DVec3, turn: &mut DQuat, share: f64, to: DVec3, to_turn: DQuat| {
+        *at = at.lerp(to, share);
+        *turn = turn.slerp(to_turn, share);
+    };
+    // Lowered on a toggle: low at the right, its muzzle down and a little across, whatever
+    // the aim says.
+    let down = if held.down.is_finite() {
+        held.down.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if down > 0.0 {
+        pose(
+            &mut at,
+            &mut turn,
+            down,
+            DVec3::from(DOWN_M),
+            DQuat::from_euler(
+                EulerRot::YXZ,
+                deg_to_rad(DOWN_DEG[1]),
+                deg_to_rad(DOWN_DEG[0]),
+                deg_to_rad(DOWN_DEG[2]),
+            ),
+        );
+    }
     // The run's pose: low and across the view, the muzzle down and turned to the left.
     let run = if held.run.is_finite() {
         held.run.clamp(0.0, 1.0)
@@ -583,10 +627,27 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         0.0
     };
     if run > 0.0 {
-        turn *= DQuat::from_rotation_y(deg_to_rad(RUN_YAW_DEG) * run)
-            * DQuat::from_rotation_x(-deg_to_rad(RUN_PITCH_DEG) * run)
-            * DQuat::from_rotation_z(deg_to_rad(RUN_ROLL_DEG) * run);
-        at += DVec3::new(RUN_LEFT_M, -RUN_DROP_M, RUN_BACK_M) * run;
+        pose(
+            &mut at,
+            &mut turn,
+            run,
+            DVec3::from(RUN_M),
+            DQuat::from_euler(
+                EulerRot::YXZ,
+                deg_to_rad(RUN_DEG[1]),
+                deg_to_rad(RUN_DEG[0]),
+                deg_to_rad(RUN_DEG[2]),
+            ),
+        );
+    }
+    // Lowered while the character vaults or a slot changes: turned about the end of its
+    // stock, so the stock stays by the shoulder, and dropped out of the view.
+    let lower = held.lower.clamp(0.0, 1.0);
+    if lower > 0.0 {
+        let turn_lower = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+        let stock = at + DVec3::from(LOWER_PIVOT_M);
+        at = stock + turn_lower * (at - stock) - DVec3::Y * (LOWER_M * lower);
+        turn *= turn_lower;
     }
     // A reload under way: the weapon tilts as the third person's does, about its origin
     // (where its grip is), and is brought to where the magazine is changed, by the tilt's
@@ -744,17 +805,21 @@ pub fn lower_over(progress: f64) -> f64 {
 }
 
 /// The frame a model is drawn on while it is lowered `lower` (0 to 1) where it would otherwise
-/// sit at `frame`, in a parent whose +Y is up (a character's model, a view): dropped
-/// [`LOWER_M`] down the parent's, and its muzzle turned [`LOWER_DEG`] down about its own
-/// origin, as [`root_frame`] lowers a held weapon.
+/// sit at `frame`, in a parent whose +Y is up and whose -Z is forward (a view): turned about
+/// the end of its stock ([`LOWER_PIVOT_M`] from its origin), its muzzle [`LOWER_DEG`] down, and
+/// dropped [`LOWER_M`] down the parent's, as [`root_frame`] lowers a held weapon.
 pub fn lowered(frame: DMat4, lower: f64) -> DMat4 {
     if !(lower.is_finite() && lower > 0.0) {
         return frame;
     }
     let lower = lower.clamp(0.0, 1.0);
+    let turn = DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+    let stock = frame.w_axis.truncate() + DVec3::from(LOWER_PIVOT_M);
     DMat4::from_translation(DVec3::new(0.0, -LOWER_M * lower, 0.0))
+        * DMat4::from_translation(stock)
+        * DMat4::from_rotation_translation(turn, DVec3::ZERO)
+        * DMat4::from_translation(-(stock - frame.w_axis.truncate()))
         * frame
-        * DMat4::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower)
 }
 
 /// What a character carries, for the first person: its weapon, how the weapon is held, and the
@@ -947,6 +1012,43 @@ mod tests {
         yaw_forward(yaw_deg) * p.cos() + DVec3::Y * p.sin()
     }
 
+    /// The tangent of half a 70 degree view.
+    fn edge() -> f64 {
+        35.0_f64.to_radians().tan()
+    }
+
+    /// Whether a point of a 70 degree view, 16 to 9, seen from the eye, is in the picture.
+    fn in_view(p: DVec3) -> bool {
+        let half = edge();
+        p.z < 0.0 && p.y.abs() < p.z.abs() * half && p.x.abs() < p.z.abs() * half * 16.0 / 9.0
+    }
+
+    /// The corners of the example weapon's stock at `z` behind its origin, in its own axes:
+    /// the box from 10 to 40 cm behind its origin and 10 to 14 cm over it.
+    fn stock(z: f64) -> Vec<DVec3> {
+        [-0.015, 0.015]
+            .iter()
+            .flat_map(|x| [0.1, 0.14].iter().map(move |y| DVec3::new(*x, *y, z)))
+            .collect()
+    }
+
+    /// Whether the stock of a weapon on `frame` stays where it should in a 70 degree view:
+    /// its end (40 cm behind the origin) out of the view, its middle (25 cm) no further in
+    /// than the right third of the view's width. What is said of each point with `said`.
+    fn stock_stays_out(frame: DMat4, said: &str) {
+        for stock in stock(0.4) {
+            let p = frame.transform_point3(stock) - EYE;
+            assert!(!in_view(p), "{said}: the end of the stock out: {p}");
+        }
+        for stock in stock(0.25) {
+            let p = frame.transform_point3(stock) - EYE;
+            assert!(
+                !in_view(p) || p.x > 0.7 * p.z.abs() * edge() * 16.0 / 9.0,
+                "{said}: the stock along the right edge: {p}"
+            );
+        }
+    }
+
     /// The direction a frame's -Z points, as (yaw, pitch) degrees.
     fn pointing(frame: DMat4) -> (f64, f64) {
         let ahead = -frame.z_axis.truncate();
@@ -964,26 +1066,99 @@ mod tests {
         let lowered =
             |lower: f64| root_frame(EYE, look(0.0, 0.0), Held { lower, ..Held::HIP }, &level);
         let down = lowered(1.0).unwrap();
-        assert!(
-            (up.w_axis.y - down.w_axis.y - LOWER_M).abs() < 1e-9,
-            "the weapon drops {} m: {} against {}",
-            LOWER_M,
-            up.w_axis.y,
-            down.w_axis.y
-        );
         let (_, up_pitch) = pointing(up);
         let (_, down_pitch) = pointing(down);
         assert!(
             (up_pitch - down_pitch - LOWER_DEG).abs() < 1e-9,
             "its muzzle comes down {LOWER_DEG} degrees: {down_pitch}"
         );
-        // Half way is half of each; beyond the whole is no further; not a number draws nothing.
+        // Turned about the end of its stock: that stays where it was, less the drop, and the
+        // origin goes down by more than the drop.
+        let stock = |f: DMat4| f.transform_point3(DVec3::from(LOWER_PIVOT_M));
+        let stock_up = stock(up);
+        let stock_down = stock(down);
+        assert!(
+            ((stock_up - stock_down) - DVec3::Y * LOWER_M).length() < 1e-9,
+            "the stock's end drops {} m and stays: {} against {}",
+            LOWER_M,
+            stock_up,
+            stock_down
+        );
+        assert!(
+            up.w_axis.y - down.w_axis.y > LOWER_M,
+            "the origin goes down by more than the drop: {} against {}",
+            up.w_axis.y,
+            down.w_axis.y
+        );
+        // The muzzle, a metre ahead of the origin, is out of the view: below the bottom edge
+        // of a 70 degree view where it is ahead.
+        let muzzle = |f: DMat4| f.transform_point3(DVec3::new(0.0, 0.0, -0.75));
+        let m = muzzle(down) - EYE;
+        assert!(
+            m.y < m.z.abs() * (35.0_f64.to_radians().tan()),
+            "out of view: {m}"
+        );
+        // Half way the muzzle is half way down and the stock's end half its drop; beyond the
+        // whole is no further; not a number draws nothing.
         let half = lowered(0.5).unwrap();
-        assert!((up.w_axis.y - half.w_axis.y - 0.5 * LOWER_M).abs() < 1e-9);
+        let (_, half_pitch) = pointing(half);
+        assert!((up_pitch - half_pitch - 0.5 * LOWER_DEG).abs() < 1e-9);
+        assert!(((stock_up - stock(half)) - DVec3::Y * (0.5 * LOWER_M)).length() < 1e-9);
         let over = lowered(7.0).unwrap();
-        assert!((up.w_axis.y - over.w_axis.y - LOWER_M).abs() < 1e-9);
+        assert!((up.w_axis.y - over.w_axis.y - (up.w_axis.y - down.w_axis.y)).abs() < 1e-9);
         assert!(lowered(f64::NAN).is_none());
         assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
+    }
+
+    #[test]
+    fn a_weapon_lowered_on_a_toggle_has_its_own_low_pose_whatever_the_aim() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let down = |down: f64, aim: f64| {
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held::at(aim, [0.0; 2], 0.0, 0.0).lowered_by(down),
+                &level,
+            )
+        };
+        // The same low pose from the hip and from the sights.
+        for aim in [0.0, 1.0] {
+            let low = down(1.0, aim).unwrap();
+            assert!(
+                ((low.w_axis.truncate() - EYE) - DVec3::from(DOWN_M)).length() < 1e-9,
+                "aim {aim}: the origin at DOWN_M: {} against {}",
+                low.w_axis.truncate() - EYE,
+                DVec3::from(DOWN_M)
+            );
+            let (yaw, pitch) = pointing(low);
+            assert!(
+                (pitch - DOWN_DEG[0]).abs() < 1e-9 && (yaw - DOWN_DEG[1]).abs() < 1e-9,
+                "aim {aim}: its turn: {yaw} {pitch}"
+            );
+            // The top of its rear sight shows low in the view and the muzzle lower still,
+            // towards the left; the stock (a box from 10 to 40 cm behind the origin, 10 to 14
+            // cm over it) stays out of the view, past its right edge.
+            let top = low.transform_point3(DVec3::new(0.0, 0.18, 0.05)) - EYE;
+            assert!(
+                in_view(top) && top.y < 0.0,
+                "aim {aim}: the top of the sight in the view, low: {top}"
+            );
+            let muzzle = low.transform_point3(DVec3::new(0.0, 0.13, -0.75)) - EYE;
+            assert!(
+                in_view(muzzle) && muzzle.x < 0.0 && muzzle.y < 0.75 * muzzle.z.abs() * edge(),
+                "aim {aim}: the muzzle low in the view, to the left: {muzzle}"
+            );
+            stock_stays_out(low, &format!("aim {aim}"));
+        }
+        // Half way is half way between the hip and the pose.
+        let half = down(0.5, 0.0).unwrap();
+        let mid = (up.w_axis.truncate() + DVec3::from(DOWN_M) + EYE) * 0.5;
+        assert!((half.w_axis.truncate() - mid).length() < 1e-9);
+        assert_eq!(Held::HIP.down, 0.0);
     }
 
     #[test]
@@ -995,28 +1170,42 @@ mod tests {
         let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
         let running = |run: f64| root_frame(EYE, look(0.0, 0.0), Held::HIP.running(run), &level);
         let run = running(1.0).unwrap();
-        let moved = run.w_axis.truncate() - up.w_axis.truncate();
         assert!(
-            (moved.x - RUN_LEFT_M).abs() < 1e-9
-                && (moved.y + RUN_DROP_M).abs() < 1e-9
-                && (moved.z - RUN_BACK_M).abs() < 1e-9,
-            "the weapon comes to the left, down and back: {moved}"
+            ((run.w_axis.truncate() - EYE) - DVec3::from(RUN_M)).length() < 1e-9,
+            "the origin at RUN_M: {} against {}",
+            run.w_axis.truncate() - EYE,
+            DVec3::from(RUN_M)
         );
-        let (up_yaw, up_pitch) = pointing(up);
         let (run_yaw, run_pitch) = pointing(run);
         assert!(
-            (run_yaw - up_yaw - RUN_YAW_DEG).abs() < 1e-9,
-            "its muzzle turns {RUN_YAW_DEG} degrees to the left: {run_yaw}"
+            (run_yaw - RUN_DEG[1]).abs() < 1e-9,
+            "its muzzle turns {} degrees to the left: {run_yaw}",
+            RUN_DEG[1]
         );
         assert!(
-            (up_pitch - run_pitch - RUN_PITCH_DEG).abs() < 1e-9,
-            "and comes down {RUN_PITCH_DEG} degrees: {run_pitch}"
+            (run_pitch - RUN_DEG[0]).abs() < 1e-9,
+            "and comes down {} degrees: {run_pitch}",
+            RUN_DEG[0]
         );
+        // The top of its rear sight shows low in the view; its muzzle is out of it at the
+        // lower left, and its stock past its right edge.
+        let top = run.transform_point3(DVec3::new(0.0, 0.18, 0.05)) - EYE;
+        assert!(
+            in_view(top) && top.y < 0.0,
+            "the top of the sight in the view, low: {top}"
+        );
+        let muzzle = run.transform_point3(DVec3::new(0.0, 0.13, -0.75)) - EYE;
+        assert!(
+            !in_view(muzzle) && muzzle.x < 0.0 && muzzle.y < 0.0,
+            "the muzzle out of the view, to the lower left: {muzzle}"
+        );
+        stock_stays_out(run, "the run's pose");
         // Half way is half of it, a number that is not finite runs nothing.
         let half = running(0.5).unwrap();
-        assert!((up.w_axis.y - half.w_axis.y - 0.5 * RUN_DROP_M).abs() < 1e-9);
+        let mid = (up.w_axis.truncate() + DVec3::from(RUN_M) + EYE) * 0.5;
+        assert!((half.w_axis.truncate() - mid).length() < 1e-9);
         let over = running(9.0).unwrap();
-        assert!((up.w_axis.y - over.w_axis.y - RUN_DROP_M).abs() < 1e-9);
+        assert!((over.w_axis.truncate() - run.w_axis.truncate()).length() < 1e-9);
         assert!(running(f64::NAN).is_some());
         let nan = running(f64::NAN).unwrap();
         assert!((nan.w_axis.truncate() - up.w_axis.truncate()).length() < 1e-9);

@@ -757,7 +757,7 @@ fn the_raise_key_lowers_the_weapon_on_a_toggle_through_the_simulation() {
         "up at the start: {:?}",
         game.weapon_down()
     );
-    assert_eq!(game.held().unwrap().lower, 0.0);
+    assert_eq!(game.held().unwrap().down, 0.0);
     // A press: the record of that tick carries the press, and the simulation lowers it.
     window_key(&mut game, KeyCode::KeyB, true);
     game.frame(DT);
@@ -779,7 +779,11 @@ fn the_raise_key_lowers_the_weapon_on_a_toggle_through_the_simulation() {
     game.input(Input::MouseRight, true);
     game.frame(DT);
     let held = game.held().unwrap();
-    assert_eq!(held.lower, 1.0);
+    assert_eq!(held.down, 1.0);
+    assert_eq!(
+        held.lower, 0.0,
+        "no vault: the toggle has its own pose, not the drop"
+    );
     assert_eq!(held.aim, 0.0, "off the sights while it is lowered");
     game.input(Input::MouseRight, false);
     game.frame(DT);
@@ -798,7 +802,7 @@ fn the_raise_key_lowers_the_weapon_on_a_toggle_through_the_simulation() {
         "up again: {:?}",
         game.weapon_down()
     );
-    assert_eq!(game.held().unwrap().lower, 0.0);
+    assert_eq!(game.held().unwrap().down, 0.0);
     // The run's pose: running, the weapon is down by the run, and up again after it.
     game.input(Input::KeyW, true);
     game.input(Input::ShiftLeft, true);
