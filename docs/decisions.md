@@ -8,6 +8,19 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: Event scripts share a tick budget and emit command transactions
+
+A script runs with a 10 000-operation cap and shares 40 000 operations with the other scripts
+in its tick. The two limits keep both an individual loop and a chain of responding scripts
+from consuming the whole tick. A single tick event is emitted after the other events when
+at least one periodic script is due. Earlier triggers keep their order and the matching
+scripts follow in id order for each event.
+
+The world stores the source and event pattern. Each invocation queues commands against a
+read-only view of the world. The session applies that queue as a transaction and re-derives
+it on replay from the journal's initiating command. Project `world.json` files carry the
+list through the existing field merge rules. Importing separate script files remains open.
+
 ### 2026-12-03: The HUD and the inventory screen are drawn with egui
 
 The developer's decision: the heads-up display and the inventory screen are drawn with
@@ -1034,8 +1047,8 @@ The window plays what its listener hears (`design/sound.md`, *Playback*). Decisi
   resumes it on every press.
 - **Natively, `cpal` (Apache-2.0) with a mixer of our own**: the default output device at its
   own format, voices resampled linearly and summed in the stream's callback, at most 48 at
-  once. On Linux `cpal` needs ALSA's development files to compile, which the build server, the
-  laptop and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
+  once. On Linux `cpal` needs ALSA's development files to compile, which the development machines
+  and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
   the gamepad is; the build without it, and every test, sound nothing through a null output.
   *Done 2026-12-03:* the code compiles; on in the release binaries (*Native sound output:
   opt-in for development builds*, below).
@@ -1464,19 +1477,6 @@ recommended):
 **Why not the alternatives.** Rules as data only cannot react beyond what a comparison sees;
 scripts in the simulation would put a runtime on every target, let a mod change what moves
 next behind the tick, and make the journal record script calls.
-
-### 2026-12-04: Event scripts share a tick budget and emit command transactions
-
-A script runs with a 10 000-operation cap and shares 40 000 operations with the other scripts
-in its tick. The two limits keep both an individual loop and a chain of responding scripts
-from consuming the whole tick. A single tick event is emitted after the other events when
-at least one periodic script is due. Earlier triggers keep their order and the matching
-scripts follow in id order for each event.
-
-The world stores the source and event pattern. Each invocation queues commands against a
-read-only view of the world. The session applies that queue as a transaction and re-derives
-it on replay from the journal's initiating command. Project `world.json` files carry the
-list through the existing field merge rules. Importing separate script files remains open.
 
 ### 2026-11-28: A scattered copy lies on its ground with its yaw about its own up; the lean is capped, then scaled
 
@@ -4753,8 +4753,9 @@ of *Separable parts*. `docs/design/clips.md`, *The first person*, has the whole.
 ### 2026-12-03: Native sound output: opt-in for development builds, on in the release binaries
 
 `native-audio` (`cpal` 0.18) stays an opt-in cargo feature of `apps/gamecraft`; it is not a
-default feature. This keeps the default build usable on systems without ALSA development
-files while enabling native sound in release builds.
+default feature. The development machines have no ALSA
+development files and must keep building and testing the default build, so the default build
+stays ALSA-free; what a person who downloads a release gets is another matter. Decisions:
 
 - **Opt-in for development builds**: `cargo build -p gamecraft --features native-audio`.
   `cpal` is a dependency of the non-wasm target table only, so no wasm build sees it and
@@ -4763,9 +4764,10 @@ files while enabling native sound in release builds.
 - **On in the release binaries and the AppImage**: `release.yml` installs `libasound2-dev` and
   builds with `--features gamecraft/native-audio`, so a downloaded window is heard. The binary
   links `libasound.so.2` dynamically (every desktop has it).
-- **Tested with ALSA**: the GitHub CI job `native-audio` installs `libasound2-dev` and runs
-  clippy with `-D warnings` and the `gamecraft` tests with the feature. `cargo xtask ci` and
-  the wasm check stay ALSA-free.
+- **Built and tested where ALSA is**: a development machine with ALSA's development files
+  and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
+  tests of `gamecraft` with the feature), so the feature cannot rot. `cargo xtask ci` and the
+  wasm check stay ALSA-free.
 - **Written against cpal 0.18 and compiled.** The device's own format: `f32`, `i16`, `u16`
   and `i32` are mixed and converted (NaN is silence, the rest clamped); another format is an
   error that names it.
