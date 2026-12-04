@@ -13,7 +13,7 @@ glTF binary in the engine's axes and on the canonical skeleton of
 - the bone sockets (`socket_head`, `socket_hand_r`, ...) as child nodes of their joints;
 - the one-key stance clips `pose_stand`, `pose_crouch`, `pose_prone`, `pose_prone_flat`;
 - the locomotion clips of the locomotion graph, a plain procedural gait in place: `idle`,
-  `walk`, `run`, `crouch_idle` and `crouch_walk`, each with the speed it was made for in
+  `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle` and `crawl`, each with the speed it was made for in
   `extras.gamecraft` (the walk and the run at the simulation's own speeds for the default
   character). Every clip is measured as the engine skins it, at each key and between the
   keys, and the generator exits non-zero, writing no file, when one fails a gate: a vertex
@@ -329,6 +329,9 @@ class Rig:
         self.parents = parents
         self.rest = pos
         self.offset = np.array([pos[i] - (pos[p] if p >= 0 else 0) for i, p in enumerate(parents)])
+        # The body's scale against the 1.8 m model the stance maths was written for (set by
+        # `stance_clips`, 1 until then): what the prone clips place their hands and knees by.
+        self.stand_scale = 1.0
 
     def idx(self, name):
         return self.names.index(name)
@@ -356,8 +359,10 @@ def set_global(rig, q, gq, joint, want):
     q[i] = q_mul(q_conj(gq[p]), want)
 
 
-def solve_leg(rig, q, root_t, s, ankle, foot_global):
-    """Two bones: thigh and calf reach from the hip to `ankle`, the knee to the front."""
+def solve_leg(rig, q, root_t, s, ankle, foot_global, pole_dir=None):
+    """Two bones: thigh and calf reach from the hip to `ankle`, the knee to the front (the
+    pelvis's front, or towards `pole_dir` in the model's axes: a crawling body's knees go up
+    and out, as its front is the ground)."""
     hip, knee, foot = rig.idx(f"thigh_{s}"), rig.idx(f"calf_{s}"), rig.idx(f"foot_{s}")
     l1 = np.linalg.norm(rig.offset[knee])
     l2 = np.linalg.norm(rig.offset[foot])
@@ -368,7 +373,7 @@ def solve_leg(rig, q, root_t, s, ankle, foot_global):
     dist = min(np.linalg.norm(d), (l1 + l2) * 0.9999)
     dirn = d / np.linalg.norm(d)
     # The knee goes towards the body's front, square to the hip-ankle line.
-    front = q_rot(gq[rig.idx("pelvis")], [0.0, 0.0, -1.0])
+    front = q_rot(gq[rig.idx("pelvis")], [0.0, 0.0, -1.0]) if pole_dir is None else np.asarray(pole_dir, float)
     pole = front - dirn * np.dot(front, dirn)
     pole /= np.linalg.norm(pole)
     a = (dist * dist + l1 * l1 - l2 * l2) / (2 * dist * l1)
@@ -401,6 +406,23 @@ def point_arm(rig, q, root_t, s, elbow, wrist):
     set_global(rig, q, gq, f"lowerarm_{s}", g2)
 
 
+def prone_arms(rig, q, t, scale, reach=(0.0, 0.0)):
+    """The arms of a prone pose from where its shoulders are: the elbows below and a little
+    out from the shoulders, the forearms ahead on the ground, the wrists 6 cm up (the hand's
+    thickness); `reach` moves a wrist ahead (left, then right), or back under the shoulder."""
+    gq, gp = rig.fk(q, t)
+    for s, r in zip(("l", "r"), reach):
+        sh = gp[rig.idx(f"upperarm_{s}")]
+        ua = np.linalg.norm(rig.offset[rig.idx(f"lowerarm_{s}")])
+        la = np.linalg.norm(rig.offset[rig.idx(f"hand_{s}")])
+        drop = max(sh[1] - 0.05 * scale, 0.05)
+        ahead = math.sqrt(max(ua * ua - drop * drop, 0.0))
+        elbow = np.array([sh[0] * 1.15, sh[1] - drop, sh[2] - ahead])
+        wrist = np.array([sh[0] * 0.35, 0.06 * scale, elbow[2] - la + r])
+        point_arm(rig, q, t, s, elbow, wrist)
+        gq, gp = rig.fk(q, t)
+
+
 def bisect(f, lo, hi, target, steps=60):
     """`x` in [lo, hi] with f(x) = target, f monotonic."""
     flo = f(lo) - target
@@ -414,14 +436,17 @@ def bisect(f, lo, hi, target, steps=60):
     return (lo + hi) / 2
 
 
-def stance_clips(rig, stand_height, head_offset, radius):
-    """Local rotations and the pelvis translation of each stance clip."""
+def stance_clips(rig, stand_height, head_offset, radius, lowest=None):
+    """Local rotations and the pelvis translation of each stance clip. `lowest(q, t)`, when
+    given, is the lowest vertex of the body's mesh under a pose, as the engine skins it: the
+    prone pose then lies as high as its chest is thick, on the ground instead of in it."""
     n = len(rig.names)
     clips = {}
     rest_q = [IDENTITY_Q.copy() for _ in range(n)]
     pelvis_rest = rig.offset[1].copy()
     clips["pose_stand"] = (rest_q, pelvis_rest)
     scale = stand_height / 1.8
+    rig.stand_scale = scale
     X = [1.0, 0.0, 0.0]
 
     # Crouch (0.55): the pelvis low and back, the feet ahead, the torso bent forward over
@@ -452,10 +477,10 @@ def stance_clips(rig, stand_height, head_offset, radius):
     body = q_axis(X, -math.pi / 2)
     lying = 0.11 * scale
 
-    def prone(arch_deg, flat):
+    def prone(arch_deg, flat, height=None):
         q = [IDENTITY_Q.copy() for _ in range(n)]
         q[1] = body.copy()
-        t = np.array([0.0, lying, 0.0])
+        t = np.array([0.0, lying if height is None else height, 0.0])
         for name in ("spine_02", "spine_03", "spine_04", "spine_05"):
             q[rig.idx(name)] = q_axis(X, math.radians(arch_deg / 4))
         gq, _ = rig.fk(q, t)
@@ -471,20 +496,17 @@ def stance_clips(rig, stand_height, head_offset, radius):
                 rig.offset[rig.idx(f"foot_{s}")])
             ankle = np.array([a[0] * 1.3, 0.07 * scale, hip[2] + 0.995 * reach])
             solve_leg(rig, q, t, s, ankle, q_axis(X, math.pi))
-            gq, gp = rig.fk(q, t)
-            sh = gp[rig.idx(f"upperarm_{s}")]
-            ua = np.linalg.norm(rig.offset[rig.idx(f"lowerarm_{s}")])
-            la = np.linalg.norm(rig.offset[rig.idx(f"hand_{s}")])
-            drop = max(sh[1] - 0.05 * scale, 0.05)
-            ahead = math.sqrt(max(ua * ua - drop * drop, 0.0))
-            elbow = np.array([sh[0] * 1.15, sh[1] - drop, sh[2] - ahead])
-            wrist = np.array([sh[0] * 0.35, 0.06 * scale, elbow[2] - la])
-            point_arm(rig, q, t, s, elbow, wrist)
+        prone_arms(rig, q, t, scale)
         return q, t
 
-    arch = bisect(lambda deg: head_top(rig, *prone(deg, False), head_offset, radius),
+    # The body lies on its chest: with a back as straight as it is with no arch, the lowest
+    # vertex is on the ground (2 mm over it, for rounding between the keys).
+    height = None
+    if lowest is not None:
+        height = bisect(lambda h: lowest(*prone(0.0, False, h)), 0.05 * scale, 0.4 * scale, 0.002)
+    arch = bisect(lambda deg: head_top(rig, *prone(deg, False, height), head_offset, radius),
                   0.0, 80.0, PRONE_UPRIGHT * stand_height)
-    clips["pose_prone"] = shift_feet_to_origin(rig, *prone(arch, False))
+    clips["pose_prone"] = shift_feet_to_origin(rig, *prone(arch, False, height))
     clips["pose_prone_flat"] = shift_feet_to_origin(rig, *prone(0.0, True))
     return clips
 
@@ -898,6 +920,17 @@ RUN_GAIT = dict(pelvis_low=0.825, bob=0.045, bob_at=0.44, yaw_deg=6.0, roll_deg=
 CROUCH_WALK_GAIT = dict(bob=0.012, bob_at=0.25, yaw_deg=4.0, roll_deg=1.0, lean_deg=0.0,
                         steps=(0.20, 0.30, 0.62, 0.06), toe_off_deg=25.0, arm=CROUCH_ARMS, sway=0.0)
 CROUCH_WALK_PELVIS_DROP = 0.01
+# The crawl (a prone body moving): at 0.20 of the walking speed (the simulation's prone band,
+# `design/stance.md`), one pull of each forearm and push of each knee a second, the two
+# seconds a cycle; a forearm reaches 16 cm ahead of the prone pose and comes back as far
+# under the shoulder, a knee is pulled 10 cm up and 5 cm ahead as its leg is freed, and the
+# body rolls two degrees and rises a centimetre with each pull. The diagonal pairs move
+# together, as a crawl goes.
+CRAWL_SPEED = 0.32
+CRAWL_PERIOD = 2.0
+CRAWL_KEYS = 32
+CRAWL_PULL_M = 0.16
+CRAWL_KNEE_M = 0.10
 # The cycles: the walk's step is the engine's own stride (0.75 m: the footstep and the held
 # weapon's bob count by it; `design/sound.md`, `design/held-weapon.md`), 2.13 steps a second
 # at 1.6 m/s; the run 170 steps a minute; the crouch walk two steps a second at its speed.
@@ -906,9 +939,64 @@ RUN_STEPS_PER_MIN = 170.0
 CROUCH_STEP_M = 0.4
 
 
+def prone_idle_pose(rig, phase, base):
+    """Prone at ease: a breath (the chest and the head rise a little, as the standing idle's),
+    the forearms staying where the pose has them on the ground."""
+    q0, t0 = base
+    q = [x.copy() for x in q0]
+    _, gp0 = rig.fk(q0, t0)
+    breath = (1.0 - math.cos(2.0 * math.pi * phase)) / 2.0
+    # As the prone pose arches its back: positive, the chest rises off the ground.
+    for name, deg in (("spine_03", 0.6), ("spine_04", 0.6), ("spine_05", 0.6)):
+        i = rig.idx(name)
+        q[i] = q_mul(q[i], q_axis(X, math.radians(deg * breath)))
+    gq, _ = rig.fk(q, t0)
+    set_global(rig, q, gq, "head", IDENTITY_Q)
+    # The elbows go where the chest takes them; the wrists stay on the ground.
+    gq, gp = rig.fk(q, t0)
+    for s in ("l", "r"):
+        point_arm(rig, q, t0, s, gp[rig.idx(f"lowerarm_{s}")], gp0[rig.idx(f"hand_{s}")])
+        gq, gp = rig.fk(q, t0)
+    return q, t0
+
+
+def crawl_pose(rig, phase, base, pull, knee):
+    """One cycle of a crawl at `phase` (0 to 1), in place: from the prone pose, the left
+    forearm reaches ahead as the right one is pulled back under the shoulder, and the right
+    knee is pulled up and ahead as the left leg stays stretched (the diagonal pairs, as a
+    crawl goes); then the other way. The body
+    rolls a little with each pull and rises a centimetre, the head stays level, the ankles
+    keep the soles up. The knees go up and out: a crawling body's front is the ground."""
+    q0, t0 = base
+    q = [x.copy() for x in q0]
+    s = math.sin(2.0 * math.pi * phase)
+    scale = rig.stand_scale
+    # The roll about the lying body's long axis (the pelvis's local Y under the body's turn).
+    q[1] = q_mul(q0[1], q_axis(Y, math.radians(2.0 * s)))
+    t = t0 + np.array([0.0, 0.01 * scale * (1.0 - math.cos(4.0 * math.pi * phase)) / 2.0, 0.0])
+    _, gp0 = rig.fk(q0, t0)
+    _, gp = rig.fk(q, t)
+    for side, sign in (("l", -1.0), ("r", 1.0)):
+        # The knee pulled up is the one across from the forearm that reaches. The leg keeps
+        # 96 % of the prone pose's hip-ankle reach (the body rolls and rises over the cycle,
+        # and a leg asked past its reach is refused): bent, its knee up and out.
+        up = knee * scale * max(sign * s, 0.0)
+        hip = gp[rig.idx(f"thigh_{side}")]
+        ankle = hip + 0.96 * (gp0[rig.idx(f"foot_{side}")] - gp0[rig.idx(f"thigh_{side}")])
+        ankle += np.array([0.0, up, -0.5 * up])
+        solve_leg(rig, q, t, side, ankle, q_axis(X, math.pi),
+                  pole_dir=np.array([0.6 * (1.0 if side == "r" else -1.0), 1.0, 0.0]))
+        _, gp = rig.fk(q, t)
+    gq, _ = rig.fk(q, t)
+    set_global(rig, q, gq, "head", IDENTITY_Q)
+    prone_arms(rig, q, t, scale, reach=(pull * s, -pull * s))
+    return q, t
+
+
 def locomotion_clips(rig, clips):
     """The locomotion clips: name -> (keys, period, speed or None), each key (t, q, t): the
-    walk, the run and the crouch walk of the gaits above, in place; the idles stand."""
+    walk, the run, the crouch walk and the crawl of the gaits above, in place; the idles stand,
+    crouch or lie still."""
     out = {}
     crouch = clips["pose_crouch"]
     periods = {"walk": 2 * WALK_STEP_M / WALK_SPEED, "run": 2 * 60.0 / RUN_STEPS_PER_MIN,
@@ -938,6 +1026,22 @@ def locomotion_clips(rig, clips):
             q, t = idle_pose(rig, phase, base, arm, sway=sway)
             keys.append((IDLE_PERIOD * phase, q, t))
         out[name] = (keys, IDLE_PERIOD, None)
+    prone = clips["pose_prone"]
+    keys = []
+    for k in range(IDLE_KEYS + 1):
+        phase = k / IDLE_KEYS
+        keys.append((IDLE_PERIOD * phase, *prone_idle_pose(rig, phase, prone)))
+    out["prone_idle"] = (keys, IDLE_PERIOD, None)
+    keys, over = [], 0.0
+    for k in range(CRAWL_KEYS + 1):
+        phase = k / CRAWL_KEYS
+        REACH.clear()
+        q, t = crawl_pose(rig, phase, prone, CRAWL_PULL_M, CRAWL_KNEE_M)
+        if max(REACH, default=0.0) > over:
+            over, OVERSHOOT_AT["crawl"] = max(REACH), k
+        keys.append((CRAWL_PERIOD * phase, q, t))
+    OVERSHOOT["crawl"] = over
+    out["crawl"] = (keys, CRAWL_PERIOD, CRAWL_SPEED)
     return out
 
 
@@ -1017,7 +1121,13 @@ def build(out_path, report_path=None):
     head = pos[names.index("head")]
     head_centre = np.array([head[0], eyes[1], head[2]])
     head_radius = stand_height - eyes[1]
-    clips = stance_clips(rig, stand_height, head_centre - head, head_radius)
+    every = np.arange(len(v))
+
+    def lowest(q, t):
+        """The body's lowest vertex under a pose, as the engine skins it."""
+        return float(skin_under(palette_of(rig, q, t, pos), joints4, weights4, v, every)[:, 1].min())
+
+    clips = stance_clips(rig, stand_height, head_centre - head, head_radius, lowest)
     gait = locomotion_clips(rig, clips)
     measured, refused = check_clips(rig, clips, gait, pos, joints4, weights4, v, faces, region,
                                     head_centre - head, head_radius)

@@ -142,8 +142,8 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   The palette is `fit · G[j] · IBM[j]` for every joint, as `pose.rs` computes it.
 - **The body's clips** (`tools/characters/mannequin.py` over the gait maths of
   `base_body.py`, `tools/characters/README.md`):
-  `idle`, `walk`, `run`, `crouch_idle` and `crouch_walk`, a plain procedural gait in place,
-  found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
+  `idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle` and `crawl`, a plain
+  procedural gait in place, found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
   the run at the simulation's own speeds for the default character; the walk's step is the
   engine's own 0.75 m, so its footfalls match the footstep and the held weapon's bob). The
   generator measures every clip as the engine skins it, at each key and between the keys, and
@@ -317,14 +317,13 @@ Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`)
 - **The first-person body**, **foot IK**, a rigid far level or impostor of a skinned body (its
   levels of detail are built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`,
   `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).
-- **Prone locomotion** of the body (`prone_idle`, `crawl`): not authored; a prone
-  character is drawn still in its stance pose, and the two fallback sentences are said at load.
-  Directional variants (`walk_left`, ...), turns in place, jumps and landings are not authored
-  either, and the procedural gait is a placeholder for retargeted mocap
-  (`tools/characters/README.md` says what it lacks).
+- **Prone locomotion** of the body (`prone_idle`, `crawl`) is authored since 2026-12-04
+  (*Animation*, `decisions.md` of that date). Directional variants (`walk_left`, ...), turns
+  in place, jumps and landings are not authored, and the procedural gait is a placeholder
+  for retargeted mocap (`tools/characters/README.md` says what it lacks).
 - **Content.** The engine's own character is a mannequin a script makes in Blender (rule 15,
   rule 16; `decisions.md`, 2026-12-03): `examples/characters/mannequin.glb`, made by
   `tools/characters/mannequin.py` on the canonical skeleton (`design/skeleton.md`) on the
   joints of the generated base body, with its stance clips and its procedural locomotion clips
-  (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, each with the speed it was made for in
+  (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle`, `crawl`, each with the speed it was made for in
   `extras.gamecraft`); a game's characters, clips and gear are its pack's.

@@ -3937,8 +3937,8 @@ stance clips. Built in `tools/characters/base_body.py` (`tools/characters/README
   length. The head's top per clip is reported: the walk keeps it within 7 cm of standing, the
   run 16 cm (the engine warns at 20 cm).
 - **Not yet:** prone clips (`prone_idle`, `crawl`: the stance pose plays, still, and the two
-  fallbacks are said at load), directional variants, turns, jumps and landings, arm twist, a
-  run without foot sliding, and all of mocap.
+  fallbacks are said at load; authored 2026-12-04, below), directional variants, turns, jumps
+  and landings, arm twist, a run without foot sliding, and all of mocap.
 
 ### 2026-12-01: Gear is an attachment whose model is skinned on the wearer's skeleton
 
@@ -4766,6 +4766,40 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
   scratch buffer has grown.
 - **Tests.** The conversions and a block through the mixer, including a poisoned lock, run
   without a sound card; no test opens a device.
+
+### 2026-12-04: Salvo's fourteenth batch: a slot's model with its mounts, posed sockets, prone clips
+
+Three engine requests of Salvo (`docs/engine-requests.md` there), each its own commit. Decisions:
+
+- **A weapon slot's model is drawn with what is mounted on it (request 46), through the one
+  code path that draws an entity's mounts.** `WeaponSlot.attachments` is the same tree as a
+  model component's, at most two levels under the slot, each mount validated and placed as
+  `attachment.add` would: an optic on the slot model's top rail is the rifle's sight, so a
+  red dot's reticle is drawn in the first person and the held frame and muzzle are those of a
+  plain `launcher` character with the same mounts on its own model. A slot without a model
+  holds what the character's own model mounts at the slot's `held_socket` (`hand_r` by
+  default), nothing when nothing is mounted there. The weapon pose follows the selected
+  slot's model: a launcher's for a launcher. A red dot was drawn once more on every rebuild
+  of the scene because its reticle rows were never cleared with the scene's rows; they are.
+- **`attachment.posed` is a host command (request 48), beside `view.render`.** Only a
+  renderer poses a body (the animation, the weapon pose), and the engine knows nothing of
+  it, so the command asks the host's `Pictures::pose`, whose default refuses, as a host
+  without a renderer does. The body is posed by the smallest picture there is (16 by 16,
+  drawn for its pose and kept by nobody); every socket asked for is answered with its
+  `posed` frame, world axes, beside its `rest` frame from the document (the new
+  `World::socket_place`, `place` without the mount's own scale), and `weapon` is the frame
+  of what the character holds. `attachment.list` stays the document's view. A socket under
+  no joint of the body, or of a model that is not skinned on the canonical skeleton, has
+  its rest frame as the posed one. The document does not change.
+- **The mannequin's prone clips are authored in its maths (request 49).** `prone_idle` is a
+  breath, 4 s: the chest rises a centimetre and settles, the head with it. `crawl` moves the
+  diagonal pairs together (the left forearm with the right knee, then the other two), 2 s a
+  cycle for 0.32 m/s (a fifth of the walk), the body rolling 2 degrees with each reach, the
+  legs keeping 96 % of their reach so a knee never locks; the prone height of the stance is
+  bisected from the lowest skinned vertex, 4 mm over the ground, through a callback so the
+  stance maths stays usable without the mesh. The file is rebuilt on the build host, twice
+  into the same bytes; `base-body.glb` is not rebuilt (its generator needs the Anny body and
+  torch, which the build host has not, and nothing reads its clips).
 
 ## Open
 
