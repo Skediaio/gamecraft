@@ -50,7 +50,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
 | M8 Audio | three steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done | menus as data (pause, settings, key bindings), interface from scripts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
 | M11 Mods and distribution | format versions done | version keys of the other readers, a game's own assets, the AppImage, a web export and a Windows build per example, the browser place |
 
 ### Found by comparing with other engines (2026-12-04)
@@ -77,8 +77,9 @@ found these gaps, now part of the milestones named:
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
   (M7), both in pack files.
 - **Music and a mixer** (M8): music tracks and buses with volumes, set by commands and scripts.
-- **Localisation and accessibility** (M10): text by key in language files, a font size and
-  colour-blind palettes for the HUD and the menus.
+- ~~**Localisation and accessibility** (M10)~~: done 2026-12-04. Text by key in language
+  files, a text size, colour-blind palettes and reduced motion for the HUD and the menus
+  ([design](design/locale.md)).
 - **Exports** (M11): a web export, an AppImage and a Windows build of a game made with
   GameCraft, not only of the engine's own apps.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
@@ -1198,6 +1199,23 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   **Open:** pack fonts (egui's default font is used), scrolling a long slot (the rest is
   counted, "+N more"), egui-winit (the window feeds the screen through its own pointer path,
   `design/ui.md`), a split of a stack on the screen.
+- ~~**Localisation and accessibility**~~: done 2026-12-04 (`design/locale.md`). A pack gives
+  `lang/<bcp47>.json`: a flat map from a key to its text, with named placeholders and a plural
+  form (a small ICU-like subset, the categories of CLDR); the engine ships its own strings as
+  `en` and `nl-BE`; later packs override earlier keys and the engine is the lowest layer. A HUD
+  profile's words, a layout's refusals and `message.show`'s text take `{"key", "args"}`; a
+  missing key falls back to the language alone, then to `en`, then to the key itself, is
+  remembered once and never panics. The language is the player's setting, else the system's
+  (`LC_ALL`/`LC_MESSAGES`/`LANG`, in the browser `navigator.language`), else `en`; the window
+  takes `--lang`, the page `?lang=`. The player's settings (the language, the text size
+  0.75 to 2, the palette, reduced motion) are kept beside the controls' bindings
+  (`gamecraft/settings.json`, the page's local storage), changed in the pause menu (`ui.act`)
+  or by `ui.setting`, and never in the world. A widget's colour may name a role (friend, foe,
+  warning, objective, health), which a palette remaps; the palettes keep 3:1 between friend and
+  foe and between warning and health under the Machado 2009 simulation. Commands:
+  `locale.list`, `locale.get`, `locale.check`, `ui.setting`; `ui.state` and `hud.state` report
+  the language, the settings and the words by key. **Open:** pack fonts for scripts egui's
+  default font lacks, right-to-left layout.
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 

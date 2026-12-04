@@ -112,7 +112,8 @@ Optional. Without it the panes are plain lists of slots and items. With it:
 - `reasons`: the words for a refusal's reason: one for each of the twelve the engine names
   (`not_accepted`, `full_count`, `full_volume`, `full_mass`, `cycle`, `too_deep`, `out_of_reach`,
   `not_lootable`, `down`, `busy`, `moving`, `missing`); a reason without words shows the
-  engine's sentence. A test in `gamecraft-automation` keeps this list the parser's
+  engine's sentence; by key (`{"key": "inventory.busy"}`) the words come from the language in
+  use (`design/locale.md`). A test in `gamecraft-automation` keeps this list the parser's
   (`gamecraft_project::inventory_ui::REASONS`).
 
 `gamecraft-project` parses and validates the file when the project loads: unknown keys, bad
@@ -152,6 +153,12 @@ A panel in the middle of the picture, the rest dimmed:
 - **Resume**, which closes the menu.
 - **HUD profile**: one row per profile the world allows (`hud.list`'s `profiles`), the one in
   use marked; a row's name is the profile's.
+- **Language** (`design/locale.md`): the system's language, then the ones the packs and the
+  engine give (the chosen one first when it would fall off), the one in use marked; as many
+  rows as the text size leaves room for.
+- **Text size**, **Colours** and **Reduce motion**: one row each, a click steps to the next
+  choice (`ui.setting`); the colours row shows a swatch of what the palette makes of friend
+  and foe.
 - **Controls**: every action of the host's controls (`input.actions`) as a row, its label at
   the left and what is bound to it at the right as a person reads it (`W / S / PadLeftStickY`,
   `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is scrolled. The action
@@ -159,8 +166,10 @@ A panel in the middle of the picture, the rest dimmed:
 - The last refusal, in red, in its own words (`hud.set: ...`, `input.bind: ...`).
 - **Quit**, which asks the window to close.
 
-`ui.state` reports all of this as JSON; the renderer draws exactly that (`view.render` with
-`ui: "pause"`). The menu is **window state**: in neither the document, the state hash nor the
+The menu's own words are the engine's keys (`menu.*`, `palette.*`) in the language in use, and
+its rows grow with the text size: three columns (Resume, the profiles and the languages; the
+settings; the controls) that fit at every size. `ui.state` reports all of this as JSON; the
+renderer draws exactly that (`view.render` with `ui: "pause"`). The menu is **window state**: in neither the document, the state hash nor the
 journal. A host has one screen: the menu and the inventory screen replace each other.
 
 ## Commands
@@ -169,8 +178,8 @@ journal. A host has one screen: the menu and the inventory screen replace each o
 |---|---|
 | `ui.open {screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, actions, rebinding, refusal, scroll, quit}` |
-| `ui.act {op, profile?, action?, key?, by?}` | `resume`, `hud` (`profile`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `quit` |
+| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}` |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?}` | `resume`, `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `quit` |
 | `view.render {ui: "pause"}` | A picture with the menu over it, open or not; the answer's `ui` says `{screen: "pause", drawn}` |
 
 ## Every operation is a command
