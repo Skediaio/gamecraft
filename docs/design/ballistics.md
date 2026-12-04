@@ -305,7 +305,10 @@ Enough for enemies that patrol and react; navigation proper is M7.
   hearing a shot it turns towards the sound and searches there (and, in a world with `sound`
   settings, hearing the steps of another team: `sound.md`); it returns to its route when
   it has seen nothing for a while. Its decisions are made from the same input records a player
-  uses, so an agent can take over any enemy by sending input.
+  uses, so an agent can take over any enemy by sending input. How good a soldier is (the
+  numbers of its behaviour, what it knows of each enemy, its alertness, the stress of near
+  misses, the aim that settles, and fighting from cover) is [`ai.md`](ai.md), built
+  2026-12-04.
 
 ## Cover in vegetation, movement and the flash of a shot
 

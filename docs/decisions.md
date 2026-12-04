@@ -4899,6 +4899,55 @@ weapon should lower on a toggle; a run should have its pose). Decisions:
   person's drop and turn), stated as such, for the play test; the stills of
   `tests/weapon_states.rs` show them in both persons.
 
+### 2026-12-04: How good a soldier is, is nine optional numbers of its behaviour; a world that sets none keeps every hash
+
+The first AI (2026-11-21) was rebuilt in the state machine of the integration line
+(`design/ai.md`). Decisions:
+
+- **Skill is data on the behaviour, not a new component.** `skill`, `precision`,
+  `spot_time_s`, `aim_settle_s`, `aim_error_floor_mrad`, `courage`, `cover_search_m`,
+  `calm_s` and `alertness` are optional fields of `behaviour`, each with a unit, a range and
+  an error that names it, written to the file only when set. A scenario sets them with
+  `ai.set` on the document and on the running world, for a character, a squad by tag or a
+  list; `ai.inspect` shows what the behaviour is made of and what it knows and feels.
+- **A behaviour that sets none of them decides exactly as before, and a world that sets none
+  keeps every state hash.** The state that comes with the numbers (knowledge, alertness,
+  stress, the settling of the aim, the cover) is kept only for a behaviour that uses them
+  and is hashed under its own mark only while any does: `cargo xtask wasm-hash` shows the
+  scenarios that set none bit-identical, and the new `ai-skill` pins a fight between a
+  skilled and an unskilled team.
+- **The numbers scale what is given, they do not replace it.** `skill` multiplies the
+  reaction and spot times (at 0 twice as long), `precision` the aim error (at 0 four times
+  as large), `courage` the stress of a near miss (at 0 all of it). The two numbers that were
+  already there (`reaction_s`, `aim_error_mrad`) stay the ones a world gives.
+- **Knowledge is a level per enemy, built from the perception that exists.** It rises by the
+  range the light, mist and rain leave, the distance, the leaves, motion and a shot (the
+  reveal after a shot still applies), and fades over `calm_s`. A behaviour reacts from a
+  quarter and engages only once the enemy is spotted. A spot time of 0 knows at first sight,
+  as before.
+- **Alertness is derived every tick, never stored as a decision**: combat while it reacts or
+  is stressed, aware while it searches, knows, is stressed or heard a shot, else safe, and
+  never below the level the behaviour gives. The level maps from the state machine and does
+  not drive it; what a level makes a behaviour do beyond it is open (`design/ai.md`).
+- **A near miss is a round of someone else that passes within 3 m of the chest, once a
+  round.** It stresses by its closeness and the courage, and makes the shooter known where it
+  stands. The stress is derived again after the rounds of a tick, so a character an agent
+  took over feels it too.
+- **Cover is the simulation's own query, on a budget** (`query.cover`): candidates around
+  every solid within the search radius and on two rings, protection as the share of the
+  four threats known best whose line of sight is blocked by the terrain or a solid, the way
+  there round at most two corners, a peek point; at most 64 candidates, 8 ways and 8 peeks.
+  Vegetation is no cover (2026-11-28). A behaviour with `cover_search_m` moves there, hides
+  2 s, peeks 2.5 s and goes back down; from a stress of 0.6 it stays down. It keeps its cover
+  while it remembers any enemy at all, changes it only for one 0.5 better or when a threat
+  it came to know sees it, and two friends on one point have the higher id move (they
+  swapped in step for ever otherwise). A close cover used to be dropped before the first
+  peek because what it knew had faded below the quarter: found by a test, fixed the same
+  day.
+- **A wasmcheck scenario with an outcome.** `ai-skill` stops unless the skilled team knows
+  more at tick 30, has chosen cover by then and hits first, so the hashes alone are not the
+  only oracle.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
