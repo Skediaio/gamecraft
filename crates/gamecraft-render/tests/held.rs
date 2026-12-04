@@ -2533,7 +2533,11 @@ fn a_telescopic_sight_magnifies_the_aimed_view_and_shows_its_eyepiece() {
     let entity = plain.world.entity(plain.walker).unwrap();
     let carried = what_it_carries(&plain.world, entity).expect("it carries a weapon");
     assert_eq!(carried.lens, None, "a red dot is no telescope");
-    assert_eq!(carried.lens_model, None);
+    // Its lens is a lens still: the dot is drawn from where its model is mounted.
+    assert_eq!(
+        carried.lens_model,
+        Some(Mount::Attached(vec!["rifle".into(), "rail_top".into()]))
+    );
     assert!((carried.hold.eye_relief_m - gamecraft_world::held::DEFAULT_EYE_RELIEF_M).abs() < 1e-9);
 }
 
