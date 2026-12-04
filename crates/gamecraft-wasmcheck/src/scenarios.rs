@@ -2199,13 +2199,12 @@ pub fn weapon_switch(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
-/// A rifleman with weapons as items (`inventory.md`, *Weapons*): a rifle on key 1 and a pistol
-/// on key 3, magazines of different fullness in a vest. Fire a burst, reload from the vest
-/// (the fullest is taken, the old one goes back), switch to the pistol by key and fire it, then
-/// empty the rifle's magazine so the empty one is dropped; hashed after each step and the
-/// state read at the end.
-pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
-    let mut session = Session::new(World::new("weapon-kit", 47));
+/// The rifleman with weapons as items of the `weapon-kit` scenarios (`inventory.md`,
+/// *Weapons*): a rifle on key 1, a pistol on key 3, magazines of different fullness in a vest,
+/// and the ammunition catalog the rounds name. With `chamber` the rifle keeps a round in the
+/// chamber.
+fn kit_session(name: &str, chamber: bool) -> Result<Session, String> {
+    let mut session = Session::new(World::new(name, 47));
     run(
         &mut session,
         "terrain.set",
@@ -2272,23 +2271,85 @@ pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
                 {"name": "sidearm", "weapon_key": 3, "accepts": {"all": ["weapon.short"]},
                  "max_count": 1}]}]}),
     )?;
-    let mut put = |prefab: &str, container: Value, slot: &str| -> Result<u64, String> {
-        let made = run(
-            &mut session,
-            "inventory.spawn",
-            &json!({"prefab": prefab, "into": {"container": container, "slot": slot}}),
-        )?;
+    fn spawn(
+        session: &mut Session,
+        prefab: &str,
+        container: Value,
+        slot: &str,
+        overrides: Value,
+    ) -> Result<u64, String> {
+        let mut params = json!({"prefab": prefab, "into": {"container": container, "slot": slot}});
+        // Given only when there is one, as a pack's batch would send it.
+        let with_overrides = overrides.as_array().is_some_and(|list| !list.is_empty());
+        if with_overrides && let Some(object) = params.as_object_mut() {
+            object.insert("overrides".to_owned(), overrides);
+        }
+        let made = run(session, "inventory.spawn", &params)?;
         made.get("id")
             .and_then(Value::as_u64)
             .ok_or_else(|| "inventory.spawn gave no id".to_owned())
+    }
+    let vest = spawn(
+        &mut session,
+        "vest_a",
+        json!("Rifleman"),
+        "armour",
+        json!([]),
+    )?;
+    let rifle = if chamber {
+        spawn(
+            &mut session,
+            "rifle_a",
+            json!("Rifleman"),
+            "primary",
+            json!([{"type": "launcher", "muzzle_velocity_mps": 800.0,
+                    "dispersion_mrad": 0.5, "rate_s": 0.1, "reload_s": 1.0,
+                    "ballistic_coefficient": 200.0, "fire_modes": ["auto"], "chamber": true}]),
+        )?
+    } else {
+        spawn(
+            &mut session,
+            "rifle_a",
+            json!("Rifleman"),
+            "primary",
+            json!([]),
+        )?
     };
-    let vest = put("vest_a", json!("Rifleman"), "armour")?;
-    let rifle = put("rifle_a", json!("Rifleman"), "primary")?;
-    put("mag_a_30", json!(rifle), "well")?;
-    let pistol = put("pistol_a", json!("Rifleman"), "sidearm")?;
-    put("mag_p_8", json!(pistol), "well")?;
-    put("mag_a_12", json!(vest), "mag_1")?;
-    put("mag_a_30", json!(vest), "mag_2")?;
+    spawn(&mut session, "mag_a_30", json!(rifle), "well", json!([]))?;
+    let pistol = spawn(
+        &mut session,
+        "pistol_a",
+        json!("Rifleman"),
+        "sidearm",
+        json!([]),
+    )?;
+    spawn(&mut session, "mag_p_8", json!(pistol), "well", json!([]))?;
+    spawn(&mut session, "mag_a_12", json!(vest), "mag_1", json!([]))?;
+    spawn(&mut session, "mag_a_30", json!(vest), "mag_2", json!([]))?;
+    Ok(session)
+}
+
+/// The rounds left in the weapon in the Rifleman's hands.
+fn rounds_left(play: &mut Play<'_>) -> Result<u64, String> {
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c["name"] == "Rifleman"))
+        .and_then(|c| c.get("magazine"))
+        .and_then(|m| m.get("left"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "sim.state gives no Rifleman's magazine".to_owned())
+}
+
+/// A rifleman with weapons as items (`inventory.md`, *Weapons*): a rifle on key 1 and a pistol
+/// on key 3, magazines of different fullness in a vest. Fire a burst, reload from the vest
+/// (the fullest is taken, the old one goes back), switch to the pistol by key and fire it, then
+/// empty the rifle so its empty magazine is dropped; hashed after each step and the state read
+/// at the end. The trigger held through each switch fires nothing when it lands (2026-12-04):
+/// each weapon fires from a press after its switch.
+pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
+    let session = kit_session("weapon-kit", false)?;
     let mut play = Play::start(session.document().clone(), hashes)?;
     let input = |fields: Value| {
         let mut params = json!({"entity": "Rifleman"});
@@ -2315,6 +2376,8 @@ pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
     play.mark("reload under way")?;
     play.step(60)?;
     play.mark("reloaded")?;
+    // To the pistol with the trigger held: it lands 85 ticks after the press and fires
+    // nothing; let go, press, and it fires.
     run(
         &mut play.session,
         "sim.input",
@@ -2322,14 +2385,51 @@ pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
     )?;
     play.step(60)?;
     play.mark("pistol coming up")?;
-    play.step(60)?;
+    play.step(25)?;
+    if rounds_left(&mut play)? != 8 {
+        return Err("the pistol fired from a trigger held through the switch".to_owned());
+    }
+    play.mark("pistol in hands, the trigger held through it")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false})),
+    )?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(34)?;
+    if rounds_left(&mut play)? != 7 {
+        return Err("the pistol did not fire from the press after its switch".to_owned());
+    }
     play.mark("pistol fired")?;
+    // Back to the rifle with the trigger held: it lands 91 ticks after the press (0.3 s
+    // holstered, 1.2 s drawn) and fires nothing; let go, hold, and it empties the magazine
+    // and reloads.
     run(
         &mut play.session,
         "sim.input",
         &input(json!({"weapon_slot": 1})),
     )?;
-    play.step(150)?;
+    play.step(100)?;
+    if rounds_left(&mut play)? != 30 {
+        return Err("the rifle fired from a trigger held through the switch".to_owned());
+    }
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false})),
+    )?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(49)?;
     play.mark("rifle in hands")?;
     play.step(600)?;
     play.mark("rifle emptied and reloaded")?;
@@ -2347,6 +2447,143 @@ pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
     ])
     .to_string();
     play.hashes.push(("kit state".to_owned(), hash_text(&text)));
+    Ok(())
+}
+
+/// A rifleman whose rifle keeps a round in the chamber (`inventory.md`, *Weapons*; the game's
+/// request 41 of 2026-12-04): five shots with the chamber fed after each, a reload that keeps
+/// the chambered round (31 rounds then), five more; a switch to the pistol with the trigger
+/// held through it (nothing fires until it is pressed again), the slot being left pressed while
+/// the rifle is drawn again (nothing happens), hashed after each and the state read at the end.
+pub fn weapon_kit_chamber(hashes: &mut Hashes) -> Result<(), String> {
+    let session = kit_session("weapon-kit-chamber", true)?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    let input = |fields: Value| {
+        let mut params = json!({"entity": "Rifleman"});
+        if let (Some(object), Some(extra)) = (params.as_object_mut(), fields.as_object()) {
+            for (key, value) in extra {
+                object.insert(key.to_string(), value.clone());
+            }
+        }
+        params
+    };
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(30)?;
+    if rounds_left(&mut play)? != 25 {
+        return Err("five shots of a chambered rifle did not leave 25".to_owned());
+    }
+    play.mark("five shots, the chamber fed")?;
+    // reload_s 1.0 + the pouch's 0.5 is 90 ticks, and the tick that takes the press.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false, "reload": true})),
+    )?;
+    play.step(30)?;
+    play.mark("reload under way")?;
+    play.step(61)?;
+    if rounds_left(&mut play)? != 31 {
+        return Err("the reload did not keep the chambered round (31)".to_owned());
+    }
+    play.mark("reloaded, the chambered round kept")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(30)?;
+    if rounds_left(&mut play)? != 26 {
+        return Err("five more shots did not leave 26 of 31".to_owned());
+    }
+    play.mark("five more shots")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"weapon_slot": 3})),
+    )?;
+    play.step(60)?;
+    play.mark("pistol coming up, the trigger held through it")?;
+    play.step(25)?;
+    if rounds_left(&mut play)? != 8 {
+        return Err("the pistol fired from a trigger held through the switch".to_owned());
+    }
+    play.mark("pistol in hands, nothing fired")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false})),
+    )?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(34)?;
+    if rounds_left(&mut play)? != 7 {
+        return Err("the pistol did not fire from the press after its switch".to_owned());
+    }
+    play.mark("pistol fired")?;
+    // The rifle again with the trigger held: the slot being left, pressed while it is drawn,
+    // changes nothing; it lands 91 ticks after the press and fires nothing.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"weapon_slot": 1})),
+    )?;
+    play.step(40)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"weapon_slot": 3})),
+    )?;
+    play.step(51)?;
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let switching = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c["name"] == "Rifleman"))
+        .and_then(|c| c.get("switching"))
+        .is_some();
+    if switching || rounds_left(&mut play)? != 26 {
+        return Err("the press of the slot being left changed the switch".to_owned());
+    }
+    play.mark("rifle in hands, the trigger held through it")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false})),
+    )?;
+    run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(59)?;
+    if rounds_left(&mut play)? >= 26 {
+        return Err("the rifle did not fire from the press after its switch".to_owned());
+    }
+    play.mark("rifle firing from the press")?;
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let character = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c["name"] == "Rifleman"))
+        .ok_or("sim.state lists no Rifleman")?;
+    let text = json!([
+        character.get("held"),
+        character.get("chambered"),
+        character.get("pouch"),
+        character.get("magazine")
+    ])
+    .to_string();
+    play.hashes
+        .push(("chambered kit state".to_owned(), hash_text(&text)));
     Ok(())
 }
 

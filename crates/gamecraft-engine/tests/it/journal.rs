@@ -347,12 +347,13 @@ fn a_journal_of_a_world_whose_heightmap_has_no_samples_cannot_replay() {
     );
 }
 
-/// A journal embeds the document, not what a host hands a simulation: the ammunition the
-/// launchers name is not in it. A replay in a bare session diverges where the first shot was
-/// refused; in a session the host gave the catalog again ([`Journal::replay_in`]) it ends on
-/// the recorded hash, round for round.
+/// A journal embeds the document and the ammunition catalog the host handed over (since
+/// 2026-12-04): the file of `journal.save` replays in a bare session, round for round. A
+/// journal without the catalog (one written before it was embedded, or by a host that handed
+/// none) diverges where the first shot names a round nobody handed a card of; in a session
+/// the host gave the catalog again ([`Journal::replay_in`]) it ends on the recorded hash.
 #[test]
-fn a_mixed_magazine_replays_in_a_session_given_the_catalog() {
+fn a_mixed_magazine_replays_from_its_file_with_the_embedded_catalog() {
     let mut world = gamecraft_world::World::new("range", 1);
     world.terrain = Some(gamecraft_world::Terrain {
         size_m: 2048.0,
@@ -391,24 +392,56 @@ fn a_mixed_magazine_replays_in_a_session_given_the_catalog() {
     let journal = s.journal().expect("a journal while playing");
 
     // In the session's own journal the document is a copy that keeps what the host handed
-    // (the catalog with it): that replay is the recorded one. From the file the catalog is
-    // gone (a journal holds the document's text): a bare replay diverges where the first shot
-    // names a round nobody handed a card of, and the catalog set again mends it.
+    // (the catalog with it): that replay is the recorded one. The file keeps the catalog too,
+    // on a line of its own next to the world (whose text never holds it): the bare replay of
+    // `gamecraft-cli replay` is the recorded one as well.
     let own = journal.replay(None).unwrap();
     assert_eq!(own.divergence, None);
     let text = journal.to_json().unwrap();
+    assert!(
+        text.contains("\n\"ammo\": [{"),
+        "the catalog on a line of its own: {text}"
+    );
     let saved = Journal::from_json(&text).unwrap();
+    assert_eq!(journal.ammo, saved.ammo, "the file gives the catalog back");
+    assert_eq!(saved.ammo.len(), 2);
+    assert!(saved.ammo[0].id == "ball" && saved.ammo[1].id == "tracer");
+    assert!(
+        saved.world.ammo("ball").is_none(),
+        "the world's text does not hold it"
+    );
     let bare = saved.replay(None).unwrap();
-    let divergence = bare.divergence.as_ref().expect("a bare replay diverges");
+    assert_eq!(
+        bare.divergence, None,
+        "the bare replay of the file: {:?}",
+        bare.divergence
+    );
+    assert_eq!(bare.hashes_checked, journal.entries.len() + 1);
+    assert_eq!(bare.hash, state["hash"]);
+
+    // A journal that carries no catalog diverges where the first shot names a round nobody
+    // handed a card of, and the catalog set again mends it.
+    let stripped = text
+        .lines()
+        .filter(|line| !line.starts_with("\"ammo\": ["))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let old = Journal::from_json(&stripped).unwrap();
+    assert!(old.ammo.is_empty());
+    let bare = old.replay(None).unwrap();
+    let divergence = bare
+        .divergence
+        .as_ref()
+        .expect("a replay without the catalog diverges");
     assert!(
         divergence.message.contains("sim.fire") && divergence.message.contains("ball"),
         "{divergence:?}"
     );
 
     // The catalog handed over again: the recorded hash at every entry and at the end.
-    let mut host = Session::new(saved.world.clone());
+    let mut host = Session::new(old.world.clone());
     host.set_ammo_catalog(catalog);
-    let replay = saved.replay_in(host, None).unwrap();
+    let replay = old.replay_in(host, None).unwrap();
     assert_eq!(replay.divergence, None);
     assert_eq!(replay.hashes_checked, journal.entries.len() + 1);
     assert_eq!(replay.hash, state["hash"]);
@@ -419,4 +452,22 @@ fn a_mixed_magazine_replays_in_a_session_given_the_catalog() {
     assert_eq!(again["projectiles"].as_array().unwrap().len(), 3);
     assert_eq!(again["projectiles"][0]["round"], "ball");
     assert_eq!(again["projectiles"][2]["round"], "tracer");
+}
+
+/// A journal of a host that handed no catalog is written as it was before the catalog was
+/// embedded: no `ammo` line, and a bare replay that matches.
+#[test]
+fn a_journal_without_a_catalog_is_written_as_before() {
+    let s = directed();
+    let journal = s.journal().unwrap();
+    assert!(journal.ammo.is_empty());
+    let text = journal.to_json().unwrap();
+    assert!(!text.contains("\"ammo\""), "{text}");
+    assert!(
+        text.contains("\n\"world\": {") && text.contains("\n\"entries\": ["),
+        "{text}"
+    );
+    let saved = Journal::from_json(&text).unwrap();
+    assert!(saved.ammo.is_empty());
+    assert_eq!(saved.replay(None).unwrap().divergence, None);
 }

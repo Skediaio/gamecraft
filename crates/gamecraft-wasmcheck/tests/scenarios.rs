@@ -55,7 +55,69 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "actions-pressed",
             "weapon-switched",
             "weapon-kit",
+            "weapon-kit-chamber",
             "plate-worn",
+        ]
+    );
+}
+
+/// The two plays with weapons as items hash what they say: the ticks every second, the burst,
+/// the reload, each switch (the trigger held through it fires nothing until it is pressed
+/// again), and the state at the end; the chambered one the chamber fed and kept over a reload.
+#[test]
+fn the_kit_scenarios_hash_each_switch_each_press_and_the_chamber() {
+    assert_eq!(
+        labels(&outcome("weapon-kit")),
+        [
+            "tick 0",
+            "burst fired",
+            "tick 60",
+            "reload under way",
+            "tick 120",
+            "reloaded",
+            "tick 180",
+            "pistol coming up",
+            "pistol in hands, the trigger held through it",
+            "tick 240",
+            "pistol fired",
+            "tick 300",
+            "tick 360",
+            "rifle in hands",
+            "tick 420",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "tick 660",
+            "tick 720",
+            "tick 780",
+            "tick 840",
+            "tick 900",
+            "tick 960",
+            "rifle emptied and reloaded",
+            "kit state"
+        ]
+    );
+    assert_eq!(
+        labels(&outcome("weapon-kit-chamber")),
+        [
+            "tick 0",
+            "five shots, the chamber fed",
+            "tick 60",
+            "reload under way",
+            "tick 120",
+            "reloaded, the chambered round kept",
+            "five more shots",
+            "tick 180",
+            "pistol coming up, the trigger held through it",
+            "pistol in hands, nothing fired",
+            "tick 240",
+            "pistol fired",
+            "tick 300",
+            "tick 360",
+            "rifle in hands, the trigger held through it",
+            "tick 420",
+            "rifle firing from the press",
+            "chambered kit state"
         ]
     );
 }

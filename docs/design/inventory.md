@@ -69,12 +69,23 @@ is refused, naming both. Only fed launchers (on an item with a well) use `chambe
 
 - **Firing** takes the front round of the well's magazine and the shot flies with that round's
   card; `round_top` follows the next one. With `chamber: true` the first round is the chambered
-  one, and it is fed from the magazine after every shot (`chambered` in `sim.step`). The last round
-  gives `emptied` and starts a reload; a pull on an empty weapon does too.
+  one, and it is fed from the magazine after every shot (`chambered` in `sim.step`): a full
+  30-round magazine gives 30 shots, and a reload while a round is chambered keeps that round, so
+  a fresh full magazine then gives 30 + 1 = 31 (decided 2026-12-04). The last round gives
+  `emptied` and starts a reload; a pull on an empty weapon does too.
 - **Switching** (`weapon_slot`, `weapon_switch`, `weapon_previous`) takes the holster time of the
   item held and the draw time of the item drawn (`hold`, 0.5 s each by default) in whole ticks.
-  `held` changes when it ends (`weapon_switched`); until then nothing fires and `ads` is false. A
-  new press replaces the target and cancels a reload.
+  `held` changes when it ends (`weapon_switched`, whose `from_slot` is the slot that was in the
+  hands, null only from empty hands); until then nothing fires and `ads` is false. A new
+  `weapon_slot` or `weapon_switch` press replaces the target and cancels a reload. While a switch
+  runs, pressing the slot in the hands or the slot being drawn does nothing (no cancel, no
+  event), and neither does `weapon_previous` (decided 2026-12-04). A trigger held through a
+  switch fires nothing when it lands: the weapon drawn fires on a press that starts after the
+  switch.
+- **Replay.** A shot of a fed weapon flies with the card of the ammunition catalog the host
+  handed over, which the world's text does not hold. The journal embeds that catalog, so
+  `journal.save` and `gamecraft-cli replay --check` pass with fed shots (`design/journal.md`,
+  2026-12-04).
 - **Reloading** (the `reload` press, an empty weapon by itself) takes the fullest accepted
   magazine of the slots in `reload_from`, ties to the first found; it takes `reload_s` (or
   `reload_empty_s`) plus the source slot's `access_s`. The old magazine goes back to the slot the
@@ -83,7 +94,7 @@ is refused, naming both. Only fed launchers (on an item with a well) use `chambe
   on the ground at the feet, or, where the launcher declares `drops`, where its loose part comes
   to rest.
 - **State in the hash** only where these exist: the held slot, a switch or reload under way, the
-  chamber and the well's magazine (its rounds).
+  chamber, the well's magazine (its rounds) and a trigger held through a switch.
 
 ## Transfer, loot and weight (slice 3)
 
