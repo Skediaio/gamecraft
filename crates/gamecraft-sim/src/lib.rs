@@ -237,6 +237,7 @@ pub mod avoid;
 pub mod ballistics;
 pub mod behaviour;
 mod bleed;
+pub mod carry;
 pub mod cells;
 pub mod clock;
 mod colliders;
@@ -270,6 +271,7 @@ pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
+pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use events::{Cause, Event, EventKind, ItemPlace};

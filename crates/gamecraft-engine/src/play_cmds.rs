@@ -77,7 +77,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      absorbed_j, failed, spots: [{along, right, front, lost_m}]}] (the plates it wears whose \
      material wears and that a round or a game master damaged: its wear, 0 to 1, is the \
      greatest share of its thickness lost anywhere; `plate.set_wear`, `plate.replace`: \
-     design/ballistics.md, *Plates wear*)]";
+     design/ballistics.md, *Plates wear*), reload?: {done, total_s, left_s, empty} (the reload \
+     under way, for the picture: how far it is, 0 to 1, its whole time and whether the weapon \
+     was empty; only while one is: `design/held-weapon.md`, *A visible reload*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -255,6 +257,20 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 if let Some((to, left_s)) = kit.switching {
                     fields.insert("switching".to_owned(), json!({"to": to, "left_s": left_s}));
                 }
+            }
+            // Only while its launcher reloads: how far the reload is, for the picture.
+            if let Some(reload) = sim.reload_of(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert(
+                    "reload".to_owned(),
+                    json!({
+                        "done": reload.done,
+                        "total_s": reload.total_s,
+                        "left_s": reload.left_s,
+                        "empty": reload.empty,
+                    }),
+                );
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
             // its first tourniquet until it is down. The loss is counted to the end of the

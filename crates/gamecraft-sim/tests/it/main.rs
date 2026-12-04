@@ -7,6 +7,7 @@ mod bleed_out;
 mod bleed_walk;
 mod bodies;
 mod body_walk;
+mod carry;
 mod clock;
 mod colliders;
 mod combat;

@@ -1147,3 +1147,92 @@ fn a_weapon_without_fire_modes_waits_for_a_press_after_its_switch_too() {
     assert_eq!(fire(&mut s, 2), ["ball_p"; 2]);
     assert_eq!(state(&mut s)["magazine"]["left"], 4);
 }
+
+/// The reload as a picture reads it (`sim.state`'s `reload`: `design/held-weapon.md`, *A
+/// visible reload*): its phase follows the reload's ticks, its time is the weapon's own
+/// (`reload_s` plus the `access_s` of the slot the magazine comes from), and `empty` says
+/// whether the weapon ran empty.
+#[test]
+fn the_reload_is_listed_with_its_phase_following_its_ticks() {
+    let mut s = rifleman();
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+    );
+    for _ in 0..20 {
+        run(&mut s, "sim.step", json!({"ticks": 1}));
+    }
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": false, "reload": true}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let reload = state(&mut s)["reload"].clone();
+    assert_eq!(
+        reload["total_s"],
+        json!(1.5),
+        "reload_s plus the vest slot's access_s"
+    );
+    assert_eq!(reload["empty"], json!(false), "the rifle still had rounds");
+    assert_eq!(
+        reload["done"],
+        json!(0.0),
+        "the tick of the press started it"
+    );
+    // 1.5 s is 90 ticks: the phase is the ticks counted over them, until the reload ends.
+    for counted in 1..90 {
+        run(&mut s, "sim.step", json!({"ticks": 1}));
+        let c = state(&mut s);
+        let done = c["reload"]["done"].as_f64().unwrap();
+        assert!(
+            (done - f64::from(counted) / 90.0).abs() < 1e-9,
+            "after {counted} ticks the phase is {done}, not {}",
+            f64::from(counted) / 90.0
+        );
+        assert!(c["reloading_s"].is_number(), "{c}");
+    }
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let c = state(&mut s);
+    assert!(c.get("reload").is_none(), "the reload is over: {c}");
+    assert_eq!(c["magazine"]["left"], 30);
+}
+
+/// A rifle that ran empty reloads over `reload_empty_s` plus the access time, and says so.
+#[test]
+fn an_empty_rifle_s_reload_takes_its_empty_time_and_is_empty() {
+    let mut s = rifleman();
+    let mut launcher = launcher_c(800.0, "auto");
+    launcher["reload_empty_s"] = json!(2.0);
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Rifle A", "component": launcher}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+    );
+    // 30 rounds every 0.1 s, then the reload that starts on its own.
+    let mut found = None;
+    for _ in 0..260 {
+        run(&mut s, "sim.step", json!({"ticks": 1}));
+        let c = state(&mut s);
+        if c.get("reload").is_some() {
+            found = Some(c["reload"].clone());
+            break;
+        }
+    }
+    let reload = found.expect("the empty rifle reloads with the trigger held");
+    assert_eq!(
+        reload["total_s"],
+        json!(2.5),
+        "reload_empty_s plus access_s"
+    );
+    assert_eq!(reload["empty"], json!(true));
+    assert_eq!(reload["done"], json!(0.0));
+}
