@@ -1,13 +1,19 @@
-//! Pack asset records: CC0, CC-BY, and OFL for bitmap font images.
+//! Pack asset records: any licence for a game's own assets, CC0, CC-BY and OFL for this
+//! repository's.
 //!
 //! An asset is a file under the pack's `assets/` folder. Each one has a record beside it,
-//! `assets/<path>.license.json`: `{"license": "CC0-1.0" | "CC-BY-4.0" | "OFL-1.1", "author", "source_url",
-//! "title"?, "changes"?, "copyright"?}`. The files a `.gltf` model refers to (its buffers and images) belong to
-//! the model and are covered by its record, except the textures of the pack's texture store
-//! (`assets/textures/`, [`crate::textures`]): those are assets of their own with a record each.
-//! Loading a pack refuses an asset without a record, a record with another licence, a record
-//! whose file does not exist, an asset path that is not a plain path and a model that refers to
-//! a file that is missing, each with a sentence that names the file.
+//! `assets/<path>.license.json`: `{"license": <an SPDX id | "LicenseRef-<id>" | "proprietary">, "author", "source_url",
+//! "title"?, "changes"?, "copyright"?}`. A game's own assets may carry any licence (a
+//! decision of 2026-12-04): the engine writes the credit line of the three it knows, `CC0-1.0`,
+//! `CC-BY-4.0` and `OFL-1.1` (bitmap font images), and keeps any other id as the record writes
+//! it. This repository itself holds only those three; a test of `gamecraft-project` enforces it
+//! over the records under its root, no longer the loader. The files a `.gltf` model refers to
+//! (its buffers and images) belong to the model and are covered by its record, except the
+//! textures of the pack's texture store (`assets/textures/`, [`crate::textures`]): those are
+//! assets of their own with a record each. Loading a pack refuses an asset without a record, a
+//! record whose licence is not an id, a record without an author (or, unless it is proprietary,
+//! a source), a record whose file does not exist, an asset path that is not a plain path and a
+//! model that refers to a file that is missing, each with a sentence that names the file.
 
 use crate::ProjectError;
 use crate::model::{folder_of, references_with_fields, resolve_uri};
@@ -23,68 +29,125 @@ pub const ASSETS_DIR: &str = "assets";
 pub const RECORD_SUFFIX: &str = ".license.json";
 /// Longest author, title or `changes` text of a record, in characters.
 pub const MAX_RECORD_TEXT_CHARS: usize = 2000;
+/// Longest licence id of a record, in characters.
+pub const MAX_LICENSE_ID_CHARS: usize = 128;
+/// The licence of art a game made or bought and does not share under a public licence.
+pub const PROPRIETARY: &str = "proprietary";
 
-/// The licences an asset may have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// The licence of an asset: one the engine knows, or any other a game's own assets carry, kept
+/// as the record writes it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum License {
     /// Creative Commons Zero 1.0: no rights reserved, no attribution needed.
-    #[serde(rename = "CC0-1.0")]
     Cc0,
     /// Creative Commons Attribution 4.0: a game must credit the author.
-    #[serde(rename = "CC-BY-4.0")]
     CcBy,
     /// SIL Open Font License 1.1, for bitmap font images.
-    #[serde(rename = "OFL-1.1")]
     Ofl,
+    /// Any other licence, as the record writes it: an SPDX id the engine does not know (`MIT`,
+    /// `GPL-3.0-only`), a licence of the game's own (`LicenseRef-<id>`), or `proprietary`.
+    Other(String),
 }
 
 impl License {
-    /// Every licence an asset may have.
-    pub const ALL: [License; 3] = [License::Cc0, License::CcBy, License::Ofl];
+    /// The licences the engine knows, the free ones this repository holds (`AGENTS.md`, rule
+    /// 15). Every other id is [`License::Other`].
+    pub const FREE: [License; 3] = [License::Cc0, License::CcBy, License::Ofl];
 
-    /// Its SPDX id, as a record writes it.
-    pub fn id(self) -> &'static str {
+    /// Its id, as a record writes it.
+    pub fn id(&self) -> &str {
         match self {
             License::Cc0 => "CC0-1.0",
             License::CcBy => "CC-BY-4.0",
             License::Ofl => "OFL-1.1",
+            License::Other(id) => id,
         }
     }
 
-    /// Its name for people.
-    pub fn name(self) -> &'static str {
+    /// Its name for people: the one it is known by, else its id as written.
+    pub fn name(&self) -> &str {
         match self {
             License::Cc0 => "CC0 1.0",
             License::CcBy => "CC BY 4.0",
             License::Ofl => "SIL OFL 1.1",
+            License::Other(id) => id,
         }
     }
 
-    /// The licence's deed.
-    pub fn url(self) -> &'static str {
+    /// The licence's deed, of the ones the engine knows.
+    pub fn url(&self) -> Option<&str> {
         match self {
-            License::Cc0 => "https://creativecommons.org/publicdomain/zero/1.0/",
-            License::CcBy => "https://creativecommons.org/licenses/by/4.0/",
-            License::Ofl => "https://openfontlicense.org",
+            License::Cc0 => Some("https://creativecommons.org/publicdomain/zero/1.0/"),
+            License::CcBy => Some("https://creativecommons.org/licenses/by/4.0/"),
+            License::Ofl => Some("https://openfontlicense.org"),
+            License::Other(_) => None,
         }
     }
 
-    /// The licence of an SPDX id; the error names the value and the licences allowed.
+    /// The licence of an id as a record writes it: one of the known three by its id, any other
+    /// SPDX id, a `LicenseRef-<id>` or `proprietary`, kept as written. An id that is not a
+    /// plausible one is an error that says what is allowed; the caller says where it is.
     pub fn parse(id: &str) -> Result<License, String> {
-        License::ALL
-            .into_iter()
-            .find(|l| l.id() == id)
-            .ok_or_else(|| {
-                format!(
-                    "the licence {id:?} is not allowed; assets are CC0-1.0 or CC-BY-4.0 or OFL-1.1 (bitmap font images only)"
-                )
-            })
+        if let Some(known) = License::FREE.into_iter().find(|l| l.id() == id) {
+            return Ok(known);
+        }
+        if !is_license_id(id) {
+            return Err(format!(
+                "{id:?} is not a licence id: give an SPDX id (ASCII letters, digits, `-`, `.` and \
+                 `+`, at most {MAX_LICENSE_ID_CHARS} characters, such as CC0-1.0, CC-BY-4.0 or MIT), a \
+                 `LicenseRef-<id>` of the game's own, or {PROPRIETARY:?}"
+            ));
+        }
+        Ok(License::Other(id.to_string()))
     }
 
-    /// Whether a game must credit the author.
-    pub fn needs_attribution(self) -> bool {
+    /// Whether it is one of the three the engine knows (those of this repository).
+    pub fn is_free(&self) -> bool {
+        matches!(self, License::Cc0 | License::CcBy | License::Ofl)
+    }
+
+    /// Whether the asset is proprietary: a game's own, made or bought.
+    pub fn is_proprietary(&self) -> bool {
+        self.id() == PROPRIETARY
+    }
+
+    /// Whether the engine writes the asset's credit line: a game must credit the author.
+    pub fn needs_attribution(&self) -> bool {
         matches!(self, License::CcBy | License::Ofl)
     }
+}
+
+impl Serialize for License {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for License {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        License::parse(&id).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Whether `id` is a plausible licence id: what an SPDX list id is made of (a letter or a digit,
+/// then letters, digits, `-`, `.` and `+`), `LicenseRef-` with such an id after it, or
+/// `proprietary`. Not longer than [`MAX_LICENSE_ID_CHARS`]; what follows `LicenseRef-` is an id
+/// of its own (`LicenseRef-` alone is not one).
+fn is_license_id(id: &str) -> bool {
+    let spdx = |text: &str| {
+        text.as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+'))
+    };
+    id.len() <= MAX_LICENSE_ID_CHARS
+        && match id.strip_prefix("LicenseRef-") {
+            Some(idstring) => spdx(idstring),
+            None => spdx(id),
+        }
 }
 
 /// The licence record of an asset (`assets/<path>.license.json`).
@@ -114,15 +177,16 @@ impl AssetRecord {
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|e| ProjectError::in_file(file, format!("not valid JSON: {e}")))?;
         if let Some(license) = value.get("license").and_then(|l| l.as_str()) {
-            License::parse(license).map_err(|e| ProjectError::in_file(file, e))?;
+            License::parse(license)
+                .map_err(|e| ProjectError::in_file(file, format!("`license`: {e}")))?;
         }
         let record: AssetRecord = serde_json::from_value(value).map_err(|e| {
             ProjectError::in_file(
                 file,
                 format!(
-                    "not a licence record ({e}); a record is {{\"license\": \"CC0-1.0\" | \
-                     \"CC-BY-4.0\" | \"OFL-1.1\", \"author\": ..., \"source_url\": ..., \"title\"?, \
-                     \"changes\"?, \"copyright\"?}}"
+                    "not a licence record ({e}); a record is {{\"license\": an SPDX id such as \
+                     \"CC0-1.0\", a LicenseRef-<id>, or \"proprietary\", \"author\": ..., \"source_url\": ..., \
+                     \"title\"?, \"changes\"?, \"copyright\"?}}"
                 ),
             )
         })?;
@@ -132,7 +196,8 @@ impl AssetRecord {
         Ok(record)
     }
 
-    /// Checks the texts: an author and a source, none too long.
+    /// Checks the texts: an author and a source (a proprietary asset may have none), none too
+    /// long.
     pub fn validate(&self) -> Result<(), String> {
         for (field, text) in [
             ("author", Some(&self.author)),
@@ -142,10 +207,20 @@ impl AssetRecord {
             ("copyright", self.copyright.as_ref()),
         ] {
             let Some(text) = text else { continue };
-            if (field == "author" || field == "source_url") && text.trim().is_empty() {
-                return Err(format!(
-                    "`{field}` is empty; a record names who made the asset and where it came from"
-                ));
+            let required = match field {
+                "author" => Some(
+                    "`author` is empty; a record names who made the asset, whatever its licence",
+                ),
+                "source_url" if !self.license.is_proprietary() => Some(
+                    "`source_url` is empty; a record names where the asset came from (only a \
+                     `proprietary` asset may leave it empty)",
+                ),
+                _ => None,
+            };
+            if let Some(sentence) = required
+                && text.trim().is_empty()
+            {
+                return Err(sentence.to_string());
             }
             let chars = text.chars().count();
             if chars > MAX_RECORD_TEXT_CHARS {
@@ -164,7 +239,9 @@ impl AssetRecord {
         text
     }
 
-    /// The credit line of an asset at `path`: `"Title" by Author, CC BY 4.0, source.`
+    /// The credit line of an asset at `path`: `"Title" by Author, CC BY 4.0 (deed), source.`
+    /// A licence the engine does not know is named as it was written, without a deed; an
+    /// asset without a source has none in the line.
     pub fn credit(&self, path: &str) -> String {
         let title = self.title.as_deref().unwrap_or(path);
         let changes = self
@@ -177,12 +254,20 @@ impl AssetRecord {
             .as_deref()
             .map(|text| format!(" {text}"))
             .unwrap_or_default();
+        let url = self
+            .license
+            .url()
+            .map(|url| format!(" ({url})"))
+            .unwrap_or_default();
+        let source = if self.source_url.trim().is_empty() {
+            String::new()
+        } else {
+            format!(", from {}", self.source_url)
+        };
         format!(
-            "\"{title}\" by {}, {} ({}), from {}.{changes}{copyright}",
+            "\"{title}\" by {}, {}{url}{source}.{changes}{copyright}",
             self.author,
             self.license.name(),
-            self.license.url(),
-            self.source_url
         )
     }
 }
@@ -332,7 +417,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
                 &file(&format!("{prefix}{asset}")),
                 format!(
                     "has no licence record; {what} `{record_file}` with \
-                     {{\"license\": \"CC0-1.0\" | \"CC-BY-4.0\" | \"OFL-1.1\", \"author\": ..., \
+                     {{\"license\": \"CC0-1.0\" or any other licence id, \"author\": ..., \
                      \"source_url\": ...}} (asset.import writes it)"
                 ),
             ));

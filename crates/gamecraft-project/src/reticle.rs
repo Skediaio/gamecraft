@@ -18,6 +18,14 @@
 //! value is used. A reticle that cannot be drawn (a shape that is not known, a lens without a
 //! usable aperture, a declaration that is not an object) is a warning and none.
 //!
+//! What the lens is as a telescope is declared here too (`docs/design/held-weapon.md`,
+//! *Magnification*; built 2026-12-04): `magnification` (1 to 50; left out, 1: a red dot
+//! magnifies nothing), `field_of_view_deg` (the true vertical field, 1 to 120 degrees; left
+//! out, the field comes from the magnification), `reticle_image` (a PNG of the pack with
+//! alpha, its path inside `assets/`: the reticle, drawn fixed in the sight; then no dot is
+//! drawn), `eyepiece_diameter_m` (2 mm to 10 cm) and `eye_relief_m` (0.01 to 1 m: the optic's
+//! own; left out, the hold of the weapon gives it). Each is read into [`Lens`]; one out of
+//! range or not a number is refused like the focus: said, and left out.
 //! The focus through the optic is declared here too (`docs/design/held-weapon.md`, *Focus*):
 //! `focus_zoom`, the share of the view's field of view left while the aim button is held past
 //! a click (0.3 to 1; left out, 0.67, an estimate to be matched by a play test), and
@@ -32,8 +40,12 @@
 
 use gamecraft_math::DMat4;
 use gamecraft_world::held::{
+    EYE_RELIEF_MAX_M, EYE_RELIEF_MIN_M, EYEPIECE_DIAMETER_MAX_M, EYEPIECE_DIAMETER_MIN_M,
     FOCUS_STEADY_MAX, FOCUS_STEADY_MIN, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX, FOCUS_ZOOM_MIN, Focus,
+    LENS_FIELD_OF_VIEW_MAX_DEG, LENS_FIELD_OF_VIEW_MIN_DEG, LENS_MAGNIFICATION_MAX,
+    LENS_MAGNIFICATION_MIN, Lens,
 };
+use gamecraft_world::{MAX_ASSET_PATH_CHARS, is_image_path};
 use serde_json::Value;
 
 /// Most reticles one model declares; the ones beyond are ignored and said.
@@ -57,7 +69,7 @@ pub const RETICLE_KEY: &str = "reticle";
 /// The key of GameCraft's declarations in a node's `extras`.
 const SETTINGS_KEY: &str = "gamecraft";
 /// The fields of a reticle, as a sentence lists them.
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 12] = [
     "shape",
     "radius_moa",
     "color_srgb",
@@ -65,6 +77,11 @@ const FIELDS: [&str; 7] = [
     "aperture_m",
     "focus_zoom",
     "focus_steady",
+    "magnification",
+    "field_of_view_deg",
+    "reticle_image",
+    "eyepiece_diameter_m",
+    "eye_relief_m",
 ];
 
 /// The shape of a reticle.
@@ -114,6 +131,10 @@ pub struct Reticle {
     /// How the view focuses through the optic while the aim button is held past a click:
     /// its `focus_zoom` and `focus_steady`, the defaults for what it leaves out.
     pub focus: Focus,
+    /// What the lens is as a telescope: its magnification, its true field, the image of its
+    /// reticle, its eyepiece and its own eye relief ([`gamecraft_world::held::Lens`]); every
+    /// field at its default (nothing declared) when the reticle says none of them.
+    pub lens: Lens,
 }
 
 impl Reticle {
@@ -147,6 +168,7 @@ pub(crate) struct Setting {
     pub brightness: f64,
     pub aperture_m: f64,
     pub focus: Focus,
+    pub lens: Lens,
 }
 
 /// A JSON value in a few words.
@@ -210,6 +232,7 @@ pub(crate) fn read(
         brightness: DEFAULT_BRIGHTNESS,
         aperture_m: f64::NAN,
         focus: Focus::default(),
+        lens: Lens::PLAIN,
     };
     // The sentence of a broken field `key`, as `number` and `colour` want it: they give what
     // is wrong and what is used.
@@ -286,6 +309,66 @@ pub(crate) fn read(
                     &mut |text| said(warnings, key, text),
                 );
             }
+            // The telescope (`docs/design/held-weapon.md`, *Magnification*): each field is
+            // refused when it is not a number in its range, said, and left out.
+            "magnification" => {
+                setting.lens.magnification = focus_number(
+                    value,
+                    LENS_MAGNIFICATION_MIN,
+                    LENS_MAGNIFICATION_MAX,
+                    LENS_MAGNIFICATION_MIN,
+                    &mut |text| said(warnings, key, text),
+                );
+            }
+            "field_of_view_deg" => {
+                setting.lens.field_of_view_deg = Some(focus_number(
+                    value,
+                    LENS_FIELD_OF_VIEW_MIN_DEG,
+                    LENS_FIELD_OF_VIEW_MAX_DEG,
+                    f64::NAN,
+                    &mut |text| said(warnings, key, text),
+                ))
+                .filter(|f| f.is_finite());
+            }
+            "eyepiece_diameter_m" => {
+                setting.lens.eyepiece_diameter_m = Some(focus_number(
+                    value,
+                    EYEPIECE_DIAMETER_MIN_M,
+                    EYEPIECE_DIAMETER_MAX_M,
+                    f64::NAN,
+                    &mut |text| said(warnings, key, text),
+                ))
+                .filter(|d| d.is_finite());
+            }
+            "eye_relief_m" => {
+                setting.lens.eye_relief_m = Some(focus_number(
+                    value,
+                    EYE_RELIEF_MIN_M,
+                    EYE_RELIEF_MAX_M,
+                    f64::NAN,
+                    &mut |text| said(warnings, key, text),
+                ))
+                .filter(|r| r.is_finite());
+            }
+            "reticle_image" => {
+                let image = value.as_str().filter(|image| {
+                    image.len() <= MAX_ASSET_PATH_CHARS
+                        && is_image_path(image)
+                        && image.ends_with(".png")
+                });
+                match image {
+                    Some(image) => setting.lens.reticle_image = Some(image.to_string()),
+                    None => said(
+                        warnings,
+                        key,
+                        format!(
+                            " is {}, not the path of a .png inside the pack's assets/ (for example \
+                             \"ui/reticles/crosshair.png\"); no reticle image is drawn",
+                            short(value)
+                        ),
+                    ),
+                }
+            }
             other => warnings.push(format!(
                 "{who}: `extras.{SETTINGS_KEY}.{RETICLE_KEY}.{other}` is not known; read are `{}`",
                 fields()
@@ -294,6 +377,13 @@ pub(crate) fn read(
     }
     if setting.aperture_m.is_nan() {
         let from_scale = scale_m.filter(|s| (MIN_APERTURE_M..=MAX_APERTURE_M).contains(s));
+        // A telescope without `aperture_m` has the lens of its eyepiece: the eye looks
+        // through that.
+        let from_scale = from_scale.or(setting
+            .lens
+            .eyepiece_diameter_m
+            .map(|d| d * 0.5)
+            .filter(|s| (MIN_APERTURE_M..=MAX_APERTURE_M).contains(s)));
         let Some(aperture) = from_scale else {
             let given = scale_m.map_or("nothing".to_string(), |s| format!("{s} m"));
             said(
@@ -312,9 +402,10 @@ pub(crate) fn read(
     Some(setting)
 }
 
-/// The number of a focus field (`focus_zoom`, `focus_steady`): one from `low` to `high` as it
-/// is; anything else, not a number or out of range, is **refused** and `default` is used, with
-/// a sentence through `said` (a zoom that is not a share of the view is a slip, not a wish).
+/// The number of a focus field (`focus_zoom`, `focus_steady`) or of the telescope's: one from
+/// `low` to `high` as it is; anything else, not a number or out of range, is **refused** and
+/// `default` is used, with a sentence through `said` (a zoom that is not a share of the view is
+/// a slip, not a wish). `f64::NAN` as the default leaves the field out.
 fn focus_number(
     value: &Value,
     low: f64,
@@ -328,10 +419,17 @@ fn focus_number(
     {
         Some(v) => v,
         None => {
-            said(format!(
-                " is {}, not a number from {low} to {high}; {default} (the default) is used",
-                short(value)
-            ));
+            said(if default.is_nan() {
+                format!(
+                    " is {}, not a number from {low} to {high}; it is left out",
+                    short(value)
+                )
+            } else {
+                format!(
+                    " is {}, not a number from {low} to {high}; {default} (the default) is used",
+                    short(value)
+                )
+            });
             default
         }
     }

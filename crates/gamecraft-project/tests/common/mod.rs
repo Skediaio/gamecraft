@@ -141,6 +141,7 @@ pub fn canonical(
     fields_only.vars = w.vars.clone();
     fields_only.objectives = w.objectives.clone();
     fields_only.triggers = w.triggers.clone();
+    fields_only.scripts = w.scripts.clone();
     fields_only.prefabs = w.prefabs.clone();
     fields_only.prefabs.sort_by(|a, b| a.id.cmp(&b.id));
     let mut entities: Vec<(String, Option<String>, gamecraft_world::Entity)> = w

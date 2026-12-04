@@ -51,6 +51,7 @@ binary_id(=gamecraft-render::top_round) |
 binary_id(=gamecraft-render::tracers) |
 binary_id(=gamecraft-render::vault_picture) |
 binary_id(=gamecraft-render::water) |
+binary_id(=gamecraft-render::weapon_states) |
 binary_id(=gamecraft::far_levels) |
 binary_id(=gamecraft::frame_bench) |
 binary_id(=gamecraft::gm_pictures) |
@@ -59,6 +60,7 @@ binary_id(=gamecraft-cli::attachment_textures) |
 binary_id(=gamecraft-cli::gpu) |
 binary_id(=gamecraft-cli::guide) |
 binary_id(=gamecraft-cli::reimport) |
+binary_id(=gamecraft-cli::sights) |
 binary_id(=gamecraft-cli::world_file_pack)
 '''
 test-group = 'gpu'

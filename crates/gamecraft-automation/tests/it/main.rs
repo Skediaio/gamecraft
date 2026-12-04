@@ -24,6 +24,7 @@ mod map;
 mod mcp;
 mod model_check;
 mod open_oracle;
+mod pause_menu;
 mod projects;
 mod protocol;
 mod reimport;

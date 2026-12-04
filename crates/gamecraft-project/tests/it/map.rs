@@ -671,6 +671,27 @@ fn vector_only_sheet_accepts_each_feature_and_round_trips() {
     close(map.world_to_image(-10.0, -20.0), [0.0, 0.0]);
 }
 
+#[test]
+fn vector_line_caps_round_trip_and_default_to_flat() {
+    let round = json!({"kind":"line","points":[[0,0],[1,1],[2,0]],"color":[1,1,1,1],
+        "width_m":2,"caps":"round"});
+    let parsed = MapSheet::parse(&vector_sheet(json!([round])).to_string()).unwrap();
+    let Value::Object(map) = serde_json::to_value(&parsed).unwrap() else {
+        panic!("a sheet serialises to an object");
+    };
+    let features = map["vector"]["features"].as_array().unwrap();
+    assert_eq!(features[0]["caps"], json!("round"));
+    assert_eq!(parse(&serde_json::to_value(&parsed).unwrap()), parsed);
+
+    let flat = json!({"kind":"line","points":[[0,0],[1,1]],"color":[1,1,1,1],"width_px":1});
+    let parsed = MapSheet::parse(&vector_sheet(json!([flat])).to_string()).unwrap();
+    let Value::Object(map) = serde_json::to_value(&parsed).unwrap() else {
+        panic!("a sheet serialises to an object");
+    };
+    let features = map["vector"]["features"].as_array().unwrap();
+    assert!(features[0].get("caps").is_none(), "{features:?}");
+}
+
 fn vector_sheet(features: Value) -> Value {
     json!({
         "name": "survey",
@@ -710,6 +731,10 @@ fn vector_features_refuse_invalid_fields_by_index() {
         (
             json!({"kind":"line","points":[[0,0],[1,1]],"color":[1,1,1,1],"width_px":1,"dash_m":0}),
             "dash_m",
+        ),
+        (
+            json!({"kind":"line","points":[[0,0],[1,1]],"color":[1,1,1,1],"width_px":1,"caps":"pointy"}),
+            "caps",
         ),
         (
             json!({"kind":"label","at":[5,5],"text":"C","size_px":12}),
@@ -777,6 +802,12 @@ fn vector_feature_and_generated_work_caps_name_the_feature() {
         let points: Vec<_> = (0..count).map(|i| [i, 0]).collect();
         json!({"kind":"line","points":points,"color":[1,1,1,1],"width_px":1})
     };
+    // A filled polygon under a parabola: its vertices cost one triangle each, so the sheet's
+    // vertex cap binds before its quad cap (a line costs four quads a vertex: its discs).
+    let polygon = |count: usize| {
+        let points: Vec<_> = (0..count).map(|i| [i, i * i / 1000]).collect();
+        json!({"kind":"area","outer":points,"fill":[0,1,0,1]})
+    };
     let excess_label = json!({"kind":"label","at":[1,1],"size_px":16,
         "text": "A".repeat(MAX_MAP_VECTOR_LABEL_CHARS + 1)});
     let one_halo_label = json!({"kind":"label","at":[1,1],"size_px":16,
@@ -807,7 +838,7 @@ fn vector_feature_and_generated_work_caps_name_the_feature() {
         ),
         (
             vec![
-                line(MAX_MAP_VECTOR_FEATURE_VERTICES);
+                polygon(MAX_MAP_VECTOR_FEATURE_VERTICES);
                 MAX_MAP_VECTOR_VERTICES / MAX_MAP_VECTOR_FEATURE_VERTICES + 1
             ],
             MAX_MAP_VECTOR_VERTICES / MAX_MAP_VECTOR_FEATURE_VERTICES,

@@ -331,6 +331,18 @@ fn every_listed_example_runs() {
             });
             fresh.session_mut().replace_document(world);
         }
+        // The script.remove example needs a script in the active world.
+        if id == "script.remove" {
+            ok(
+                &mut fresh,
+                "script.add",
+                json!({
+                    "id": c["example"]["id"],
+                    "when": {"event": "start"},
+                    "source": "let count = 0;"
+                }),
+            );
+        }
         // The inventory commands' examples name a `Locker` with an item in it, which the
         // example world lacks (it would change its hash); the screen's need the Scout's
         // container too.

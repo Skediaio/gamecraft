@@ -204,9 +204,8 @@
 //!
 //! While the world has a dynamic body, the terrain and the solid shapes and models are fixed
 //! colliders of the physics, and bodies land on them; a world without one keeps none of
-//! that, and its tick has no physics at all. A body's shape is no solid to the characters
-//! (a ray neither) until step 5 of `docs/design/physics.md` makes a body a moving solid; a
-//! character is no collider to the physics.
+//! that, and its tick has no physics at all. Walkers meet the current solids of bodies,
+//! ride their supports, and act on light bodies through kinematic capsules and bounded pushes.
 //! The state hash gains every dynamic body's pose, velocity and sleeping flag, written only
 //! when there is one, so a world without bodies hashes as before. What could not be done is
 //! in [`Sim::problems`]: a body that could not be built (a model whose asset was not measured
@@ -237,6 +236,7 @@ pub mod avoid;
 pub mod ballistics;
 pub mod behaviour;
 mod bleed;
+pub mod carry;
 pub mod cells;
 pub mod clock;
 mod colliders;
@@ -245,6 +245,7 @@ mod events;
 pub mod falls;
 pub mod index;
 mod kit;
+mod lower;
 mod motion;
 pub mod pace;
 mod parts;
@@ -270,11 +271,13 @@ pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
+pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
+pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use physics::{Dynamic, Impulse, Kind, Material, Pose, Shape, Velocity};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
@@ -565,6 +568,14 @@ pub struct Input {
     /// well's. Spent in the tick that takes it. Default false.
     #[serde(default, skip_serializing_if = "is_off")]
     pub reload: bool,
+    /// A press: the weapon in the character's hands is lowered against its chest or, lowered,
+    /// comes up again over its `raise_s` (a toggle, [`lower`] docs); while it is down, or down
+    /// because the character runs, nothing fires until it is up and a shot asked for meanwhile
+    /// fires once it is. True for the tick it is tried and cleared then, whether or not the
+    /// character has a weapon; the ticks that follow do not ask it again. What it set is part
+    /// of the state hash, only while a weapon is down. Default false.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub raise_held: bool,
 }
 
 /// Whether a flag is off: only an on flag is written.
@@ -607,6 +618,7 @@ impl Default for Input {
             weapon_switch: false,
             weapon_previous: false,
             reload: false,
+            raise_held: false,
         }
     }
 }
@@ -887,6 +899,9 @@ pub struct Sim {
     inside: BTreeSet<(EntityId, EntityId)>,
     /// Characters whose input held `interact` at the end of the last tick.
     held: BTreeSet<EntityId>,
+    /// The weapons that are lowered on a toggle or down by a run, coming up, or have a shot
+    /// asked for while down ([`lower`] docs).
+    pub(crate) lower: lower::State,
     /// Events waiting for [`Sim::take_events`].
     events: Vec<Event>,
     /// Events dropped because more than [`MAX_PENDING_EVENTS`] were waiting or on their way.
@@ -1144,6 +1159,7 @@ impl Sim {
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
             held: BTreeSet::new(),
+            lower: lower::State::default(),
             events: Vec::new(),
             dropped_events: 0,
             projectiles: Vec::new(),
@@ -3091,6 +3107,7 @@ impl Sim {
                 continue;
             };
             let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) else {
+                self.lower.forget(id);
                 continue;
             };
             // A fed weapon fires the rounds of its magazine, the front one first: its launcher
@@ -3129,6 +3146,15 @@ impl Sim {
             let mut acted: Option<combat::Fired> = None;
             let input = self.inputs.get(&id).cloned();
             let posture = self.posture_or_default(id);
+            // The weapon down (lowered on a toggle, or by a run) and coming up: nothing fires
+            // until it is up, and a shot asked for while it was down fires in the tick it is
+            // ([`lower`] docs).
+            let gate = self.lower.gate(
+                id,
+                input.as_ref(),
+                &posture,
+                lower::raise_ticks_of(launcher),
+            );
             // A wounded arm shoots worse and cannot aim; sound limbs change nothing (a share
             // of exactly 1). The breath the character holds steadies the shot, or sways it
             // once spent.
@@ -3159,7 +3185,8 @@ impl Sim {
                     .kits
                     .get(&id)
                     .is_some_and(|kit| kit.trigger_held_through);
-            let held = !through && input.as_ref().is_some_and(|i| i.fire);
+            let held =
+                gate.fires || (gate.up && !through && input.as_ref().is_some_and(|i| i.fire));
             // A launcher with fire modes has a trigger: what its mode makes of the press and
             // the hold. It is kept (and hashed) from the first tick `fire` is held.
             let mut trigger: Option<(Settings, weapon::Pull, bool)> = None;
@@ -3586,8 +3613,11 @@ impl Sim {
             // The presses of characters with weapon slots: a switch, and a reload.
             let mut kit_asks: Vec<(EntityId, kit::Ask)> = Vec::new();
             let mut kit_reloads: Vec<EntityId> = Vec::new();
+            // The presses of `raise_held`, spent after the loop: a weapon lowered or raised.
+            let mut lower_asks: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
+            let mut pushes = Vec::new();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -3715,6 +3745,14 @@ impl Sim {
                             on,
                         });
                     }
+                    // A press of `raise_held` is spent on this tick, a toggle or none: made
+                    // after the loop.
+                    if i.raise_held {
+                        if let Some(stored) = self.inputs.get_mut(&id) {
+                            stored.raise_held = false;
+                        }
+                        lower_asks.push(id);
+                    }
                 }
                 // One that gives way walks the course chosen for it and is kept out of the
                 // characters with the right of way over it; every other moves as before.
@@ -3732,6 +3770,7 @@ impl Sim {
                 let Stepped {
                     state: next,
                     landing_mps,
+                    push,
                 } = around.step(
                     state,
                     &self.loaded(id, character),
@@ -3745,6 +3784,7 @@ impl Sim {
                 }
                 self.bodies.insert(id, next.body);
                 landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
+                pushes.extend(push);
             }
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
@@ -3788,7 +3828,13 @@ impl Sim {
             for id in kit_reloads {
                 self.begin_reload(id, true);
             }
+            for id in lower_asks {
+                self.toggle_lowered(id);
+            }
             self.solid_tests = self.solid_tests.saturating_add(tests.get());
+            for (id, wanted) in pushes {
+                self.physics.push_from_character(id, wanted);
+            }
             self.step_rigids();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
@@ -4673,7 +4719,7 @@ impl Sim {
                 .and_then(Entity::behaviour)
                 .is_some_and(|b| b.path == WalkStyle::Nav && steer.next <= steer.corners.len())
         });
-        self.watch.times = events::Watch::times_of_triggers(&world);
+        self.watch.times = events::Watch::times_of_rules(&world);
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
         // the end it was given, whatever its duration now.
         self.timers.retain(|id, _| world.timer(id).is_some());
@@ -4729,6 +4775,8 @@ impl Sim {
                 .is_some_and(|before| before.on != light.on)
         });
         self.held.retain(|who| self.bodies.contains_key(who));
+        self.lower
+            .retain(|who| self.bodies.contains_key(&who) && world.entity(who).is_some());
         // The damage of a plate goes with the character that still wears that plate: a plate
         // another took the place of, or whose material no longer wears, starts fresh (below,
         // once the world is taken over).
@@ -4898,6 +4946,7 @@ impl Sim {
             }
         }
         self.written.insert(id, pose);
+        self.update_moving_body(id);
         Ok(())
     }
 
@@ -4907,8 +4956,103 @@ impl Sim {
         if !self.physics.has_dynamic() {
             return;
         }
+        let riders = self.place_character_colliders();
         self.physics.step();
         self.settle_rigids();
+        self.carry_characters(&riders);
+    }
+
+    /// Place the kinematic capsules and record the supports before the bodies move.
+    fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
+        let world = &self.world;
+        self.physics.retain_characters(|id| {
+            world
+                .entity(id)
+                .is_some_and(|entity| entity.character().is_some())
+        });
+        let tests = Cell::new(0);
+        let around = Surroundings {
+            heights: self.heights.as_deref(),
+            solids: &self.solids,
+            index: &self.index,
+            tests: &tests,
+            water: &self.water,
+        };
+        let mut riders = BTreeMap::new();
+        for (&id, body) in &self.bodies {
+            let Some(entity) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            self.physics.place_character(
+                id,
+                entity.position,
+                character.radius_m,
+                body.posture.collider_height(character),
+            );
+            if body.grounded
+                && let Some(support) = around.riding(entity.position, character.radius_m)
+                && let Ok(pose) = self.physics.pose(support)
+            {
+                riders.insert(id, (support, pose.position));
+            }
+        }
+        riders
+    }
+
+    /// Carry grounded characters by their support's translation, then make room for a
+    /// solid that moved into anyone's movement footprint during the rigid-body step.
+    fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
+        let tests = Cell::new(0);
+        let around = Surroundings {
+            heights: self.heights.as_deref(),
+            solids: &self.solids,
+            index: &self.index,
+            tests: &tests,
+            water: &self.water,
+        };
+        for (&id, body) in &mut self.bodies {
+            let Some(entity) = self.world.entity_mut(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            let position = entity.position;
+            let support = riders.get(&id).and_then(|&(support, previous)| {
+                let pose = self.physics.pose(support).ok()?;
+                Some((support, previous, pose.position))
+            });
+            let carried = support.map_or(position, |(_, previous, current)| {
+                let [x, y, z] = position;
+                let [px, py, pz] = previous;
+                let [cx, cy, cz] = current;
+                [x + (cx - px), y + (cy - py), z + (cz - pz)]
+            });
+            let (position, landed) = around.after_bodies(
+                position,
+                carried,
+                character,
+                &body.posture,
+                support.map(|(id, _, _)| id),
+            );
+            entity.position = position;
+            if landed && body.velocity[1] <= 0.0 {
+                body.grounded = true;
+                body.velocity[1] = 0.0;
+            }
+        }
+        self.solid_tests = self.solid_tests.saturating_add(tests.get());
+    }
+
+    /// Update the moving solid and its spatial membership after a body changes pose.
+    fn update_moving_body(&mut self, id: EntityId) {
+        self.solids.update_body(&self.world, id);
+        if let Some(entity) = self.world.entity(id) {
+            self.index.insert(&self.world, entity);
+        }
     }
 
     /// Writes every body's pose into its entity, and only when it changed since the one
@@ -4935,6 +5079,7 @@ impl Sim {
     /// Takes the fixed colliders out of the physics world: what a world without a dynamic
     /// body keeps of its solids.
     fn drop_statics(&mut self) {
+        self.physics.retain_characters(|_| false);
         if self.statics_made {
             self.physics.remove_statics();
             self.statics.clear();
@@ -4952,6 +5097,7 @@ impl Sim {
             entity.set_orientation(orientation);
         }
         self.written.insert(id, pose);
+        self.update_moving_body(id);
     }
 
     /// Takes the body of entity `id` out for good: of the physics, of the lists and of its
@@ -4961,11 +5107,13 @@ impl Sim {
     /// would make of it, listed or whole.
     fn lose_body(&mut self, id: EntityId) {
         self.physics.remove(id);
+        self.solids.remove_body(id);
         self.written.remove(&id);
         self.rigids.retain(|rigid| *rigid != id);
         if let Some(entity) = self.world.entity_mut(id) {
             entity.remove_component("body");
         }
+        self.solids.renew(&self.world, &[id]);
         if self.statics_made {
             self.static_now(id);
         }
@@ -4997,6 +5145,10 @@ impl Sim {
     /// the whole world, so both give the same state to the bit.
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
+        self.solids.clear_bodies();
+        for id in self.physics.dynamic_ids() {
+            self.solids.update_body(&self.world, id);
+        }
         if !self.physics.has_dynamic() {
             // Nothing steps and nothing collides: the fixed colliders are not kept.
             self.drop_statics();
@@ -5404,6 +5556,7 @@ impl Sim {
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
+        self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()
     }

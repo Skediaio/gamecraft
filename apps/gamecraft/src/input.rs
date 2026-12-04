@@ -39,7 +39,7 @@ pub use gamecraft_engine::controls::{LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS, PITCH_
 /// turns `yaw_deg` and `pitch_deg`, or the head's while `free_look` is on; the stance's, the
 /// lean's and the pace's buttons and axes are turned into the simulation's fields); every
 /// other action that feeds `sim.input` is in [`InputRecord::extra`].
-const OWN_FIELDS: [&str; 21] = [
+const OWN_FIELDS: [&str; 22] = [
     "move_forward",
     "move_right",
     "look_x",
@@ -51,6 +51,7 @@ const OWN_FIELDS: [&str; 21] = [
     "aim",
     "crouch",
     "prone",
+    "stance_cycle",
     "stance_up",
     "stance_down",
     "stance_adjust",
@@ -503,6 +504,10 @@ pub struct Controls {
     /// when `stance_up` or `stance_down` goes down, and the stance is named when crouch or
     /// prone changes.
     before: StanceLevels,
+    /// The last stance requested, including requests from the cycle.
+    requested_stance: gamecraft_sim::stance::Stance,
+    /// A pending gesture uses the stance read before it was first sent until its tick.
+    cycle_synced: bool,
     /// A press of jump stood the character up (crouch or prone was on): the record says no
     /// jump until the key is let go, so the hold never jumps.
     jump_muted: bool,
@@ -554,6 +559,8 @@ impl Controls {
             stance_steps: 0,
             pace_steps: 0,
             before: StanceLevels::default(),
+            requested_stance: gamecraft_sim::stance::Stance::Stand,
+            cycle_synced: false,
             jump_muted: false,
             actions: VecDeque::new(),
             mode_fired: VecDeque::new(),
@@ -571,6 +578,7 @@ impl Controls {
     pub fn set_map(&mut self, map: Arc<ActionMap>) {
         self.resolver.rebind(map.as_ref());
         self.declared = declared_of(&map);
+        self.cycle_synced = false;
         self.map = map;
     }
 
@@ -682,7 +690,43 @@ impl Controls {
     /// Whether jump was pressed since the tick before while crouch or prone is on: the
     /// character stands up instead of jumping.
     fn stands_up(&self, now: StanceLevels) -> bool {
-        now.jump && !self.before.jump && now.stance() != "stand"
+        now.jump
+            && !self.before.jump
+            && (now.stance() != "stand"
+                || (self
+                    .map
+                    .bindings("stance_cycle")
+                    .is_some_and(|(bindings, _)| !bindings.is_empty())
+                    && self.requested_stance != gamecraft_sim::stance::Stance::Stand))
+    }
+
+    /// Keep the cycle in step with the simulation's requested stance, including agent input.
+    pub fn sync_stance(&mut self, stance: gamecraft_sim::stance::Stance) {
+        let pending = self.resolver.pressed_since_tick("stance_cycle")
+            || self.resolver.pressed_since_tick("$stance_cycle_hold");
+        if !pending || !self.cycle_synced {
+            self.requested_stance = stance;
+            self.cycle_synced = pending;
+        }
+    }
+
+    fn cycle_stance(&self) -> Option<&'static str> {
+        use gamecraft_sim::stance::Stance;
+        if self.resolver.pressed_since_tick("$stance_cycle_hold") {
+            Some(if self.requested_stance == Stance::Prone {
+                "stand"
+            } else {
+                "prone"
+            })
+        } else if self.resolver.pressed_since_tick("stance_cycle") {
+            Some(if self.requested_stance == Stance::Crouch {
+                "stand"
+            } else {
+                "crouch"
+            })
+        } else {
+            None
+        }
     }
 
     /// The stance steps asked for and not given yet, within [`MAX_STANCE_STEPS`]: those still
@@ -909,7 +953,8 @@ impl Controls {
             stance: if stands_up {
                 Some("stand")
             } else {
-                (stance != self.before.stance()).then_some(stance)
+                self.cycle_stance()
+                    .or_else(|| (stance != self.before.stance()).then_some(stance))
             },
             stance_adjust: match asked {
                 a if a > 0 => 1,
@@ -959,7 +1004,18 @@ impl Controls {
     /// head let go of free look looks forward again. A hold or a long press that is due fires
     /// its window action here too.
     pub fn ticked(&mut self) {
-        if self.stands_up(self.stance_levels()) {
+        let now = self.stance_levels();
+        let stands_up = self.stands_up(now);
+        let stance = if stands_up {
+            Some("stand")
+        } else {
+            self.cycle_stance()
+                .or_else(|| (now.stance() != self.before.stance()).then_some(now.stance()))
+        };
+        if let Some(stance) = stance.and_then(gamecraft_sim::stance::Stance::parse) {
+            self.requested_stance = stance;
+        }
+        if stands_up {
             // The press stood the character up: a toggled crouch or prone is turned off with
             // it (one press crouches again), and the key held on says no jump.
             self.jump_muted = true;
@@ -977,6 +1033,7 @@ impl Controls {
             self.head_pitch_deg = 0.0;
         }
         self.resolver.ticked();
+        self.cycle_synced = false;
         // The stance's buttons as the tick has left them: a tap or a long press that was this
         // tick's is over now, so what it asked stands until the buttons say otherwise (the
         // tick after a long press does not ask the stance the other buttons name).

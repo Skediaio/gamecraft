@@ -68,7 +68,9 @@ pub fn radius_px(radius_moa: f64, fov_y_deg: f64, height_px: u32) -> f64 {
 /// from `eye` by `camera` (a picture of width / height `aspect`, `height_px` pixels tall, its
 /// near plane `near_m` from the eye): `None` when the eye is not within the lens (in front of
 /// it, beside it, or farther off its axis than the aperture), when the dot is not in front of
-/// the camera, or when a number of the frame is not finite.
+/// the camera, or when a number of the frame is not finite. A lens whose reticle is an image
+/// ([`Reticle::lens`], `reticle_image`) draws no dot: the image is the reticle
+/// ([`crate::scope`]).
 ///
 /// The eye is within the lens when the line from it along the sight's line crosses the plane
 /// of the lens inside the aperture: so the dot stays on the same far point wherever the eye
@@ -82,6 +84,9 @@ pub fn dot(
     height_px: u32,
     near_m: f64,
 ) -> Option<Dot> {
+    if reticle.lens.reticle_image.is_some() {
+        return None;
+    }
     // The lens in the world: its centre, the sight's line and the two axes of its plane.
     let lens = DMat4::from_cols_array(&reticle.frame);
     let world = frame * lens;
@@ -182,6 +187,7 @@ mod tests {
             aperture_m: 0.013,
             frame: DMat4::from_translation(DVec3::from_array(centre)).to_cols_array(),
             focus: gamecraft_world::Focus::default(),
+            lens: gamecraft_world::held::Lens::PLAIN,
         }
     }
 

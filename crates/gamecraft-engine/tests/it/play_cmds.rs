@@ -323,6 +323,17 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if name == "script.remove" {
+            s.run(
+                "script.add",
+                &json!({
+                    "id": example["id"],
+                    "when": {"event": "start"},
+                    "source": "let count = 0;"
+                }),
+            )
+            .unwrap();
+        }
         if name == "body.remove" {
             // Its example takes the body off the example world's crate, which has none
             // (giving it one would change its hash): it gets one first.

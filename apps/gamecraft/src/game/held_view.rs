@@ -188,14 +188,16 @@ impl Game {
             .motion(view, asked, heading_deg, position, self.clock_s);
     }
 
-    /// The `raise_held` key was pressed: when what the player carries declares no view, it is
-    /// said once per press, so the key is not a silent nothing.
+    /// The `raise_held` key was pressed with no weapon in the player's hands: when what the
+    /// player carries declares no view either, it is said once per press, so the key is not a
+    /// silent nothing. (With a weapon in the hands the key lowers it on a toggle, the
+    /// simulation's: [`Game::raise_held_pressed`].)
     pub(super) fn held_view_pressed(&mut self) {
         let world = self.session().current_world();
         if Raised::view_of(world, self.player()).is_none() {
             self.told.push(
-                "Nothing in the hands has a view of its own to raise (binoculars, a compass: \
-                 an attachment's `held_view`)."
+                "Nothing in the hands has a view of its own to raise, and there is no weapon \
+                 to lower (binoculars, a compass: an attachment's `held_view`)."
                     .to_string(),
             );
         }

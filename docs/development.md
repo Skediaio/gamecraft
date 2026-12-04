@@ -11,9 +11,8 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
 - For sound natively (optional): `cargo build -p gamecraft --features native-audio` needs
   ALSA's development files on Linux (`libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel`
   on Fedora). The default build needs none and sounds nothing natively (the browser has Web
-  Audio). The release binaries and the AppImage are built with it. The build pool's servers
-  have no ALSA; on the desktop runner (when it is on) use
-  `remote-build --cap audio -C <worktree> cargo test -p gamecraft --features native-audio`.
+  Audio). The release binaries and the AppImage are built with it. To test it, use a machine
+  with ALSA's development files: `cargo test -p gamecraft --features native-audio`.
 
 The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/visioncraft>.
 
@@ -34,6 +33,11 @@ Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs
 for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
 filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
+
+The first CI step runs `cargo metadata --locked --format-version 1` to check `Cargo.lock`.
+The `xtask` alias also uses `--locked`, so Cargo cannot silently update the lockfile before
+the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a build locally
+and commit `Cargo.lock`.
 
 ```sh
 cargo xtask gpu-tests --shard 1/6   # a sixth of the picture tests (CI's `gpu-tests` job)

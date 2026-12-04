@@ -8,6 +8,76 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: A game's own assets may carry any licence; the engine's repository holds only free ones
+
+- **The developer's rule**: GameCraft is the foundation and stays royalty-free. What people
+  build with it is theirs, under any licence they choose; GameCraft itself carries no
+  proprietary, purchased or royalty-bearing material, in its assets, its examples or its
+  dependencies (`deny.toml` keeps the dependencies to permissive licences).
+- **The loader** accepts a licence record with any SPDX id or `proprietary` in any pack. Every
+  asset still needs its record (`assets/<path>.license.json`), and `asset.credits` lists it with
+  its licence, author and source.
+- **This repository** (the engine, its tests, `examples/`) holds only CC0, CC-BY and, for bitmap
+  fonts, OFL. A test over the repository enforces it, no longer the loader.
+- This closes the licence part of the open *A game's own assets*; streaming and attachment points
+  stay open there.
+### 2026-12-04: A lens magnifies through the tangent, is declared in its reticle, and is looked through; a key nobody reads is a note; `model check` follows a link
+
+The orchestrator's decision for a game's four requests (*Fourteenth batch* of its engine
+requests: sights in the first person, quiet extras, linked models), built 2026-12-04
+(`design/held-weapon.md`, *Magnification* and *An aperture sight*; `design/attachments.md`, *A
+key nobody reads is a note*).
+
+- **The rule of the magnification is the tangent's.** The field aimed through a lens of
+  magnification `m` is `2 atan(tan(half the aimed field) / m)`, so an object spans `m` times the
+  pixels it spans in the same aimed view at 1x, whatever its distance; `m` is met along the
+  aim's way (nothing at the hip), and the focus's `focus_zoom` narrows what is left, as it
+  narrows the plain view. A lens that declares `field_of_view_deg` shows exactly that field on
+  the sights. Why not the focus's share (`field x zoom`): a share is the same for every lens
+  and says nothing of an object's pixels; a game asks for 4x and measures pixels. Why the
+  tangent and not the angle (`field / m`): a lens magnifies angles by their tangents (an object
+  of angular size `a` is seen at `atan(m tan a)`), so `field / m` would be 5 % off at 4x over
+  60 degrees. 
+- **The telescope is declared in the reticle** (`extras.gamecraft.reticle`: `magnification`,
+  `field_of_view_deg`, `reticle_image`, `eyepiece_diameter_m`, `eye_relief_m`), not in the
+  hold: the hold is the weapon's, a lens is the optic's, a weapon carries whatever optic is
+  mounted on it, and the reader of the reticle already refuses a broken field there. A broken
+  field is a warning naming it and the field is left out (not the default), so a typo never
+  turns a red dot into a 4x scope; a lens with nothing usable declared is no telescope.
+- **Looking through it:** while the eye is on the sight line of a telescopic lens (a reticle
+  image or an eyepiece declared) the optic's own model is not drawn (the eye would be inside
+  its eyepiece); the reticle image is drawn in the first focal plane, its height the lens's
+  true field against the picture's, and outside the disc of the eyepiece the picture is black,
+  not blurred: a blur costs a pass over the whole picture and shows nothing the black does not.
+  The HUD and a held view stay on top.
+- **The eye relief is the weapon's, per weapon**, in its hold (`eye_relief_m`, default 0.2 as
+  before); an optic may declare its own in its reticle. A lens-less sight at a relief of 0.10 m
+  or less (a weld) is looked through: the near plane of the view goes past the rear sight, to
+  the relief and 2 cm, so the rear sight is drawn around the view, not over it. A per-node
+  `hides` would have needed the model to say which node is the rear sight; the near plane is
+  what the declared relief already means.
+- **A key nobody reads is a note.** The other keys of a socket node's `extras.gamecraft` are
+  the pack's own (the hand a socket is for, where its numbers came from): `model check` says
+  once, under the node, that the engine does not read them, and nothing else does (no picture,
+  no window, no `asset.list` warning). A misspelling of `hides` or `covers` within one letter
+  still warns, with the nearest name: a pack that writes `hide` meant `hides`.
+- **`model check` follows a link inside the read root**: a pack's `assets` may be a link to a
+  folder elsewhere, and the game reads through it, so the check does too; the link's own place
+  must be inside the root, and `..`, an absolute path outside it and a folder outside it are
+  refused as before. A link is no licence to write: writes still go through the root check.
+### 2026-12-04: Event scripts share a tick budget and emit command transactions
+
+A script runs with a 10 000-operation cap and shares 40 000 operations with the other scripts
+in its tick. The two limits keep both an individual loop and a chain of responding scripts
+from consuming the whole tick. A single tick event is emitted after the other events when
+at least one periodic script is due. Earlier triggers keep their order and the matching
+scripts follow in id order for each event.
+
+The world stores the source and event pattern. Each invocation queues commands against a
+read-only view of the world. The session applies that queue as a transaction and re-derives
+it on replay from the journal's initiating command. Project `world.json` files carry the
+list through the existing field merge rules. Importing separate script files remains open.
+
 ### 2026-12-03: The HUD and the inventory screen are drawn with egui
 
 The developer's decision: the heads-up display and the inventory screen are drawn with
@@ -1034,8 +1104,8 @@ The window plays what its listener hears (`design/sound.md`, *Playback*). Decisi
   resumes it on every press.
 - **Natively, `cpal` (Apache-2.0) with a mixer of our own**: the default output device at its
   own format, voices resampled linearly and summed in the stream's callback, at most 48 at
-  once. On Linux `cpal` needs ALSA's development files to compile, which the build server, the
-  laptop and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
+  once. On Linux `cpal` needs ALSA's development files to compile, which the development machines
+  and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
   the gamepad is; the build without it, and every test, sound nothing through a null output.
   *Done 2026-12-03:* the code compiles; on in the release binaries (*Native sound output:
   opt-in for development builds*, below).
@@ -4740,7 +4810,7 @@ of *Separable parts*. `docs/design/clips.md`, *The first person*, has the whole.
 ### 2026-12-03: Native sound output: opt-in for development builds, on in the release binaries
 
 `native-audio` (`cpal` 0.18) stays an opt-in cargo feature of `apps/gamecraft`; it is not a
-default feature. The development hosts (the build pool's servers and the laptop) have no ALSA
+default feature. The development machines have no ALSA
 development files and must keep building and testing the default build, so the default build
 stays ALSA-free; what a person who downloads a release gets is another matter. Decisions:
 
@@ -4751,8 +4821,8 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
 - **On in the release binaries and the AppImage**: `release.yml` installs `libasound2-dev` and
   builds with `--features gamecraft/native-audio`, so a downloaded window is heard. The binary
   links `libasound.so.2` dynamically (every desktop has it).
-- **Built and tested where ALSA is**: the desktop runner (`remote-build --cap audio`, often
-  off) and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
+- **Built and tested where ALSA is**: a development machine with ALSA's development files
+  and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
   tests of `gamecraft` with the feature), so the feature cannot rot. `cargo xtask ci` and the
   wasm check stay ALSA-free.
 - **Written against cpal 0.18 and compiled.** The device's own format: `f32`, `i16`, `u16`
@@ -4766,6 +4836,47 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
   scratch buffer has grown.
 - **Tests.** The conversions and a block through the mixer, including a poisoned lock, run
   without a sound card; no test opens a device.
+
+### 2026-12-04: The weapon's states in the picture are read from the simulation
+
+From the owner's play test of 2026-12-04 (the weapon reloaded without anything moving; the
+weapon should lower on a toggle; a run should have its pose). Decisions:
+
+- **The reload is the simulation's, read.** A picture plays a reload over the reload's own
+  time from `Sim::reload_of` (`done`, `total_s`, `empty`): the weapon slots' reload
+  (`reload_s` or `reload_empty_s` plus the slot's `access_s`) or a plain launcher's, which
+  the simulation already kept and hashed. Nothing is kept twice, so no hash moved for it.
+  `sim.state` lists it as `reload` only while one is (`design/held-weapon.md`, *A visible
+  reload*).
+- **The sequence, or the weapon's own clip.** Without a clip the picture plays a sequence by
+  hand: the weapon tilted about its grip and brought in, the support hand to the well, the
+  magazine drawn, carried to the pouch, back and seated, and the charging handle pulled for a
+  weapon that ran empty; the magazine's and the handle's nodes move with it. A file with a
+  clip `reload` (or `reload_empty`) plays that, fitted to the reload's time as a shot's clip
+  is to its cycle. The window no longer starts the reload clip from the shot that began the
+  reload: it follows the phase, so `view.render` at any tick shows the reload as it is.
+- **The numbers are estimates** (the tilt, the pull towards the body, how far the magazine is
+  drawn, the hand's turn on the magazine), stated as such in the docs, to be matched by a
+  play test and by the stills of `tests/weapon_states.rs`.
+- **Lowered on a toggle is the simulation's.** `sim.input {raise_held: true}` is a press that
+  lowers the weapon in the character's hands, the next press raises it over the launcher's
+  `raise_s` (a new optional field, 0.25 s by default, in whole ticks). A window-only pose
+  would have let a script fire from a lowered weapon and would not have been the same over
+  the control channel, and the point of the key is that nothing fires until the weapon is up:
+  a trigger clicked or held while it is down is a shot asked for, made once in the tick it is
+  up. The state (who is down, coming up, asked) is hashed after its own mark, only while any
+  is: a world that never lowers a weapon keeps every hash (`design/held-weapon.md`, *Lowered
+  on a toggle*). The key was the held view's; with a view item in the hands it stays that, so
+  one key does both by what the character carries.
+- **The run's pose is the simulation's too.** A character that runs has its weapon down by
+  the run, under the same rule: nothing fires until the run stops and the weapon is up, so
+  the first shot after a run waits 0.25 s. This moved the hashes of three scenarios whose
+  characters fire right after a run (`example-600-ticks`, `skirmish-playthrough`,
+  `steer-the-mesh`) from the first such shot on, and no other; a new scenario
+  `weapon-downed` pins the toggle and the run (`design/held-weapon.md`, *The run pose*).
+- **The poses' numbers are estimates** (how far down and across, the grip's move, the first
+  person's drop and turn), stated as such, for the play test; the stills of
+  `tests/weapon_states.rs` show them in both persons.
 
 ### 2026-12-04: A slot's model with its mounts, posed sockets, prone clips
 
@@ -4843,10 +4954,8 @@ browsers, and whether determinism is used for more than testing (rollback, locks
 The engine repository holds only the small example packs that test it (rule 16), under CC0 or
 CC-BY (rule 15). A real game lives in a repository of its own, with its own art. Open:
 
-- The loader refuses every asset that is not CC0 or CC-BY, in *every* pack. That is right for
-  this repository but blocks a game that ships its own or bought art. Proposed: the record stays
-  required and `asset.credits` lists it, but the licence is any SPDX id or `proprietary`; the
-  CC0/CC-BY rule is checked for the repository's own examples by a test, not by the loader.
+- ~~The loader refuses every asset that is not CC0 or CC-BY, in *every* pack.~~ Closed
+  2026-12-04 (*A game's own assets may carry any licence*, above).
 - Equipment made of parts (a scope on a rail, a part swapped for another) needs attachment
   points kept from a model's nodes and a slot mechanism in the engine (M5); today the glTF
   reader merges the nodes away.

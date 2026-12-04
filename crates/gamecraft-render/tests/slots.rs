@@ -207,6 +207,54 @@ fn reddot() -> Vec<u8> {
     ])
 }
 
+/// The red dot as a telescopic sight (`docs/design/held-weapon.md`, *Magnification*): the
+/// same housing, its lens a 4x telescope with the image of a reticle and an eyepiece 40 mm
+/// across. Aimed through it, the optic's own model is left out of the first person and the
+/// eyepiece is drawn over the picture; the two optics differ only in what their lens declares.
+fn scope() -> Vec<u8> {
+    glb(&[
+        Part::cube("housing", [0.015, 0.0, 0.0], [0.006, 0.04, 0.05], GUN),
+        Part::cube("housing_l", [-0.015, 0.0, 0.0], [0.006, 0.04, 0.05], GUN),
+        Part::empty("lens", [0.0, 0.045, 0.0]).extras(json!({
+            "gamecraft": {"reticle": {"shape": "dot", "radius_moa": 2, "aperture_m": 0.012,
+                                      "magnification": 4, "reticle_image": RETICLE_IMAGE,
+                                      "eyepiece_diameter_m": 0.04}}
+        })),
+        Part::cube("window", [0.0, 0.045, 0.0], [0.024, 0.024, 0.002], LENS),
+    ])
+}
+
+/// The path of the scope's reticle image, as its lens names it (inside `assets/`).
+const RETICLE_IMAGE: &str = "ui/reticles/crosshair.png";
+
+/// The reticle image: 64 x 64 pixels, a black cross two pixels wide whose crossing is the
+/// image's centre, a gap of 16 pixels around it, transparent elsewhere, and a green marker of
+/// the four middle pixels: where the marker lands is where the sight line is (a PNG with
+/// alpha).
+fn reticle_image() -> Vec<u8> {
+    let mut rgba = vec![0u8; 64 * 64 * 4];
+    let mut paint = |x: usize, y: usize, rgb: [u8; 3]| {
+        let i = (y * 64 + x) * 4;
+        rgba[i..i + 3].copy_from_slice(&rgb);
+        rgba[i + 3] = 255;
+    };
+    for k in 0..64 {
+        if (24..40).contains(&k) {
+            continue;
+        }
+        for arm in [31, 32] {
+            paint(k, arm, [0, 0, 0]);
+            paint(arm, k, [0, 0, 0]);
+        }
+    }
+    for x in [31, 32] {
+        for y in [31, 32] {
+            paint(x, y, [0, 255, 0]);
+        }
+    }
+    encode_png(&rgba, 64, 64).unwrap()
+}
+
 /// A sidearm with a red dot on its slide: a grip under the origin, a slide 170 mm long ahead of
 /// and behind it whose top is 35 mm up, a red window 20 mm square on the sight line at the
 /// origin declaring the reticle (its node is the sight), and `socket_muzzle` on the bore at
@@ -400,18 +448,20 @@ fn glb_parented_clips(
 }
 
 type ModelFile = (&'static str, fn() -> Vec<u8>);
-const FILES: [ModelFile; 5] = [
+const FILES: [ModelFile; 6] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/sidearm.glb", sidearm),
     ("models/launcher.glb", launcher),
     ("models/reddot.glb", reddot),
+    ("models/scope.glb", scope),
 ];
 const SOLDIER_GLB: &str = "models/soldier.glb";
 const RIFLE_GLB: &str = "models/rifle.glb";
 const SIDEARM_GLB: &str = "models/sidearm.glb";
 const LAUNCHER_GLB: &str = "models/launcher.glb";
 const REDDOT_GLB: &str = "models/reddot.glb";
+const SCOPE_GLB: &str = "models/scope.glb";
 
 /// What the host measures in the models: their sockets, and what they declare for the first
 /// person: the weapons a hold, the optic its lens; the body nothing.
@@ -432,7 +482,7 @@ fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
                 "{path} declares no hold and has no lens"
             );
         } else {
-            if path == REDDOT_GLB {
+            if path == REDDOT_GLB || path == SCOPE_GLB {
                 assert!(
                     summary.held.hold.is_none() && summary.held.lens_m.is_some(),
                     "{path} declares no hold but has a lens"
@@ -1745,4 +1795,318 @@ fn switch_animation_of_a_part_parent_keeps_the_held_part_state() {
         changed(&animated, &combined, 0, 0, WIDTH, HEIGHT) > 20,
         "the held state must also move the part"
     );
+}
+
+/// The colour of the blue cube the scope looks at.
+const TARGET: [f64; 3] = [0.05, 0.15, 0.95];
+
+fn is_target(c: [f64; 3]) -> bool {
+    c[2] > c[0] + 0.4 && c[2] > c[1] + 0.3
+}
+
+/// Whether a pixel is the grey of a weapon's model.
+fn is_gun(c: [f64; 3]) -> bool {
+    let lo = c.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = c.iter().copied().fold(0.0_f64, f64::max);
+    hi - lo < 0.04 && (0.08..0.65).contains(&c[1])
+}
+
+fn is_black(c: [f64; 3]) -> bool {
+    c.iter().all(|v| *v <= 0.02)
+}
+
+/// From the first to the last pixel of the column `x` that `is` says is the target, plus one.
+fn column_span(p: &Picture, x: u32, is: fn([f64; 3]) -> bool) -> u32 {
+    let rows: Vec<u32> = (0..p.height).filter(|&y| is(pixel(p, x, y))).collect();
+    rows.last().zip(rows.first()).map_or(0, |(l, f)| l - f + 1)
+}
+
+/// From the first to the last pixel of the row `y` that `is` says is the target, plus one.
+fn row_span(p: &Picture, y: u32, is: fn([f64; 3]) -> bool) -> u32 {
+    let columns: Vec<u32> = (0..p.width).filter(|&x| is(pixel(p, x, y))).collect();
+    columns
+        .last()
+        .zip(columns.first())
+        .map_or(0, |(l, f)| l - f + 1)
+}
+
+/// The pixels of `p` that are the green of the reticle's centre marker, and their centre.
+fn green_centre(p: &Picture) -> Option<(f64, f64, u32)> {
+    let is_green = |c: [f64; 3]| c[1] > c[0] + 0.3 && c[1] > c[2] + 0.3;
+    let mut n = 0;
+    let mut x = 0.0;
+    let mut y = 0.0;
+    for row in 0..p.height {
+        for column in 0..p.width {
+            if is_green(pixel(p, column, row)) {
+                n += 1;
+                x += f64::from(column);
+                y += f64::from(row);
+            }
+        }
+    }
+    (n > 0).then_some((x / f64::from(n), y / f64::from(n), n))
+}
+
+/// The loadout of [`Carry::Loadout`] with `optic` on the rifle's rail, and a blue cube of 1 m
+/// standing 10 m ahead of the soldier, its centre at the eye's height.
+fn scoped(optic: &'static str) -> (World, gamecraft_world::HeightField) {
+    let slot = |name: &str, model: &str, at: &str, stowed: &str, optic: Option<&str>| WeaponSlot {
+        name: name.to_owned(),
+        launcher: Launcher::default(),
+        model: Some(model.to_owned()),
+        held_socket: Some(at.to_owned()),
+        stowed_socket: Some(stowed.to_owned()),
+        attachments: optic
+            .map(|optic| vec![Attachment::new("rail_top", optic)])
+            .unwrap_or_default(),
+        switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+    };
+    let (mut world, hf) = carrying(
+        Model::of(SOLDIER_GLB),
+        Some(Weapons {
+            slots: vec![
+                slot("launcher", LAUNCHER_GLB, "rifle", "back", None),
+                slot("rifle", RIFLE_GLB, "rifle", "hip", Some(optic)),
+            ],
+            active: 1,
+        }),
+        None,
+    );
+    world
+        .add_entity(EntityDraft {
+            name: "Target".into(),
+            position: [0.0, 1.15, -10.0],
+            components: vec![Component::Shape(gamecraft_world::Shape {
+                visible: true,
+                kind: gamecraft_world::ShapeKind::Box,
+                size: [1.0; 3],
+                color: TARGET.map(|v| v as f32),
+                solid: false,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf)
+}
+
+/// A view through the soldier's eyes level ahead, of `fov_y_deg`.
+fn level(fov_y_deg: f64) -> Camera {
+    Camera {
+        position: [0.0, 1.65, 0.0],
+        target: [0.0, 1.65, -10.0],
+        fov_y_deg,
+    }
+}
+
+/// A telescopic sight on a slot's model is looked through as it is on a character's own mounts
+/// (`docs/design/held-weapon.md`, *Magnification*): the sight of the slot's rifle is the
+/// scope's lens, the optic below the slot is the model left out of the first person while the
+/// eye is at its eyepiece, and aimed through it the view is magnified 4x: a 1 m cube 10 m
+/// ahead is four times the pixels of the plain aimed view, the corners are black outside the
+/// eyepiece, the optic's housing is not drawn inside it, and the image of the reticle lies on
+/// the sight line. At the hip the scope is drawn as the red dot is. The stills are
+/// `out/slots-evidence/scope-on-slot-*.png`.
+#[test]
+fn a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope() {
+    use gamecraft_render::held::{Mount, carried_in, fov_lens_deg};
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    r.provide_asset(RETICLE_IMAGE, reticle_image());
+    let (world, hf) = scoped(SCOPE_GLB);
+    let walker = world.entities().next().unwrap();
+    let carried = carried_in(&world, walker, Some(1)).expect("the slot's rifle is carried");
+    let (_, held) = measure();
+    let scope = held[SCOPE_GLB]
+        .lens
+        .clone()
+        .expect("the scope's lens declares its telescope");
+    assert_eq!(scope.magnification, 4.0);
+    assert_eq!(scope.eyepiece_diameter_m, Some(0.04));
+    // The sight is the scope's lens, the telescope is what the view magnifies by, and the
+    // model left out while the eye is at the eyepiece is the optic below the slot; the rifle's
+    // relief stays, the scope declaring none.
+    assert!(carried.sight_is_lens);
+    assert_eq!(carried.lens.as_ref(), Some(&scope));
+    assert_eq!(
+        carried.lens_model,
+        Some(Mount::Slot(1, vec!["rail_top".into()]))
+    );
+    assert_eq!(carried.weapon, Mount::Slot(1, Vec::new()));
+    assert_eq!(
+        carried.hold.eye_relief_m,
+        gamecraft_world::held::DEFAULT_EYE_RELIEF_M
+    );
+    let plain = gamecraft_world::held::Focus::default();
+    let tangent = |deg: f64| deg_to_rad(deg / 2.0).tan();
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    // The plain aimed view at 1x with nothing in hand, and the view through the scope.
+    let (one, _, _) = through_eyes(
+        &mut r,
+        &world,
+        &hf,
+        None,
+        Hands::on_document(1),
+        level(fov_deg(70.0, 1.0)),
+    );
+    let fov_4x = fov_lens_deg(70.0, 1.0, 0.0, plain, plain, Some(&scope));
+    let (four, _, _) = through_eyes(
+        &mut r,
+        &world,
+        &hf,
+        Some(Held::settled(true)),
+        Hands::on_document(1),
+        level(fov_4x),
+    );
+    save("render-slots-scope-4x.png", &four);
+    // A 1 m cube 10 m ahead: its front face spans tan(atan(0.5 / 10)) of the tangent of half
+    // the field, 30 pixels at 1x and 121 at 4x over 360 lines, measured beside the reticle's
+    // arms, which lie on the middle row and column.
+    let face = (0.5 / 10.0_f64).atan();
+    let expected = |fov: f64| f64::from(HEIGHT) * face.tan() / tangent(fov);
+    let (want_one, want_four) = (expected(fov_deg(70.0, 1.0)), expected(fov_4x));
+    let (h_one, w_one) = (
+        column_span(&one, cx, is_target),
+        row_span(&one, cy, is_target),
+    );
+    let (h_four, w_four) = (
+        column_span(&four, cx + 20, is_target),
+        row_span(&four, cy - 20, is_target),
+    );
+    assert!(
+        (f64::from(h_one) - want_one).abs() <= 2.5 && (f64::from(w_one) - want_one).abs() <= 2.5,
+        "at 1x the target is {want_one} pixels, counted {h_one} by {w_one}"
+    );
+    assert!(
+        (f64::from(h_four) - want_four).abs() <= 6.0
+            && (f64::from(w_four) - want_four).abs() <= 6.0,
+        "at 4x the target is {want_four} pixels, counted {h_four} by {w_four}"
+    );
+    let ratio = f64::from(h_four) / f64::from(h_one);
+    assert!(
+        (3.6..4.4).contains(&ratio),
+        "the magnification is {ratio}, not 4"
+    );
+    // The eyepiece: 40 mm across from the rifle's relief (20 cm), 121 pixels of radius; black
+    // outside it, the world inside until its edge.
+    let relief = held[RIFLE_GLB].hold().eye_relief_m;
+    let radius = f64::from(HEIGHT / 2) * (0.02 / relief).atan().tan() / tangent(fov_4x);
+    assert!((radius - 121.0).abs() < 1.0, "{radius}");
+    for (x, y) in [
+        (2, 2),
+        (WIDTH - 3, 2),
+        (2, HEIGHT - 3),
+        (WIDTH - 3, HEIGHT - 3),
+    ] {
+        assert!(
+            is_black(pixel(&four, x, y)),
+            "the corner {x}, {y} is black outside the eyepiece: {:?}",
+            pixel(&four, x, y)
+        );
+    }
+    let mut first_black = None;
+    for d in 0..200 {
+        let (x, y) = (cx - d, cy - d);
+        if is_black(pixel(&four, x, y)) {
+            first_black = Some(f64::from(d) * 2.0_f64.sqrt());
+            break;
+        }
+    }
+    let found = first_black.expect("the edge of the eyepiece is on the diagonal");
+    assert!(
+        (found - radius).abs() <= 6.0,
+        "the eyepiece's edge is {radius} pixels from the middle, found at {found}"
+    );
+    // The optic's own model is not drawn: where its housing's walls would stand inside the
+    // eyepiece (79 to 101 pixels from the middle, at the lens's height) there is the world.
+    for (x, y, name) in [
+        (cx - 90, cy + 5, "the left wall"),
+        (cx + 90, cy + 5, "the right wall"),
+        (cx, cy + 40, "under the lens"),
+    ] {
+        let c = pixel(&four, x, y);
+        assert!(
+            !is_gun(c) && !is_black(c),
+            "{name} is not drawn at {x}, {y}: {c:?}"
+        );
+    }
+    // The image of the reticle, its height the lens's true field: 360 pixels, its arms two
+    // pixels of 64, so 11 here, black over the target; a gap of 16 pixels of 64, so 90 here,
+    // around the centre, where the target shows; beside the arms, the world.
+    assert!(
+        is_target(pixel(&four, cx + 30, cy + 30)),
+        "inside the gap of the reticle, the target shows: {:?}",
+        pixel(&four, cx + 30, cy + 30)
+    );
+    for (x, y, name) in [
+        (cx + 60, cy, "the right arm over the target"),
+        (cx - 60, cy, "the left arm over the target"),
+        (cx, cy + 60, "the lower arm over the target"),
+        (cx, cy - 60, "the upper arm over the target"),
+    ] {
+        assert!(
+            is_black(pixel(&four, x, y)),
+            "{name} is black at {x}, {y}: {:?}",
+            pixel(&four, x, y)
+        );
+    }
+    assert!(
+        !is_black(pixel(&four, cx + 80, cy - 80)),
+        "{:?}",
+        pixel(&four, cx + 80, cy - 80)
+    );
+    // The centre of the reticle's image, its green marker, is on the sight line: the middle
+    // of the view when the weapon is settled aimed, within a pixel.
+    let (gx, gy, n) = green_centre(&four).expect("the reticle's marker is drawn");
+    assert!(
+        (gx - f64::from(cx)).abs() <= 1.5 && (gy - f64::from(cy)).abs() <= 1.5,
+        "the reticle's centre is at ({gx}, {gy}), the sight line at ({cx}, {cy}); {n} pixels"
+    );
+    // At the hip the eye is not on the sight line: nothing is drawn over the picture, and the
+    // scope's model is where the red dot's is (the two differ only in what their lens
+    // declares).
+    let (hip, _, _) = through_eyes(
+        &mut r,
+        &world,
+        &hf,
+        Some(Held::HIP),
+        Hands::on_document(1),
+        level(70.0),
+    );
+    save("render-slots-scope-hip.png", &hip);
+    assert!(!is_black(pixel(&hip, 2, 2)) && !is_black(pixel(&hip, WIDTH - 3, HEIGHT - 3)));
+    let (dotted, dot_hf) = scoped(REDDOT_GLB);
+    let (dot_hip, _, _) = through_eyes(
+        &mut r,
+        &dotted,
+        &dot_hf,
+        Some(Held::HIP),
+        Hands::on_document(1),
+        level(70.0),
+    );
+    assert_eq!(
+        changed(&hip, &dot_hip, 0, 0, WIDTH, HEIGHT),
+        0,
+        "the scope at the hip is drawn as the red dot is"
+    );
+    // The stills: looked through, and at the hip.
+    let id = walker.id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    r.set_hands(BTreeMap::from([(id, Hands::on_document(1))]));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    r.set_held(Some(Held::settled(true)));
+    let aimed_still = still(&mut r, level(fov_4x));
+    evidence("scope-on-slot-aimed.png", &aimed_still);
+    r.set_held(Some(Held::HIP));
+    let hip_still = still(&mut r, level(70.0));
+    evidence("scope-on-slot-hip.png", &hip_still);
+    // From outside, the scope is on the rifle at the chest, as the red dot is.
+    let outside = outside_still(&mut r, &world, &hf, Hands::on_document(1), side());
+    evidence("scope-on-slot-outside.png", &outside);
 }

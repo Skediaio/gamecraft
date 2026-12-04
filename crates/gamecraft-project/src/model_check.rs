@@ -37,6 +37,11 @@ pub struct NodeEntry {
     pub mesh: bool,
     /// Whether it is a joint of a skin.
     pub joint: bool,
+    /// What is worth knowing of the node and changes nothing: the keys of its
+    /// `extras.gamecraft` the engine does not read, a pack's own notes beside its data
+    /// (2026-12-04), one sentence each. Empty for most nodes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A socket of the model.
@@ -279,8 +284,29 @@ fn details(
                 .and_then(|p| names.get(p).cloned()),
             mesh: n.mesh().is_some(),
             joint: joints.contains(&n.index()),
+            notes: Vec::new(),
         })
         .collect();
+    // The keys of a socket node's `extras.gamecraft` the engine does not read: said once,
+    // under the node, as information (2026-12-04, a game's request). A node the list leaves
+    // out has its sentence among the notes.
+    let mut nodes = nodes;
+    let mut unplaced = Vec::new();
+    for (node, keys) in &summary.unread {
+        let sentences: Vec<String> = keys
+            .iter()
+            .map(|key| format!("`extras.gamecraft.{key}` is not read by the engine"))
+            .collect();
+        match nodes.iter_mut().find(|entry| &entry.name == node) {
+            Some(entry) => entry.notes.extend(sentences),
+            None => unplaced.extend(
+                sentences
+                    .into_iter()
+                    .map(|s| format!("{file}: {node}: {s}")),
+            ),
+        }
+    }
+    notes.extend(unplaced);
 
     let sockets = summary
         .sockets

@@ -91,6 +91,10 @@ pub struct KitReload {
     pub ticks_left: u32,
     /// Ticks the whole reload takes.
     pub ticks_total: u32,
+    /// The weapon was empty when the reload began, chamber included: its reload takes
+    /// `reload_empty_s`, and the picture charges it at the end. Follows from the world and
+    /// the ticks, so the state hash leaves it out.
+    pub empty: bool,
 }
 
 impl KitReload {
@@ -823,6 +827,7 @@ impl Sim {
             slot: choice.slot,
             ticks_left: ticks,
             ticks_total: ticks,
+            empty,
         });
         if drop_now && let Some(mag) = well {
             self.drop_magazine(holder, weapon_id, mag);

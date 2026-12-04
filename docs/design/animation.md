@@ -10,10 +10,12 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
 ## The file
 
 - An animation of the glTF file is a clip, named as the file names it (else `animation N`). A
-  weapon plays the clip `fire` when its launcher fires, `reload_empty` (else `reload`) when its
-  magazine runs empty (it starts in the tick of the shot that empties it) and `dry` when the
-  trigger is pulled on an empty magazine, each fitted to the simulation's duration; any other
-  clip is played by name by a host. The names, the fit rule and the parts' naming are
+  weapon plays the clip `fire` when its launcher fires, `reload_empty` (else `reload`) while
+  its magazine reloads and `dry` when the trigger is pulled on an empty magazine, each fitted
+  to the simulation's duration; the reload follows the simulation's reload from tick to tick
+  (`held-weapon.md`, *A visible reload*, 2026-12-04: the phase comes from
+  `Sim::reload_of`, so any host at any tick shows it as it is, and a weapon without the clip
+  has the sequence played by hand); any other clip is played by name by a host. The names, the fit rule and the parts' naming are
   `clips.md` (2026-12-02). A model without the clip does nothing; a model with several of these
   clips plays each on its own event. A node a launcher names in its `parts`, `ejects` or
   `drops` is **separable** (`Animation::separable`): its prims are a list of their own whether
@@ -325,7 +327,8 @@ It is picture only and a function of the simulation's state; it is part of no ha
 
 - Retargeted mocap for the body's clips (CMU, 100STYLE, own recordings: the research's
   list), with directional variants, turns in place, jumps and landings, a crawl.
-- Foot IK (stage 7), an upper-body layer for a reload (the weapon pose above is the layer for
+- Foot IK (stage 7), a richer upper-body layer for a reload than the sequence of
+  `held-weapon.md` (*A visible reload*, 2026-12-04; the weapon pose above is the layer for
   holding), a clip's root *turn* (a turn
   clip that rotates its root turns twice: the simulation turns the character too), phase
   matching beyond gait to gait, and the commands (`anim.*`, stage 10).

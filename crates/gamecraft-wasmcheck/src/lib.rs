@@ -159,6 +159,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::bodies,
     },
     Scenario {
+        name: "character-body-lanes",
+        run: scenarios::character_bodies,
+    },
+    Scenario {
         name: "vault-wall",
         run: scenarios::vault,
     },
@@ -169,6 +173,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "expressions",
         run: scenarios::expressions,
+    },
+    Scenario {
+        name: "tick-scripts",
+        run: scenarios::tick_scripts,
     },
     Scenario {
         name: "sound-crack",
@@ -189,6 +197,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "weapon-kit-chamber",
         run: scenarios::weapon_kit_chamber,
+    },
+    Scenario {
+        name: "weapon-downed",
+        run: scenarios::lowered,
     },
     Scenario {
         name: "plate-worn",

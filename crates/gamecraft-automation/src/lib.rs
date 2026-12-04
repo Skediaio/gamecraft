@@ -47,6 +47,7 @@ mod map;
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_check;
+mod pause;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
 #[cfg(not(target_arch = "wasm32"))]
@@ -61,8 +62,8 @@ mod terrain_cache;
 pub use controls::{config_dir, user_controls_file};
 pub use docs::{CommandDoc, ParamDoc};
 pub use host::{
-    Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Eye, Frame, Host, Indexer,
-    MapRequest, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest, ProjectIndex,
+    Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame, Host,
+    Indexer, MapRequest, PictureShadowFilter, Pictures, PoseAnswer, PoseRequest, ProjectIndex,
     RenderRequest, Rendered, SocketFrame, hidden_body,
 };
 pub use lines::{Line, read_line};

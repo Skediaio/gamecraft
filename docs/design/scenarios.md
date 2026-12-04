@@ -106,8 +106,7 @@ expected, may be the text of an expression instead of a value.
 - **The limits** are named constants (`src/expr.rs`). The text is at most 2000 characters
   (`MAX_EXPR_CHARS`, a limit of the file format); it nests at most 64 levels
   (`MAX_EXPR_DEPTH`: 31 calls or parentheses in a row, or about 60 terms of a sum); it costs
-  at most 10 000 operations (`MAX_EXPR_OPERATIONS`, a backstop for the statements of step 2
-  that a text within the other limits cannot reach); a string it builds is at most 8192 bytes
+  at most 10 000 operations (`MAX_EXPR_OPERATIONS`, also used as the per-run limit for scripts); a string it builds is at most 8192 bytes
   and an array or a map has at most 64 items. Over a limit is an error, never a hang.
 - **Errors** are sentences that name the trigger and the expression, with the place in line
   and column as Rhai counts them: ``trigger `warn-when-badly-hit`, expression
@@ -124,12 +123,46 @@ expected, may be the text of an expression instead of a value.
 
 Everything else is as for any trigger: it runs after the tick, among the triggers of its
 event, as one transaction, deterministically (the same world and inputs give the same values
-and so the same hash). Statements, loops and script files are step 2.
+and so the same hash).
+
+## Scripts
+
+A world document can hold `scripts`, a list of rules with an `id`, a `when` event pattern
+and Rhai `source`. Use `script.add`, `script.remove` and `script.list` to edit and inspect the
+list in the document or in the running world. A project's `world.json` can hold the list too.
+A pack that sets the list replaces the list inherited from its dependencies.
+
+Scripts can use local variables, statements and loops. They read the event and the running
+world through the same read-only functions as expressions. The `event` map has the same
+fields as the event in the command response. Locals last for one invocation.
+Use a world variable through `var.set` to carry state into the next invocation.
+
+```json
+{"id": "pulse", "when": {"event": "tick", "period_ticks": 3},
+ "source": "emit(\"var.set\", #{name: \"pulses\", add: 1});"}
+```
+
+After the simulation advances and delivers its other events, it emits a single `tick` event
+when at least one tick script is due. A tick script is due at each positive multiple of its
+`period_ticks`. Scripts can also subscribe to the event patterns available to triggers.
+For each event the triggers run in document order, then the matching scripts run in id order.
+Call `emit(command, params)` to queue world commands, `message.show`, `timer.start` or
+`timer.stop`. The script reads the world before its queued commands execute. After the script
+returns successfully, the session runs the queued commands in order as one transaction.
+The journal records the command or tick that caused the script to run, so replay derives
+the emitted commands in the same order.
+
+Each script invocation has the expression limit of 10 000 operations. Scripts share a
+budget of 40 000 operations for the current tick, including scripts invoked by events raised
+within that tick.
+`sim.state` reports `script_budget: {limit, used, remaining}`. A script stopped by either
+budget discards its queued commands and emits `script_budget_exceeded` with its id. The
+`fired` and `trigger_errors` reports identify scripts by their `script` field.
 
 ## Running
 
-in order (by tick, then time events by `at_s`, then timers by id, then by
-the acting entity's id, then by the zone's or target's id). The session runs them after the
+The simulation delivers its events in order (by tick, then time events by `at_s`, then timers
+by id, then by the acting entity's id, then by the zone's or target's id). The session runs them after the
 tick, before the next one: each matching, enabled trigger whose condition holds runs its
 commands in order on the running world, as one all-or-nothing transaction; a trigger with
 `once` is disabled when it has fired. A failing command stops that trigger, leaves the world as

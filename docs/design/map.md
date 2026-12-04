@@ -108,7 +108,8 @@ Features draw in ascending integer `layer` order (default 0), with ties drawn in
   with `color` and `width_px`. The loader triangulates the polygon once.
 - A `line` has `points`, `color` and exactly one of `width_m` and `width_px`. A metre
   width scales with zoom. A pixel width stays fixed. Optional `dash_m` gives the length
-  of each dash and gap in metres.
+  of each dash and gap in metres. Optional `caps` is `butt` (the default: the stroke stops
+  at its end points) or `round` (a disc of the stroke's width at each end).
 - A `label` has `at`, `text`, and `size_px`, with optional `rotation_deg`, `color`,
   `halo` (a colour and radius up to 8 screen pixels), `min_zoom` and `max_zoom`. The sheet must declare a
   bitmap `font` with the label's characters. Nearest sampling and integer glyph scaling
@@ -118,10 +119,23 @@ Features draw in ascending integer `layer` order (default 0), with ties drawn in
   side and 2 MiB on disk.
 
 Colours use linear RGBA with channels from 0 to 1. A layer has at most 4,096 features,
-256 vertices per feature, 65,536 vertices and 131,072 drawing primitives in total. A label
+256 vertices per feature, 65,536 vertices and 131,072 quads in total (a segment of a stroke
+is three: a core and two feathers; each of its vertices is a disc). A label
 has at most 128 characters and a dashed line at most 2,048 dash intervals. An external
 layer file is at most 8 MiB. `map.list` includes the resolved `vector_extent_m` and the
 per-kind `vector_counts`.
+
+**Strokes are sharp at every zoom.** The layer is drawn at the resolution of the picture,
+never scaled from the raster, and a stroke holds exactly the ink of its width: a building's
+one-pixel outline is one pixel wide at 1x and at 16x, and a road of six metres is six
+metres wide at every zoom. How a stroke is made (`gamecraft-render/src/map/vector.rs`):
+under one pixel, a tent three pixels wide at the width's opacity; from one to two pixels,
+the renderer's line profile twice the width wide, whose soft edges take nothing from its
+core; wider, a flat core a pixel narrower than the stroke with a one-pixel ramp centred on
+each edge, the coverage a pixel has of a hard edge. Every vertex inside a line gets a round
+join. A `label` keeps its `size_px` at every zoom: bitmap glyphs at an integer multiple of
+their size, never a scaled raster of text. The test `a_buildings_edge_is_one_pixel_wide_at_every_zoom`
+of `crates/gamecraft-render/tests/map_vector.rs` measures both at 1x, 4x, 8x and 16x.
 
 ## The view
 

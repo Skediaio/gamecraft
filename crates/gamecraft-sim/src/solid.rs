@@ -2,6 +2,8 @@
 //! character's circle out of them. A solid model is one solid per box of its collider: its
 //! bounding box, or with the `mesh` collider each part of its own geometry.
 
+use std::collections::BTreeMap;
+
 use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use gamecraft_world::{Entity, EntityId, ModelBox, ShapeKind, World};
 
@@ -71,6 +73,7 @@ pub(crate) struct Solids {
     solids: Vec<Solid>,
     /// The entity of each solid, in the same order: sorted.
     owners: Vec<EntityId>,
+    moving: BTreeMap<EntityId, Solid>,
 }
 
 impl Solids {
@@ -125,13 +128,50 @@ impl Solids {
         self.owners = owners;
     }
 
-    /// Every solid, in their order.
-    pub(crate) fn all(&self) -> &[Solid] {
-        &self.solids
+    /// Rebuild the moving collider of a body that was successfully installed in physics.
+    pub(crate) fn update_body(&mut self, world: &World, id: EntityId) {
+        let solid = world
+            .entity(id)
+            .and_then(|entity| Solid::from_body(world, entity));
+        if let Some(solid) = solid {
+            self.moving.insert(id, solid);
+        } else {
+            self.moving.remove(&id);
+        }
+    }
+
+    pub(crate) fn remove_body(&mut self, id: EntityId) {
+        self.moving.remove(&id);
+    }
+
+    pub(crate) fn clear_bodies(&mut self) {
+        self.moving.clear();
+    }
+
+    pub(crate) fn has_bodies(&self) -> bool {
+        !self.moving.is_empty()
+    }
+
+    pub(crate) fn moving(&self, id: EntityId) -> Option<&Solid> {
+        self.moving.get(&id)
+    }
+
+    pub(crate) fn all_including_bodies(&self) -> Vec<&Solid> {
+        if self.moving.is_empty() {
+            return self.solids.iter().collect();
+        }
+        let mut owned: Vec<_> = self
+            .owners
+            .iter()
+            .zip(&self.solids)
+            .chain(&self.moving)
+            .collect();
+        owned.sort_by_key(|(id, _)| **id);
+        owned.into_iter().map(|(_, solid)| solid).collect()
     }
 
     /// The solids of the entities `ids`, each with the entity it is on, in the order they
-    /// have in [`Solids::all`]: what a walk over every solid would meet among them.
+    /// have in [`Solids::all_including_bodies`]: what a walk over every solid would meet among them.
     pub(crate) fn owned_by(&self, ids: &[EntityId]) -> Vec<(EntityId, &Solid)> {
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
@@ -142,30 +182,71 @@ impl Solids {
             for (solid, owner) in solids.zip(owners) {
                 out.push((*owner, solid));
             }
+            out.extend(self.moving.get(&id).map(|solid| (id, solid)));
         }
         out
     }
 
     /// The solids of the entities `ids` (sorted, each once), in the order they have in
-    /// [`Solids::all`]: what a walk over every solid would meet among them, in that order.
+    /// [`Solids::all_including_bodies`]: what a walk over every solid would meet among them, in that order.
     pub(crate) fn of_ids<'a>(&'a self, ids: &[EntityId]) -> Vec<&'a Solid> {
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
             let from = self.owners.partition_point(|&o| o < id);
             let to = self.owners.partition_point(|&o| o <= id);
             out.extend(self.solids.get(from..to).into_iter().flatten());
+            out.extend(self.moving.get(&id));
         }
         out
     }
 }
 
 impl Solid {
+    fn from_body(world: &World, entity: &Entity) -> Option<Solid> {
+        use crate::physics::Shape;
+
+        let spec = crate::colliders::dynamic(world, entity).ok()?;
+        let orientation = entity.orientation();
+        let center = add(entity.position, orientation.turn(spec.at));
+        let [cx, cy, cz] = center;
+        let (radius, half_height, ball) = match spec.shape {
+            Shape::Cuboid { half } => {
+                return Self::from_box(&ModelBox {
+                    center,
+                    half,
+                    yaw_deg: orientation.yaw_deg,
+                    pitch_deg: orientation.pitch_deg,
+                    roll_deg: orientation.roll_deg,
+                });
+            }
+            Shape::Cylinder {
+                radius,
+                half_height,
+            } if !orientation.is_upright() => {
+                return Self::tipped_at(center, orientation, [radius, half_height, radius]);
+            }
+            Shape::Cylinder {
+                radius,
+                half_height,
+            } => (radius, half_height, false),
+            Shape::Ball { radius } => (radius, radius, true),
+        };
+        let solid = Self {
+            centre: [cx, cz],
+            bottom: cy - half_height,
+            top: cy + half_height,
+            footprint: if ball {
+                Footprint::Ball { radius }
+            } else {
+                Footprint::Circle { radius }
+            },
+        };
+        solid.finite().then_some(solid)
+    }
+
     /// The solid of an entity: a solid shape on an entity that is not a character.
     fn from_entity(entity: &Entity) -> Option<Solid> {
         let shape = entity.shape()?;
-        // A body's shape is no solid to a character until step 5 of `design/physics.md`
-        // makes a body a moving solid: the solids are renewed at take-overs only, and would
-        // stop a walker where the body was.
         if !shape.solid || entity.character().is_some() || entity.body().is_some() {
             return None;
         }
@@ -390,23 +471,86 @@ impl Solid {
         height: f64,
     ) -> Option<[f64; 2]> {
         let head = feet + height;
-        let (bottom, top) = match &self.footprint {
-            // The box under the circle, or where the circle touches it when its centre
-            // is outside the outline.
-            Footprint::Tilted(tipped) => {
-                let touching = tipped.nearest(p).0;
-                tipped.column(p).or_else(|| tipped.column(touching))?
-            }
-            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. } => {
-                (self.bottom, self.top)
-            }
-        };
+        let (bottom, top) = self.contact_column(p)?;
         let overlaps = bottom < head && top > feet;
         let is_wall = top > feet + STEP_HEIGHT_M;
         if !overlaps || !is_wall {
             return None;
         }
         self.footprint_push(p, radius, feet, head)
+    }
+
+    fn contact_column(&self, p: [f64; 2]) -> Option<(f64, f64)> {
+        match &self.footprint {
+            // The box under the circle, or where the circle touches it when its centre
+            // is outside the outline.
+            Footprint::Tilted(tipped) => {
+                let touching = tipped.nearest(p).0;
+                tipped.column(p).or_else(|| tipped.column(touching))
+            }
+            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. } => {
+                Some((self.bottom, self.top))
+            }
+        }
+    }
+
+    /// The horizontal correction of an actual overlap, including low bodies that
+    /// moved into the character after its movement step. The second value is a
+    /// reachable ledge height when the character can get clear by stepping up.
+    pub(crate) fn body_overlap(
+        &self,
+        p: [f64; 2],
+        radius: f64,
+        feet: f64,
+        height: f64,
+    ) -> Option<([f64; 2], Option<f64>)> {
+        let (bottom, top) = self.contact_column(p)?;
+        let head = feet + height;
+        if top <= feet + ON_THE_TOP_M || bottom >= head {
+            return None;
+        }
+        let clear = self.footprint_push(p, radius, feet, head)?;
+        let step = (feet >= bottom - ON_THE_TOP_M
+            && top <= feet + STEP_HEIGHT_M
+            && !matches!(self.footprint, Footprint::Ball { .. }))
+        .then_some(top);
+        Some((clear, step))
+    }
+
+    /// Alternative exits when the nearest correction runs into a world boundary.
+    /// Each point is just outside one side of the solid's horizontal bounds.
+    pub(crate) fn body_exits(&self, p: [f64; 2], radius: f64) -> [[f64; 2]; 4] {
+        let [cx, cz] = self.centre;
+        let (lo, hi) = match &self.footprint {
+            Footprint::Rect {
+                half_x,
+                half_z,
+                sin,
+                cos,
+            } => {
+                let x = half_x * cos.abs() + half_z * sin.abs();
+                let z = half_x * sin.abs() + half_z * cos.abs();
+                ([cx - x, cz - z], [cx + x, cz + z])
+            }
+            Footprint::Circle { radius } | Footprint::Ball { radius } => {
+                ([cx - radius, cz - radius], [cx + radius, cz + radius])
+            }
+            Footprint::Tilted(tipped) => tipped
+                .hull
+                .iter()
+                .fold(([cx, cz], [cx, cz]), |([x0, z0], [x1, z1]), &[x, z]| {
+                    ([x0.min(x), z0.min(z)], [x1.max(x), z1.max(z)])
+                }),
+        };
+        let [x0, z0] = lo;
+        let [x1, z1] = hi;
+        let [x, z] = p;
+        [
+            [x0 - radius, z],
+            [x1 + radius, z],
+            [x, z0 - radius],
+            [x, z1 + radius],
+        ]
     }
 
     /// The top of this solid as a step the circle at `p` meets, a character standing with its

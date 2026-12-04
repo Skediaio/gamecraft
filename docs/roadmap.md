@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-11-30. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-04. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -15,10 +15,73 @@ extensions a game turns on; a game that does not turn them on pays nothing for t
 
 ## Current focus
 
-**The large military sandbox built on GameCraft comes first**: its play tests decide the next
-engine steps (M4 physics, M5 ballistics, M6 the canonical skeleton and skinning, M7 steering,
-M10 controls), and its fixes go into each showcase release. Beside it, at low priority, the
-*Versatile engine* track proves the engine's range with small public example games.
+**The engine's roadmap comes first** (the developer, 2026-12-04). GameCraft becomes a complete,
+general engine, M1 to M11, so that a game built on it no longer waits on "the game needs X, the
+engine builds X". The large military sandbox finishes only the engine work already running for
+it (its requests 45 to 60, in the order given) and then builds on what the engine has. Every
+milestone below has a *Done when*. The order:
+
+1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
+   and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
+   built on branches not yet merged; then M4's queries (with collision layers), joints and
+   vehicles.
+2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
+   of our own that tests another part of the engine and is played by an agent to a pinned hash.
+   The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
+3. **M9, many players**: a design first, then the server and replication, proven by the
+   networked example.
+4. **What is open in M3, M6, M7, M8, M10 and M11**, in the order the examples run into it,
+   with the gaps below.
+
+The two decisions that blocked general use are taken: physics is Rapier behind one module
+(2026-11-28) and scripting is Rhai behind a facade (2026-11-29; `decisions.md`).
+
+What is left, per milestone (the details are in each section):
+
+| Milestone | State | What is left |
+|---|---|---|
+| M0 Foundation | done 2026-11-18 | |
+| M1 Walk | almost done | a real native window tried by a person |
+| M2 Direct | done 2026-11-28 | |
+| M3 World | in progress | the open lists of the showcase block and of the large map |
+| M4 Physics | steps 1 to 4 done | characters and bodies (5), queries (6), joints (7), vehicles (8), the later steps of `design/physics.md` |
+| M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
+| M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
+| M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
+| M8 Audio | three steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
+| M9 Many players | not begun | all of it, from a design |
+| M10 Interface | HUD and inventory screen done | menus as data (pause, settings, key bindings), interface from scripts |
+| M11 Mods and distribution | format versions done | version keys of the other readers, a game's own assets, the AppImage, a web export and a Windows build per example, the browser place |
+
+### Found by comparing with other engines (2026-12-04)
+
+A comparison of GameCraft with general engines (about 80 features scored must, should or later)
+found these gaps, now part of the milestones named:
+
+- **Save and resume a running game** (M2): today a kept world drops what only the simulation
+  holds (velocities, timers, what is in flight), and a journal replays only from the start. A
+  save of the running state, loaded to the same state hash as the run it came from, and a
+  journal that replays from such a save.
+- **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
+  `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
+  stays required for every asset. `asset.credits` keeps its credit lines and lists every other
+  licence under `other`. This repository's own records are checked by a test to be CC0-1.0,
+  CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
+- **2D** (*Versatile engine*): a view camera with an orthographic projection as data (today
+  only the shadows use one), sprites in the world and tile maps (today sprites are only quads
+  over the screen), drawn by VisionCraft.
+- **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
+- **Debug drawing** (M1): lines, boxes, spheres and text in the world, put there by a command
+  and seen in the window and in `view.render`, so an agent can show what it means.
+- **State machines as data**: an animation graph (M6) and behaviours as states and transitions
+  (M7), both in pack files.
+- **Music and a mixer** (M8): music tracks and buses with volumes, set by commands and scripts.
+- **Localisation and accessibility** (M10): text by key in language files, a font size and
+  colour-blind palettes for the HUD and the menus.
+- **Exports** (M11): a web export, an AppImage and a Windows build of a game made with
+  GameCraft, not only of the engine's own apps.
+- **Many players** (M9): the design weighs lockstep and rollback, which the engine's
+  determinism makes cheap, against replicating state.
 
 ## M0: Foundation (done 2026-11-18)
 
@@ -28,7 +91,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04 |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -209,9 +272,10 @@ Worlds of real size, made of reusable parts, by anyone.
   recorded: done 2026-11-19 (`model` component, `asset.import`, `asset.list`, `asset.credits`,
   solid models in the simulation, PBR materials in the renderer; `examples/assets-demo`).
 - The first pack, "nature": terrain materials, skies and props from VisionCraft's asset library,
-  and the plant species moved out of the engine.
+  and the plant species moved out of the engine. Not built yet.
 - A second example game, a small puzzle of GameCraft's own design that loads no pack: the guard
-  that the engine assumes no genre.
+  that the engine assumes no genre. Not built yet: *Stackfall* (*Versatile engine*) is that
+  puzzle.
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
 a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
@@ -639,6 +703,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     only the sky's blue (`design/clock.md`, *The bounce*;
     `crates/gamecraft-render/tests/ground_bounce.rs`). Worlds without it draw as before.
 
+**Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
+forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it
+again to the same state hash, and pictures at ground level and from above show no holes and no
+popping inside the stated distances of detail.
+
 ## M4: Physics
 
 Rigid bodies, colliders from shapes and models, ray and shape casts, joints, then vehicles. All
@@ -692,12 +761,15 @@ whole take-over to the bit with bodies after ticks, a journal with every body co
 and `bodies-600-ticks` of `cargo xtask wasm-hash` (fourteen bodies thrown onto a terrain by
 the world's seed and driven by the body commands) is bit-identical
 natively and in wasm with its native hashes pinned. No pinned hash of a world without bodies
-moved. Not yet: a body's shape is no solid to characters and characters are no collider to
-bodies (step 5);
-`query.raycast` does not reach bodies (step 6); a world with more solids than the physics
-world's cap (65 536) leaves the rest out, named in `problems`. Both steps and their review
-fixes are merged (2026-11-30). Next: step 5, characters and bodies (standing on a crate,
-pushing one), then queries and joints.
+moved. A world with more solids than the physics world's cap (65 536) leaves the rest out,
+named in `problems`. Steps 3 and 4 and their review fixes merged on 2026-11-30.
+
+Step 5, characters and bodies, is done (2026-12-04). Walkers meet the current shape of moving
+bodies, climb tilted boxes and ride their supports. Kinematic capsules contact bodies of up to
+100 kg, and a blocked step can apply a bounded push. The command tests cover climbing a ramp,
+riding a crate, pushing 20 kg and stopping against 2000 kg, with journal replay. The
+`character-body-lanes` scenario checks a one-metre crate's footing and compares checkpoints
+natively and in wasm. Next are queries (including rigid-collider raycasts) and joints.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
@@ -722,6 +794,11 @@ its hub, road wheels and sprockets, a turret and a gun's cradle, doors and hatch
 seats and camera points as sockets, and the collision shapes as their own named nodes. Step 8
 documents those names and checks them at import, as M6 does for a skeleton.
 
+**Done when:** a character stands on a crate and pushes it, a ray and a shot hit a body, a door
+swings on a joint, and a four-wheeled vehicle passes the oracles of step 8 (a straight line, a
+turn's radius, a braking distance, a slope), each deterministic natively and in wasm with pinned
+hashes, and the physics example and the vehicle example play to the end.
+
 ## M5: Gameplay and scripts
 
 Game rules as data and code that a pack can bring: inventories, damage, equipment, the game
@@ -732,8 +809,13 @@ own. With it, the first "military" pack: weapons, ballistics, damage.
 Step 1, **expressions in triggers**, done 2026-11-29: the `if` of a trigger and the numeric
 parameters of its commands take `{"expr": "..."}`, evaluated against the running world through
 GameCraft's own portable maths (`design/scenarios.md`, *Expressions*; `expr.check`; the
-`expressions` scenario of `cargo xtask wasm-hash`). Next, step 2: statements, a `scripts`
-list, an operation budget per tick and a `tick` event.
+`expressions` scenario of `cargo xtask wasm-hash`).
+
+Step 2, **event scripts**, done 2026-12-04: statements and loops, a world `scripts` list
+edited with `script.add`, `script.remove` and `script.list`, a shared operation budget per
+tick and periodic `tick` events. Scripts queue commands as one transaction and replay from
+the journal (`design/scenarios.md`, *Scripts*; the `tick-scripts` scenario of
+`cargo xtask wasm-hash`).
 
 **Inventories, asked for on 2026-12-03** (the sandbox game's contract *Inventory, looting and a
 HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the
@@ -821,6 +903,10 @@ downs the character is computed where the rate changes and goes through the same
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
 elevation of the zero, behaviours and `query.aim` told about it.
+
+**Done when:** a pack brings its rules as scripts (statements, events, a budget per tick) that the
+journal replays to the same hash, natively and in wasm, and the falling-block example and the
+top-down example keep their rules in their scripts and are played to the end by an agent.
 
 ## M6: Characters and animation
 
@@ -985,6 +1071,11 @@ Open, in this order:
   round's tip (`tip_color`) without variants; what a host hands over is not in a journal
   (`Journal::replay_in` for a host that has it).
 
+**Done when:** a character from a glTF file on the canonical skeleton walks, runs, crouches, goes
+prone, holds, raises, lowers and reloads a weapon with blended clips, its feet on uneven ground, in
+the first and the third person; and a character from an unrelated rig is checked at import and
+refused or mapped, with the reason said.
+
 ## M7: Navigation and AI
 
 Navigation data derived from terrain and solids, path finding, steering, behaviours; characters
@@ -1004,6 +1095,11 @@ hash moves where nobody steers on the mesh). Open: off-mesh links (what they nee
 `design/navigation.md`, *What is not here yet*); a patrol pushed off its way by a moving
 obstacle; avoidance for a patrol and a player's character; AI teams that act together
 (squads with a leader, bounding overwatch, shared knowledge of threats).
+
+**Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
+off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
+agent outside the engine drives one character by the same input records as a player; the top-down
+example uses it.
 
 ## M8: Audio
 
@@ -1035,10 +1131,19 @@ shot; the first game's draft loads as it is. Open: the flyby (the simulation has
 event), ~~sound in the release binaries~~ (done 2026-12-03; development builds opt in), surfaces for steps, bands, ambience that follows
 weather and place, arrival times in `sound.audible`.
 
+**Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
+follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival
+times) for every sound the window plays.
+
 ## M9: Many players
 
 A headless authoritative server, replication of entities and components, prediction on the
 client, joining from a browser; several game masters and many players in one world.
+
+**Done when:** a headless server runs a world for two players in browsers and a game master;
+entities and components replicate, each client predicts its own character and agrees with the
+server's state hash, a player joins late and one who dropped comes back; the networked example
+plays to the end. Nothing of it is built yet: a design (`design/networking.md`) comes first.
 
 ## M10: Interface
 
@@ -1213,7 +1318,9 @@ nothing was on the plain wheel before). The host commands `input.actions`, `inpu
 `aim` is an action (the right mouse button and the pad's left trigger, which no longer runs),
 and the window turns the stance's, the lean's and the free look's actions into the fields
 `sim.input` has (`stance`, `stance_adjust`, `lean_adjust`, `head_yaw_deg`, `head_pitch_deg`;
-`design/controls.md`, *From the actions to the simulation's fields*). Open:
+`design/controls.md`, *From the actions to the simulation's fields*). Done 2026-12-04:
+an unbound `stance_cycle` action lets a pack bind one key for the whole stance, with taps
+and holds using `hold_ms` (`design/controls.md`, *A click and a hold on one button*). Open:
 
 - the controls menu, drawn in the window and operated through the same commands;
 - `reload`: no field of `sim.input` yet, so the window holds its value and passes none on;
@@ -1254,7 +1361,9 @@ slots*; `decisions.md`, 2026-12-03). The selected slot's model is held and the o
 stowed at their sockets; switches lower and raise them and play their authored clips. The
 window and `view.render` follow the live selection and its visible part states.
 
-Found in the owner's first-person play test (2026-11-29), in order of priority:
+Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
+done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,
+the eye kept out of walls, falls and the reload's simulation (its picture is being built).
 
 - **Vaulting and climbing over walls**: a movement action (Arma's `V`) that, in front of an
   obstacle up to about chest height, lifts the character over or onto it at a limited pace, in
@@ -1280,7 +1389,24 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
 - **Fall damage**: a landing faster than a survivable speed costs health by the impact speed
   (a jump from one storey hurts, from three storeys downs), legs first once hit zones exist.
 - **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
-  takes, and an animation of the view model (with M6's clips).
+  takes, and an animation of the view model (with M6's clips). ~~The animation~~ done
+  2026-12-04 for every reload, in both persons (`design/held-weapon.md`, *A visible reload*):
+  the simulation's reload drives a sequence by hand or the weapon's own clip, fitted to the
+  reload's time; the rest was done with the inventories on 2026-12-03.
+- ~~**The weapon lowered on a toggle**~~ (the owner's play test of 2026-12-04, item 54: a key
+  that lowers the weapon, as military simulators have): done 2026-12-04. With a weapon in the
+  hands `raise_held` is the simulation's toggle (`sim.input`'s `raise_held`), nothing fires
+  until the weapon is up, and the pose is drawn in both persons
+  (`design/held-weapon.md`, *Lowered on a toggle*). Open from it: the pose's numbers are
+  estimates for the play test.
+- ~~**The weapon down while it runs**~~ (the same play test, item 55: a runner carries its
+  weapon across its chest): done 2026-12-04. The simulation puts a running character's weapon
+  down (`sim.state`'s `weapon_down`), nothing fires until the run stops and the weapon is up,
+  and both persons draw the pose (`design/held-weapon.md`, *The run pose*).
+
+**Done when:** a pack's menus (start, pause, settings, key bindings), HUD and inventory are data,
+drawn with egui in the window and headless, every element operable through commands, and every
+example uses them for its score and its menus.
 
 ## M11: Mods and distribution
 
@@ -1302,6 +1428,10 @@ release workflow only calls it, so a local run and CI build the same file. Proje
 general lives in `xtask`, not in scripts in other languages; the one exception is an offline asset
 generator that wraps a library only Python has (`tools/characters/base_body.py`, over Anny), whose
 output is committed and which neither the engine, the tests nor CI run.
+
+**Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
+export of every example, every reader carries a format version, and a person in the browser
+describes a small game and plays what an agent built.
 
 ## Extensions: optional features a game turns on
 
@@ -1329,15 +1459,42 @@ The pattern is written in `architecture.md` with the first extension.
 
 ## Versatile engine: small games that show the range
 
-Decided 2026-11-29. GameCraft's repository is public, so beside the large sandbox it carries
-small example games under `examples/` that show what else it builds. Each step ships one such
-example as its proof. Low priority: one slot at most, and only when no engine work for the
-sandbox waits.
+Decided 2026-11-29; a main track since 2026-12-04 (the developer: GameCraft must be usable for
+more than the sandbox, with real examples). Each example is an original game of our own (its
+name, its look and its rules), a pack under `examples/` built only with commands, played to the
+end by an agent over MCP with a pinned state hash, and with a picture. Each tests another part
+of the engine:
 
-1. **Pack scripts**: functions, state and handlers a pack brings, deterministic and replayed
-   by the journal (expressions first, being built). Proof: **Snake** as a pack.
-2. **Cameras as data**, orthographic included: a top-down or side view described by the world.
-3. **Interface from scripts**: a HUD, a score, menus (with M10).
-4. **2D**: sprites and tile maps. Proof: **Tetris** as a pack.
-5. **Audio playback** in the window (with M8; its first cut is built, M8 step 2, 2026-11-30).
-6. **An editor**, and the game-master mode as an extension (above).
+1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
+   full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
+   kept in the world, an orthographic camera as data, a score and menus (M10), keys.
+2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7).
+3. **Courier**, a top-down game: carry parcels across a small town past patrols that
+   search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
+4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests
+   vehicles, seats and the vehicle's camera (M4 step 8).
+5. **Relay**, a networked game: two players in browsers and a game master in one world,
+   carrying a token between them. Tests M9.
+
+Later examples, each for what the first five do not test (the order follows the engine):
+
+6. **Lamplighter Drift**, a side-view glider: ride updrafts from chimneys and light rooftop
+   lamps before night falls, in the world's own wind. Tests 2D sprites, parallax and a side
+   camera.
+7. **Mirror Garden**, a turn-based optics puzzle on a hex grid: turn mirrors and prisms until
+   the coloured beams reach their crystals, levels made from seeds. Tests turn-based input,
+   undo per move and generated levels.
+8. **Hollow Bell**, first-person exploration of a dark cave where sound shows the space (a bell
+   you ring, its echoes). Tests audio as play: reverb zones, music, the mixer.
+9. **Tidecourt**, a two-player versus game in the browser: each side drops weighted blocks on a
+   see-saw island, and whoever tips it into the sea loses. Tests rollback over the engine's
+   determinism, with physics.
+10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
+    seasons. Tests many agents at once, long sessions, and saving and resuming.
+
+What they need beyond the milestones, built for them: cameras as data (orthographic, top-down,
+side), 2D sprites and tile maps (drawn by VisionCraft, which gets the feature first),
+interface from scripts, and audio playback (with M8). The examples that exist,
+`examples/lantern` and `examples/skirmish` (*Prototypes*, above), stay and keep their hashes.
+An editor and the game-master mode as an extension are under *Extensions*.
