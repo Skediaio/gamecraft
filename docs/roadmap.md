@@ -1456,6 +1456,22 @@ of the engine:
 5. **Relay**, a networked game: two players in browsers and a game master in one world,
    carrying a token between them. Tests M9.
 
+Later examples, each for what the first five do not test (the order follows the engine):
+
+6. **Lamplighter Drift**, a side-view glider: ride updrafts from chimneys and light rooftop
+   lamps before night falls, in the world's own wind. Tests 2D sprites, parallax and a side
+   camera.
+7. **Mirror Garden**, a turn-based optics puzzle on a hex grid: turn mirrors and prisms until
+   the coloured beams reach their crystals, levels made from seeds. Tests turn-based input,
+   undo per move and generated levels.
+8. **Hollow Bell**, first-person exploration of a dark cave where sound shows the space (a bell
+   you ring, its echoes). Tests audio as play: reverb zones, music, the mixer.
+9. **Tidecourt**, a two-player versus game in the browser: each side drops weighted blocks on a
+   see-saw island, and whoever tips it into the sea loses. Tests rollback over the engine's
+   determinism, with physics.
+10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
+    seasons. Tests many agents at once, long sessions, and saving and resuming.
+
 What they need beyond the milestones, built for them: cameras as data (orthographic, top-down,
 side), 2D sprites and tile maps (drawn by VisionCraft, which gets the feature first),
 interface from scripts, and audio playback (with M8). The examples that exist,
