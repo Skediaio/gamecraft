@@ -283,7 +283,11 @@ fn model_check_reads_a_model_through_a_link_inside_the_root() {
         json!({"path": elsewhere.path().join("rifle.glb").display().to_string()}),
     );
     assert!(e.contains("outside the read root"), "{e}");
-    let e = err(&mut h, "model.check", json!({"path": "elsewhere/rifle.glb"}));
+    let e = err(
+        &mut h,
+        "model.check",
+        json!({"path": "elsewhere/rifle.glb"}),
+    );
     assert!(
         e.contains("does not exist") || e.contains("cannot be read"),
         "{e}"
