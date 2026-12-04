@@ -942,22 +942,30 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     let with = s.reply("view.render", params(true, "pause.png"));
     assert_eq!(with["ok"], true, "{with}");
     assert_eq!(with["result"]["ui"]["screen"], json!("pause"));
-    assert_eq!(
-        with["result"]["ui"]["drawn"],
-        json!(2 + 3 + state["actions"].as_array().unwrap().len()),
-        "{with}"
-    );
+    // The rows the menu has: Resume, three profiles, the system's language and the engine's
+    // two languages, the three settings, the controls, the refusal and Quit.
+    let rows = 1
+        + state["profiles"].as_array().unwrap().len()
+        + (1 + state["settings"]["languages"].as_array().unwrap().len())
+        + 3
+        + state["actions"].as_array().unwrap().len()
+        + 1
+        + 1;
+    assert_eq!(with["result"]["ui"]["drawn"], json!(rows), "{with}");
     assert_eq!(with["result"]["problems"], json!([]), "{with}");
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
     let (plain, with) = (pic("plain.png"), pic("pause.png"));
-    // The rest of the picture is dimmed; the panel in the middle is drawn over the world.
-    let w = (plain.0 * plain.1) as usize;
+    // The rest of the picture is dimmed: the strips above and beside the panel (the panel is
+    // 12 % in from each side and 6 % from the top and the bottom, `design/ui.md`).
+    let around = 1280 * 40 + 150 * 720;
     assert!(
-        dimmed(&with, &plain, (0, 0, 1280, 720)) > w * 9 / 10,
+        dimmed(&with, &plain, (0, 0, 1280, 40)) + dimmed(&with, &plain, (0, 0, 150, 720))
+            > around * 9 / 10,
         "dimmed"
     );
+    // The panel in the middle is drawn over the world: nearly every pixel of it differs.
     assert!(
-        differing(&plain, &with, (420, 120, 860, 600)) > 90_000,
+        differing(&plain, &with, (200, 80, 1100, 660)) > 900 * 580 * 9 / 10,
         "the panel"
     );
     // A screen takes the HUD's place: the two are not asked together.
@@ -974,11 +982,12 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     assert_eq!(s.ok("ui.state", json!({}))["scroll"], json!(4));
     let scrolled = s.reply("view.render", params(true, "scrolled.png"));
     assert_eq!(scrolled["ok"], true, "{scrolled}");
+    // The controls are the right column (from two thirds into the panel).
     assert!(
         differing(
             &pic("pause.png"),
             &pic("scrolled.png"),
-            (420, 120, 860, 600)
+            (810, 60, 1120, 670)
         ) > 2000
     );
     // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
