@@ -12,8 +12,9 @@ use crate::common;
 use common::refuse;
 use gamecraft_engine::Session;
 use gamecraft_project::hud::{HudCatalog, HudEntry, Profile};
-use gamecraft_world::World;
+use gamecraft_world::{Terrain, TerrainSource, World};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A flat range: a shooter with a six round magazine at the origin facing north, and a crate
@@ -40,8 +41,13 @@ fn range() -> Session {
 }
 
 fn widgets(s: &mut Session, profile: &str) -> Vec<Value> {
+    widgets_of(s, "Shooter", profile)
+}
+
+/// The widgets `hud.state` shows for character `for` in `profile`.
+fn widgets_of(s: &mut Session, for_: &str, profile: &str) -> Vec<Value> {
     let r = s
-        .run("hud.state", &json!({"for": "Shooter", "profile": profile}))
+        .run("hud.state", &json!({"for": for_, "profile": profile}))
         .unwrap();
     r["widgets"].as_array().unwrap().clone()
 }
@@ -117,6 +123,150 @@ fn bindings_read_the_character_in_the_document_and_in_play() {
     );
 }
 
+/// A profile with one prompt widget bound to `interact.prompt`, set as the one in use.
+fn prompt_profile(s: &mut Session) {
+    let sample = Profile::parse(
+        &json!({"gamecraft_hud": 1, "id": "p", "widgets": [
+            {"kind": "prompt", "bind": "interact.prompt", "key_action": "interact"}]})
+        .to_string(),
+        "p.json",
+    )
+    .unwrap();
+    s.set_hud_catalog(HudCatalog {
+        profiles: vec![HudEntry {
+            profile: Arc::new(sample),
+            pack: Some("t".into()),
+        }],
+        default: Some("p".into()),
+    });
+}
+
+/// What stands in front of the shooter of a fresh range: a body (`[x, z]` in metres from it)
+/// that is down and lootable, with the prompt of an explicit `interactable` too when
+/// `explicit`, and an item on the ground (`[x, z]`), both with a prompt profile in use.
+fn loot_range(body: Option<([f64; 2], bool)>, item: Option<[f64; 2]>) -> Session {
+    let mut s = Session::new(World::new("Loot", 3));
+    fn run(s: &mut Session, c: &str, p: Value) -> Value {
+        s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"))
+    }
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Shooter", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 100, "current": 100}]}),
+    );
+    if let Some((at, explicit)) = body {
+        let mut components = vec![
+            json!({"type": "character"}),
+            json!({"type": "health", "max": 100, "current": 0}),
+            json!({"type": "container", "loot_prompt": "Search",
+                   "slots": [{"name": "pocket"}]}),
+        ];
+        if explicit {
+            components.push(json!({"type": "interactable", "prompt": "Open"}));
+        }
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": "Body", "at": at, "components": components}),
+        );
+    }
+    if let Some(at) = item {
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": "Radio", "at": at, "components": [
+                {"type": "item", "mass_kg": 1.0, "volume_l": 1.0, "tags": [],
+                 "pickup_prompt": "Take"}]}),
+        );
+    }
+    prompt_profile(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    s
+}
+
+/// The id of the entity named `name`, and the target of the `interact` event of one press.
+fn id_of(s: &mut Session, name: &str) -> u64 {
+    s.run("entity.get", &json!({"id": name})).unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+fn interact_target(s: &mut Session) -> u64 {
+    s.run("sim.input", &json!({"entity": "Shooter", "interact": true}))
+        .unwrap();
+    let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run(
+        "sim.input",
+        &json!({"entity": "Shooter", "interact": false}),
+    )
+    .unwrap();
+    let events = step["events"].as_array().unwrap();
+    let event = events
+        .iter()
+        .find(|e| e["event"] == "interact")
+        .unwrap_or_else(|| panic!("no interact event in {step}"));
+    event["target"].as_u64().unwrap()
+}
+
+#[test]
+fn the_prompt_of_a_down_lootable_body_and_of_an_item_on_the_ground_is_bound() {
+    // A body 1.2 m ahead, down: its container's loot prompt, and `interact` acts on it.
+    let mut s = loot_range(Some(([0.0, -1.2], false)), None);
+    let now = widgets(&mut s, "p");
+    assert_eq!(now[0]["value"], json!("Search"), "{now:?}");
+    assert_eq!(now[0]["text"], json!("Search"));
+    assert_eq!(now[0]["drawn"], json!(true));
+    assert_eq!(interact_target(&mut s), id_of(&mut s, "Body"));
+    // An item on the ground within reach: its pickup prompt.
+    let mut s = loot_range(None, Some([0.4, -0.9]));
+    let now = widgets(&mut s, "p");
+    assert_eq!(now[0]["value"], json!("Take"), "{now:?}");
+    assert_eq!(interact_target(&mut s), id_of(&mut s, "Radio"));
+    // Both in reach: whichever `interact` acts on, the prompt is that one's.
+    let mut s = loot_range(Some(([0.0, -1.2], false)), Some([0.4, -0.9]));
+    let (body, radio) = (id_of(&mut s, "Body"), id_of(&mut s, "Radio"));
+    let target = interact_target(&mut s);
+    let now = widgets(&mut s, "p");
+    let expected = match target {
+        t if t == body => "Search",
+        t if t == radio => "Take",
+        t => panic!("{t} is neither the body nor the radio"),
+    };
+    assert_eq!(now[0]["value"], json!(expected), "{now:?}");
+    // An explicit `interactable` wins, as before (a body that is one by the component alone is
+    // reached by its feet, so it stands closer).
+    let mut s = loot_range(Some(([0.0, -0.8], true)), None);
+    let now = widgets(&mut s, "p");
+    assert_eq!(now[0]["value"], json!("Open"), "{now:?}");
+    assert_eq!(interact_target(&mut s), id_of(&mut s, "Body"));
+}
+
+#[test]
+fn the_prompt_is_null_out_of_reach_and_for_what_cannot_be_taken_from_now() {
+    // Out of reach.
+    let mut s = loot_range(Some(([0.0, -5.0], false)), Some([0.0, -5.0]));
+    let now = widgets(&mut s, "p");
+    assert!(
+        now[0]["value"].is_null() && now[0]["drawn"] == json!(false),
+        "{now:?}"
+    );
+    // At rest (nothing is played) the binding reads null, as before.
+    let mut s = loot_range(Some(([0.0, -1.2], false)), None);
+    s.run("sim.stop", &json!({})).unwrap();
+    let now = widgets(&mut s, "p");
+    assert!(
+        now[0]["value"].is_null() && now[0]["drawn"] == json!(false),
+        "{now:?}"
+    );
+}
+
 #[test]
 fn the_interact_prompt_reads_the_interactable_in_reach_and_null_without_one() {
     let mut s = range();
@@ -143,6 +293,205 @@ fn the_interact_prompt_reads_the_interactable_in_reach_and_null_without_one() {
     assert_eq!(now[0]["value"], "Search", "{now:?}");
     assert_eq!(now[0]["text"], "Search");
     assert_eq!(now[0]["drawn"], json!(true));
+}
+
+/// The `examples/` folder of the repository.
+fn examples() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("the workspace root above the crate")
+        .join("examples")
+}
+
+/// An example profile of `hud-demo`, by file name under `hud/`.
+fn example_profile(file: &str) -> Arc<Profile> {
+    let path = examples().join("hud-demo").join("hud").join(file);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Arc::new(Profile::parse(&text, file).unwrap())
+}
+
+/// A rifleman with a fed rifle in its hands: a 30-round magazine in the well when `loaded`.
+/// The rifle's own launcher keeps the default `magazine` (10), as a fed launcher must.
+fn fed_rifleman(loaded: bool) -> Session {
+    let mut w = World::new("Well", 3);
+    w.terrain = Some(Terrain {
+        size_m: 128.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    w.set_ammo_catalog(vec![
+        serde_json::from_value(json!({
+            "id": "ball_w", "name": "Ball W", "calibre": "standard", "muzzle_velocity_mps": 800.0,
+            "mass_kg": 0.01, "ballistic_coefficient": 200.0
+        }))
+        .unwrap(),
+    ]);
+    let mut s = Session::new(w);
+    fn run(s: &mut Session, c: &str, p: Value) -> Value {
+        s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"))
+    }
+    for p in [
+        json!({"id": "mag_w_30", "name": "Magazine W", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.25, "tags": ["magazine", "mag.w"]},
+            {"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball_w", "n": 30}]}]}),
+        json!({"id": "rifle_w", "name": "Rifle W", "components": [
+            {"type": "item", "mass_kg": 3.7, "volume_l": 4.5, "tags": ["weapon", "weapon.long"]},
+            {"type": "launcher", "muzzle_velocity_mps": 800.0, "dispersion_mrad": 0,
+             "rate_s": 0.1, "reload_s": 1.0, "ballistic_coefficient": 200.0,
+             "fire_modes": ["auto"]},
+            {"type": "container", "slots": [
+                {"name": "well", "accepts": {"all": ["mag.w"]}, "max_count": 1, "hidden": true}]}]}),
+    ] {
+        run(&mut s, "prefab.add", p);
+    }
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Rifleman", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "health", "max": 100, "current": 100},
+            {"type": "container", "held": "primary", "slots": [
+                {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]},
+                 "max_count": 1}]}]}),
+    );
+    let rifle = run(
+        &mut s,
+        "inventory.spawn",
+        json!({"prefab": "rifle_w", "into": {"container": "Rifleman", "slot": "primary"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    if loaded {
+        run(
+            &mut s,
+            "inventory.spawn",
+            json!({"prefab": "mag_w_30", "into": {"container": rifle, "slot": "well"}}),
+        );
+    }
+    s
+}
+
+/// Fires until `count` shots left the rifleman's well.
+fn fire_shots(s: &mut Session, count: usize) {
+    let step = |s: &mut Session| s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run("sim.input", &json!({"entity": "Rifleman", "fire": true}))
+        .unwrap();
+    let mut fired = 0;
+    for _ in 0..600 {
+        let answer = step(s);
+        fired += answer["shots"]
+            .as_array()
+            .map(|shots| {
+                shots
+                    .iter()
+                    .filter(|s| {
+                        s["shot"]
+                            .as_array()
+                            .is_some_and(|c| c.iter().any(|x| x == "fire"))
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        if fired >= count {
+            break;
+        }
+    }
+    s.run("sim.input", &json!({"entity": "Rifleman", "fire": false}))
+        .unwrap();
+    assert_eq!(fired, count, "the rifle fires {count} shots");
+}
+
+#[test]
+fn the_magazine_bindings_of_a_fed_weapon_read_the_magazine_in_its_well() {
+    let catalog = HudCatalog {
+        profiles: vec![
+            HudEntry {
+                profile: example_profile("assisted.json"),
+                pack: Some("hud-demo".into()),
+            },
+            HudEntry {
+                profile: example_profile("sparse.json"),
+                pack: Some("hud-demo".into()),
+            },
+        ],
+        default: Some("assisted".into()),
+    };
+    let mut s = fed_rifleman(true);
+    s.set_hud_catalog(catalog.clone());
+    // At rest the document's magazine: 30 of its own 30, not the launcher's default 10.
+    let list = widgets_of(&mut s, "Rifleman", "assisted");
+    let rounds = widget(&list, "text", "weapon.magazine.rounds");
+    let capacity = widget(&list, "text", "weapon.magazine.capacity");
+    assert_eq!(
+        (rounds["value"].clone(), rounds["text"].clone()),
+        (json!(30), json!("30"))
+    );
+    assert_eq!(
+        (capacity["value"].clone(), capacity["text"].clone()),
+        (json!(30), json!("/ 30"))
+    );
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let list = widgets_of(&mut s, "Rifleman", "assisted");
+    assert_eq!(
+        widget(&list, "text", "weapon.magazine.rounds")["value"],
+        json!(30)
+    );
+    assert_eq!(
+        widget(&list, "text", "weapon.magazine.capacity")["value"],
+        json!(30)
+    );
+    // 21 shots: 9 of the magazine's 30, three tenths, the example profile's word for it.
+    fire_shots(&mut s, 21);
+    let list = widgets_of(&mut s, "Rifleman", "assisted");
+    let rounds = widget(&list, "text", "weapon.magazine.rounds");
+    let capacity = widget(&list, "text", "weapon.magazine.capacity");
+    assert_eq!(
+        (rounds["value"].clone(), rounds["text"].clone()),
+        (json!(9), json!("9"))
+    );
+    assert_eq!(
+        (capacity["value"].clone(), capacity["text"].clone()),
+        (json!(30), json!("/ 30"))
+    );
+    let share = widget(
+        &widgets_of(&mut s, "Rifleman", "sparse"),
+        "text",
+        "weapon.magazine.share",
+    );
+    assert_eq!(share["value"], json!(0.3), "{share}");
+    assert_eq!(share["text"], json!("LOW"), "{share}");
+    assert_eq!(
+        share["drawn"],
+        json!(true),
+        "a shot lately shows the magazine"
+    );
+    // An empty well: the capacity of nothing is null, and there is no share.
+    let mut empty = fed_rifleman(false);
+    empty.set_hud_catalog(catalog);
+    empty.run("sim.start", &json!({})).unwrap();
+    empty.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let list = widgets_of(&mut empty, "Rifleman", "assisted");
+    assert_eq!(
+        widget(&list, "text", "weapon.magazine.rounds")["value"],
+        json!(0)
+    );
+    let capacity = widget(&list, "text", "weapon.magazine.capacity");
+    assert!(
+        capacity["value"].is_null() && capacity["drawn"] == json!(false),
+        "{capacity}"
+    );
+    let share = widget(
+        &widgets_of(&mut empty, "Rifleman", "sparse"),
+        "text",
+        "weapon.magazine.share",
+    );
+    assert!(
+        share["value"].is_null() && share["drawn"] == json!(false),
+        "{share}"
+    );
 }
 
 #[test]

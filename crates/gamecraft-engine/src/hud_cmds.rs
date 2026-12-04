@@ -284,13 +284,20 @@ fn seconds_since(now: u64, then: u64) -> f64 {
     now.saturating_sub(then) as f64 / f64::from(TICK_HZ)
 }
 
-/// The launcher of `entity` in a world that is not played: its own, or the one of the slot
-/// its `weapons` hold.
-fn document_launcher(entity: &Entity) -> Option<&gamecraft_world::Launcher> {
-    entity.launcher().or_else(|| {
-        let weapons = entity.weapons()?;
-        weapons.slots.get(weapons.active).map(|slot| &slot.launcher)
-    })
+/// The launcher of character `who` in a world that is not played: its own, the one of the
+/// `weapons` slot it holds, or the one of the weapon item in its hands.
+fn document_launcher(world: &World, who: EntityId) -> Option<&gamecraft_world::Launcher> {
+    let entity = world.entity(who)?;
+    if let Some(launcher) = entity.launcher() {
+        return Some(launcher);
+    }
+    if let Some(weapons) = entity.weapons() {
+        return weapons.slots.get(weapons.active).map(|slot| &slot.launcher);
+    }
+    world
+        .held_weapon_of(entity.id)
+        .and_then(|item| world.entity(item))
+        .and_then(Entity::launcher)
 }
 
 /// Every binding of character `who` now, by name: `null` for one whose mechanism does not
@@ -312,7 +319,7 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
     // The weapon in the hands.
     let launcher = match sim {
         Some(sim) => sim.launcher_of(who),
-        None => document_launcher(entity),
+        None => document_launcher(world, who),
     };
     if let Some(weapons) = entity.weapons() {
         let active = sim
@@ -340,15 +347,40 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
         };
         set("weapon.mode", json!(mode));
         let magazine = sim.and_then(|s| s.magazine_of(who));
-        let rounds = magazine.map_or(launcher.magazine, |m| m.left);
-        let capacity = launcher.magazine;
+        // A fed weapon (an item with a `well` slot) fires from the magazine item in its well:
+        // its rounds are that magazine's (played: as the simulation keeps them, a chambered
+        // round included) and its capacity the magazine's own, never the launcher's default.
+        // With an empty well the capacity is that of nothing: null, and so no share. Anything
+        // else reads the launcher's own magazine.
+        let fed = world
+            .held_weapon_of(who)
+            .and_then(|w| world.entity(w))
+            .filter(|w| w.is_fed());
+        let well = fed
+            .and_then(|w| world.well_magazine_of(w.id))
+            .and_then(Entity::magazine);
+        let (rounds, capacity) = if fed.is_some() {
+            let at_rest =
+                |m: &gamecraft_world::Magazine| u32::try_from(m.round_count()).unwrap_or(u32::MAX);
+            (
+                magazine.map_or_else(|| well.map_or(0, at_rest), |m| m.left),
+                well.map(|m| m.capacity),
+            )
+        } else {
+            (
+                magazine.map_or(launcher.magazine, |m| m.left),
+                Some(launcher.magazine),
+            )
+        };
         set("weapon.magazine.rounds", json!(rounds));
-        set("weapon.magazine.capacity", json!(capacity));
-        if capacity > 0 {
-            set(
-                "weapon.magazine.share",
-                json!((f64::from(rounds) / f64::from(capacity)).clamp(0.0, 1.0)),
-            );
+        if let Some(capacity) = capacity {
+            set("weapon.magazine.capacity", json!(capacity));
+            if capacity > 0 {
+                set(
+                    "weapon.magazine.share",
+                    json!((f64::from(rounds) / f64::from(capacity)).clamp(0.0, 1.0)),
+                );
+            }
         }
         set(
             "weapon.magazine.round_top",
@@ -397,13 +429,9 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
     }
     // The world around it.
     if let Some(sim) = sim {
-        let prompt = sim
-            .reached_interactable(who)
-            .and_then(|id| world.entity(id))
-            .and_then(Entity::interactable)
-            .map(|i| i.prompt.clone())
-            .filter(|p| !p.is_empty());
-        set("interact.prompt", json!(prompt));
+        // The prompt of what `interact` would act on now: an `interactable`'s, or the implicit
+        // one of a lootable body or of an item on the ground (the simulation's one rule).
+        set("interact.prompt", json!(sim.reached_prompt(who)));
     }
     if let Some(now) = now {
         if let Some(then) = memory.landed.get(&who) {

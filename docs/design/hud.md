@@ -74,20 +74,21 @@ of text.
 | Binding | Reads |
 |---|---|
 | `weapon.name`, `weapon.mode` | the weapon in the hands (`null` without `weapons` or a launcher), its fire mode |
-| `weapon.magazine.rounds`, `.capacity`, `.share`, `.round_top` | the magazine; `round_top` the next round's ammunition |
+| `weapon.magazine.rounds`, `.capacity`, `.share`, `.round_top` | the magazine the weapon in the hands fires from: a fed weapon's is the item in its well (`rounds` what is left, a chambered round included; `capacity` the magazine's own, `null` with an empty well, and then no `share`); a plain launcher's or a weapon slot's is its own; `round_top` the next round's ammunition |
 | `weapon.reloading`, `weapon.switching`, `weapon.checking` | booleans; `checking` is true for 3 s after `hud.check` |
 | `weapon.recent` | true for 3 s after a shot, reload, mode change or check (what the old HUD used to show the ammunition) |
 | `stance` | `stand`, `crouch`, `prone` |
 | `health.share`, `health.down`, `health.bleeding` | 0 to 1; bleeding is the rate over 500 ml/min, 0 when not bleeding |
 | `heading_deg` | 0 to 360, north 0, clockwise |
-| `interact.prompt` | the prompt of the interactable in reach, else `null` |
+| `interact.prompt` | the prompt of the interactable the character would reach and face now, the one `interact` acts on: an `interactable`'s own, a lootable body's `loot_prompt`, an item on the ground's `pickup_prompt` (`design/inventory.md`); `null` when there is none |
 | `hit.marker_s` | seconds since a shot of this character hit something |
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
 | `weapon.chambered`, `weapon.pouch.full`, `weapon.pouch.partly`, `load.counted_kg`, `held.item`, `held.view` | **read `null` until the mechanisms exist** (chamber, pouch by feel, counted load, held item: items and containers, slice 1 and 5) |
 
 A world that is not played reads the document: the document's launcher and health, no memory of
-shots or hits, no interactable.
+shots or hits, no interactable. For a character with weapon slots the document's weapon in its
+hands is read too: the well's magazine as written (its rounds over its capacity).
 
 ## Pictures and `hud.state`
 
