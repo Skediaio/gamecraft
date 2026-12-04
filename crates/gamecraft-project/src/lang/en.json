@@ -27,6 +27,7 @@
     "menu.press_key": "press a key",
     "menu.quit": "Quit",
     "menu.language": "Language",
+    "menu.system": "The system's language",
     "menu.text_size": "Text size",
     "menu.colours": "Colours",
     "menu.reduce_motion": "Reduce motion",

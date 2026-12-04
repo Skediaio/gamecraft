@@ -26,6 +26,7 @@ use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
+use gamecraft_project::Settings;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
@@ -502,6 +503,17 @@ pub struct Game {
     controls_saved: u64,
     /// Whether the window keeps the user's overrides when they change ([`Game::persist_controls`]).
     keeps_controls: bool,
+    /// The player's settings when they were last kept ([`Game::keep_settings`]).
+    settings_saved: Settings,
+    /// Whether the window keeps the settings when they change ([`Game::persist_settings`]).
+    keeps_settings: bool,
+    /// The settings and the language the renderer was last given ([`Game::apply_ui`]), with
+    /// the translator that goes with them.
+    ui_given: Option<(
+        Settings,
+        String,
+        Arc<gamecraft_project::locale::CatalogTexts>,
+    )>,
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
@@ -797,6 +809,9 @@ impl Game {
             owns_project,
             controls_saved: 0,
             keeps_controls: false,
+            settings_saved: Settings::default(),
+            keeps_settings: false,
+            ui_given: None,
             gm,
             aspect: Cell::new(16.0 / 9.0),
             audio: Audio::silent(Bank::own()),
@@ -1118,6 +1133,123 @@ impl Game {
         }
         self.controls_saved = self.host.controls().revision();
         self.refresh_controls();
+    }
+
+    /// Natively, the player's settings from their file in the config folder
+    /// (`docs/design/locale.md`): the window calls it once at its start, with the system's
+    /// language. A file that cannot be used is told once, and the defaults stand for it. In
+    /// the browser the page hands them over itself ([`Game::read_user_settings`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_user_settings(&mut self) {
+        if let Some(warning) = self.host.load_user_settings() {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        let system = gamecraft_project::locale::system_language(&|name| {
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        });
+        self.host
+            .session_mut()
+            .set_system_language(system.as_deref());
+        self.settings_saved = self.host.session().settings().clone();
+    }
+
+    /// The player's settings the page kept (its local storage), as the text of the settings
+    /// file; a text that cannot be used is told, and the defaults stand for it.
+    pub fn read_user_settings(&mut self, text: Option<String>) {
+        if let Some(text) = text
+            && let Some(warning) = self.host.take_settings_text(&text, "the page kept")
+        {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        self.settings_saved = self.host.session().settings().clone();
+    }
+
+    /// What the page (or a host) read of the system's language: the browser's own, as
+    /// `navigator.language` gives it. The language is used when the player chose none.
+    pub fn read_system_language(&mut self, tag: Option<String>) {
+        self.host.session_mut().set_system_language(tag.as_deref());
+    }
+
+    /// The settings the command line (`--lang`, `--ui-scale`, `--palette`, `--reduce-motion`)
+    /// or the page's address (`?lang=`...) asks for, over the player's file. What is not
+    /// given stays as it was. The error names the setting.
+    pub fn apply_settings_overrides(
+        &mut self,
+        lang: Option<Option<&str>>,
+        ui_scale: Option<f64>,
+        palette: Option<&str>,
+        reduce_motion: Option<bool>,
+    ) -> Result<(), String> {
+        let settings = &mut self.host.session_mut().locale_settings_mut();
+        if let Some(lang) = lang {
+            settings.set_lang(lang)?;
+        }
+        if let Some(scale) = ui_scale {
+            settings.set_ui_scale(scale)?;
+        }
+        if let Some(palette) = palette {
+            settings.set_palette(palette)?;
+        }
+        if let Some(on) = reduce_motion {
+            settings.reduce_motion = on;
+        }
+        self.settings_saved = self.host.session().settings().clone();
+        Ok(())
+    }
+
+    /// From now on the window keeps the player's settings whenever they change
+    /// ([`Game::keep_settings`]): natively in the config folder, in the browser in the page's
+    /// local storage. A game that is not a window (a test, a tool) keeps nothing.
+    pub fn persist_settings(&mut self, on: bool) {
+        self.keeps_settings = on;
+    }
+
+    /// Keeps the player's settings when they changed: natively in the config folder, in the
+    /// browser in the page's local storage. What cannot be kept is told once.
+    fn keep_settings(&mut self) {
+        let settings = self.host.session().settings().clone();
+        if settings == self.settings_saved || !self.keeps_settings {
+            return;
+        }
+        self.settings_saved = settings;
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.host.save_user_settings() {
+            Ok(_) => {}
+            Err(e) => self.error(format!(
+                "the settings are changed for this session only: {e}"
+            )),
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) =
+            crate::web::local_storage_set(crate::web::SETTINGS_KEY, &self.host.settings_text())
+        {
+            self.error(e);
+        }
+    }
+
+    /// The interface's palette and text size, as the player's settings give them: what the
+    /// renderer and the window's own hit-testing lay the screens out with.
+    pub fn theme(&self) -> gamecraft_render::Theme {
+        let settings = self.session().settings();
+        gamecraft_render::Theme::new(settings.palette, settings.ui_scale)
+    }
+
+    /// Gives the renderer the interface's look and language when the settings or the language
+    /// changed since the last call: the palette and the text size ([`gamecraft_render::Theme`])
+    /// and the translator the screens' words are read with.
+    pub fn apply_ui(&mut self, renderer: &mut gamecraft_render::WorldRenderer) {
+        let settings = self.host.session().settings().clone();
+        let lang = self.host.session().language();
+        if let Some((given, given_lang, _)) = &self.ui_given
+            && *given == settings
+            && *given_lang == lang
+        {
+            return;
+        }
+        let texts = Arc::new(self.host.session().catalog_texts());
+        let theme = gamecraft_render::Theme::new(settings.palette, settings.ui_scale);
+        renderer.set_ui(theme, texts.clone());
+        self.ui_given = Some((settings, lang, texts));
     }
 
     /// From now on the window keeps the user's own overrides whenever they change
@@ -1751,6 +1883,7 @@ impl Game {
         self.map_motion();
         self.acted();
         self.keep_controls();
+        self.keep_settings();
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
@@ -2106,6 +2239,13 @@ impl Game {
     /// the player's latest shot).
     pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> Camera {
         self.aspect.set(aspect);
+        // With reduced motion the player's shot does not kick the camera (the simulation's
+        // aim is unchanged: it is the picture's).
+        let kick_deg = if self.session().settings().reduce_motion {
+            0.0
+        } else {
+            kick_deg
+        };
         match self.sight_kicked(kick_deg) {
             Sight::Follow { camera, .. } | Sight::Free(camera) => camera,
             Sight::Frame(_) => Camera::framing(
@@ -2639,7 +2779,10 @@ impl Game {
             }
         };
         let objectives = self.session().current_world().objectives.clone();
-        let lines = self.notices.update(&state, &objectives, self.player());
+        let texts = self.host.session().texts();
+        let lines = self
+            .notices
+            .update(&state, &objectives, self.player(), &texts);
         self.told.extend(lines);
         self.noticed = true;
     }

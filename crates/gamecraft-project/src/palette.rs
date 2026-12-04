@@ -10,6 +10,7 @@
 //! least [`CONTRAST_MIN`] against each other (the test of this module checks it).
 
 use crate::hud::Color;
+use gamecraft_math::Portable;
 
 /// The smallest contrast two roles keep against each other, as the WCAG defines it.
 pub const CONTRAST_MIN: f64 = 3.0;
@@ -128,7 +129,7 @@ pub fn machado(kind: Kind) -> [[f64; 3]; 3] {
 pub const MACHADO: &str = "Machado, Oliveira and Fernandes, A Physiologically-based Model for \
                            Simulation of Color Vision Deficiency, IEEE TVCG 15(6), 2009";
 
-/// sRGB (0 to 1) to linear light.
+/// sRGB (0 to 1) to linear light, through the portable power (the same bits everywhere).
 pub fn linear(c: f64) -> f64 {
     let c = if c.is_finite() {
         c.clamp(0.0, 1.0)
@@ -138,20 +139,23 @@ pub fn linear(c: f64) -> f64 {
     if c <= 0.04045 {
         c / 12.92
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+        ((c + 0.055) / 1.055).ppowf(2.4)
     }
 }
 
 /// The relative luminance of a colour in linear light (WCAG's weights).
 pub fn luminance(rgb: [f64; 3]) -> f64 {
-    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    let [r, g, b] = rgb;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// The WCAG contrast of two sRGB colours: 1 for the same colour, 21 for black and white.
 pub fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let [ar, ag, ab] = a;
+    let [br, bg, bb] = b;
     let (la, lb) = (
-        luminance([linear(a[0]), linear(a[1]), linear(a[2])]),
-        luminance([linear(b[0]), linear(b[1]), linear(b[2])]),
+        luminance([linear(ar), linear(ag), linear(ab)]),
+        luminance([linear(br), linear(bg), linear(bb)]),
     );
     let (hi, lo) = (la.max(lb), la.min(lb));
     (hi + 0.05) / (lo + 0.05)
@@ -161,14 +165,16 @@ pub fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// the simulation matrix, clamped to what a screen shows.
 pub fn simulate(kind: Kind, rgb: [f64; 3]) -> [f64; 3] {
     let m = machado(kind);
-    let v = [linear(rgb[0]), linear(rgb[1]), linear(rgb[2])];
+    let [r, g, b] = rgb;
+    let v = [linear(r), linear(g), linear(b)];
     let mut out = [0.0; 3];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let mut sum = 0.0;
-        for (k, vk) in v.iter().enumerate() {
-            sum += m[i][k] * vk;
-        }
-        *slot = sum.clamp(0.0, 1.0);
+    for (slot, row) in out.iter_mut().zip(m.iter()) {
+        *slot = row
+            .iter()
+            .zip(v.iter())
+            .map(|(m, v)| m * v)
+            .sum::<f64>()
+            .clamp(0.0, 1.0);
     }
     out
 }
@@ -354,10 +360,11 @@ impl Palette {
         [r, g, b, raw[3]]
     }
 
-    /// The menu's chrome colour under the palette: `raw` under the default palette, else the
+    /// The menu's chrome colour under the palette: `raw` (the pack's) under the default and
+    /// the colour-blind palettes, which remap roles and not chrome; the high-contrast
     /// palette's with the alpha of `raw`.
     pub fn chrome(self, which: Chrome, raw: Color) -> Color {
-        if self == Palette::Default {
+        if self != Palette::HighContrast {
             return raw;
         }
         let colors = self.colors();
@@ -368,10 +375,14 @@ impl Palette {
         [r, g, b, raw[3]]
     }
 
-    /// The menus' panel under the palette: the palette's own from the default on (a pack
-    /// cannot give it).
+    /// The menus' panel under the palette: the high-contrast palette's own (a pack cannot
+    /// give it), else the default panel.
     pub fn panel(self) -> Color {
-        self.colors().panel
+        if self == Palette::HighContrast {
+            self.colors().panel
+        } else {
+            Palette::Default.colors().panel
+        }
     }
 
     /// The contrast of the two roles under the palette, simulated for the palette's

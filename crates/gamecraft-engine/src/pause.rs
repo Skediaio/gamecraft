@@ -122,7 +122,7 @@ impl Session {
     pub fn pause_json(&self, actions: Option<&[ActionRow]>) -> Value {
         let (profiles, current, default) = self.pause_profiles();
         let pause = self.ui.pause.as_ref();
-        json!({
+        let mut out = json!({
             "open": true,
             "screen": "pause",
             "profiles": profiles,
@@ -133,7 +133,14 @@ impl Session {
             "refusal": pause.and_then(|p| p.refusal.clone()),
             "scroll": pause.map_or(0, |p| p.scroll),
             "quit": pause.is_some_and(|p| p.quit),
-        })
+        });
+        if let Value::Object(map) = &mut out {
+            if let Ok(settings) = serde_json::to_value(self.settings_view()) {
+                map.insert("settings".into(), settings);
+            }
+            map.insert("texts".into(), json!(self.menu_texts()));
+        }
+        out
     }
 }
 

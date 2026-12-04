@@ -2,30 +2,46 @@
 //! ([`gamecraft_project::pause_ui::PauseView`], worked out by the engine and the host without
 //! pixels) laid out on the picture, so a window and a headless picture draw the same menu.
 //!
-//! [`place`] lays the menu out on a picture, pure and without egui: the panel, its rows (Resume,
-//! each HUD profile, each action of the controls list as far as it is scrolled, Quit) and the
-//! line of the refusal, each a rectangle in pixels. [`paint`] draws exactly those rectangles
-//! with egui ([`crate::ui`]), and the window hit-tests the same ones ([`Placed::hit`]) to turn a
-//! click or the wheel into an operation of the menu.
+//! [`place`] lays the menu out on a picture, pure and without egui: the panel, its title, and
+//! three columns of rows, each a rectangle in pixels. The left: Resume, the HUD profiles and
+//! the languages, as many rows as the text size leaves room for. The middle: the text size,
+//! the colour palette and reduced motion (`docs/design/locale.md`), each one row a click
+//! steps to the next choice of. The right: the controls list as far as it is scrolled, over
+//! the line of the refusal and Quit. [`paint`] draws exactly those rectangles with egui
+//! ([`crate::ui`]) in the language `texts` of the view gives and under the [`Theme`], and the
+//! window hit-tests the same ones ([`Placed::hit`]) to turn a click or the wheel into an
+//! operation of the menu.
 
 use crate::inventory::{Area, ListWindow, text_at, text_right};
+use crate::theme::Theme;
 use egui::Color32;
+use gamecraft_project::Palette;
+use gamecraft_project::palette::{Chrome, Role};
 use gamecraft_project::pause_ui::PauseView;
 use std::sync::Arc;
 
 /// The height of the font's capitals over the height of the picture, and a row over it.
 const CAPS: f32 = 0.024;
 const ROW_OVER_CAPS: f32 = 1.9;
-/// Profiles shown at most: the menu's list of them is not scrolled.
-const MAX_PROFILE_ROWS: usize = 6;
+/// Profiles and languages shown at most, however much room there is: their lists are not
+/// scrolled, and a click steps through the palettes instead of listing them.
+const MAX_PROFILE_ROWS: usize = 5;
+const MAX_LANGUAGE_ROWS: usize = 5;
+/// The gaps, in rows: under Resume before the first heading, and a heading over its rows.
+const RESUME_GAP: f32 = 1.4;
+const HEADING: f32 = 0.6;
+/// A margin over the panel's bottom, in rows.
+const BOTTOM_MARGIN: f32 = 0.5;
 
-const PANEL: [u8; 4] = [28, 30, 34, 236];
-const TEXT: [u8; 3] = [236, 232, 224];
-const DIM: [u8; 3] = [160, 158, 150];
+const TEXT: [f64; 4] = [0.925, 0.91, 0.878, 1.0];
+const DIM: [f64; 4] = [0.627, 0.62, 0.588, 1.0];
 const HIGHLIGHT: [u8; 3] = [255, 214, 120];
 const REFUSAL: [u8; 3] = [255, 150, 130];
 const HOVER: [u8; 4] = [52, 56, 64, 220];
 const WAITING: [u8; 4] = [90, 70, 30, 160];
+/// The swatch of a palette: its friend's and its foe's colour beside its name, so a player
+/// sees what a palette does before choosing it.
+const SWATCH_ROLES: [Role; 2] = [Role::Friend, Role::Foe];
 
 /// The menu laid out on a picture: every row a rectangle in pixels, and what a point on the
 /// picture is (nothing, a row).
@@ -37,12 +53,33 @@ pub struct Placed {
     pub resume: Area,
     /// Each profile's row, by id, in the menu's order.
     pub profiles: Vec<(String, Area)>,
+    /// Each language's row: `None` for the system's language, else the tag.
+    pub languages: Vec<(Option<String>, Area)>,
+    /// The row of the text size.
+    pub text_size: Area,
+    /// The row of the colour palette.
+    pub colours: Area,
+    /// The row of reduced motion.
+    pub reduce_motion: Area,
     /// The controls list: how many rows it has, the first drawn, how many fit.
     pub list: ListWindow,
     /// The rows of the controls list that are drawn, by action id.
     pub actions: Vec<(String, Area)>,
     pub refusal: Area,
     pub quit: Area,
+    /// Where each heading is written (its top, in pixels).
+    pub headings: Headings,
+}
+
+/// The tops of the menu's headings, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Headings {
+    pub profiles: f32,
+    pub languages: f32,
+    pub text_size: f32,
+    pub colours: f32,
+    pub motion: f32,
+    pub controls: f32,
 }
 
 /// What a point of the picture is on the menu.
@@ -50,6 +87,14 @@ pub struct Placed {
 pub enum Target {
     Resume,
     Profile(String),
+    /// A language, `None` for the system's.
+    Language(Option<String>),
+    /// The text size: a click steps to the next size.
+    TextSize,
+    /// The colour palette: a click steps to the next palette.
+    Colours,
+    /// Reduced motion: a click turns it on or off.
+    ReduceMotion,
     Action(String),
     Quit,
 }
@@ -69,6 +114,18 @@ impl Placed {
         if let Some((id, _)) = self.profiles.iter().find(|(_, area)| area.contains(at)) {
             return Some(Target::Profile(id.clone()));
         }
+        if let Some((lang, _)) = self.languages.iter().find(|(_, area)| area.contains(at)) {
+            return Some(Target::Language(lang.clone()));
+        }
+        if self.text_size.contains(at) {
+            return Some(Target::TextSize);
+        }
+        if self.colours.contains(at) {
+            return Some(Target::Colours);
+        }
+        if self.reduce_motion.contains(at) {
+            return Some(Target::ReduceMotion);
+        }
         self.actions
             .iter()
             .find(|(_, area)| area.contains(at))
@@ -83,42 +140,104 @@ pub struct PauseFrame {
     pub pointer: Option<[f32; 2]>,
 }
 
-/// Lays the menu out on a picture of `size` pixels: the panel in the middle, under its title
-/// Resume, the HUD profiles, the controls list as far as it is scrolled, and over Quit the
-/// line of the refusal. A list longer than its place starts at the menu's `scroll`.
-pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
-    let caps = CAPS * size[1];
+/// The languages the menu lists, in the order it shows them: the system's first, then the
+/// chosen one when it would fall off the end, then the others; `rows` at most in all.
+fn languages_shown(view: &PauseView, rows: usize) -> Vec<Option<String>> {
+    let all = &view.settings.languages;
+    let mut out: Vec<Option<String>> = vec![None];
+    let chosen = view.settings.lang.as_ref().filter(|c| all.contains(c));
+    let mut rest: Vec<String> = all.clone();
+    if let Some(chosen) = chosen {
+        rest.retain(|l| l != chosen);
+        rest.insert(0, chosen.clone());
+    }
+    out.extend(rest.into_iter().take(rows.max(1) - 1).map(Some));
+    out
+}
+
+/// Lays the menu out on a picture of `size` pixels: the panel, and under its title three
+/// columns of rows as wide as each other. A list longer than its place starts at the menu's
+/// `scroll`. Every row is one [`ROW_OVER_CAPS`] tall over the capitals, which grow with the
+/// text size of `theme`; the lists of the left column show as many rows as that leaves room
+/// for, the HUD profiles at most five and the languages at most the system's and five.
+pub fn place(view: &PauseView, size: [f32; 2], theme: &Theme) -> Placed {
+    let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
     let row_h = caps * ROW_OVER_CAPS;
     let panel = Area {
-        x: 0.30 * size[0],
-        y: 0.08 * size[1],
-        w: 0.40 * size[0],
-        h: 0.84 * size[1],
+        x: 0.12 * size[0],
+        y: 0.06 * size[1],
+        w: 0.76 * size[0],
+        h: 0.88 * size[1],
     };
     let inset = caps * 0.8;
-    let row = |top: f32| Area {
-        x: panel.x + inset * 0.5,
+    let column_w = panel.w / 3.0;
+    let column = |n: usize| Area {
+        x: panel.x + column_w * n as f32 + inset * 0.5,
+        y: panel.y,
+        w: column_w - inset,
+        h: panel.h,
+    };
+    let row = |column: Area, top: f32| Area {
+        x: column.x,
         y: top,
-        w: panel.w - inset,
+        w: column.w,
         h: row_h,
     };
-    let mut y = panel.y + row_h * 1.9;
-    let resume = row(y);
-    y += row_h * 1.8;
+    let heading_rows = HEADING;
+    let lists_top = panel.y + row_h * 1.9;
+    // The rows there is room for under Resume, above the bottom margin.
+    let lists = (((panel.h - row_h * 1.9 - row_h * (RESUME_GAP + BOTTOM_MARGIN)) / row_h).floor()
+        as usize)
+        .saturating_sub(2);
+    // The left column: Resume, the HUD profiles, the languages.
+    let left = column(0);
+    let resume = row(left, lists_top);
+    let profiles_top = resume.y + row_h * (RESUME_GAP + 0.4);
+    let mut y = profiles_top + row_h * heading_rows;
+    let profile_rows = MAX_PROFILE_ROWS.min(lists.saturating_sub(2));
     let profiles = view
         .profiles
         .iter()
-        .take(MAX_PROFILE_ROWS)
+        .take(profile_rows)
         .map(|profile| {
-            let area = row(y);
+            let area = row(left, y);
             y += row_h;
             (profile.id.clone(), area)
         })
         .collect();
-    y += row_h * 0.8;
-    // The list ends where the refusal line begins, over Quit at the panel's bottom.
-    let quit = row(panel.y + panel.h - row_h - caps * 0.5);
-    let refusal = row(quit.y - row_h * 0.95);
+    let languages_top = y + row_h * 0.2;
+    y = languages_top + row_h * heading_rows;
+    let language_rows = (1 + MAX_LANGUAGE_ROWS).min(lists.saturating_sub(profile_rows).max(1));
+    let languages = languages_shown(view, language_rows)
+        .into_iter()
+        .map(|lang| {
+            let area = row(left, y);
+            y += row_h;
+            (lang, area)
+        })
+        .collect();
+
+    // The middle column: the text size, the palette, reduced motion, one row each.
+    let middle = column(1);
+    let text_size_top = lists_top;
+    let mut y = text_size_top + row_h * heading_rows;
+    let text_size = row(middle, y);
+    y += row_h * 1.2;
+    let colours_top = y;
+    y += row_h * heading_rows;
+    let colours = row(middle, y);
+    y += row_h * 1.2;
+    let motion_top = y;
+    y += row_h * heading_rows;
+    let reduce_motion = row(middle, y);
+
+    // The right column: the controls list, as far as it is scrolled, over the refusal line
+    // and Quit at the panel's bottom.
+    let right = column(2);
+    let controls_top = lists_top;
+    let y = controls_top + row_h * heading_rows;
+    let quit = row(right, panel.y + panel.h - row_h - caps * 0.5);
+    let refusal = row(right, quit.y - row_h * 0.95);
     let fits = (((refusal.y - caps * 0.4) - y) / row_h).floor().max(1.0) as usize;
     let list = ListWindow {
         first: (view.scroll as usize).min(view.actions.len().saturating_sub(fits)),
@@ -132,7 +251,7 @@ pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
         .take(list.fits)
         .enumerate()
         .map(|(i, action)| {
-            let area = row(y + row_h * i as f32);
+            let area = row(right, y + row_h * i as f32);
             (action.id.clone(), area)
         })
         .collect();
@@ -142,10 +261,22 @@ pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
         panel,
         resume,
         profiles,
+        languages,
+        text_size,
+        colours,
+        reduce_motion,
         list,
         actions,
         refusal,
         quit,
+        headings: Headings {
+            profiles: profiles_top,
+            languages: languages_top,
+            text_size: text_size_top,
+            colours: colours_top,
+            motion: motion_top,
+            controls: controls_top,
+        },
     }
 }
 
@@ -154,24 +285,28 @@ fn hovered(pointer: Option<[f32; 2]>, area: &Area) -> bool {
     pointer.is_some_and(|at| area.contains(at))
 }
 
-const REFUSAL_COLOR: Color32 = Color32::from_rgb(REFUSAL[0], REFUSAL[1], REFUSAL[2]);
-
 /// An sRGB colour with its alpha, as egui takes it.
 fn rgba([r, g, b, a]: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// An sRGB colour with its alpha (0 to 1) as egui takes it.
+fn color32([r, g, b, a]: [f64; 4]) -> Color32 {
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(byte(r), byte(g), byte(b), byte(a))
+}
+
 /// Draws the menu on the picture: the rest of the picture dimmed, the panel and its rows.
-pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2]) {
+pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2], theme: &Theme) {
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
         return;
     }
     let view = &frame.view;
-    let placed = place(view, size);
+    let placed = place(view, size, theme);
     let caps = placed.caps;
     let row_h = caps * ROW_OVER_CAPS;
-    let text = Color32::from_rgb(TEXT[0], TEXT[1], TEXT[2]);
-    let dim = Color32::from_rgb(DIM[0], DIM[1], DIM[2]);
+    let text = color32(theme.chrome(Chrome::Text, TEXT));
+    let dim = color32(theme.chrome(Chrome::Dim, DIM));
     let highlight = Color32::from_rgb(HIGHLIGHT[0], HIGHLIGHT[1], HIGHLIGHT[2]);
     let round = caps * 0.35;
     let edge = egui::Stroke::new(1.0, dim.gamma_multiply(0.6));
@@ -180,21 +315,20 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2]) {
         0.0,
         Color32::from_black_alpha(90),
     );
-    painter.rect_filled(placed.panel.rect(), round, rgba(PANEL));
+    painter.rect_filled(placed.panel.rect(), round, color32(theme.panel()));
     painter.rect_stroke(placed.panel.rect(), round, edge, egui::StrokeKind::Inside);
     let left = placed.panel.x + caps * 0.8;
-    let right = placed.panel.x + placed.panel.w - caps * 0.8;
     // The title.
     text_at(
         painter,
-        "Paused",
+        view.text("menu.paused"),
         (left, placed.panel.y + row_h * 0.85),
         caps * 1.5,
         text,
         placed.panel.w,
     );
     // A row that takes a click: lit while the pointer is on it, and while it waits for a key.
-    let button = |label: &str, area: &Area, waiting: bool| {
+    let button = |label: &str, area: &Area, waiting: bool, ink: Color32| {
         if hovered(frame.pointer, area) {
             painter.rect_filled(area.rect(), round, rgba(HOVER));
         }
@@ -213,39 +347,30 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2]) {
                 label,
                 (area.x + caps * 0.6, area.centre()[1]),
                 caps,
-                text,
+                ink,
                 area.w,
             );
         }
     };
-    let heading = |label: &str, mid: f32, note: &str| {
+    let heading = |label: &str, column: &Area, top: f32, note: &str| {
         text_at(
             painter,
             label,
-            (left, mid),
+            (column.x, top),
             caps * 0.85,
             dim,
-            placed.panel.w * 0.6,
+            column.w * 0.6,
         );
         if !note.is_empty() {
-            text_right(painter, note, (right, mid), caps * 0.85, dim);
+            text_right(painter, note, (column.x + column.w, top), caps * 0.85, dim);
         }
     };
-    button("Resume", &placed.resume, false);
-    // The HUD profiles: the one in use marked.
-    let profiles_mid = placed
-        .profiles
-        .first()
-        .map_or(placed.resume.y + row_h * 2.2, |(_, area)| {
-            area.y - row_h * 0.4
-        });
-    heading("HUD profile", profiles_mid, "");
-    for ((id, area), profile) in placed.profiles.iter().zip(&view.profiles) {
+    // A chosen row: a lit dot before its words, the words in the highlight.
+    let chosen_row = |area: &Area, chosen: bool, label: &str| {
         if hovered(frame.pointer, area) {
             painter.rect_filled(area.rect(), round, rgba(HOVER));
         }
         let centre = [area.x + caps * 0.7, area.centre()[1]];
-        let chosen = *id == view.current;
         painter.circle(
             egui::pos2(centre[0], centre[1]),
             caps * 0.3,
@@ -258,45 +383,157 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2]) {
         );
         text_at(
             painter,
-            &profile.name,
+            label,
             (area.x + caps * 1.6, area.centre()[1]),
             caps,
             if chosen { highlight } else { text },
             area.w - caps * 1.6,
         );
+    };
+    let column_of = |first: &Area| Area {
+        x: first.x,
+        y: placed.panel.y,
+        w: first.w,
+        h: placed.panel.h,
+    };
+    let left_column = column_of(&placed.resume);
+    let middle_column = column_of(&placed.text_size);
+    let right_column = column_of(&placed.quit);
+    let headings = placed.headings;
+    button(view.text("menu.resume"), &placed.resume, false, text);
+    // The HUD profiles: the one in use marked.
+    heading(
+        view.text("menu.hud_profile"),
+        &left_column,
+        headings.profiles,
+        "",
+    );
+    for ((id, area), profile) in placed.profiles.iter().zip(&view.profiles) {
+        chosen_row(area, *id == view.current, &profile.name);
     }
+    // The languages: the system's, then the ones the packs give; the one in use marked.
+    heading(
+        view.text("menu.language"),
+        &left_column,
+        headings.languages,
+        "",
+    );
+    let settings = &view.settings;
+    for (lang, area) in &placed.languages {
+        let chosen = settings.lang.as_deref() == lang.as_deref();
+        let label = lang
+            .clone()
+            .unwrap_or_else(|| view.text("menu.system").to_string());
+        chosen_row(area, chosen, &label);
+    }
+    // The text size: a click steps to the next size.
+    heading(
+        view.text("menu.text_size"),
+        &middle_column,
+        headings.text_size,
+        "",
+    );
+    let percent = format!("{:.0}", settings.ui_scale * 100.0);
+    button(
+        &view.text_with("menu.percent", "percent", &percent),
+        &placed.text_size,
+        false,
+        text,
+    );
+    // The palette, with a swatch of what it makes of friend and foe; a click steps on.
+    heading(
+        view.text("menu.colours"),
+        &middle_column,
+        headings.colours,
+        "",
+    );
+    let palette = Palette::parse(&settings.palette).unwrap_or_default();
+    let colors = palette.colors();
+    let swatch = caps * 0.5;
+    let mut x = placed.colours.x + caps * 0.5;
+    for role in SWATCH_ROLES {
+        let [r, g, b, _] = colors.role(role, 1.0);
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(x, placed.colours.centre()[1] - swatch * 0.5),
+                egui::vec2(swatch, swatch),
+            ),
+            swatch * 0.2,
+            color32([r, g, b, 1.0]),
+        );
+        x += swatch * 1.1;
+    }
+    button(
+        view.text(&format!("palette.{}", palette.name())),
+        &Area {
+            x: placed.colours.x + swatch * 2.6,
+            w: placed.colours.w - swatch * 2.6,
+            ..placed.colours
+        },
+        false,
+        text,
+    );
+    // Reduced motion: on or off.
+    heading(
+        view.text("menu.reduce_motion"),
+        &middle_column,
+        headings.motion,
+        "",
+    );
+    button(
+        view.text(if settings.reduce_motion {
+            "menu.on"
+        } else {
+            "menu.off"
+        }),
+        &placed.reduce_motion,
+        false,
+        text,
+    );
     // The controls, as far as the list is scrolled; the action whose key is being pressed
     // waits in its row.
-    let actions_mid = placed
-        .actions
-        .first()
-        .map_or(profiles_mid + row_h * 0.8, |(_, area)| area.y - row_h * 0.4);
     let total = placed.list.total;
     let note = if total == 0 {
-        String::from("no controls")
+        view.text("menu.no_controls").to_string()
     } else {
-        format!(
-            "{}-{} of {total}",
-            placed.list.first + 1,
-            (placed.list.first + placed.list.fits).min(total)
+        view.text_with(
+            "menu.showing",
+            "first",
+            &(placed.list.first + 1).to_string(),
         )
+        .replace(
+            "{last}",
+            &(placed.list.first + placed.list.fits)
+                .min(total)
+                .to_string(),
+        )
+        .replace("{total}", &total.to_string())
     };
-    heading("Controls", actions_mid, &note);
+    heading(
+        view.text("menu.controls"),
+        &right_column,
+        headings.controls,
+        &note,
+    );
     for (id, area) in &placed.actions {
         let Some(action) = view.actions.iter().find(|a| &a.id == id) else {
             continue;
         };
         let waiting = view.rebinding.as_deref() == Some(id.as_str());
         let keys = if action.keys.is_empty() {
-            String::from("not bound")
+            view.text("menu.not_bound").to_string()
         } else {
             action.keys.join(" / ")
         };
-        button("", area, waiting);
+        button("", area, waiting, text);
         let mid = area.centre()[1];
         let keys_w = text_right(
             painter,
-            if waiting { "press a key" } else { &keys },
+            if waiting {
+                view.text("menu.press_key")
+            } else {
+                &keys
+            },
             (area.x + area.w - caps * 0.6, mid),
             caps,
             if waiting { highlight } else { dim },
@@ -317,9 +554,199 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2]) {
             refusal,
             (placed.refusal.x, placed.refusal.centre()[1]),
             caps * 0.85,
-            REFUSAL_COLOR,
+            Color32::from_rgb(REFUSAL[0], REFUSAL[1], REFUSAL[2]),
             placed.refusal.w,
         );
     }
-    button("Quit", &placed.quit, false);
+    button(view.text("menu.quit"), &placed.quit, false, text);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use gamecraft_project::pause_ui::{ActionRow, ProfileRow, SettingsView};
+
+    fn view() -> PauseView {
+        PauseView {
+            screen: "pause".into(),
+            profiles: (0..7)
+                .map(|i| ProfileRow {
+                    id: format!("p{i}"),
+                    name: format!("Profile {i}"),
+                    pack: None,
+                })
+                .collect(),
+            current: "p1".into(),
+            default: None,
+            actions: (0..30)
+                .map(|i| ActionRow {
+                    id: format!("a{i}"),
+                    label: format!("Action {i}"),
+                    group: "g".into(),
+                    keys: vec!["F".into()],
+                })
+                .collect(),
+            rebinding: None,
+            refusal: Some("refused".into()),
+            scroll: 2,
+            settings: SettingsView {
+                lang: Some("nl-BE".into()),
+                lang_in_use: "nl-BE".into(),
+                languages: vec!["de".into(), "en".into(), "fr".into(), "nl-BE".into()],
+                ui_scale: 1.0,
+                ui_scale_choices: vec![1.0],
+                palette: "default".into(),
+                palettes: Palette::ALL.iter().map(|p| p.name().to_string()).collect(),
+                reduce_motion: false,
+            },
+            texts: gamecraft_project::locale::Catalog::engine()
+                .table("en")
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn every_row_is_hit_and_the_columns_stay_inside_the_panel() {
+        let view = view();
+        for size in [[1280.0, 720.0], [640.0, 360.0], [1920.0, 1080.0]] {
+            for (theme, profiles, languages) in [
+                (Theme::default(), 5, 5),
+                (Theme::new(Palette::Default, 1.5), 5, 2),
+                (Theme::new(Palette::Default, 2.0), 1, 2),
+            ] {
+                let placed = place(&view, size, &theme);
+                assert_eq!(placed.profiles.len(), profiles, "{size:?} {theme:?}");
+                assert_eq!(placed.languages.len(), languages, "{size:?} {theme:?}");
+                assert!(placed.list.fits >= 2, "{size:?} {:?}", placed.list);
+                let centre = |a: &Area| [a.x + a.w * 0.5, a.y + a.h * 0.5];
+                let hits = [
+                    (placed.resume, Target::Resume),
+                    (placed.quit, Target::Quit),
+                    (placed.text_size, Target::TextSize),
+                    (placed.colours, Target::Colours),
+                    (placed.reduce_motion, Target::ReduceMotion),
+                ];
+                for (area, expect) in hits {
+                    assert!(
+                        area.x >= placed.panel.x
+                            && area.x + area.w <= placed.panel.x + placed.panel.w + 0.01
+                    );
+                    assert!(
+                        area.y >= placed.panel.y
+                            && area.y + area.h <= placed.panel.y + placed.panel.h + 0.01,
+                        "{size:?} {area:?}"
+                    );
+                    assert_eq!(placed.hit(centre(&area)), Some(expect));
+                }
+                assert_eq!(
+                    placed.hit(centre(&placed.profiles[0].1)),
+                    Some(Target::Profile("p0".into()))
+                );
+                // The system's language first, then the chosen one when it would fall off.
+                assert_eq!(
+                    placed.hit(centre(&placed.languages[0].1)),
+                    Some(Target::Language(None))
+                );
+                let tags: Vec<Option<String>> =
+                    placed.languages.iter().map(|(l, _)| l.clone()).collect();
+                assert!(tags.contains(&Some("nl-BE".into())), "{tags:?}");
+                for (_, area) in &placed.languages {
+                    assert!(area.y + area.h <= placed.panel.y + placed.panel.h + 0.01);
+                }
+                assert_eq!(
+                    placed.hit(centre(&placed.actions[0].1)),
+                    Some(Target::Action("a2".into())),
+                    "the list starts at the scroll"
+                );
+                assert_eq!(placed.hit([0.0, 0.0]), None, "outside the panel");
+                // The columns do not overlap: the left ends before the middle begins.
+                assert!(placed.resume.x + placed.resume.w <= placed.text_size.x + 0.01);
+                assert!(placed.text_size.x + placed.text_size.w <= placed.quit.x + 0.01);
+                // The refusal line sits just over Quit (it may touch its top edge), under the list.
+                assert!(
+                    placed.refusal.y + placed.refusal.h <= placed.quit.y + placed.resume.h * 0.06
+                );
+                if let Some((_, last)) = placed.actions.last() {
+                    assert!(
+                        last.y + last.h <= placed.refusal.y + 0.01,
+                        "{size:?} {last:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_come_by_key_in_the_language_of_the_view() {
+        let mut view = view();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        let size = [1280.0, 720.0];
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
+            ..Default::default()
+        };
+        let painted = |view: &PauseView| {
+            let frame = PauseFrame {
+                view: Arc::new(view.clone()),
+                pointer: None,
+            };
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                paint(&ui.painter().clone(), &frame, size, &theme);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<String>>()
+        };
+        let en = painted(&view);
+        for word in [
+            "Paused",
+            "Resume",
+            "HUD profile",
+            "Language",
+            "Text size",
+            "Colours",
+            "Default",
+            "Reduce motion",
+            "off",
+            "Controls",
+            "Quit",
+            "100 %",
+            "nl-BE",
+        ] {
+            assert!(en.iter().any(|t| t == word), "{word}: {en:?}");
+        }
+        assert!(
+            en.iter()
+                .any(|t| t.starts_with("3-") && t.ends_with(" of 30")),
+            "{en:?}"
+        );
+        view.texts = gamecraft_project::locale::Catalog::engine()
+            .table("nl-BE")
+            .unwrap_or_default();
+        let nl = painted(&view);
+        for word in [
+            "Gepauzeerd",
+            "Verder spelen",
+            "Taal",
+            "Tekstgrootte",
+            "Kleuren",
+            "Standaard",
+            "Minder beweging",
+            "Besturing",
+            "Afsluiten",
+        ] {
+            assert!(nl.iter().any(|t| t == word), "{word}: {nl:?}");
+        }
+    }
 }

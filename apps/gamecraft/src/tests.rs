@@ -2064,26 +2064,58 @@ fn new_messages_and_objective_changes_are_told_once() {
         hidden: false,
     }];
     let state = json!({"playing": true, "messages": []});
-    let lines = n.update(&state, &objectives, Some(EntityId(1)));
+    let lines = n.update(
+        &state,
+        &objectives,
+        Some(EntityId(1)),
+        &gamecraft_project::locale::CatalogTexts::default(),
+    );
     assert_eq!(lines, vec!["Objective: Find the oak".to_string()]);
     assert!(
-        n.update(&state, &objectives, Some(EntityId(1))).is_empty(),
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        )
+        .is_empty(),
         "told once"
     );
 
     let state = json!({"playing": true, "messages": [{"text": "The mist rises.", "to": null}]});
     assert_eq!(
-        n.update(&state, &objectives, Some(EntityId(1))),
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        ),
         vec!["Message: The mist rises.".to_string()]
     );
     assert_eq!(n.message(), Some("The mist rises."));
-    assert!(n.update(&state, &objectives, Some(EntityId(1))).is_empty());
+    assert!(
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        )
+        .is_empty()
+    );
     // A message to someone else is not this player's: it is not told and not kept.
     let state = json!({"playing": true, "messages": [
         {"text": "The mist rises.", "to": null},
         {"text": "For the guard.", "to": 2, "recipients": [2]}
     ]});
-    assert!(n.update(&state, &objectives, Some(EntityId(1))).is_empty());
+    assert!(
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        )
+        .is_empty()
+    );
     assert_eq!(n.message(), Some("The mist rises."));
 
     objectives[0].status = ObjectiveStatus::Done;
@@ -2095,7 +2127,12 @@ fn new_messages_and_objective_changes_are_told_once() {
     });
     let state = json!({"playing": true, "messages": []});
     assert_eq!(
-        n.update(&state, &objectives, Some(EntityId(1))),
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        ),
         vec!["Objective done: Find the oak".to_string()]
     );
     assert_eq!(n.message(), None);

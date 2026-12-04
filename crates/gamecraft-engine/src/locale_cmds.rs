@@ -15,6 +15,7 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::locale::{self, Catalog, Fallback, Translate, is_language_tag};
+use gamecraft_project::pause_ui::SettingsView;
 use gamecraft_project::{Settings, UI_SCALE_CHOICES, UI_SCALE_RANGE};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,6 +101,11 @@ impl Session {
         &self.locale.settings
     }
 
+    /// The player's settings, to change (a host applies what its command line says).
+    pub fn locale_settings_mut(&mut self) -> &mut Settings {
+        &mut self.locale.settings
+    }
+
     /// What the host read of the system's language (the browser's); `None`: unknown.
     pub fn set_system_language(&mut self, tag: Option<&str>) {
         self.locale.system = tag
@@ -131,6 +137,15 @@ impl Session {
     /// The texts of the session, for the HUD's evaluation and the screens' views.
     pub fn texts(&self) -> Texts<'_> {
         Texts { session: self }
+    }
+
+    /// The session's catalog and language, owned: what a host hands a picture's frame (the
+    /// renderer keeps it beyond the session's borrow).
+    pub fn catalog_texts(&self) -> gamecraft_project::locale::CatalogTexts {
+        gamecraft_project::locale::CatalogTexts {
+            catalog: self.locale.catalog.clone(),
+            lang: self.language(),
+        }
     }
 
     /// The key's text in the language in use; a key the language lacks is remembered.
@@ -182,6 +197,34 @@ impl Session {
             .unwrap_or_default();
         out.sort();
         out
+    }
+
+    /// The engine's own words for the menus, by key, in the language in use.
+    pub fn menu_texts(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for key in self.menu_keys() {
+            let (text, _) = self.locale_text(&key, &[]);
+            out.insert(key, text);
+        }
+        out
+    }
+
+    /// The player's settings as the pause menu lists them.
+    pub fn settings_view(&self) -> SettingsView {
+        let settings = &self.locale.settings;
+        SettingsView {
+            lang: settings.lang.clone(),
+            lang_in_use: self.language(),
+            languages: self.locale.catalog.languages(),
+            ui_scale: settings.ui_scale,
+            ui_scale_choices: UI_SCALE_CHOICES.to_vec(),
+            palette: settings.palette.name().to_string(),
+            palettes: gamecraft_project::PALETTE_NAMES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            reduce_motion: settings.reduce_motion,
+        }
     }
 
     /// The engine's own screens' words in the language in use, by key, and the layout's
@@ -389,8 +432,10 @@ fn check_spec() -> CommandSpec {
 fn check(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let report = session.locale_catalog().check(&session.locale_used_keys());
     let mut out = report.to_json();
-    out["ok"] = json!(report.is_clean());
-    out["sentences"] = json!(report.sentences());
+    if let Value::Object(map) = &mut out {
+        map.insert("ok".into(), json!(report.is_clean()));
+        map.insert("sentences".into(), json!(report.sentences()));
+    }
     Ok(out)
 }
 
@@ -482,7 +527,9 @@ fn setting(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
         ));
     }
     let mut out = settings.to_json();
-    out["changed"] = json!(changed);
+    if let Value::Object(map) = &mut out {
+        map.insert("changed".into(), json!(changed));
+    }
     Ok(out)
 }
 

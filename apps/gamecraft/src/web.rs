@@ -20,6 +20,8 @@ pub fn set_title(title: &str) {
 
 /// Where the page keeps the user's own controls overrides (`docs/design/controls.md`).
 pub const CONTROLS_KEY: &str = "gamecraft.controls";
+/// The local storage's key of the player's settings (`docs/design/locale.md`).
+pub const SETTINGS_KEY: &str = "gamecraft.settings";
 
 /// What the page's local storage keeps under `key`: `None` when there is nothing, or no
 /// local storage (a private page that refuses it).
@@ -39,6 +41,15 @@ pub fn local_storage_set(key: &str, text: &str) -> Result<(), String> {
             describe(&e)
         )
     })
+}
+
+/// The browser's language (`navigator.language`, a tag such as `nl-BE`): the interface's when
+/// the player chose none.
+pub fn navigator_language() -> Option<String> {
+    web_sys::window()?
+        .navigator()
+        .language()
+        .filter(|tag| gamecraft_project::locale::is_language_tag(tag))
 }
 
 /// A parameter of the page's address (`?world=...`).

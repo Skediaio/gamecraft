@@ -64,6 +64,8 @@ pub struct PackInfo {
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
+    /// The pack's language files (`lang/<bcp47>.json`), parsed: a tag to its texts.
+    pub locale: BTreeMap<String, crate::locale::Table>,
 }
 
 impl PackInfo {
@@ -381,6 +383,7 @@ impl Project {
                     ammo_catalog: p.ammo.clone(),
                     hud: p.hud.clone(),
                     inventory_ui: p.inventory_ui.clone(),
+                    locale: p.locale.clone(),
                 })
                 .collect(),
             worlds,
@@ -437,6 +440,10 @@ impl Project {
                     .is_some_and(|a| a.asset.record.license == License::Ofl)
             })?;
         }
+        // What is wrong with the languages is a warning, not an error: a missing key shows
+        // as `en` (`docs/design/locale.md`).
+        let locale = project.locale_warnings();
+        project.warnings.extend(locale);
         drop(all);
         let Some(root) = parsed.last_mut() else {
             return Err(ProjectError::new("the project has no packs"));
@@ -490,6 +497,7 @@ impl Project {
                 ammo_catalog: AmmoCatalog::default(),
                 hud: Vec::new(),
                 inventory_ui: None,
+                locale: BTreeMap::new(),
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -582,6 +590,40 @@ impl Project {
     /// `ui/inventory.json` (a later pack replaces an earlier one's); `None` for plain lists.
     pub fn inventory_layout(&self) -> Option<std::sync::Arc<crate::inventory_ui::Layout>> {
         self.packs.iter().rev().find_map(|p| p.inventory_ui.clone())
+    }
+
+    /// The language files of every pack of the project, in load order, each a language tag to
+    /// its texts (`docs/design/locale.md`): what a host layers over the engine's own
+    /// ([`gamecraft_engine::Session::set_locale_tables`]). A pack without files is an empty
+    /// layer.
+    pub fn locale_tables(&self) -> Vec<BTreeMap<String, crate::locale::Table>> {
+        self.packs.iter().map(|p| p.locale.clone()).collect()
+    }
+
+    /// The catalog of the project: the engine's own strings under the packs'.
+    pub fn locale_catalog(&self) -> crate::locale::Catalog {
+        crate::locale::Catalog::of_packs(&self.locale_tables())
+    }
+
+    /// The keys of the language files the project's files use: the HUD profiles' and the
+    /// inventory layout's.
+    pub fn locale_used_keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for entry in &self.hud_catalog().profiles {
+            out.extend(entry.profile.keys());
+        }
+        if let Some(layout) = self.inventory_layout() {
+            out.extend(layout.keys());
+        }
+        out
+    }
+
+    /// What is wrong with the project's languages, as sentences (`locale: ...`): keys of `en` a
+    /// language lacks, keys nothing uses, placeholders that differ from `en`'s.
+    pub fn locale_warnings(&self) -> Vec<String> {
+        self.locale_catalog()
+            .check(&self.locale_used_keys())
+            .sentences()
     }
 
     /// The root pack's manifest.

@@ -60,6 +60,7 @@ mod terrain_cache;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
+mod settings;
 pub use docs::{CommandDoc, ParamDoc};
 pub use host::{
     Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame, Host,
@@ -69,6 +70,8 @@ pub use host::{
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]
 pub use projects::{common_ancestor, find_pack_above};
+#[cfg(not(target_arch = "wasm32"))]
+pub use settings::user_settings_file;
 #[cfg(unix)]
 pub use socket::{Bridge, ControlSocket, SocketRequest};
 

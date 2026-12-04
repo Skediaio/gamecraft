@@ -68,6 +68,9 @@ pub(crate) struct Pack {
     pub hud: Vec<std::sync::Arc<Profile>>,
     /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
+    /// The pack's language files (`lang/<bcp47>.json`, `docs/design/locale.md`), parsed: a
+    /// language tag to its texts. Empty when the pack has none.
+    pub locale: BTreeMap<String, crate::locale::Table>,
 }
 
 impl Pack {
@@ -122,6 +125,7 @@ pub(crate) fn parse_pack(
         },
         hud: Vec::new(),
         inventory_ui: None,
+        locale: crate::locale::pack_tables(&source.files, &source.location)?,
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
         let file = pack.file(crate::inventory_ui::LAYOUT_FILE);

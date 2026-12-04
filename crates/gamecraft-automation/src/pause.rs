@@ -30,6 +30,8 @@ impl Host {
             rebinding,
             refusal,
             scroll,
+            settings: self.session().settings_view(),
+            texts: self.session().menu_texts(),
         }
     }
 
@@ -52,6 +54,14 @@ impl Host {
         self.session_mut().pause_arm(None);
         self.session_mut().pause_refusal(error);
         entry
+    }
+}
+
+/// A setting changed on the menu: the host keeps the settings where it keeps the bindings,
+/// and a file that cannot be written is the menu's refusal (the change itself stands).
+fn setting_changed(host: &mut Host) {
+    if let Err(why) = host.save_user_settings() {
+        host.session_mut().pause_refusal(Some(why));
     }
 }
 
@@ -86,6 +96,30 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             let (entry, error) = sent(host, "hud.set", json!({"profile": profile}));
             sent_out.push(entry);
             host.session_mut().pause_refusal(error);
+        }
+        PauseOp::Language { lang } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"lang": lang}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+            setting_changed(host);
+        }
+        PauseOp::TextSize { ui_scale } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"ui_scale": ui_scale}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+            setting_changed(host);
+        }
+        PauseOp::Palette { palette } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"palette": palette}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+            setting_changed(host);
+        }
+        PauseOp::ReduceMotion { on } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"reduce_motion": on}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+            setting_changed(host);
         }
         PauseOp::Rebind { action, key: None } => {
             if host.controls().action(&action).is_none() {

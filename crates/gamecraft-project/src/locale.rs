@@ -144,8 +144,7 @@ pub fn system_language(getenv: &dyn Fn(&str) -> Option<String>) -> Option<String
             .next()
             .unwrap_or("")
             .trim()
-            .replace('_', "-")
-            .replace('@', "-");
+            .replace(['_', '@'], "-");
         if tag != "C" && tag != "POSIX" && is_language_tag(&tag) {
             return Some(canonical_tag(&tag));
         }
@@ -245,7 +244,7 @@ pub fn categories(lang: &str) -> &'static [Category] {
 
 /// A whole number as i64 where it fits (`None` beyond 9e15, where a double has no unit).
 fn whole_of(i: f64) -> Option<i64> {
-    (i.abs() < 9.0e15).then(|| i as i64)
+    (i.abs() < 9.0e15).then_some(i as i64)
 }
 
 /// The category of `n` in `lang`, by CLDR's plural rules for the language families the
@@ -627,6 +626,13 @@ fn parse_parts(
     Ok(parts)
 }
 
+/// What is left of `chars` from `at`: a slice, or the error of a placeholder never closed.
+fn rest(chars: &[char], at: usize) -> Result<&[char], String> {
+    chars
+        .get(at..)
+        .ok_or_else(|| "a `{` is never closed".to_string())
+}
+
 /// Parses `{...}` from `at` (on its `{`).
 fn parse_argument(
     chars: &[char],
@@ -636,11 +642,11 @@ fn parse_argument(
     parts_count: &mut usize,
 ) -> Result<Part, String> {
     *at += 1; // the `{`
-    let name_end = chars[*at..]
+    let name_end = rest(chars, *at)?
         .iter()
         .position(|c| matches!(c, ',' | '}'))
         .ok_or("a `{` is never closed")?;
-    let name: String = chars[*at..*at + name_end].iter().collect();
+    let name: String = rest(chars, *at)?.iter().take(name_end).collect();
     let name = name.trim();
     check_name(name)?;
     *at += name_end;
@@ -654,11 +660,11 @@ fn parse_argument(
     }
     // `{name, style, ...}`
     *at += 1;
-    let style_end = chars[*at..]
+    let style_end = rest(chars, *at)?
         .iter()
         .position(|c| matches!(c, ',' | '}'))
         .ok_or("a `{` is never closed")?;
-    let style: String = chars[*at..*at + style_end].iter().collect();
+    let style: String = rest(chars, *at)?.iter().take(style_end).collect();
     *at += style_end;
     if style.trim() != STYLE {
         return Err(format!(
@@ -680,11 +686,11 @@ fn parse_argument(
     let mut options: Vec<(Category, Vec<Part>)> = Vec::new();
     loop {
         skip_space(chars, at);
-        let word_end = chars[*at..]
+        let word_end = rest(chars, *at)?
             .iter()
             .position(|c| matches!(c, '{' | '}'))
             .ok_or("a plural's options never end; close them with `}`")?;
-        let word: String = chars[*at..*at + word_end].iter().collect();
+        let word: String = rest(chars, *at)?.iter().take(word_end).collect();
         let word = word.trim().to_string();
         if word.is_empty() && chars.get(*at) == Some(&'}') && options.is_empty() {
             return Err(format!(
@@ -787,7 +793,7 @@ fn check_name(name: &str) -> Result<(), String> {
 /// A text by key as a command's parameter gives it: `{"key": "...", "args": {...}}`, every
 /// argument a plain value (a binding is the HUD's, not a command's). `Ok(None)` for a literal
 /// string; the error says what is wrong and what is allowed.
-pub fn keyed(value: &Value) -> Result<Option<(String, Vec<(String, Value)>)>, String> {
+pub fn keyed(value: &Value) -> Result<Option<(String, Args)>, String> {
     match value {
         Value::String(_) => Ok(None),
         Value::Object(map) => {
@@ -855,6 +861,42 @@ pub fn keyed(value: &Value) -> Result<Option<(String, Vec<(String, Value)>)>, St
 
 /// Most arguments a keyed text names.
 pub const MAX_ARGS: usize = 8;
+
+/// The arguments of a text by key: a placeholder's name to its value.
+pub type Args = Vec<(String, Value)>;
+
+/// A translator over a catalog and one language, owned: what a host hands a picture's frame
+/// (the renderer keeps it) and what a tool resolves with, where the session's own [`Translate`]
+/// cannot go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogTexts {
+    /// The catalog: the engine's strings under the packs'.
+    pub catalog: Catalog,
+    /// The language, a tag.
+    pub lang: String,
+}
+
+impl Default for CatalogTexts {
+    /// The engine's own strings, in `en`.
+    fn default() -> CatalogTexts {
+        CatalogTexts {
+            catalog: Catalog::engine(),
+            lang: REFERENCE.to_string(),
+        }
+    }
+}
+
+impl Translate for CatalogTexts {
+    fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+        self.catalog
+            .text(&self.lang, key, &|name| {
+                args.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.clone())
+            })
+            .0
+    }
+}
 
 /// How a key of the language files becomes text, in the language in use: what the engine
 /// hands the HUD's evaluation and the screens' views ([`crate::hud::Words::resolve`]).

@@ -437,11 +437,12 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 
 /// Reads the files of the pack in `dir` (resolved, inside `real_root`). Only `pack.json`, `ammo.json`,
 /// `prefabs/*.json`, `worlds/*/world.json`, `worlds/*/layers/*.json`,
-/// `worlds/*/terrain/edits.json` and (for the licence gate) the asset records, the `.gltf`
-/// documents and the JSON chunks of the `.glb` models are read (the terrain's tile cache is
-/// read when the world is built); a file or folder that is a link leading out of the pack is
-/// refused. Without `worlds` the prefabs and worlds are left out: a world file inside the
-/// pack needs its assets only.
+/// `worlds/*/terrain/edits.json`, `ui/inventory.json`, `lang/*.json`, the HUD profiles the
+/// manifest lists and (for the licence gate) the asset records, the `.gltf` documents and
+/// the JSON chunks of the `.glb` models are read (the terrain's tile cache is read when the
+/// world is built); a file or folder that is a link leading out of the pack is refused.
+/// Without `worlds` the prefabs and worlds are left out: a world file inside the pack needs
+/// its assets only.
 fn read_pack(
     dir: &Path,
     budget: &mut u64,
@@ -526,6 +527,25 @@ fn read_pack(
             &mut source,
             budget,
         )?;
+    }
+    // The pack's language files (`lang/<bcp47>.json`, docs/design/locale.md): small text
+    // files, read with the rest; a file with another name there is left for the project to
+    // refuse when it parses the pack.
+    if worlds {
+        for (name, is_dir) in entries(&dir.join(gamecraft_project::LANG_DIR))? {
+            if is_dir || !name.ends_with(".json") {
+                continue;
+            }
+            let relative = format!("{}/{}", gamecraft_project::LANG_DIR, name);
+            read_pack_text(
+                dir,
+                cap.min(gamecraft_project::MAX_LANG_BYTES as u64),
+                &relative,
+                &mut source,
+                budget,
+            )
+            .map_err(|e| format!("{relative}: {e}"))?;
+        }
     }
     read_pack_rest(dir, &mut source, budget, cap, worlds)?;
     Ok((source, manifest))
@@ -1408,6 +1428,7 @@ impl Host {
         self.session.set_hud_catalog(project.hud_catalog());
         self.session
             .set_inventory_layout(project.inventory_layout());
+        self.session.set_locale_tables(&project.locale_tables());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_model_bounds(crate::assets::bounds(&assets));

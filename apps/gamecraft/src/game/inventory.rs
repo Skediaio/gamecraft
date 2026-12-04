@@ -257,6 +257,7 @@ impl Game {
             &view,
             layout.as_deref(),
             [size[0] as f32, size[1] as f32],
+            &self.theme(),
         ))
     }
 

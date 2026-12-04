@@ -160,10 +160,10 @@ impl Message {
             "shown_at_s": self.shown_at_s,
             "until_s": self.until_s,
         });
-        if let Some(keyed) = &self.by_key {
+        if let (Some(keyed), Value::Object(map)) = (&self.by_key, &mut out) {
             let args: Map<String, Value> = keyed.args.iter().cloned().collect();
-            out["key"] = json!(keyed.key);
-            out["args"] = Value::Object(args);
+            map.insert("key".into(), json!(keyed.key));
+            map.insert("args".into(), Value::Object(args));
         }
         out
     }

@@ -15,9 +15,14 @@
 
 use crate::held_view::Quad;
 use crate::sprites::WHITE;
+use crate::theme::Theme;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
 use gamecraft_math::Portable;
+#[cfg(test)]
+use gamecraft_project::Palette;
 use gamecraft_project::hud::{Effect, Kind, Profile, Shown, Widget};
+#[cfg(test)]
+use gamecraft_project::palette::{Chrome, Role};
 use std::sync::Arc;
 
 /// Finds a pack image: its egui texture and pixel size, `None` for one the host did not load.
@@ -105,22 +110,28 @@ fn rect(out: &mut Vec<Quad>, [x0, y0, x1, y1]: [f64; 4], color: [f64; 4], scale:
 }
 
 /// The quads of the screen effects of `frame` on a picture of `size` pixels, in the order to
-/// draw them (under the widgets).
-pub fn effect_quads(frame: &HudFrame, size: [f64; 2]) -> Vec<Quad> {
+/// draw them (under the widgets); an effect whose colour names a role takes the palette's.
+pub fn effect_quads(frame: &HudFrame, size: [f64; 2], theme: &Theme) -> Vec<Quad> {
     let mut out = Vec::new();
     if !(size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()) {
         return out;
     }
     for shown in frame.shown.iter().filter(|s| s.drawn) {
         if let Some(Widget {
-            kind: Kind::ScreenEffect { effect, color, .. },
+            kind:
+                Kind::ScreenEffect {
+                    effect,
+                    color,
+                    role,
+                    ..
+                },
             ..
         }) = frame.profile.widgets.get(shown.index)
         {
             screen_effect(
                 &mut out,
                 *effect,
-                *color,
+                theme.color(*role, *color),
                 shown.strength.unwrap_or(0.0),
                 size,
             );
@@ -211,14 +222,16 @@ fn fitted(caps_px: f32, frame_w: f32, width_at: &dyn Fn(f32) -> f32) -> f32 {
 }
 
 /// Paints the widgets of `frame` (everything but the screen effects) on `painter`, over a
-/// picture of `size` pixels. `image` gives the egui texture and the pixel size of a pack image
-/// (the host loaded it before: [`images`]), `None` for one it does not have; the sentences of
-/// what could not be drawn come back.
+/// picture of `size` pixels, with the palette and the text size of `theme` (a colour that
+/// names a role takes the palette's; every text is scaled). `image` gives the egui texture and
+/// the pixel size of a pack image (the host loaded it before: [`images`]), `None` for one it
+/// does not have; the sentences of what could not be drawn come back.
 pub fn paint(
     painter: &egui::Painter,
     frame: &HudFrame,
     size: [f32; 2],
     image: &mut ImageLookup,
+    theme: &Theme,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let frame_size = Vec2::new(size[0], size[1]);
@@ -235,12 +248,18 @@ pub fn paint(
             continue;
         };
         match &widget.kind {
-            Kind::Text { color, backing, .. } => {
+            Kind::Text {
+                color,
+                role,
+                backing,
+                ..
+            } => {
+                let color = theme.color(*role, *color);
                 if let Some(text) = &shown.text {
-                    let caps = fitted(widget.size as f32 * size[1], size[0], &|c| {
+                    let caps = fitted(theme.scale(widget.size as f32) * size[1], size[0], &|c| {
                         galley(painter, text, c, Color32::WHITE).size().x
                     });
-                    let g = galley(painter, text, caps, color32(*color, 1.0));
+                    let g = galley(painter, text, caps, color32(color, 1.0));
                     let box_size = Vec2::new(g.size().x, caps);
                     let top_left = place(widget, frame_size, box_size);
                     // The galley's box is taller than the capitals: centre it on them.
@@ -256,7 +275,8 @@ pub fn paint(
                     put_text(painter, at, &g, color[3] as f32);
                 }
             }
-            Kind::Icon { color, .. } => {
+            Kind::Icon { color, role, .. } => {
+                let color = theme.color(*role, *color);
                 if let Some(path) = &shown.image {
                     match image(path) {
                         Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
@@ -268,7 +288,7 @@ pub fn paint(
                                 id,
                                 Rect::from_min_size(at, box_size),
                                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                color32(*color, 1.0),
+                                color32(color, 1.0),
                             );
                         }
                         _ => missing(&mut problems, path),
@@ -279,9 +299,11 @@ pub fn paint(
                 length,
                 vertical,
                 color,
+                role,
                 back_color,
                 ..
             } => {
+                let color = theme.color(*role, *color);
                 let (long, thick) = (*length as f32 * size[1], widget.size as f32 * size[1]);
                 let box_size = if *vertical {
                     Vec2::new(thick, long)
@@ -300,13 +322,14 @@ pub fn paint(
                 } else {
                     Rect::from_min_size(at, Vec2::new(box_size.x * share, box_size.y))
                 };
-                painter.rect_filled(fill, 0.0, color32(*color, 1.0));
+                painter.rect_filled(fill, 0.0, color32(color, 1.0));
             }
             Kind::CompassTape {
                 span_deg,
                 length,
                 labels,
                 color,
+                role,
             } => {
                 if let Some(heading) = shown.value.as_f64() {
                     compass(
@@ -314,16 +337,19 @@ pub fn paint(
                         widget,
                         heading,
                         (*span_deg, *length as f32, *labels),
-                        *color,
+                        theme.color(*role, *color),
                         frame_size,
+                        theme.ui_scale,
                     );
                 }
             }
             Kind::Prompt {
                 color,
+                role,
                 image: key_image,
                 ..
             } => {
+                let color = theme.color(*role, *color);
                 if let Some(text) = &shown.text {
                     let frame_image = match key_image {
                         Some(path) => match image(path) {
@@ -339,18 +365,19 @@ pub fn paint(
                         painter,
                         widget,
                         (shown.key.as_deref().unwrap_or(""), text),
-                        *color,
+                        color,
                         frame_image,
                         frame_size,
+                        theme.ui_scale,
                     );
                 }
             }
-            Kind::Marker { color, .. } => {
+            Kind::Marker { color, role, .. } => {
                 marker(
                     painter,
                     widget,
                     shown,
-                    *color,
+                    theme.color(*role, *color),
                     frame_size,
                     image,
                     &mut problems,
@@ -376,11 +403,14 @@ fn compass(
     (span, length, labels): (f64, f32, bool),
     color: [f64; 4],
     frame: Vec2,
+    ui_scale: f32,
 ) {
     if !heading.is_finite() || span <= 0.0 {
         return;
     }
+    // The tape keeps the pack's own size; its labels grow with the text size.
     let (width, height) = (length * frame.y, widget.size as f32 * frame.y);
+    let label_caps = height * 0.55 * ui_scale;
     let at = place(widget, frame, Vec2::new(width, height));
     let ink = color32(color, 1.0);
     let stroke = Stroke::new(1.5, ink);
@@ -409,7 +439,7 @@ fn compass(
         );
         if labels && (wrapped % NUMBER_EVERY_DEG).abs() < 1e-6 {
             let text = cardinal(wrapped).map_or_else(|| format!("{wrapped:.0}"), str::to_string);
-            let g = galley(painter, &text, height * 0.55, ink);
+            let g = galley(painter, &text, label_caps, ink);
             put_text(
                 painter,
                 Pos2::new(x - g.size().x * 0.5, at.y - g.size().y * 0.5),
@@ -442,6 +472,7 @@ fn prompt(
     color: [f64; 4],
     frame_image: Option<(TextureId, [f32; 2])>,
     frame: Vec2,
+    ui_scale: f32,
 ) {
     let ink = color32(color, 1.0);
     let measure = |caps: f32| {
@@ -457,7 +488,7 @@ fn prompt(
         let gap = if key.is_empty() { 0.0 } else { caps * KEY_GAP };
         (key_w, gap, galley(painter, text, caps, ink).size().x)
     };
-    let caps = fitted(widget.size as f32 * frame.y, frame.x, &|c| {
+    let caps = fitted(ui_scale * widget.size as f32 * frame.y, frame.x, &|c| {
         let (a, b, w) = measure(c);
         a + b + w
     });
@@ -613,9 +644,13 @@ mod tests {
             .map(|(k, v)| ((*k).into(), v.clone()))
             .collect();
         let lookup = move |n: &str| map.get(n).cloned().unwrap_or(Value::Null);
-        let shown = evaluate(&profile, ViewKind::First, &lookup, &|_| {
-            Some("F".to_string())
-        });
+        let shown = evaluate(
+            &profile,
+            ViewKind::First,
+            &lookup,
+            &|_| Some("F".to_string()),
+            &gamecraft_project::locale::CatalogTexts::default(),
+        );
         HudFrame { profile, shown }
     }
 
@@ -624,6 +659,16 @@ mod tests {
         frame: &HudFrame,
         size: [f32; 2],
         have: &[&str],
+    ) -> (Vec<egui::epaint::ClippedShape>, Vec<String>) {
+        shapes_with(frame, size, have, &Theme::default())
+    }
+
+    /// [`shapes`] under a theme.
+    fn shapes_with(
+        frame: &HudFrame,
+        size: [f32; 2],
+        have: &[&str],
+        theme: &Theme,
     ) -> (Vec<egui::epaint::ClippedShape>, Vec<String>) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -634,11 +679,17 @@ mod tests {
         let have: Vec<String> = have.iter().map(|s| (*s).to_string()).collect();
         let mut output = ctx.run_ui(input, |ui| {
             let painter = ui.painter().clone();
-            problems = paint(&painter, frame, size, &mut |path| {
-                have.iter()
-                    .any(|h| h == path)
-                    .then_some((TextureId::Managed(1), [64.0, 32.0]))
-            });
+            problems = paint(
+                &painter,
+                frame,
+                size,
+                &mut |path| {
+                    have.iter()
+                        .any(|h| h == path)
+                        .then_some((TextureId::Managed(1), [64.0, 32.0]))
+                },
+                theme,
+            );
         });
         output.textures_delta.clear();
         (output.shapes, problems)
@@ -680,6 +731,57 @@ mod tests {
                 "{b:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_text_size_scales_the_words() {
+        let frame = frame_of(
+            json!([{"kind": "text", "anchor": "top_left", "size": 0.05, "bind": "stance",
+                    "color": [1, 0, 0, 1], "role": "foe", "format": "{upper}"}]),
+            &[("stance", json!("prone"))],
+        );
+        let size = [1280.0, 720.0];
+        let (plain, _) = shapes(&frame, size, &[]);
+        let (big, _) = shapes_with(&frame, size, &[], &Theme::new(Palette::Default, 2.0));
+        let (small, _) = shapes_with(&frame, size, &[], &Theme::new(Palette::Default, 0.75));
+        let ratio = |a: &Vec<egui::epaint::ClippedShape>, b: &Vec<egui::epaint::ClippedShape>| {
+            bounds(a).height() / bounds(b).height()
+        };
+        assert!(
+            (ratio(&big, &plain) - 2.0).abs() < 0.25,
+            "{}",
+            ratio(&big, &plain)
+        );
+        assert!(
+            (ratio(&small, &plain) - 0.75).abs() < 0.15,
+            "{}",
+            ratio(&small, &plain)
+        );
+        // A widget that names a role takes the palette's colour for it; one that does not
+        // keeps its own; under the default palette every colour is the pack's.
+        let theme = Theme::new(Palette::Deuteranopia, 1.0);
+        assert_eq!(
+            theme.color(Some(Role::Foe), [1.0, 0.0, 0.0, 0.5]),
+            [1.0, 1.0, 0.30, 0.5]
+        );
+        assert_eq!(
+            theme.color(None, [1.0, 0.0, 0.0, 0.5]),
+            [1.0, 0.0, 0.0, 0.5]
+        );
+        assert_eq!(
+            Theme::default().color(Some(Role::Foe), [1.0, 0.0, 0.0, 0.5]),
+            [1.0, 0.0, 0.0, 0.5]
+        );
+        assert_eq!(
+            theme.chrome(Chrome::Text, [0.5, 0.5, 0.5, 1.0]),
+            [0.5, 0.5, 0.5, 1.0]
+        );
+        assert_eq!(
+            Theme::new(Palette::HighContrast, 1.0).chrome(Chrome::Text, [0.5, 0.5, 0.5, 1.0]),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        assert_eq!(Theme::new(Palette::Default, 3.0).ui_scale, 1.0);
+        assert!((Theme::new(Palette::Default, 1.5).scale(0.05) - 0.075).abs() < 1e-6);
     }
 
     #[test]
@@ -726,7 +828,7 @@ mod tests {
                 ("health.share", json!(0.25)),
             ],
         );
-        let quads = effect_quads(&frame, [1000.0, 500.0]);
+        let quads = effect_quads(&frame, [1000.0, 500.0], &Theme::default());
         // The veil: one quad at half its alpha; the vignette: bands of four strips.
         assert!((quads[0].alpha - 0.5).abs() < 1e-9);
         assert_eq!(quads.len(), 1 + 24 * 4);

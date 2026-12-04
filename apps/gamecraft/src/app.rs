@@ -663,11 +663,26 @@ impl ApplicationHandler for App {
                         }
                         None => {}
                     }
-                    // The user's own controls the page kept.
+                    // The user's own controls and settings the page kept, the browser's
+                    // language, and `?lang=`, `?ui_scale=`, `?palette=`, `?reduce_motion=`
+                    // over them for this page (`docs/design/locale.md`).
                     game.read_user_controls(crate::web::local_storage_get(
                         crate::web::CONTROLS_KEY,
                     ));
                     game.persist_controls(true);
+                    game.read_user_settings(crate::web::local_storage_get(
+                        crate::web::SETTINGS_KEY,
+                    ));
+                    game.read_system_language(crate::web::navigator_language());
+                    game.persist_settings(true);
+                    let (settings, told) = crate::args::settings_from_query(
+                        &|name| crate::web::query(name),
+                        game.session().settings(),
+                    );
+                    for line in told {
+                        tell(&line);
+                    }
+                    game.session_mut().set_settings(settings);
                     game.provide_assets(files);
                     // The page's Web Audio; a browser that gives none is told on the console.
                     let bank = match &sounds {
@@ -846,9 +861,16 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     // The window's frame for `view.screenshot`, kept by the control and read by the host.
     let frame = crate::control::LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
-    // The user's own controls, read now and kept whenever they change.
+    // The user's own controls and settings, read now and kept whenever they change; the
+    // settings the command line asks for lay over the file for this run.
     game.load_user_controls();
     game.persist_controls(true);
+    game.load_user_settings();
+    game.persist_settings(true);
+    match args.settings_over(game.session().settings()) {
+        Ok(settings) => game.session_mut().set_settings(settings),
+        Err(e) => tell(&e),
+    }
     let mut app = App::new(
         args.quality,
         args.shadow_filter,

@@ -1788,12 +1788,9 @@ impl Profile {
         let mut out = BTreeSet::new();
         self.name.keys(&mut out);
         for widget in &self.widgets {
-            match &widget.kind {
-                Kind::Text { format, bands, .. } => {
-                    format.iter().for_each(|f| f.keys(&mut out));
-                    bands.iter().for_each(|b| b.text.keys(&mut out));
-                }
-                _ => {}
+            if let Kind::Text { format, bands, .. } = &widget.kind {
+                format.iter().for_each(|f| f.keys(&mut out));
+                bands.iter().for_each(|b| b.text.keys(&mut out));
             }
         }
         out

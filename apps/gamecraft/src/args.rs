@@ -1,8 +1,11 @@
 //! The native command line:
 //! `gamecraft [world.gamecraft] [--stdin] [--control PATH] [--quality low|medium|high]
-//! [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG] [--volume V] [--mute]`.
-//! [`parse_fov`] also reads the browser's `?fov=`.
+//! [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG] [--volume V] [--mute]
+//! [--lang TAG] [--ui-scale S] [--palette P] [--reduce-motion]`.
+//! [`parse_fov`] also reads the browser's `?fov=`; the settings flags have `?lang=`,
+//! `?ui_scale=`, `?palette=` and `?reduce_motion=` there (`docs/design/locale.md`).
 
+use gamecraft_project::{Settings, lang_parse, palette_parse, reduce_motion_parse, ui_scale_parse};
 use gamecraft_render::{Quality, ShadowFilter};
 use gamecraft_world::ViewMode;
 use gamecraft_world::limits::{VIEW_FOV_MAX_DEG, VIEW_FOV_MIN_DEG};
@@ -13,7 +16,8 @@ pub const USAGE: &str = "\
 Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quality low|medium|high]
                   [--view first|third] [--follow NAME] [--fov DEG] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
-                  [--volume 0..1] [--mute]
+                  [--volume 0..1] [--mute] [--lang TAG] [--ui-scale S] [--palette P]
+                  [--reduce-motion]
 
 Opens a window in which you walk a character of the world: the first character (by id), or the
 one --follow names. The window starts in the view the world names (its `view` setting), or in
@@ -46,6 +50,12 @@ engine's example valley opens.
   --volume <v>       how loud the window sounds what its listener hears, 0 to 1 (default 1);
                      M mutes and unmutes while it runs
   --mute             start muted
+  --lang <tag>       the language of the interface, a tag such as nl-BE, for this run only: it
+                     is not kept (default: the system's, else en); --lang system takes it back
+  --ui-scale <s>     the size of the HUD, the menus and their text, 0.75 to 2 (default 1)
+  --palette <p>      the colours of the interface: default, deuteranopia, protanopia,
+                     tritanopia or high_contrast
+  --reduce-motion    no camera kick for effect; --no-reduce-motion turns it off
   --help             print this
   --version          print the version and stop, before a window opens
 
@@ -56,7 +66,7 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 14] = [
+const FLAGS: [&str; 19] = [
     "--stdin",
     "--control",
     "--quality",
@@ -64,6 +74,11 @@ const FLAGS: [&str; 14] = [
     "--view",
     "--follow",
     "--fov",
+    "--lang",
+    "--ui-scale",
+    "--palette",
+    "--reduce-motion",
+    "--no-reduce-motion",
     "--pack",
     "--shadow-filter",
     "--shadow-radius",
@@ -100,6 +115,15 @@ pub struct Args {
     /// The player's own vertical field of view in degrees (`--fov`), over the world's
     /// (`view.fov_y_deg`); `None` is the world's.
     pub fov: Option<f64>,
+    /// The language of the interface (`--lang`), over the player's settings; `None` leaves
+    /// them. `--lang system` is `Some(None)`: the system's language.
+    pub lang: Option<Option<String>>,
+    /// The size of the text (`--ui-scale`), over the player's settings; `None` leaves them.
+    pub ui_scale: Option<f64>,
+    /// The colour palette (`--palette`), over the player's settings; `None` leaves them.
+    pub palette: Option<gamecraft_project::Palette>,
+    /// Reduced motion (`--reduce-motion`), over the player's settings; `None` leaves them.
+    pub reduce_motion: Option<bool>,
     /// How loud the window sounds what its listener hears, 0 to 1. Default 1.
     pub volume: f32,
     /// Start muted.
@@ -124,6 +148,10 @@ impl Default for Args {
             view: None,
             follow: None,
             fov: None,
+            lang: None,
+            ui_scale: None,
+            palette: None,
+            reduce_motion: None,
             volume: 1.0,
             mute: false,
             help: false,
@@ -186,6 +214,29 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 })?;
                 out.fov = Some(parse_fov(&value).map_err(|e| format!("--fov {e}"))?);
             }
+            "--lang" => {
+                let value = args.next().ok_or_else(|| {
+                    "--lang needs a value: a language tag such as nl-BE, or system".to_string()
+                })?;
+                out.lang = Some(parse_lang(&value).map_err(|e| format!("--lang {e}"))?);
+            }
+            "--ui-scale" => {
+                let value = args.next().ok_or_else(|| {
+                    "--ui-scale needs a value: a number from 0.75 to 2, like --ui-scale 1.5"
+                        .to_string()
+                })?;
+                out.ui_scale = Some(ui_scale_parse(&value).map_err(|e| format!("--ui-scale {e}"))?);
+            }
+            "--palette" => {
+                let value = args.next().ok_or_else(|| {
+                    "--palette needs a value: default, deuteranopia, protanopia, tritanopia or \
+                     high_contrast"
+                        .to_string()
+                })?;
+                out.palette = Some(palette_parse(&value).map_err(|e| format!("--palette {e}"))?);
+            }
+            "--reduce-motion" => out.reduce_motion = Some(true),
+            "--no-reduce-motion" => out.reduce_motion = Some(false),
             "--pack" => {
                 let value = args
                     .next()
@@ -249,6 +300,76 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(out)
 }
 
+/// A language from text (the native `--lang` and the browser's `?lang=`): a tag such as
+/// `nl-BE`, canonical, or `system` for the system's own language (`None`). The error says what
+/// is wrong and what is allowed.
+pub fn parse_lang(text: &str) -> Result<Option<String>, String> {
+    let value = text.trim();
+    if value.eq_ignore_ascii_case("system") {
+        return Ok(None);
+    }
+    lang_parse(value).map(Some)
+}
+
+impl Args {
+    /// The settings the flags ask for, over `settings`; what no flag names stays. The error
+    /// names the setting.
+    pub fn settings_over(&self, settings: &Settings) -> Result<Settings, String> {
+        let mut out = settings.clone();
+        if let Some(lang) = &self.lang {
+            out.set_lang(lang.as_deref())?;
+        }
+        if let Some(scale) = self.ui_scale {
+            out.set_ui_scale(scale)?;
+        }
+        if let Some(palette) = self.palette {
+            out.palette = palette;
+        }
+        if let Some(on) = self.reduce_motion {
+            out.reduce_motion = on;
+        }
+        Ok(out)
+    }
+}
+
+/// The settings the page's address asks for (`?lang=`, `?ui_scale=`, `?palette=`,
+/// `?reduce_motion=`; `get` reads a parameter), over `settings`. A value that is wrong is told
+/// (the second of the pair, one line each, naming the parameter) and leaves the setting.
+pub fn settings_from_query(
+    get: &dyn Fn(&str) -> Option<String>,
+    settings: &Settings,
+) -> (Settings, Vec<String>) {
+    let mut out = settings.clone();
+    let mut told = Vec::new();
+    if let Some(text) = get("lang") {
+        match parse_lang(&text) {
+            Ok(lang) => out.lang = lang,
+            Err(e) => told.push(format!("?lang={e}; the player's own language is used")),
+        }
+    }
+    if let Some(text) = get("ui_scale") {
+        match ui_scale_parse(&text) {
+            Ok(scale) => out.ui_scale = scale,
+            Err(e) => told.push(format!("?ui_scale={e}; the player's own size is used")),
+        }
+    }
+    if let Some(text) = get("palette") {
+        match palette_parse(&text) {
+            Ok(palette) => out.palette = palette,
+            Err(e) => told.push(format!("?palette={e}; the player's own palette is used")),
+        }
+    }
+    if let Some(text) = get("reduce_motion") {
+        match reduce_motion_parse(&text) {
+            Ok(on) => out.reduce_motion = on,
+            Err(e) => told.push(format!(
+                "?reduce_motion={e}; the player's own setting is used"
+            )),
+        }
+    }
+    (out, told)
+}
+
 /// A vertical field of view in degrees, 30 to 120, from text (the native `--fov` and the
 /// browser's `?fov=`). The error says what is wrong and what is allowed.
 pub fn parse_fov(text: &str) -> Result<f64, String> {
@@ -296,6 +417,7 @@ fn distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{FLAGS, USAGE, parse};
+    use gamecraft_project::Settings;
 
     #[test]
     fn the_usage_names_every_flag() {
@@ -349,6 +471,67 @@ mod tests {
             let e = super::parse_fov(text).unwrap_err();
             assert!(e.contains(said), "{text}: {e}");
         }
+    }
+
+    #[test]
+    fn the_settings_flags_are_read_and_lay_over_the_players_settings() {
+        let args = parse(
+            [
+                "--lang",
+                "nl-be",
+                "--ui-scale",
+                "1.5",
+                "--palette",
+                "tritanopia",
+                "--reduce-motion",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(args.lang, Some(Some("nl-BE".into())));
+        assert_eq!(args.ui_scale, Some(1.5));
+        assert_eq!(args.palette, Some(gamecraft_project::Palette::Tritanopia));
+        assert_eq!(args.reduce_motion, Some(true));
+        let over = args.settings_over(&Settings::default()).unwrap();
+        assert_eq!(over.lang.as_deref(), Some("nl-BE"));
+        assert_eq!(over.ui_scale, 1.5);
+        assert!(over.reduce_motion);
+        // Nothing named leaves the player's settings; `system` takes the language back.
+        let args = parse(Vec::new()).unwrap();
+        let kept = Settings {
+            lang: Some("fr".into()),
+            ui_scale: 2.0,
+            ..Settings::default()
+        };
+        assert_eq!(args.settings_over(&kept).unwrap(), kept);
+        let args = parse(["--lang", "system", "--no-reduce-motion"].map(str::to_owned)).unwrap();
+        assert_eq!(args.lang, Some(None));
+        let over = args.settings_over(&kept).unwrap();
+        assert_eq!(over.lang, None);
+        assert_eq!(over.ui_scale, 2.0);
+        for (raw, said) in [
+            (vec!["--lang"], "--lang needs a value"),
+            (vec!["--lang", "dutch language"], "--lang `dutch language`"),
+            (vec!["--ui-scale"], "--ui-scale needs a value"),
+            (
+                vec!["--ui-scale", "3"],
+                "--ui-scale 3 must be from 0.75 to 2",
+            ),
+            (vec!["--palette"], "--palette needs a value"),
+            (
+                vec!["--palette", "sepia"],
+                "--palette `sepia` is not a palette",
+            ),
+        ] {
+            let e = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap_err();
+            assert!(e.contains(said), "{raw:?}: {e}");
+        }
+        assert_eq!(super::parse_lang(" System ").unwrap(), None);
+        assert_eq!(
+            super::parse_lang("EN").unwrap(),
+            Some("en".to_string()),
+            "a tag is canonical"
+        );
     }
 
     #[test]
