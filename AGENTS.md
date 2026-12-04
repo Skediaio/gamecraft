@@ -28,10 +28,11 @@ The product name is written **GameCraft** in prose. Machine names are lowercase 
 crates (`gamecraft-*`), binaries (`gamecraft`, `gamecraft-cli`), environment variables
 (`GAMECRAFT_*`). The native file extension is `.gamecraft`.
 
-**Status (2026-11-18): M0, the foundation, is done; nothing is released.** One path works end
-to end: a command edits the world document, the simulation
-steps it deterministically and answers with a state hash, and a picture of it is drawn with
-VisionCraft's renderer, all from `gamecraft-cli` and over MCP. What is done and what is open:
+**Status (2026-12-04): M0 and M2 are done; M1 and M3 to M11 are partly built, M9 not begun.
+Showcase releases are tagged from the integration branch.** A command edits the world document,
+the simulation steps it deterministically and answers with a state hash, and a picture of it is
+drawn with VisionCraft's renderer, from the window, `gamecraft-cli` and MCP. What is done and
+what is open:
 `docs/roadmap.md`, starting at **Current focus**. Everything else in this file and in `docs/` is
 the target design. Commands and paths marked *(planned)* do not exist until the milestone that
 creates them; when you build one, remove its marker here and in the docs. Licence: MIT.
@@ -77,6 +78,7 @@ crates/
   gamecraft-render       L4  draws a world with VisionCraft's renderer and plants; offscreen pictures. No UI
   gamecraft-automation   L4  JSON-lines protocol and MCP server over one host (session, files, pictures)
   gamecraft-index        L4  the derived SQL index of a project (Turso), native only
+  gamecraft-gm           L4  extension: the game master's mode of the window (a rule of the world turns it on)
   gamecraft-wasmcheck    L4  deterministic scenarios run natively and as wasm in Node; their hashes must match
 apps/
   gamecraft-cli          L5  headless CLI: commands, run, batch, serve, mcp, render

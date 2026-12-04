@@ -23,13 +23,15 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built; then M4's queries, joints and vehicles.
+   built on branches not yet merged; then M4's queries (with collision layers), joints and
+   vehicles.
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: a design first, then the server and replication, proven by the
    networked example.
-4. **What is open in M3, M6, M7, M8, M10 and M11**, in the order the examples run into it.
+4. **What is open in M3, M6, M7, M8, M10 and M11**, in the order the examples run into it,
+   with the gaps below.
 
 The two decisions that blocked general use are taken: physics is Rapier behind one module
 (2026-11-28) and scripting is Rhai behind a facade (2026-11-29; `decisions.md`).
@@ -49,7 +51,37 @@ What is left, per milestone (the details are in each section):
 | M8 Audio | three steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done | menus as data (pause, settings, key bindings), interface from scripts |
-| M11 Mods and distribution | format versions done | version keys of the other readers, the AppImage, a web export per example, the browser place |
+| M11 Mods and distribution | format versions done | version keys of the other readers, a game's own assets, the AppImage, a web export and a Windows build per example, the browser place |
+
+### Found by comparing with other engines (2026-12-04)
+
+A comparison of GameCraft with general engines (about 80 features scored must, should or later)
+found these gaps, now part of the milestones named:
+
+- **Save and resume a running game** (M2): today a kept world drops what only the simulation
+  holds (velocities, timers, what is in flight), and a journal replays only from the start. A
+  save of the running state, loaded to the same state hash as the run it came from, and a
+  journal that replays from such a save.
+- **A game's own assets** (M11): the loader refuses any asset that is not CC0, CC-BY or (for
+  bitmap fonts) OFL, in every pack, which blocks a game with its own or bought art. Proposed in
+  `decisions.md` (*A game's own assets*): the licence record stays required and is listed by
+  `asset.credits`, any SPDX id or `proprietary` is accepted, and the CC0/CC-BY rule is checked
+  for this repository's own packs by a test. Open for the developer.
+- **2D** (*Versatile engine*): a view camera with an orthographic projection as data (today
+  only the shadows use one), sprites in the world and tile maps (today sprites are only quads
+  over the screen), drawn by VisionCraft.
+- **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
+- **Debug drawing** (M1): lines, boxes, spheres and text in the world, put there by a command
+  and seen in the window and in `view.render`, so an agent can show what it means.
+- **State machines as data**: an animation graph (M6) and behaviours as states and transitions
+  (M7), both in pack files.
+- **Music and a mixer** (M8): music tracks and buses with volumes, set by commands and scripts.
+- **Localisation and accessibility** (M10): text by key in language files, a font size and
+  colour-blind palettes for the HUD and the menus.
+- **Exports** (M11): a web export, an AppImage and a Windows build of a game made with
+  GameCraft, not only of the engine's own apps.
+- **Many players** (M9): the design weighs lockstep and rollback, which the engine's
+  determinism makes cheap, against replicating state.
 
 ## M0: Foundation (done 2026-11-18)
 
@@ -240,9 +272,10 @@ Worlds of real size, made of reusable parts, by anyone.
   recorded: done 2026-11-19 (`model` component, `asset.import`, `asset.list`, `asset.credits`,
   solid models in the simulation, PBR materials in the renderer; `examples/assets-demo`).
 - The first pack, "nature": terrain materials, skies and props from VisionCraft's asset library,
-  and the plant species moved out of the engine.
+  and the plant species moved out of the engine. Not built yet.
 - A second example game, a small puzzle of GameCraft's own design that loads no pack: the guard
-  that the engine assumes no genre.
+  that the engine assumes no genre. Not built yet: *Stackfall* (*Versatile engine*) is that
+  puzzle.
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
 a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
@@ -1320,7 +1353,9 @@ slots*; `decisions.md`, 2026-12-03). The selected slot's model is held and the o
 stowed at their sockets; switches lower and raise them and play their authored clips. The
 window and `view.render` follow the live selection and its visible part states.
 
-Found in the owner's first-person play test (2026-11-29), in order of priority:
+Found in the owner's first-person play test (2026-11-29), in order of priority. Most of it is
+done since, and described above: vaulting, the weapon kept out of walls, the hold when prone,
+the eye kept out of walls, falls and the reload's simulation (its picture is being built).
 
 - **Vaulting and climbing over walls**: a movement action (Arma's `V`) that, in front of an
   obstacle up to about chest height, lifts the character over or onto it at a limited pace, in
