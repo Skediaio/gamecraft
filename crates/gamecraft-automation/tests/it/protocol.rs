@@ -28,6 +28,7 @@ const HOST_COMMANDS: [&str; 29] = [
     "file.new",
     "file.open",
     "file.save",
+    "graph.state",
     "input.actions",
     "input.bind",
     "input.conflicts",
@@ -437,6 +438,10 @@ fn every_listed_example_runs() {
                 "entity.set",
                 json!({"id": loose["id"], "name": "Loose Magazine"}),
             );
+        }
+        // The graph.state example needs a picture that posed the character first.
+        if id == "graph.state" {
+            ok(&mut fresh, "view.render", json!({}));
         }
         // `ui.act` acts on an open screen.
         if id == "ui.act" {

@@ -11,6 +11,7 @@ use crate::locomotion::{ClipInfo, LocomotionClips};
 use crate::model::SkinData;
 use crate::pose::{Joint, Leg, Limits, Motion, Roles, Skeleton, StanceClips};
 use gamecraft_world::Character;
+use gamecraft_world::statemachine::Machine;
 use glam::Vec3;
 use std::collections::BTreeMap;
 
@@ -107,6 +108,20 @@ impl BodyMotion {
     }
 }
 
+/// Which state machine a character's locomotion runs on ([`CharacterRig::of`]): the engine's
+/// own graph, or one a pack gives (`graphs/<id>.json`) that the model names in
+/// `asset.extras.gamecraft.locomotion_graph` (`docs/design/state-machines.md`, *The
+/// animation graph*). A named graph the host did not hand over plays the engine's own, said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LocomotionGraph<'a> {
+    /// The engine's own locomotion graph ([`gamecraft_project::builtin_locomotion`]).
+    Builtin,
+    /// A pack's graph, read and found valid.
+    Pack(&'a Machine),
+    /// The model names a graph of this id, and none was handed over: the engine's own plays.
+    Missing(&'a str),
+}
+
 /// A character's rig: what the renderer poses a model's skin with, built once at load
 /// ([`CharacterRig::of`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -139,10 +154,13 @@ impl CharacterRig {
     /// ([`HIPS`], [`CHEST`], [`HEAD`], [`EYE`], [`LEGS`]), through the name map `names` where
     /// it has an entry (`gamecraft_project::skin::name_map`). `top_m` is the top of the
     /// model's box in its bind pose, the model's own units: the head's radius is the top over
-    /// the eyes. `Err` says why the model is not posed (a role the skin lacks, a skin the name
-    /// map misnames, a skeleton that is not sound, a file without stance clips); the sentences
-    /// for `asset.list` (the stance clips it lacks, a posture whose head ends far from where
-    /// the simulation puts it, what falls back in the locomotion) are added to `warnings`.
+    /// the eyes. `graph` is the state machine the locomotion runs on ([`LocomotionGraph`]).
+    /// `Err` says why the model is not posed (a role the skin lacks, a skin the name map
+    /// misnames, a skeleton that is not sound, a file without stance clips); the sentences for
+    /// `asset.list` (the stance clips it lacks, a posture whose head ends far from where the
+    /// simulation puts it, what falls back in the locomotion, a graph that was not handed
+    /// over) are added to `warnings`.
+    #[allow(clippy::too_many_arguments)] // what the file says of itself, each by name
     pub fn of(
         skin: &SkinData,
         rig: &Rig,
@@ -150,6 +168,7 @@ impl CharacterRig {
         names: &BTreeMap<String, String>,
         top_m: f32,
         info: &[(String, ClipInfo)],
+        graph: LocomotionGraph<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<CharacterRig, String> {
         let joints: Vec<Joint> = skin
@@ -259,7 +278,23 @@ impl CharacterRig {
             })
             .collect();
         warnings.extend(skeleton.stance_report(&stance, &motions));
-        let locomotion = LocomotionClips::from_clips(&skeleton, &stance, clips, info);
+        let locomotion = match graph {
+            LocomotionGraph::Builtin => {
+                LocomotionClips::from_clips(&skeleton, &stance, clips, info)
+            }
+            LocomotionGraph::Pack(machine) => {
+                LocomotionClips::from_clips_with(&skeleton, &stance, clips, info, machine)
+            }
+            LocomotionGraph::Missing(id) => {
+                warnings.push(format!(
+                    "its `asset.extras.gamecraft.locomotion_graph` names `{id}`, and no graph \
+                     of that name was handed to the renderer (the host reads the open \
+                     project's packs, `graphs/{id}.json`; graph.list shows what they hold); \
+                     the engine's own locomotion graph plays"
+                ));
+                LocomotionClips::from_clips(&skeleton, &stance, clips, info)
+            }
+        };
         warnings.extend(locomotion.sentences().iter().cloned());
         Ok(CharacterRig {
             skeleton,
@@ -285,7 +320,16 @@ mod tests {
         let rig = Rig::default();
         let none = BTreeMap::new();
         let skin = SkinData::default();
-        let Err(err) = CharacterRig::of(&skin, &rig, &[], &none, 1.8, &[], &mut Vec::new()) else {
+        let Err(err) = CharacterRig::of(
+            &skin,
+            &rig,
+            &[],
+            &none,
+            1.8,
+            &[],
+            LocomotionGraph::Builtin,
+            &mut Vec::new(),
+        ) else {
             panic!("a skin without joints is no rig");
         };
         assert!(err.contains("canonical humanoid"), "{err}");

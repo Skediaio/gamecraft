@@ -207,6 +207,7 @@ const MODULES: &[&[Registration]] = &[
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
     crate::ui_cmds::SPECS,
+    crate::graph_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -340,6 +341,9 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    /// The state machines the packs give, beside the engine's own locomotion graph: a host's,
+    /// outside the world, the hash and the journal (`graph_cmds`).
+    pub(crate) graphs: crate::graph_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// What music plays and the fades of the buses under way: the session's, outside the
     /// world, the hash and the journal (`mixer`), because a listener's ears are not the world.
@@ -393,6 +397,7 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            graphs: crate::graph_cmds::Setup::default(),
             debug: RefCell::default(),
             mixer: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),

@@ -1074,6 +1074,24 @@ pub fn clip_extras(json: &[u8]) -> Vec<(String, ClipExtras)> {
         .collect()
 }
 
+/// The state machine graph a character's model names in
+/// `asset.extras.gamecraft.locomotion_graph` (`docs/design/state-machines.md`, *The
+/// animation graph*): the id of a graph of the open project, a pack's `graphs/<id>.json` or
+/// the engine's own `locomotion` ([`crate::graphs::builtin_locomotion`]). `None` for a file
+/// that names none, names one of another kind than a string, or names one that is not a
+/// graph's id ([`crate::graphs::is_graph_id`]): the engine's own graph plays then, as for a
+/// file that says nothing.
+pub fn locomotion_graph(json: &[u8]) -> Option<String> {
+    let root = serde_json::from_slice::<serde_json::Value>(json).ok()?;
+    let named = root
+        .get("asset")
+        .and_then(|a| a.get("extras"))
+        .and_then(|e| e.get("gamecraft"))
+        .and_then(|g| g.get("locomotion_graph"))
+        .and_then(|g| g.as_str())?;
+    crate::graphs::is_graph_id(named).then(|| named.to_string())
+}
+
 /// What a gear model declares in `asset.extras.gamecraft.gear`
 /// (`docs/design/skeleton.md`, *Gear slots and layers*): `hides`, the body regions of the
 /// wearer a garment covers fully and that are not drawn while it is worn. Empty for a file
@@ -1194,5 +1212,36 @@ mod tests {
         assert!(is_identity(&almost));
         almost[12] = 1e-3;
         assert!(!is_identity(&almost));
+    }
+
+    /// A model names its locomotion graph in `asset.extras.gamecraft.locomotion_graph`: the
+    /// id only when it is one (a plain name), nothing for a file that says nothing, names one
+    /// of another kind, or names something that is no graph's id.
+    #[test]
+    fn a_model_names_its_locomotion_graph() {
+        let said = |extras: &str| {
+            locomotion_graph(format!(r#"{{"asset": {{"extras": {extras}}}}}"#).as_bytes())
+        };
+        assert_eq!(
+            said(r#"{"gamecraft": {"locomotion_graph": "limp"}}"#).as_deref(),
+            Some("limp")
+        );
+        assert_eq!(
+            said(r#"{"gamecraft": {"locomotion_graph": "locomotion"}}"#).as_deref(),
+            Some("locomotion")
+        );
+        assert_eq!(said(r#"{"gamecraft": {"humanoid": {}}}"#), None);
+        assert_eq!(said(r#"{"gamecraft": {"locomotion_graph": 3}}"#), None);
+        assert_eq!(said(r#"{"gamecraft": {"locomotion_graph": ""}}"#), None);
+        assert_eq!(
+            said(r#"{"gamecraft": {"locomotion_graph": "../escape"}}"#),
+            None
+        );
+        assert_eq!(said(r#"{"gamecraft": {"locomotion_graph": "a b"}}"#), None);
+        assert_eq!(locomotion_graph(b"not json"), None);
+        assert_eq!(
+            locomotion_graph(br#"{"extras": {"gamecraft": {"locomotion_graph": "x"}}}"#),
+            None
+        );
     }
 }

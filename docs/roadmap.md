@@ -75,7 +75,12 @@ found these gaps, now part of the milestones named:
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
-  (M7), both in pack files.
+  (M7), both in pack files. **Step 1 done 2026-12-04:** a state machine format and a
+  deterministic evaluator in `gamecraft-world`, the locomotion graph in it (a picture to the
+  bit with the code graph's), a pack's `graphs/<id>.json` layered by id, a model naming its
+  graph, `graph.list`, `graph.get`, `graph.check` and the host's `graph.state`
+  (`design/state-machines.md`). Open: step 2, the behaviours (M7) on the same format, and a
+  window answering `graph.state`.
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,
@@ -940,8 +945,11 @@ vests, uniforms) is modelled against that body and skinned to the same joints, s
 any pose the body takes. Then the locomotion graph (`design/animation.md`, *Clips by name and
 the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
 blends over eight directions, a crossfade between states, the playback rate from the clip's
-declared speed, and the posture of the stance pose on top (merged 2026-11-30). **Drawn since
-2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
+declared speed, and the posture of the stance pose on top (merged 2026-11-30). **The graph is
+data since 2026-12-04** (`design/state-machines.md`): the engine's own locomotion graph is a
+state machine document, run by a deterministic evaluator, replaced or extended by a pack's
+`graphs/<id>.json` and named by a model; the picture is the old code path's to the bit.
+**Drawn since 2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
 playable cut): a skinned mesh is uploaded with its joints and weights and drawn by a skinned
 item; the stance roles are filled by the canonical names (or a skin's name map); the window and
 `view.render` hand the simulation's body of each character over as plain numbers; the renderer

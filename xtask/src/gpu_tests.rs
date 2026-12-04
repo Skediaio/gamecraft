@@ -192,7 +192,9 @@ pub fn ci_gpu(args: impl Iterator<Item = String>) -> Result<(), String> {
 /// The test files that need no GPU, as (package, file): they run with the rest of the tests.
 const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "base_body"),
+    ("gamecraft-render", "graphs"),
     ("gamecraft-render", "locomotion"),
+    ("gamecraft-render", "locomotion_equiv"),
     ("gamecraft-render", "roads"),
     ("gamecraft-render", "stance_pose"),
     ("gamecraft-render", "weapon_hold"),

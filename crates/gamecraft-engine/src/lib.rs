@@ -57,6 +57,7 @@ mod expr_cmds;
 mod find_cmds;
 mod geometry_cmds;
 mod gm_cmds;
+pub mod graph_cmds;
 pub mod hud_cmds;
 mod inspect_cmds;
 mod inventory_cmds;

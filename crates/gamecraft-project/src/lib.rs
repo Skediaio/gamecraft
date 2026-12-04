@@ -36,6 +36,10 @@
 //! same function for the host and the renderer; a skinned primitive is measured in the bind
 //! pose.
 //!
+//! Its **state machines** ([`graphs`]): a pack's `graphs/<id>.json` files, a later pack's
+//! graph of the same id replacing an earlier one's, and the engine's own locomotion graph,
+//! which a character's model may name another one over (`docs/design/state-machines.md`).
+//!
 //! Pure: no files, no clock. The host reads and writes the files (`gamecraft-automation`).
 
 pub mod ammo;
@@ -46,6 +50,7 @@ pub mod cells;
 mod error;
 mod fields;
 pub mod geotiff;
+pub mod graphs;
 pub mod heightmap;
 pub mod hud;
 pub mod inventory_ui;
@@ -77,6 +82,10 @@ pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BakeRecord};
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
+pub use graphs::{
+    GRAPHS_DIR, GraphEntry, GraphOf, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion,
+    builtin_locomotion_text, graph_path, is_graph_id,
+};
 pub use heightmap::{
     ElevationFormat, HEIGHTMAP_DIR, MAX_ELEVATION_BYTES, TILE_BYTES, TILE_HEADER,
     TILE_HEADER_BYTES, TILES_DIR, Tile, decode_tile, encode_tile, encode_tiles, read_elevation,

@@ -17,6 +17,7 @@ mod far_levels;
 mod files;
 mod fuzz;
 mod geotiff;
+mod graphs;
 mod guide_examples;
 mod heightmap;
 mod journal;
