@@ -58,12 +58,13 @@ that do not opt out record as before.
 
 ### The file
 
-One JSON document, version 1, written with the world and each entry on a line of their own so a
-person can read, diff and edit it:
+One JSON document, version 1, written with the world, the ammunition catalog and each entry on
+a line of their own so a person can read, diff and edit it:
 
 ```json
 {"gamecraft_journal": 1,
 "world": {"gamecraft": 1, "name": "Skirmish", ...},
+"ammo": [{"id": "m855", "name": "M855 ball", ...}],
 "entries": [
 {"tick":0,"command":"sim.input","params":{"entity":"Player","face":[0,50.5],"forward":1},"hash":"..."},
 {"tick":0,"command":"sim.step","params":{"ticks":708},"end_tick":708,"hash":"..."}
@@ -75,7 +76,10 @@ person can read, diff and edit it:
 JSON rather than JSON lines: the world embedded is a document of its own, and one document is
 read and checked in one go (`Journal::from_json` refuses unknown fields and another version, and
 reads the world with all of its checks). `final` is the tick and hash after the last entry (after
-`sim.start` when there is none).
+`sim.start` when there is none). `ammo` is the ammunition catalog the host handed the simulation
+(2026-12-05, *Replay* below): written only when there is one, so a journal of a host that handed
+none is written as before; an earlier engine refuses a file that has it (an unknown field)
+rather than replaying a shot without its round.
 
 ### Replay
 
@@ -90,14 +94,22 @@ divergence too, never a crash. Without `to_tick` the final tick and hash are com
 it; a step that crosses it is cut short (`sim.step {ticks}` up to it). Bisecting a bug is then:
 replay to the middle, look at `sim.state`, halve.
 
-A journal embeds the document, not what a host hands a simulation: the measured models and
-sockets, the ammunition the launchers name (`ballistics.md`, *The round in the shot*, 2026-12-02).
-`Journal::replay` runs in a bare session, so a journal of a world whose shots need the catalog
-diverges where the first shot is refused (`sim.fire` failed in the replay, it names the round).
-A host that has the data replays with `Journal::replay_in`, in a session it set up on the
-journal's world with the data set again (`Session::set_model_nodes`, `set_ammo_catalog`): that
-replay ends on the recorded hash. `gamecraft-cli replay` reads a file and has no project, so it
-replays bare. Open: embedding what the host handed over in the journal's head.
+A journal embeds the document and, since 2026-12-05, the ammunition catalog the host handed
+the simulation (`Session::set_ammo_catalog`), whose cards the rounds of a launcher's magazine
+fly with (`ballistics.md`, *The round in the shot*). Salvo found that a journal with one shot
+from a weapon fed by a magazine (`inventory.md`, *Weapons*) diverged at that step in
+`gamecraft-cli replay --check`, where the same journal with a plain launcher, which names no
+round, replayed: the bare replay had no card for the round, so it fired nothing. The catalog is
+now taken when the journal starts (`Journal::ammo`), written as `ammo` and handed to the bare
+session of `Journal::replay`, which fires the same shots and ends on the recorded hash. A journal
+without `ammo` (written before, or by a host that handed no catalog) still diverges where the
+first shot names a round nobody handed a card of.
+
+Still the host's to hand again: the measured models and sockets (`Session::set_model_nodes`),
+which are not embedded. A play that depends on them (the hit zones of a measured model, where a
+loose part starts) replays with `Journal::replay_in`, in a session the host set up on the
+journal's world with that data set again; `gamecraft-cli replay` reads a file and has no project,
+so it replays bare. Open: embedding those too.
 
 ### Where it lives
 
