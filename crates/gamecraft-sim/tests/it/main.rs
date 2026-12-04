@@ -1,3 +1,4 @@
+mod ai;
 mod aim;
 mod aiming;
 mod at_scale;

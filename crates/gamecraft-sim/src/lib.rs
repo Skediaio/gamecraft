@@ -231,6 +231,7 @@ use serde::{Deserialize, Serialize};
 use crate::bleed::Bleeding;
 use crate::treat::Treatment;
 pub mod actions;
+pub mod ai;
 pub mod aim;
 pub mod avoid;
 pub mod ballistics;
@@ -269,6 +270,7 @@ pub mod weapons;
 pub mod wear;
 pub mod zones;
 
+pub use ai::{Ai, Knowledge};
 pub use behaviour::{Brain, BrainState};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
@@ -1915,6 +1917,14 @@ impl Sim {
         self.brains.iter().map(|(id, b)| (*id, b))
     }
 
+    /// What the character's behaviour knows and feels while it plays ([`ai`]): its knowledge
+    /// of every enemy, its alertness, its stress and how settled its aim is. `None` while
+    /// nothing runs, for a character without a behaviour, and for one whose behaviour sets
+    /// none of the skill numbers (then it knows an enemy at first sight and feels nothing).
+    pub fn ai(&self, id: EntityId) -> Option<&Ai> {
+        self.brains.get(&id).and_then(|b| b.ai.as_ref())
+    }
+
     /// The state of the entity's own `launcher` component, `None` without one (a character
     /// that carries `weapons` has none: [`Sim::magazine_of`] and [`Sim::slot_magazine`]).
     pub fn magazine(&self, id: EntityId) -> Option<&Magazine> {
@@ -3042,9 +3052,10 @@ impl Sim {
                 bodies: &self.bodies,
                 plants: &self.plants,
                 revealed: &self.revealed,
+                inputs: &self.inputs,
                 tick: self.tick,
             };
-            let mut next = *brain;
+            let mut next = brain.clone();
             let walk = self.walks.get_mut(&id);
             // Its way, out of the map for the decision and back in after it: the decision
             // walks it on.
@@ -3393,7 +3404,7 @@ impl Sim {
         let mut tests = 0u64;
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
-        let listening = self.world.sound.is_some();
+        let listening = self.world.sound.is_some() || self.any_feels();
         // The tick being stepped: the one the hit's events are stamped with, and the one a
         // wound's clock counts from.
         let tick = self.tick.saturating_add(1);
@@ -3897,6 +3908,7 @@ impl Sim {
             for kind in self.drop_broken_treatments() {
                 self.push_event(tick, kind);
             }
+            self.feel(&cracks);
             self.hear_cracks(cracks);
             // What reached the ears in this tick, after everything else that happened in it.
             self.flush_arrivals();
@@ -4007,6 +4019,86 @@ impl Sim {
             out.extend(self.start(None, point, Some(source), started, None));
         }
         out
+    }
+
+    /// Whether any behaviour keeps what it knows and feels ([`ai`]): then the stretches of
+    /// flight are kept for the near misses, whether or not the world hears by level.
+    fn any_feels(&self) -> bool {
+        self.brains.values().any(|b| b.ai.is_some())
+    }
+
+    /// What the rounds that flew in the tick that just ended did to the behaviours that feel
+    /// ([`ai`] docs; `stretches` as [`Sim::fly`] kept them): each round of someone else that
+    /// passed within [`ai::NEAR_MISS_M`] of a character's chest adds to its stress by its
+    /// closeness and its courage, and an enemy's round makes it know the shooter at least as
+    /// one to react to, where the shooter stands. Every stress recovers a tick's worth first,
+    /// whether or not a round flew. Then the alertness is derived again, so it also follows a
+    /// near miss for a character an agent drives, whose behaviour decides nothing. Nothing for
+    /// a behaviour that sets none of the skill numbers, nor for a character that is down.
+    fn feel(&mut self, stretches: &[CrackStretch]) {
+        for (id, brain) in &mut self.brains {
+            let state = brain.state;
+            let Some(ai) = brain.ai.as_mut() else {
+                continue;
+            };
+            let Some(me) = self.world.entity(*id) else {
+                continue;
+            };
+            if me.is_down() {
+                continue;
+            }
+            let posture = self
+                .bodies
+                .get(id)
+                .map_or_else(Posture::default, |body| body.posture);
+            let at = me.character().map_or(me.position, |c| {
+                posture.chest(me.position, me.rotation_y_deg, c)
+            });
+            let courage = me.behaviour().map_or(1.0, |b| b.courage);
+            let floor = me
+                .behaviour()
+                .map_or(gamecraft_world::Alertness::Safe, |b| b.alertness);
+            let mine = behaviour::team_of(me);
+            let mut stress = Vec::new();
+            let mut shooters = Vec::new();
+            for stretch in stretches {
+                if stretch.shooter == *id {
+                    continue;
+                }
+                if let Some(d) = ai::near_miss_distance(stretch.from, stretch.to, at) {
+                    stress.push(ai::stress_of_near_miss(d, courage));
+                    shooters.push(stretch.shooter);
+                }
+            }
+            ai.stress = ai::recover(ai.stress, stress);
+            ai.alertness = ai::alertness_of(ai.best_known(), ai.stress, false, state, floor);
+            for shooter in shooters {
+                let Some(enemy) = self.world.entity(shooter) else {
+                    continue;
+                };
+                if enemy.character().is_none()
+                    || enemy.is_down()
+                    || mine.is_none()
+                    || behaviour::team_of(enemy) == mine
+                {
+                    continue;
+                }
+                let posture = self
+                    .bodies
+                    .get(&shooter)
+                    .map_or_else(Posture::default, |body| body.posture);
+                let where_it_stands = enemy.character().map_or(enemy.position, |c| {
+                    posture.chest(enemy.position, enemy.rotation_y_deg, c)
+                });
+                let known = ai.knowledge.entry(shooter).or_insert(Knowledge {
+                    knowledge: 0.0,
+                    last_known: where_it_stands,
+                    seen: false,
+                });
+                known.knowledge = known.knowledge.max(ai::REACT_KNOWLEDGE);
+                known.last_known = where_it_stands;
+            }
+        }
     }
 
     /// The cracks of the rounds that flew the tick that just ended, in a world with `sound`
@@ -5447,7 +5539,8 @@ impl Sim {
     /// bleed have lost ([`bleed`]) and the tourniquets and treatments in progress
     /// ([`treat`]), the slot in the hands of the characters that carry `weapons` where it is
     /// not the document's, their switches under way and what each slot keeps
-    /// ([`weapons`] docs). Events waiting to be
+    /// ([`weapons`] docs), and what the behaviours that set a skill number know and feel
+    /// ([`ai`]). Events waiting to be
     /// taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
@@ -6302,6 +6395,21 @@ impl Sim {
                     hasher.write_str(reason);
                 }
                 None => hasher.write_u64(steer.next as u64),
+            }
+        }
+        // What the behaviours know and feel, under their own mark and only where any does: a
+        // world whose behaviours set no skill number hashes as it did.
+        let minds: Vec<(EntityId, &Ai)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, b)| b.ai.as_ref().map(|ai| (*id, ai)))
+            .collect();
+        if !minds.is_empty() {
+            hasher.write_u64(ai::HASH_MARK_AI);
+            hasher.write_u64(minds.len() as u64);
+            for (id, mind) in minds {
+                hasher.write_u64(id.0);
+                mind.write_hash(hasher);
             }
         }
     }

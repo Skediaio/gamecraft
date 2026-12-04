@@ -40,16 +40,28 @@
 //! character (`crouch`, `prone`; `gm.order` sets it) is the stance every input it writes asks
 //! for, walking, standing and fighting alike. An agent that takes the character over decides
 //! itself ([`crate::Sim::set_input`]).
+//!
+//! A behaviour that sets one of the skill numbers (`skill`, `precision`, `spot_time_s`, ...)
+//! also **knows its enemies gradually** ([`crate::ai`]): its knowledge of a seen enemy builds
+//! up over about its spot time; it reacts to the enemy from [`crate::ai::REACT_KNOWLEDGE`]
+//! (it turns to it and waits its reaction time, both longer at a lower skill) and engages
+//! only once the enemy is spotted. Its aim error falls towards `aim_error_floor_mrad` while
+//! it keeps the same enemy in view, and is scaled by `precision` and by the stress of near
+//! misses that `courage` does not shrug off. Its alertness (`safe`, `aware`, `combat`) is
+//! derived every tick from what it knows, what it heard and its state. A behaviour that sets
+//! none of these numbers decides exactly as without them and keeps none of that state.
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
+use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
 use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, HeightField, WalkStyle, World};
 use serde::Serialize;
 
 use std::collections::BTreeMap;
 
+use crate::ai::{self, Ai, Knowledge};
 use crate::combat::cone_offset;
 use crate::index::SpatialIndex;
-use crate::perception::{self, sees};
+use crate::perception::{self, effective_range_m, sees, sight_of};
 use crate::steer::Steer;
 use crate::vegetation::PlantSpecies;
 use crate::walk::Walk;
@@ -138,7 +150,7 @@ impl BrainState {
 }
 
 /// The running state of one behaviour (not in the document).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Brain {
     /// What it is doing.
     pub state: BrainState,
@@ -150,6 +162,9 @@ pub struct Brain {
     pub post_yaw_deg: f64,
     /// Where it last saw an enemy's chest.
     pub last_seen: Option<[f64; 3]>,
+    /// What it knows and feels ([`crate::ai`]): kept only while its behaviour sets one of the
+    /// skill numbers, so a world that sets none keeps every hash.
+    pub ai: Option<Ai>,
 }
 
 impl Brain {
@@ -161,12 +176,19 @@ impl Brain {
             post: entity.position,
             post_yaw_deg: entity.rotation_y_deg,
             last_seen: None,
+            ai: behaviour.uses_ai_numbers().then(Ai::default),
         }
     }
 
     /// Keeps the brain valid for a changed behaviour: a waypoint beyond the route starts over,
-    /// and a base state follows the mode.
+    /// a base state follows the mode, and a behaviour that starts setting a skill number keeps
+    /// knowledge from now on while one that stops drops what it kept.
     pub(crate) fn adapt(&mut self, behaviour: &Behaviour) {
+        self.ai = match (self.ai.take(), behaviour.uses_ai_numbers()) {
+            (Some(ai), true) => Some(ai),
+            (None, true) => Some(Ai::default()),
+            _ => None,
+        };
         if self.waypoint >= behaviour.route.len() {
             self.waypoint = 0;
         }
@@ -249,6 +271,9 @@ pub(crate) struct Mind<'a> {
     pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
     /// The shooters a shot has revealed, each until the tick it is no longer.
     pub(crate) revealed: &'a BTreeMap<EntityId, u64>,
+    /// Every character's input: what it decided last tick, or this tick when its id is lower
+    /// (it decided first). A seen enemy that holds its trigger is known faster.
+    pub(crate) inputs: &'a BTreeMap<EntityId, Input>,
     /// The tick being decided.
     pub(crate) tick: u64,
 }
@@ -318,6 +343,104 @@ impl Mind<'_> {
         best.map(|(_, e)| e)
     }
 
+    /// The enemies it sees, in id order, each with the visibility of the line it is seen by
+    /// ([`perception::sight_of`]): what its knowledge rises from.
+    fn perceived(&self) -> Vec<(&Entity, f64)> {
+        let Some(mine) = team_of(self.me) else {
+            return Vec::new();
+        };
+        // The characters, few and known: not every entity of the world.
+        self.characters
+            .iter()
+            .filter_map(|&other| {
+                let other = self.world.entity(other)?;
+                if other.id == self.me.id || other.is_down() {
+                    return None;
+                }
+                if team_of(other).is_none_or(|t| t == mine) {
+                    return None;
+                }
+                sight_of(&self.sight(), self.me, other).map(|visibility| (other, visibility))
+            })
+            .collect()
+    }
+
+    /// The nearest enemy it sees that it knows well enough to react to
+    /// ([`ai::REACT_KNOWLEDGE`]); the lowest id on a tie.
+    fn noticed<'a>(&self, ai: &Ai, seen: &[(&'a Entity, f64)]) -> Option<&'a Entity> {
+        let mut best: Option<(f64, &Entity)> = None;
+        for &(other, _) in seen {
+            if ai.knows(other.id) < ai::REACT_KNOWLEDGE {
+                continue;
+            }
+            let d = horizontal(self.me.position, other.position);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, other));
+            }
+        }
+        best.map(|(_, e)| e)
+    }
+
+    /// Knowledge rises for the enemies it sees and fades for the others ([`ai`] docs): by the
+    /// gain of each over its spot time (scaled by `time_factor`; known at once with a spot
+    /// time of 0), and by a tick's share of `calm_s` out of sight.
+    fn learn(&self, ai: &mut Ai, seen: &[(&Entity, f64)], time_factor: f64) {
+        let b = self.behaviour;
+        let range = effective_range_m(&self.world.environment, b.view_range_m);
+        let spot_s = b.spot_time_s * time_factor;
+        for k in ai.knowledge.values_mut() {
+            k.seen = false;
+        }
+        for &(t, visibility) in seen {
+            let chest = chest(t, self.posture(t.id));
+            let gain = self.spot_gain(t, range, visibility);
+            let k = ai.knowledge.entry(t.id).or_insert(Knowledge {
+                knowledge: 0.0,
+                last_known: chest,
+                seen: false,
+            });
+            k.seen = true;
+            k.last_known = chest;
+            let next = if spot_s > 0.0 {
+                k.knowledge + gain * DT / spot_s
+            } else {
+                1.0
+            };
+            k.knowledge = if next.is_finite() {
+                next.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+        }
+        let fade = if b.calm_s.is_finite() && b.calm_s > 0.0 {
+            DT / b.calm_s
+        } else {
+            1.0
+        };
+        let world = self.world;
+        ai.knowledge.retain(|id, k| {
+            if !k.seen {
+                k.knowledge -= fade;
+            }
+            k.knowledge > 0.0 && world.entity(*id).is_some_and(|e| !e.is_down())
+        });
+        ai::cap_known(&mut ai.knowledge);
+    }
+
+    /// How much faster than in plain view at half the range, still and silent, `t` is known
+    /// ([`ai::spot_gain`]): by its distance within the effective range and the visibility of
+    /// the line, while it moves faster than perception's still threshold, and while it holds
+    /// its trigger.
+    fn spot_gain(&self, t: &Entity, range_m: f64, visibility: f64) -> f64 {
+        let d = horizontal(self.me.position, t.position);
+        let moving = self.bodies.get(&t.id).is_some_and(|body| {
+            (body.velocity[0] * body.velocity[0] + body.velocity[2] * body.velocity[2]).sqrt()
+                > perception::MOVING_SPEED_MPS
+        });
+        let firing = self.inputs.get(&t.id).is_some_and(|i| i.fire);
+        ai::spot_gain(range_m, visibility, d, moving, firing)
+    }
+
     fn eye(&self) -> [f64; 3] {
         self.me.character().map_or(self.me.position, |c| {
             self.posture(self.me.id)
@@ -367,10 +490,11 @@ impl Mind<'_> {
         }
     }
 
-    /// Faces and aims at `target`; with `fire`, also holds the trigger with the aim error.
-    /// The pitch is a look: what the bore needs to reach the chest, less the elevation its
-    /// launcher's zero already raises it by.
-    fn aim(&self, target: &Entity, fire: bool) -> Input {
+    /// Faces and aims at `target`; with `fire`, also holds the trigger with an aim error of
+    /// `error_mrad` (the behaviour's, settled and stressed: [`ai::aim_error_mrad`]). The pitch
+    /// is a look: what the bore needs to reach the chest, less the elevation its launcher's
+    /// zero already raises it by.
+    fn aim(&self, target: &Entity, fire: bool, error_mrad: f64) -> Input {
         let bore = self.bore();
         let chest = chest(target, self.posture(target.id));
         let yaw = yaw_towards(bore, chest).unwrap_or(self.me.rotation_y_deg);
@@ -381,7 +505,7 @@ impl Mind<'_> {
                 .fork(LABEL_AIM)
                 .fork(self.me.id.0)
                 .fork(self.shots);
-            let (dy, dp) = cone_offset(&mut rng, self.behaviour.aim_error_mrad);
+            let (dy, dp) = cone_offset(&mut rng, error_mrad);
             (yaw + rad_to_deg(dy), pitch + rad_to_deg(dp))
         } else {
             (yaw, pitch)
@@ -486,27 +610,51 @@ impl Mind<'_> {
             closes_on: None,
         };
         let b = self.behaviour;
-        let enemy = self.enemy();
+        // What the state machine is given: the enemy it reacts to, whether that one is spotted
+        // (it fires only then), its reaction time and the error of its aim. A behaviour that
+        // sets none of the skill numbers learns and feels nothing: it reacts at once to the
+        // nearest enemy it sees, exactly as it always did.
+        let (enemy, spotted, reaction_s, error_mrad) = match brain.ai.as_mut() {
+            None => (self.enemy(), true, b.reaction_s, b.aim_error_mrad),
+            Some(ai) => {
+                let seen = self.perceived();
+                let time_factor = ai::time_factor(b.skill);
+                self.learn(ai, &seen, time_factor);
+                let enemy = self.noticed(ai, &seen);
+                let spotted = enemy.is_some_and(|t| ai.knows(t.id) >= ai::SPOTTED);
+                let error_mrad = ai::aim_error_mrad(b, ai.aim_settled_s, ai.stress);
+                (enemy, spotted, b.reaction_s * time_factor, error_mrad)
+            }
+        };
         // Transitions.
         if let Some(t) = enemy {
             brain.last_seen = Some(chest(t, self.posture(t.id)));
             brain.state = match brain.state {
                 BrainState::Alert { target, wait_s } if target == t.id => {
                     let left = wait_s - DT;
-                    if left <= 0.0 {
-                        BrainState::Engage { target: t.id }
-                    } else {
+                    if left > 0.0 {
                         BrainState::Alert {
                             target: t.id,
                             wait_s: left,
                         }
+                    } else if spotted {
+                        BrainState::Engage { target: t.id }
+                    } else {
+                        BrainState::Alert {
+                            target: t.id,
+                            wait_s: 0.0,
+                        }
                     }
                 }
-                BrainState::Engage { .. } => BrainState::Engage { target: t.id },
-                _ if b.reaction_s <= 0.0 => BrainState::Engage { target: t.id },
+                BrainState::Engage { .. } if spotted => BrainState::Engage { target: t.id },
+                BrainState::Engage { .. } => BrainState::Alert {
+                    target: t.id,
+                    wait_s: 0.0,
+                },
+                _ if reaction_s <= 0.0 && spotted => BrainState::Engage { target: t.id },
                 _ => BrainState::Alert {
                     target: t.id,
-                    wait_s: b.reaction_s,
+                    wait_s: reaction_s,
                 },
             };
         } else {
@@ -536,15 +684,36 @@ impl Mind<'_> {
                 };
             }
         }
+        // What it knows and feels follows from this tick: its aim settles on the enemy it keeps
+        // reacting to (a lost one starts it over) and its alertness from its knowledge, its
+        // stress, a shot heard and its state. Before the input, which may end a return.
+        if let Some(ai) = brain.ai.as_mut() {
+            match enemy {
+                Some(t) if ai.aim_target == Some(t.id) => {
+                    ai.aim_settled_s = (ai.aim_settled_s + DT).min(BEHAVIOUR_TIME_MAX_S);
+                }
+                other => {
+                    ai.aim_target = other.map(|t| t.id);
+                    ai.aim_settled_s = 0.0;
+                }
+            }
+            ai.alertness = ai::alertness_of(
+                ai.best_known(),
+                ai.stress,
+                self.heard.is_some(),
+                brain.state,
+                b.alertness,
+            );
+        }
         // The input of the state.
         let (input, steering, closes_on) = match brain.state {
             BrainState::Alert { .. } => match enemy {
-                Some(t) => (self.aim(t, false), false, None),
+                Some(t) => (self.aim(t, false, error_mrad), false, None),
                 None => (self.stand(self.me.rotation_y_deg), false, None),
             },
             BrainState::Engage { .. } => match enemy {
                 Some(t) if horizontal(self.me.position, t.position) <= b.engage_range_m => {
-                    (self.aim(t, true), false, None)
+                    (self.aim(t, true, error_mrad), false, None)
                 }
                 Some(t) => walking(
                     self.head_for(t.position, true, steer, &mut wanted),
@@ -621,7 +790,7 @@ pub(crate) struct Decision {
 
 /// A character's chest where its posture puts it (its position without a character
 /// component).
-fn chest(e: &Entity, posture: Posture) -> [f64; 3] {
+pub(crate) fn chest(e: &Entity, posture: Posture) -> [f64; 3] {
     match e.character() {
         Some(c) => posture.chest(e.position, e.rotation_y_deg, c),
         None => e.position,
