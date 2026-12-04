@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
+
+The orchestrator's decision (roadmap M10, *Localisation and accessibility*;
+`design/locale.md`). A pack gives its words as `lang/<bcp47>.json`: a flat map from a key to
+its text, with named placeholders and a plural form (a small subset of ICU MessageFormat, the
+categories of CLDR); a later pack's key overrides an earlier one's, and the engine's own `en`
+and `nl-BE` are the lowest layer. A key the language in use lacks falls back to the language
+alone, then to `en`, then to the key itself, and is reported once. The engine's own words (the
+HUD by feel, the menus, the inventory's refusals, the notices) are keys too, so the built-in
+profile speaks every language the engine ships; wherever a pack's file or a command took a
+literal, it takes `{"key", "args"}` (in a HUD profile an argument may be another binding's
+value; in `message.show` the arguments are plain values, or an expression of a text in a
+trigger). The language, the text size (0.75 to 2), the colour palette (the default, three for
+colour blindness, a high-contrast one) and reduced motion are a person's own, as the controls'
+bindings are: kept by the host beside them, never in the document, the state hash or the
+journal, changed while the world runs by `ui.setting`, and the pause menu's rows are that
+command. A widget's colour may name its role (friend, foe, warning, objective, health), which a
+palette remaps; the colour-blind palettes leave the menus' chrome to the packs, the
+high-contrast one replaces it too. The palettes keep 3:1 between friend and foe and between
+warning and health under the colour-blindness each is made for (Machado, Oliveira and Fernandes
+2009, `ATTRIBUTION.md`), and the tests check the numbers.
+
+Why: the document is the source of truth and holds recipes, and what follows from it is derived
+(rule 2): a player's language and size are not the world's and may never enter the hash (rule
+3); whatever the engine knows, an agent can ask for, so `ui.state` and `hud.state` report the
+language and the words by key (rule 4); a mechanism belongs in the engine and the things in
+packs (rule 16): the engine gives the format, the fallback and the commands, a pack gives its
+words. The ICU subset rather than the whole of MessageFormat: a plural and a named placeholder
+are what a HUD, a menu and a notice need, and a file that uses more is refused, naming the key,
+rather than half understood. Left to the developer: pack fonts for scripts egui's default font
+lacks, and a right-to-left layout.
+
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
 Found when `main`'s ten commits of 2026-11-21 and 22 were merged into the integration line: `main`

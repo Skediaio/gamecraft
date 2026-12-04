@@ -1030,6 +1030,15 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
         );
         let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
         let _ = std::fs::copy(dir.path("dutch.png"), out.join("pause-menu-dutch.png"));
+        // The evidence the localisation item names (`design/locale.md`): the menu in Dutch,
+        // high contrast, at 150 %.
+        let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/locale-evidence");
+        if std::fs::create_dir_all(&evidence).is_ok() {
+            let _ = std::fs::copy(
+                dir.path("dutch.png"),
+                evidence.join("pause-menu-nl-BE-150.png"),
+            );
+        }
         println!("wrote {}", out.join("pause-menu.png").display());
     }
 }
