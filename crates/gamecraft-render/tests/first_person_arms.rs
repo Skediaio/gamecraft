@@ -1,5 +1,5 @@
 //! The first person: the viewer's own body, without its head, posed by the weapon it holds
-//! (`docs/design/held-weapon.md`, *The body in the first person*; Salvo 47, 53 and 60). The
+//! (`docs/design/held-weapon.md`, *The body in the first person*). The
 //! mannequin with the example weapon in its right hand, seen through its own eyes: both hands
 //! are on the weapon, at the hip and aimed; looking down 60 degrees shows the chest and the
 //! carrier as closed surfaces (no pixel of the ground where the body is), the head, a helmet
