@@ -1034,8 +1034,8 @@ The window plays what its listener hears (`design/sound.md`, *Playback*). Decisi
   resumes it on every press.
 - **Natively, `cpal` (Apache-2.0) with a mixer of our own**: the default output device at its
   own format, voices resampled linearly and summed in the stream's callback, at most 48 at
-  once. On Linux `cpal` needs ALSA's development files to compile, which the build server, the
-  laptop and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
+  once. On Linux `cpal` needs ALSA's development files to compile, which the development machines
+  and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
   the gamepad is; the build without it, and every test, sound nothing through a null output.
   *Done 2026-12-03:* the code compiles; on in the release binaries (*Native sound output:
   opt-in for development builds*, below).
@@ -4740,7 +4740,7 @@ of *Separable parts*. `docs/design/clips.md`, *The first person*, has the whole.
 ### 2026-12-03: Native sound output: opt-in for development builds, on in the release binaries
 
 `native-audio` (`cpal` 0.18) stays an opt-in cargo feature of `apps/gamecraft`; it is not a
-default feature. The development hosts (the build pool's servers and the laptop) have no ALSA
+default feature. The development machines have no ALSA
 development files and must keep building and testing the default build, so the default build
 stays ALSA-free; what a person who downloads a release gets is another matter. Decisions:
 
@@ -4751,8 +4751,8 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
 - **On in the release binaries and the AppImage**: `release.yml` installs `libasound2-dev` and
   builds with `--features gamecraft/native-audio`, so a downloaded window is heard. The binary
   links `libasound.so.2` dynamically (every desktop has it).
-- **Built and tested where ALSA is**: the desktop runner (`remote-build --cap audio`, often
-  off) and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
+- **Built and tested where ALSA is**: a development machine with ALSA's development files
+  and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
   tests of `gamecraft` with the feature), so the feature cannot rot. `cargo xtask ci` and the
   wasm check stay ALSA-free.
 - **Written against cpal 0.18 and compiled.** The device's own format: `f32`, `i16`, `u16`
