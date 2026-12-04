@@ -191,6 +191,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::weapon_kit_chamber,
     },
     Scenario {
+        name: "weapon-downed",
+        run: scenarios::lowered,
+    },
+    Scenario {
         name: "plate-worn",
         run: scenarios::plate_worn,
     },
