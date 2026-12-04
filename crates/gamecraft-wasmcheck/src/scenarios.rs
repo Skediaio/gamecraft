@@ -3441,3 +3441,164 @@ pub fn tick_scripts(hashes: &mut Hashes) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Two teams of three guards on a flat field, 60 m apart, in three lines of sight
+/// (`docs/design/ai.md`): red is skilled (the numbers at their best: known in half a second,
+/// a steady aim), blue is not (a quarter of the skill and the precision, three seconds to be
+/// known). The third red guard also looks for cover behind a wall: it hides and steps out to
+/// fire. The hash every 10 ticks for ten seconds, what the first guard of each team knew at
+/// tick 30 (`ai.inspect`), the cover the third red guard chose by then, and the tick of each
+/// team's first hit: the skilled team must know more at tick 30, choose cover, and hit first,
+/// or the scenario stops.
+pub fn ai_skill(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("ai-skill", 22));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let skilled = json!({"type": "behaviour", "mode": "guard", "view_range_m": 100, "reaction_s": 0.3,
+                         "spot_time_s": 0.5, "aim_settle_s": 1, "aim_error_mrad": 4,
+                         "aim_error_floor_mrad": 1});
+    let mut unskilled = json!({"type": "behaviour", "mode": "guard", "view_range_m": 100,
+                               "reaction_s": 0.3});
+    if let Some(fields) = unskilled.as_object_mut() {
+        fields.insert("skill".into(), json!(0.25));
+        fields.insert("precision".into(), json!(0.25));
+        fields.insert("spot_time_s".into(), json!(3));
+        fields.insert("aim_settle_s".into(), json!(4));
+        fields.insert("aim_error_floor_mrad".into(), json!(2));
+    }
+    for (x, behaviour) in [(0.0, &skilled), (40.0, &skilled), (80.0, &skilled)] {
+        let mut behaviour = behaviour.clone();
+        if x == 80.0 {
+            if let Some(fields) = behaviour.as_object_mut() {
+                fields.insert("cover_search_m".into(), json!(8));
+                fields.insert("team".into(), json!("red"));
+            }
+        } else if let Some(fields) = behaviour.as_object_mut() {
+            fields.insert("team".into(), json!("red"));
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Red {x}"), "at": [x, 0], "components": [
+                {"type": "character"}, {"type": "health", "max": 500, "current": 500}, rifle.clone(),
+                behaviour, {"type": "tags", "tags": ["team:red"]}]}),
+        )?;
+        let mut behaviour = unskilled.clone();
+        if let Some(fields) = behaviour.as_object_mut() {
+            fields.insert("team".into(), json!("blue"));
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Blue {x}"), "at": [x, -60], "rotation_y_deg": 180,
+                    "components": [
+                {"type": "character"}, {"type": "health", "max": 500, "current": 500},
+                rifle.clone(), behaviour, {"type": "tags", "tags": ["team:blue"]}]}),
+        )?;
+    }
+    // The wall behind the third red guard, 2 m south of it.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Wall", "at": [80, 2.5], "components": [
+            {"type": "shape", "kind": "box", "size": [3, 2.2, 1], "solid": true}]}),
+    )?;
+    let id = |name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let red: [u64; 3] = [id("Red 0")?, id("Red 40")?, id("Red 80")?];
+    let blue: [u64; 3] = [id("Blue 0")?, id("Blue 40")?, id("Blue 80")?];
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let (mut skilled_hit, mut unskilled_hit) = (None, None);
+    for step in 1..=60_u64 {
+        let tick = step * 10;
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event").and_then(Value::as_str) != Some("hit") {
+                continue;
+            }
+            let target = event.get("target").and_then(Value::as_u64);
+            let tick = event.get("tick").and_then(Value::as_u64).unwrap_or(tick);
+            if red.contains(&target.unwrap_or(u64::MAX)) && unskilled_hit.is_none() {
+                unskilled_hit = Some(tick);
+            }
+            if blue.contains(&target.unwrap_or(u64::MAX)) && skilled_hit.is_none() {
+                skilled_hit = Some(tick);
+            }
+        }
+        checkpoint(&play, hashes)?;
+        if step == 3 {
+            for (label, entity) in [("red's knowledge", "Red 0"), ("blue's knowledge", "Blue 0")] {
+                let v = run(&mut play, "ai.inspect", &json!({"entity": entity}))?;
+                let best = v
+                    .get("knowledge")
+                    .and_then(Value::as_array)
+                    .and_then(|known| {
+                        known
+                            .iter()
+                            .filter_map(|k| k.get("knowledge").and_then(Value::as_f64))
+                            .max_by(|a, b| a.total_cmp(b))
+                    })
+                    .unwrap_or(0.0);
+                if label.starts_with("red") {
+                    if best <= 0.25 {
+                        return Err(format!(
+                            "tick 30: the skilled guard does not know its enemy yet ({best})"
+                        ));
+                    }
+                } else if best >= 1.0 {
+                    return Err(format!(
+                        "tick 30: the unskilled guard is fully known already ({best})"
+                    ));
+                }
+                hashes.push((label.to_owned(), hash_text(&best.to_string())));
+            }
+            let v = run(&mut play, "ai.inspect", &json!({"entity": "Red 80"}))?;
+            let cover = v.get("cover").cloned().unwrap_or(Value::Null);
+            if cover.get("phase").and_then(Value::as_str).is_none() {
+                return Err(format!("tick 30: the third guard chose no cover: {v}"));
+            }
+            hashes.push(("cover at tick 30".to_owned(), hash_text(&cover.to_string())));
+        }
+    }
+    let (skilled_hit, unskilled_hit) = (
+        skilled_hit.ok_or_else(|| "the skilled team never hit".to_owned())?,
+        unskilled_hit.ok_or_else(|| "the unskilled team never hit".to_owned())?,
+    );
+    hashes.push((
+        "skilled team's first hit tick".to_owned(),
+        hash_text(&skilled_hit.to_string()),
+    ));
+    hashes.push((
+        "unskilled team's first hit tick".to_owned(),
+        hash_text(&unskilled_hit.to_string()),
+    ));
+    if skilled_hit >= unskilled_hit {
+        return Err(format!(
+            "the skilled team did not hit first: tick {skilled_hit} against tick {unskilled_hit}"
+        ));
+    }
+    Ok(())
+}

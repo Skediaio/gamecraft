@@ -1013,6 +1013,72 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
         Some("s"),
         "Seconds it searches after losing sight of an enemy or hearing a shot, 0 to 3600.",
     ),
+    field(
+        "skill",
+        "number",
+        None,
+        "General skill, 0 to 1: scales the reaction and spot times and how often it looks for \
+         cover again (1: as given, 0: twice as long). Left out: 1. Written only when set.",
+    ),
+    field(
+        "precision",
+        "number",
+        None,
+        "Aim precision, 0 to 1: scales the aim error only (1: as given, 0: four times as \
+         large). Left out: 1. Written only when set.",
+    ),
+    field(
+        "spot_time_s",
+        "number",
+        Some("s"),
+        "Seconds an enemy in plain view at half the view range takes to be fully known \
+         (spotted), 0 to 3600; closer, moving or firing it is known sooner, in darkness, \
+         mist or leaves later. 0: known at first sight. Default 0.",
+    ),
+    field(
+        "aim_settle_s",
+        "number",
+        Some("s"),
+        "Seconds of keeping a target in view over which its aim error falls from \
+         `aim_error_mrad` to `aim_error_floor_mrad`, 0 to 3600. 0: the aim does not settle. \
+         Default 0.",
+    ),
+    field(
+        "aim_error_floor_mrad",
+        "number",
+        Some("mrad"),
+        "The aim error of a settled aim, 0 to 1000 (at most `aim_error_mrad`). Default 0.",
+    ),
+    field(
+        "courage",
+        "number",
+        None,
+        "Courage against the stress of near misses, 0 to 1 (1: a round passing close does \
+         not stress it). Left out: 1. Written only when set.",
+    ),
+    field(
+        "cover_search_m",
+        "number",
+        Some("m"),
+        "How far around it looks for cover in combat, 0 to 100: above 0 it runs to the best \
+         cover from the threats it knows, hides, steps out to fire and goes back down; \
+         under fire (stressed) it stays down. 0: it fights in the open. Default 0.",
+    ),
+    field(
+        "calm_s",
+        "number",
+        Some("s"),
+        "Seconds without contact in which what it knows of an enemy out of sight fades \
+         away, 0 to 3600; at 0 it is forgotten at once. Left out: 30. Written only when set.",
+    ),
+    field(
+        "alertness",
+        "\"safe\"|\"aware\"|\"combat\"",
+        None,
+        "The alertness it is put in and keeps at least: `safe`, `aware` (it searches, knows \
+         an enemy, is stressed or heard a shot) or `combat` (it reacts to an enemy). Left \
+         out: safe. Written only when set (`design/ai.md`).",
+    ),
 ];
 
 const MATERIAL_FIELDS: &[Field] = &[field(
@@ -1140,10 +1206,13 @@ const KINDS: &[Kind] = &[
         summary: "A small state machine for a character: patrol, guard or idle; on seeing an \
                   enemy it reacts and fires, on hearing a shot it searches, then returns. It \
                   writes the same inputs a player does; sim.input takes it over until \
-                  sim.release.",
+                  sim.release. With the AI numbers (skill, precision, spot_time_s, courage, \
+                  cover_search_m, ...) it knows its enemies gradually, settles its aim, feels \
+                  near misses and fights from cover (design/ai.md); ai.set sets them, \
+                  ai.inspect shows what it knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware"}),
     },
     Kind {
         kind: "model",
