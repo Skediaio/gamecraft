@@ -68,9 +68,9 @@ found these gaps, now part of the milestones named:
   `asset.credits`, any SPDX id or `proprietary` is accepted, and the CC0/CC-BY rule is checked
   for this repository's own packs by a test. Decided by the developer 2026-12-04
   (`decisions.md`); being built.
-- **2D** (*Versatile engine*): a view camera with an orthographic projection as data (today
-  only the shadows use one), sprites in the world and tile maps (today sprites are only quads
-  over the screen), drawn by VisionCraft.
+- **2D** (*Versatile engine*): cameras as data are done (2026-12-04), including orthographic,
+  fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
+  world and tile maps still need VisionCraft support.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
 - **Debug drawing** (M1): lines, boxes, spheres and text in the world, put there by a command
   and seen in the window and in `view.render`, so an agent can show what it means.
@@ -1476,8 +1476,8 @@ Later examples, each for what the first five do not test (the order follows the 
 10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
     seasons. Tests many agents at once, long sessions, and saving and resuming.
 
-What they need beyond the milestones, built for them: cameras as data (orthographic, top-down,
-side), 2D sprites and tile maps (drawn by VisionCraft, which gets the feature first),
+Cameras as data (orthographic, top-down and side) are done (2026-12-04). What the examples
+still need beyond the milestones: 2D sprites and tile maps (drawn by VisionCraft),
 interface from scripts, and audio playback (with M8). The examples that exist,
 `examples/lantern` and `examples/skirmish` (*Prototypes*, above), stay and keep their hashes.
 An editor and the game-master mode as an extension are under *Extensions*.
