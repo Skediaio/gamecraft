@@ -1390,7 +1390,20 @@ the eye kept out of walls, falls and the reload's simulation (its picture is bei
 - **Fall damage**: a landing faster than a survivable speed costs health by the impact speed
   (a jump from one storey hurts, from three storeys downs), legs first once hit zones exist.
 - **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
-  takes, and an animation of the view model (with M6's clips).
+  takes, and an animation of the view model (with M6's clips). ~~The animation~~ done
+  2026-12-04 for every reload, in both persons (`design/held-weapon.md`, *A visible reload*):
+  the simulation's reload drives a sequence by hand or the weapon's own clip, fitted to the
+  reload's time; the rest was done with the inventories on 2026-12-03.
+- ~~**The weapon lowered on a toggle**~~ (the owner's play test of 2026-12-04, item 54: a key
+  that lowers the weapon, as military simulators have): done 2026-12-04. With a weapon in the
+  hands `raise_held` is the simulation's toggle (`sim.input`'s `raise_held`), nothing fires
+  until the weapon is up, and the pose is drawn in both persons
+  (`design/held-weapon.md`, *Lowered on a toggle*). Open from it: the pose's numbers are
+  estimates for the play test.
+- ~~**The weapon down while it runs**~~ (the same play test, item 55: a runner carries its
+  weapon across its chest): done 2026-12-04. The simulation puts a running character's weapon
+  down (`sim.state`'s `weapon_down`), nothing fires until the run stops and the weapon is up,
+  and both persons draw the pose (`design/held-weapon.md`, *The run pose*).
 
 **Done when:** a pack's menus (start, pause, settings, key bindings), HUD and inventory are data,
 drawn with egui in the window and headless, every element operable through commands, and every

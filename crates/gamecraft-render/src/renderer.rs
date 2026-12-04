@@ -23,6 +23,7 @@ use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
 use crate::pose::Motion;
+use crate::reload::ReloadPose;
 use crate::reticle;
 use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
@@ -1446,6 +1447,8 @@ fn hold_kit(
             left_socket,
             sight: sight_of(own, carried.sight_m),
             eye_relief_m: carried.hold.eye_relief_m as f32,
+            well: frame(crate::reload::WELL_SOCKET),
+            handle: frame(crate::reload::HANDLE_SOCKET),
         },
         note,
     ))
@@ -1990,6 +1993,13 @@ pub struct WorldRenderer {
     /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
     /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
     raised: BTreeMap<EntityId, f32>,
+    /// The reloads under way, by entity ([`Self::set_reloads`]).
+    reloads: BTreeMap<EntityId, ReloadPose>,
+    /// How far each character's weapon is down, by entity ([`Self::set_down`]).
+    downs: BTreeMap<EntityId, hold::Down>,
+    /// What the last frame moved of a weapon's nodes for a reload played by hand, by entity
+    /// and node ([`Self::reload_offsets`]).
+    reload_offsets: BTreeMap<(EntityId, String), Vec3>,
     /// What the last frame or picture did for the characters that hold a weapon in the right
     /// hand, by entity ([`WorldRenderer::hold_of`]).
     holds: BTreeMap<EntityId, HeldPose>,
@@ -2536,6 +2546,9 @@ impl WorldRenderer {
             setup_problems,
             bodies: BTreeMap::new(),
             raised: BTreeMap::new(),
+            reloads: BTreeMap::new(),
+            downs: BTreeMap::new(),
+            reload_offsets: BTreeMap::new(),
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
             held_parts: BTreeMap::new(),
@@ -3986,6 +3999,43 @@ impl WorldRenderer {
         self.out = out;
     }
 
+    /// The reloads under way, by entity (`docs/design/held-weapon.md`, *A visible reload*):
+    /// from the next frame on, each character's weapon is tilted and its support hand plays
+    /// the reload over the reload's own time; a weapon whose file has a clip for it plays
+    /// that clip, fitted to the time, and one without has its magazine and charging handle
+    /// moved by hand ([`crate::reload`]). From what the simulation says
+    /// (`gamecraft_sim::Sim::reload_of`); nothing of it is kept in a document or hashed.
+    /// Replaces what was set; nothing is set at first.
+    pub fn set_reloads(&mut self, reloads: BTreeMap<EntityId, ReloadPose>) {
+        self.reloads = reloads;
+    }
+
+    /// How far each character's weapon is down, by entity
+    /// (`docs/design/held-weapon.md`, *Lowered on a toggle* and *The run pose*): from the next
+    /// frame on, a character whose weapon is lowered on a toggle holds it low against its
+    /// chest with the muzzle down, and one whose weapon is down by a run holds it low and
+    /// across; both off the sights whatever the aim says, each by its amount (0 up to 1
+    /// down, met over the weapon's raise time as it comes up). From what the simulation says
+    /// (`gamecraft_sim::Sim::weapon_down`); the amounts are the host's, nothing is kept.
+    /// Replaces what was set; nothing is set at first.
+    pub fn set_down(&mut self, downs: BTreeMap<EntityId, hold::Down>) {
+        self.downs = downs;
+    }
+
+    /// What was set for `id`'s weapon ([`Self::set_down`]): the amounts drawn, `None` while
+    /// nothing was set for it.
+    pub fn down_of(&self, id: EntityId) -> Option<hold::Down> {
+        self.downs.get(&id).copied()
+    }
+
+    /// What the last frame or picture moved of the weapons' nodes for a reload played by
+    /// hand (a file without a clip for it): the magazine's and the charging handle's offsets
+    /// from their rest, in the weapon's own axes, by entity and node (by base name). Empty
+    /// while nothing reloads, and for a weapon whose clip plays it.
+    pub fn reload_offsets(&self) -> &BTreeMap<(EntityId, String), Vec3> {
+        &self.reload_offsets
+    }
+
     /// How many items draw loose parts now (a count for tests).
     pub fn loose_items(&self) -> usize {
         self.loose_items.len()
@@ -4083,6 +4133,8 @@ impl WorldRenderer {
             hands,
             hidden,
             raised,
+            reloads,
+            downs,
             holds,
             gear,
             ..
@@ -4140,7 +4192,15 @@ impl WorldRenderer {
                         None => f32::from(target),
                     };
                     raised.insert(*id, amount);
-                    if let Some(report) = rig.skeleton.hold(&mut drawn, &motion, &kit, amount) {
+                    let reload = reloads.get(id).map(|r| hold::Reload {
+                        done: r.done as f32,
+                        empty: r.empty,
+                    });
+                    let down = downs.get(id).copied().unwrap_or(hold::Down::UP);
+                    if let Some(report) = rig
+                        .skeleton
+                        .hold(&mut drawn, &motion, &kit, amount, reload, down)
+                    {
                         held_now.insert(*id, report);
                     }
                 }
@@ -4846,9 +4906,101 @@ impl WorldRenderer {
         }
         // What the simulation holds and what is out in the world win over the plays, except
         // a part a play is moving at this time: its clip shows until it is over.
+        self.reload_rows();
         self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
+    }
+
+    /// Plays the reloads under way ([`Self::set_reloads`]) on the weapon's own model: a file
+    /// with a clip for it plays the clip from where the reload is, fitted to the reload's time
+    /// as a shot's clip is to its cycle ([`playback::fit`]); a file without one has its
+    /// magazine and its charging handle moved by the procedural sequence ([`crate::reload`]).
+    fn reload_rows(&mut self) {
+        if self.reloads.is_empty() {
+            return;
+        }
+        let Self {
+            renderer,
+            built,
+            models,
+            playback: _,
+            posed,
+            reloads,
+            reload_offsets,
+            hands,
+            last_world,
+            ..
+        } = self;
+        reload_offsets.clear();
+        for (entity, reload) in reloads {
+            for row in built.rows_of(
+                *entity,
+                true,
+                true,
+                picture_slot(last_world.as_ref(), hands, *entity),
+            ) {
+                let Some(Ok(m)) = models.get(row.asset) else {
+                    continue;
+                };
+                let Some(animation) = &m.animation else {
+                    continue;
+                };
+                let has = |name: &str| animation.clip(name).is_some();
+                match crate::reload::clip_name(reload.empty, has) {
+                    Some(name) => {
+                        let Some(clip) = animation.clip(name).and_then(|i| animation.clips.get(i))
+                        else {
+                            continue;
+                        };
+                        let fit = playback::fit(f64::from(clip.duration), Some(reload.total_s));
+                        let since = reload.done * reload.total_s;
+                        if since.is_finite() && since >= 0.0 {
+                            pose_row(
+                                renderer,
+                                row,
+                                &m.movers,
+                                Some((&animation.rig, clip, fit.clip_time(since), false)),
+                                None,
+                                posed,
+                            );
+                        }
+                    }
+                    None => {
+                        // The magazine's node: the one the launcher's `drops` names, else the
+                        // agreed name.
+                        let magazine = last_world
+                            .as_ref()
+                            .and_then(|w| {
+                                w.entity(*entity)
+                                    .and_then(|e| crate::held_item::launcher_of(w, e))
+                            })
+                            .and_then(|launcher| launcher.drops.as_ref())
+                            .map(|d| d.node.as_str())
+                            .filter(|node| !node.is_empty())
+                            .unwrap_or(crate::reload::MAGAZINE_NODE);
+                        let phase = crate::reload::pose_at(reload.done as f32, reload.empty);
+                        for (base, offset) in [
+                            (magazine, phase.magazine_offset()),
+                            (crate::reload::HANDLE_NODE, phase.handle_offset()),
+                        ] {
+                            let Some(node) = node_of(animation, base) else {
+                                continue;
+                            };
+                            if offset.length_squared() <= 0.0 {
+                                continue;
+                            }
+                            reload_offsets.insert((*entity, base.to_owned()), offset);
+                            let mut space = animation.rig.rest_space();
+                            if let Some(at) = space.get_mut(node) {
+                                *at = Mat4::from_translation(offset) * *at;
+                            }
+                            pose_row_space(renderer, row, &m.movers, node, &space, posed);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Puts every held part of a launcher's model at the last pose of its state's clip
@@ -6124,7 +6276,11 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
             top_round(&mut out, asset);
         }
     }
+    // The nodes a reload by hand moves, where the file has them: the magazine's and the
+    // charging handle's ([`crate::reload`]), for a weapon without a clip for it.
     for nodes in out.values_mut() {
+        nodes.push(crate::reload::MAGAZINE_NODE.to_owned());
+        nodes.push(crate::reload::HANDLE_NODE.to_owned());
         nodes.sort();
         nodes.dedup();
     }
@@ -6691,6 +6847,37 @@ fn pose_row(
             (Some(_), None) => with_kick,
         };
         if matrix != rest {
+            r.set_instance(item.item, index as usize, matrix);
+            posed.push((item.item, index, rest));
+        }
+    }
+}
+
+/// Puts the items of `row` that move with the animated node `node` where the rig's nodes at
+/// `space` have it (the rest with the node moved); the other items as they are.
+fn pose_row_space(
+    r: &mut vc::Renderer,
+    row: RowRef<'_>,
+    movers: &[Mover],
+    node: usize,
+    space: &[Mat4],
+    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+) {
+    let Some(&rest) = row.instances.get(row.at) else {
+        return;
+    };
+    let Some(mover) = movers.iter().find(|m| m.node == node) else {
+        return;
+    };
+    for item in row.items {
+        if item.mover != Some(node) {
+            continue;
+        }
+        let Some(&index) = item.order.get(row.at) else {
+            continue;
+        };
+        let matrix = rest * mover.motion(space);
+        if matrix.is_finite() && matrix != rest {
             r.set_instance(item.item, index as usize, matrix);
             posed.push((item.item, index, rest));
         }

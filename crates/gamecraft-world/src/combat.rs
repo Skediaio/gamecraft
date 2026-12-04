@@ -197,10 +197,20 @@ pub struct Launcher {
     /// launcher takes it. Left out: `reload_s` for both. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_empty_s: Option<f64>,
+    /// Seconds the weapon takes to come up, from lowered (`sim.input`'s `raise_held`) or
+    /// from the run's pose, above 0 and at most [`LAUNCHER_TIME_MAX_S`]; nothing fires until
+    /// it is up, and a shot asked meanwhile fires once it is (`docs/design/held-weapon.md`,
+    /// *Lowered on a toggle*). Left out: 0.25 s. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raise_s: Option<f64>,
 }
 
 /// Most weapons a character can carry.
 pub const WEAPON_SLOTS_MAX: usize = 8;
+
+/// The seconds a weapon takes to come up from lowered or from the run's pose when its
+/// `raise_s` says nothing (0.25 s).
+pub const RAISE_S: f64 = 0.25;
 /// Most characters in a weapon slot's name.
 pub const WEAPON_NAME_MAX_CHARS: usize = 32;
 
@@ -469,11 +479,18 @@ impl Default for Launcher {
             pattern: None,
             chamber: false,
             reload_empty_s: None,
+            raise_s: None,
         }
     }
 }
 
 impl Launcher {
+    /// The seconds the weapon takes to come up from lowered or from the run's pose: its
+    /// `raise_s`, else [`crate::combat::RAISE_S`] (0.25 s).
+    pub fn raise_time_s(&self) -> f64 {
+        self.raise_s.unwrap_or(RAISE_S)
+    }
+
     /// The `magazine` of a launcher that says none: what a fed launcher must leave alone,
     /// its capacity being its magazine item's.
     pub const DEFAULT_MAGAZINE: u32 = 10;
@@ -564,6 +581,16 @@ impl Launcher {
         if let Some(seconds) = self.reload_empty_s {
             ctx.range(
                 "launcher.reload_empty_s",
+                seconds,
+                0.0,
+                LAUNCHER_TIME_MAX_S,
+                " seconds",
+            )?;
+        }
+        if let Some(seconds) = self.raise_s {
+            ctx.positive("launcher.raise_s", seconds, " seconds")?;
+            ctx.range(
+                "launcher.raise_s",
                 seconds,
                 0.0,
                 LAUNCHER_TIME_MAX_S,

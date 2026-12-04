@@ -774,6 +774,56 @@ impl Host {
                 .live()
                 .and_then(|sim| camera.followed().and_then(|(id, _)| sim.input(id)))
                 .is_some_and(|i| i.aiming);
+        // The reloads under way, as the simulation says of them: the followed character's
+        // for what it holds in the first person, and every character's for the pose.
+        let followed = hidden.and_then(|_| camera.followed().map(|(id, _)| id));
+        let reloads = self
+            .session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        let r = sim.reload_of(id)?;
+                        Some((
+                            id,
+                            crate::host::ReloadState {
+                                done: r.done,
+                                empty: r.empty,
+                                total_s: r.total_s,
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reload = self.session.live().and_then(|sim| {
+            followed
+                .filter(|_| hidden.is_some())
+                .and_then(|id| sim.reload_of(id))
+                .map(|r| crate::host::ReloadState {
+                    done: r.done,
+                    empty: r.empty,
+                    total_s: r.total_s,
+                })
+        });
+        // The weapons that are down, as the simulation says of them.
+        let downs = self
+            .session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let down = self.session.live().and_then(|sim| {
+            followed
+                .filter(|_| hidden.is_some())
+                .and_then(|id| sim.weapon_down(id))
+                .map(crate::host::DownState::of)
+        });
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton; nothing when nothing plays.
         let world = self.session.current_world();
@@ -957,6 +1007,7 @@ impl Host {
             time_s,
             hidden,
             aiming,
+            reload,
             focus,
             held_view,
             map,
@@ -964,6 +1015,9 @@ impl Host {
             shadow_filter,
             shadow_radius_m,
             exposure,
+            reloads,
+            downs,
+            down,
             bodies,
             hands: self.session.live().map_or_else(Default::default, |sim| {
                 sim.carried_weapons()

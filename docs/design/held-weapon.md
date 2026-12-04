@@ -111,7 +111,8 @@ follows: the lift of the decals, sized for the standard buffer (`decals.rs`), ca
 
 ## The motions
 
-All of it is for the picture only: the simulation never hears of it.
+Except the two the simulation keeps (the weapon lowered on a toggle and the run's pose, both
+below), all of it is for the picture only: the simulation never hears of it.
 
 | Motion | Number |
 |---|---|
@@ -123,8 +124,11 @@ All of it is for the picture only: the simulation never hears of it.
 | the eye aimed | `AIM_EYE_FOLLOW` 0.6 (an **estimate**): aimed, the camera turns by that share of the weapon's sway (times the aim's amount) and the weapon by the whole of it, so the sight's axis is `1 - AIM_EYE_FOLLOW` of the sway off the view's axis (*Aimed, the eye is steadier than the weapon*) |
 | the walk's sway | `WALK_SWAY_DEG` 0.3 degrees (an **estimate**) at `WALK_SPEED_MPS`, aimed only (times the aim's amount), on the bob's cadence and its cap (`BOB_RUN_SHARE`); added to the lag |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
-| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
+| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon turns about the end of its stock (`LOWER_PIVOT_M`: up and behind its origin), its muzzle coming down `LOWER_DEG` 40 degrees, and drops `LOWER_M` 0.2 m, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29; turned about the stock's end since 2026-12-04, so the stock stays by the shoulder instead of swinging into the eye) |
+| lowered on a toggle | the simulation's (`sim.input {raise_held: true}`, a toggle; *Lowered on a toggle*): third person `LOWERED_PITCH_DEG` -65 and `LOWERED_YAW_DEG` 50 degrees, the grip brought towards the middle and down (`LOWERED_GRIP_M`) and stepped towards the support hand's shoulder until that hand reaches the handguard, over the launcher's `raise_s` (0.25 s by default); crouched `LOWERED_CROUCHED_DEG` -50 and 10 beside the knees, blended by how upright the body is; first person a pose of its own, `DOWN_M` `[0.14, -0.30, -0.30]` m from the eye and `DOWN_DEG` `[-35, 30, 0]` degrees: the weapon lies across the lower view from the right, its stock turned out past the right edge (all **estimates**) |
+| the run's pose | the simulation's too (*The run pose*): third person `RUN_PITCH_DEG` -45 and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`, low and across the chest; first person `RUN_M` `[0.14, -0.32, -0.34]` m and `RUN_DEG` `[-35, 40, 10]` degrees: lower and further ahead, turned further across, the muzzle out of the view at the lower left (all **estimates**) |
 | the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
+| the reload | below, *A visible reload*: the weapon tilted (`TILT_YAW_DEG` 20, `TILT_PITCH_DEG` 30, `TILT_ROLL_DEG` -25 degrees, an **estimate**) and brought in `PULL_M` 0.12 m towards the body's middle, over the reload's own time |
 
 The bob's numbers come from a play test (2026-11-29): with the bob proportional to the speed,
 up to twice, and its rate the speed over the stride, running swung the weapon twice as far and
@@ -360,9 +364,103 @@ standing does; its eye is high enough.
 Nothing is cast while nothing plays (the index is the simulation's): in a stopped world the
 weapon is held as the picture's pose says.
 
+## A visible reload
+
+Asked for by the owner on 2026-12-04 (the weapon reloaded without anything moving). A reload
+plays a pose sequence over **the reload's own time**, in the third person and in the first,
+driven by the simulation's reload: the simulation keeps it (a weapon held as an item: the
+weapon slots' reload, `reload_s` or `reload_empty_s` plus the `access_s` of the slot the
+magazine comes from; a plain launcher: the reload its last round starts), and
+`gamecraft_sim::Sim::reload_of` reads how far it is (`done`, 0 to 1), its whole time and
+whether the weapon was empty. `sim.state` lists it under the character as
+`reload: {done, total_s, left_s, empty}`, only while one is. No state is kept twice, so no
+hash moved. The window and `view.render` hand it to the renderer every frame
+(`WorldRenderer::set_reloads`, and `RenderRequest.reload` for what the first person holds).
+
+**The sequence** (`gamecraft_render::reload`, a pure function of the phase): the weapon tilts
+about its grip, so the right hand keeps it, turned to the left and up and rolled so that the
+well faces the support hand, and is brought in towards the body's middle, that the hand
+reaches; the support hand leaves the handguard for the magazine well (0.16 of the reload),
+draws the magazine (0.28), carries it to the pouch and is back at the well with the full one
+at the half, seats it (0.64) and goes back to the handguard; a weapon that ran empty goes on
+to the charging handle (0.76), pulls it (0.86) and lets it go (0.93). The magazine part moves
+with the hand while it is drawn, carried and seated (its node, the one `drops` names or
+`magazine`); the charging handle (the node `charging_handle`) moves back 0.10 m with the
+pull. The numbers are **estimates**, to be matched by looking at the picture
+(`tests/weapon_states.rs` writes five stills of a reload in each person).
+
+**The sockets.** The support hand finds the well at `socket_magazine_well` and the handle at
+`socket_charging_handle` of the weapon's file, as the handguard is `socket_handguard`; a
+weapon without them keeps its support hand on the handguard while it reloads.
+
+**A clip instead.** A weapon whose file has a clip named `reload` (or `reload_empty`, played
+for a weapon that ran empty where the file has it) plays that clip instead, from where the
+reload is, fitted to the reload's time as a shot's clip is to its cycle (*Its clips*): the
+window no longer starts the clip from the shot that began the reload, it follows the
+simulation's phase, so a picture at any tick shows the reload as it is. A file without a clip
+plays the sequence by hand.
+
+## Lowered on a toggle
+
+Asked for by the owner on 2026-12-04 (the play test's item 54: a key that lowers the weapon,
+as military simulators have). With a weapon in its hands, **`raise_held` is a toggle the
+simulation keeps**: a press lowers the weapon, the next raises it over the launcher's
+`raise_s` (a field of the `launcher`, above 0 and at most 60 s, 0.25 s by default, rounded to
+whole ticks as a switch's time is), and a press while it comes up puts it back down. A
+character without a weapon in its hands spends the press without effect. **Nothing fires
+until the weapon is up**, whatever the trigger does: a trigger clicked or held while it is
+down is a shot asked for, made once in the tick the weapon is up (a click, or the first tick
+of a hold). The first tick of a raise counts for itself, so a press at tick N has the weapon
+up at N plus the raise's ticks, and the shot asked for goes in that tick. A run that starts
+before the weapon is up puts it back down, and the shot asked for goes with the raise: it
+fires when the weapon comes up, not at the end of a run nobody aimed. (The Skirmish's
+scripted player fires for half a second a fight for this reason: it arrives running, and its
+first shot goes 15 ticks after the run stops.) The simulation
+keeps who is down, who is coming up and who asked for a shot (`gamecraft_sim::lower`),
+hashed after its own mark and only while any of them is, so a world and a script that never
+lower a weapon keep every hash. `sim.state` lists it under the character as
+`weapon_down: {by, raising_s, raise_s}` (`by` is `"lowered"` or `"run"`, *The run pose*;
+`raising_s` is 0 while it stays down), only while it is; `Sim::weapon_down` is what the
+window and `view.render` read each frame (`WorldRenderer::set_down`, and `RenderRequest.down`
+for the first person), as the reload is read (*A visible reload*). The key is the held view's
+too (*Held view*): with a view item in the hands it raises the view; with a weapon it lowers
+the weapon.
+
+**The pose** (`gamecraft_render::hold`): lowered, the weapon turns its muzzle 65 degrees down
+and 50 degrees across the body, its grip coming down and towards the middle
+(`LOWERED_GRIP_M`), and is stepped towards the support hand's shoulder until that hand
+reaches the handguard (a weapon with a long handguard stays closer to the shoulder). Crouched,
+the knees are in the way, so it is less steep and less across (`LOWERED_CROUCHED_DEG`,
+blended by how upright the body is). The weapon is off the sights whatever the aim says: the
+aim's amount is scaled by how far it is down. Through the eyes the weapon has a pose of its
+own (`DOWN_M`, `DOWN_DEG`): it lies across the lower view from the right, its muzzle down
+towards the left and its stock turned out past the right edge of the view (a stock rises
+behind the origin as the muzzle drops, and beside the eye it would fill the view), from
+wherever it was, the sights included. A lying body is never drawn lowered. All of it
+**estimates**, for the play test.
+
+## The run pose
+
+Asked for by the owner on 2026-12-04 (item 55: a running character carries its weapon across
+its chest, not at the aim). **The simulation says when**: a character that runs (its input's
+`run`, with a way to go, standing: `stance.md`) has its weapon down by the run
+(`by: "run"`), and the toggle's rule holds: nothing fires while it is down, and the weapon
+comes up over `raise_s` once the run stops, so the first shot after a run waits for the
+raise; a trigger held through a run fires on the first tick the weapon is up. A trigger
+clicked while it runs is a shot asked for, as for the toggle. The run's pose is kept apart
+from a toggle's (`by`), and with both on the run's is drawn. Prone never runs, so it is never
+down by the run; a character without a weapon runs as it did.
+
+**The pose**: low and across the chest, the muzzle to the left and down (`RUN_PITCH_DEG` -45
+and `RUN_YAW_DEG` 65 degrees at `RUN_GRIP_M`), the weapon's frame and with it where the hands
+are put; through the eyes the weapon lies lower and further ahead than lowered, turned
+further across to the left with its muzzle out of the view at the lower left (`RUN_M`,
+`RUN_DEG`), off the sights. All **estimates**, for the play test.
+
 ## The simulation
 
-Nothing of the picture reaches the simulation except one input field: `sim.input {aiming: true}`
+Besides the two the simulation keeps (*Lowered on a toggle* and *The run pose*), nothing of
+the picture reaches the simulation except one input field: `sim.input {aiming: true}`
 (*The control protocol*) makes the character's shots disperse over `AIM_DISPERSION_SHARE` 0.25
 of its launcher's cone (the same draw in a narrower cone; hip fire is four times as wide). The
 share is taken of what the posture's spread leaves (`stance.md`: a crouched character that aims
@@ -394,9 +492,10 @@ action.
 ## Its clips
 
 The held weapon's own clips are named and driven like any weapon's (`clips.md`): `fire` plays
-from the shot, fitted to the launcher's `rate_s`, a reload from the shot that emptied the
-magazine, fitted to `reload_s`, and the moving parts (a bolt carrier, a charging handle, a
-trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
+from the shot, fitted to the launcher's `rate_s`; a reload (`reload`, or `reload_empty` for a
+weapon that ran empty) follows the simulation's reload from its first tick to its last, fitted
+to the reload's own time (*A visible reload*), and the moving parts (a bolt carrier, a
+charging handle, a trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
 opens, the bolt held back on an empty magazine) and its loose ones (spent cases, the magazine
 let fall) are drawn in the first person as in any picture (`clips.md`, *Held part states* and
 *Loose parts*), from the same `PartsState`. The simulation throws a loose part from the
@@ -412,8 +511,10 @@ kicked whole (`place_held`): the kick moves the root, the clip its parts.
 
 `view.render` with `follow: {view: "first_person"}` draws what the followed character carries
 as the window does: at the hip, or aimed when the character's stored input holds `aiming` (the
-answer's camera then has the narrowed field of view). A picture has no solids index: nothing
-keeps the weapon out of a wall in it (below).
+answer's camera then has the narrowed field of view), and tilted while its weapon reloads, as
+the simulation says the reload is (*A visible reload*); the other characters' weapons reload
+in the picture too. A picture has no solids index: nothing keeps the weapon out of a wall in
+it (below).
 
 ## Held view: looking through what the character carries
 
@@ -463,7 +564,9 @@ them beside the models; one that is missing is not drawn and is a problem line.
 
 `raise_held` (B, the pad's north button: a key nothing was on, the first letter of what the view
 is for; held by default, a `toggle` where a controls file binds it so, `controls.md`) raises the
-view while it is on. The window raises it when the player looks through its own character's eyes
+view while it is on. With a weapon in the hands and nothing that has a view of its own, the
+key is the simulation's toggle that lowers the weapon (*Lowered on a toggle*): the window
+sends the press for its tick and the simulation keeps the state. The window raises it when the player looks through its own character's eyes
 (the first person, not the game master's camera), the character's hands are free (not on a
 vault) and it is not down; the stance does not matter, lying is how binoculars are used in the
 field. It lowers with the key, with another item in the hands (a swap), with the third person,

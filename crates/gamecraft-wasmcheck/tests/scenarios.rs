@@ -58,6 +58,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-switched",
             "weapon-kit",
             "weapon-kit-chamber",
+            "weapon-downed",
             "plate-worn",
         ]
     );
