@@ -36,6 +36,14 @@
 //!   world is one fixed body at the origin of the physics world, made when a joint to the
 //!   world is, that every such joint holds on to. Its limits, its motor and the impulse it
 //!   carried are the library's own.
+//! - **Vehicles** ([`Physics::sync_vehicle`], [`Physics::step_vehicles`]): the library's
+//!   ray-cast vehicle controller, one per vehicle, over a body that exists already. Each
+//!   wheel is a ray cast down from where the component hangs it, a spring over what the ray
+//!   meets and a tyre that holds sideways and rolls forward; what a driver asks is
+//!   [`VehicleInput`], given at every step. The controller runs after the library's step of
+//!   a tick, so its rays meet a world that is up to date, and its impulses move the body in
+//!   the next step; the adapter adds what the controller has not, the rolling resistance and
+//!   the drag of the air, and keeps a body on its springs awake.
 //!
 //! # The fence
 //!
@@ -61,12 +69,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use gamecraft_math::{Portable, StateHasher, rad_to_deg};
+use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
 use gamecraft_world::limits::{
-    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M,
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M, VEHICLE_DRAG_MAX,
+    VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_WHEELS_MAX, WHEEL_DAMPING_MAX,
+    WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_STIFFNESS_MAX,
+    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
+use rapier::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier::dynamics::{
     GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
     RigidBodyBuilder, RigidBodyHandle,
@@ -79,8 +91,9 @@ use rapier::geometry::{
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
 use rapier::parry::shape::Shape as LibraryShape;
-use rapier::pipeline::PhysicsWorld;
+use rapier::pipeline::{PhysicsWorld, QueryFilter};
 use rapier3d_f64 as rapier;
+use serde::{Deserialize, Serialize};
 
 use crate::{DT, GRAVITY_MPS2, SimError, TICK_HZ};
 
@@ -137,6 +150,23 @@ const LOW: u32 = 0x0000_FFFF;
 /// The layers of the bodies too heavy to push: the high half.
 const HIGH: u32 = 0xFFFF_0000;
 
+/// The direction a wheel's suspension hangs in, in the entity's own frame: straight down
+/// its own y.
+const SUSPENSION_DIRECTION: [f64; 3] = [0.0, -1.0, 0.0];
+/// The axle of a wheel, in the entity's own frame: the entity's own x, its right, so that
+/// the wheel rolls towards the entity's -z, its facing (the library takes a wheel's forward
+/// as the ground normal crossed with its axle, and y cross x is -z), and a positive steering
+/// angle turns it towards -x, the left, as a positive yaw turns the entity.
+const WHEEL_AXLE: [f64; 3] = [1.0, 0.0, 0.0];
+/// How much of the sideways velocity at a contact a wheel's tyre resists per unit of
+/// suspension force: the library's own default (1).
+const SIDE_FRICTION_STIFFNESS: f64 = 1.0;
+/// Most a wheel's spring may push with, for each kilogram of the body, newtons: a thousand
+/// times its weight, so the spring of any sensible vehicle is never cut and a spring given
+/// the largest numbers the document allows cannot throw the body (the library caps the
+/// force it applies).
+const SUSPENSION_FORCE_MAX_PER_KG: f64 = 1.0e4;
+
 /// The components of a vector, then a quaternion's `w`, for the sentences.
 const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
 
@@ -184,6 +214,14 @@ impl Velocity {
     /// Whether the body is at rest, to the bit.
     pub fn is_zero(&self) -> bool {
         self.linear.iter().chain(&self.angular).all(|v| *v == 0.0)
+    }
+
+    /// Whether every number of the velocity is finite.
+    pub fn is_finite(&self) -> bool {
+        self.linear
+            .iter()
+            .chain(&self.angular)
+            .all(|v| v.is_finite())
     }
 }
 
@@ -637,6 +675,220 @@ pub struct JointState {
     pub torque_nm: f64,
 }
 
+/// A wheel as the simulation hands it over: the document's wheel, checked at the fence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelSpec {
+    /// Where it hangs, in the entity's own frame, metres from its base.
+    pub position: [f64; 3],
+    /// Its radius, metres.
+    pub radius: f64,
+    /// The rest length of its spring, metres.
+    pub rest_length: f64,
+    /// Its stiffness: newtons per metre of compression, per kilogram of the body.
+    pub stiffness: f64,
+    /// Its damping: newtons per metre per second, per kilogram of the body.
+    pub damping: f64,
+    /// Its tyre's grip: the most friction impulse for each unit of suspension impulse.
+    pub friction_slip: f64,
+    /// Whether the engine drives it.
+    pub drive: bool,
+    /// Whether it steers.
+    pub steer: bool,
+}
+
+/// A vehicle as the simulation hands it over: the document's component, degrees become
+/// radians.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VehicleSpec {
+    /// Its wheels, in the order the document lists them.
+    pub wheels: Vec<WheelSpec>,
+    /// How far a steering wheel turns at full lock, radians, within a quarter turn.
+    pub max_steer: f64,
+    /// The most the engine pushes with at full throttle, newtons, over the driven wheels.
+    pub engine_force_n: f64,
+    /// The most the brakes hold back with at full brake, newtons, over the wheels.
+    pub brake_force_n: f64,
+    /// The rolling resistance: the share of the weight that holds the vehicle back while its
+    /// wheels are on the ground.
+    pub rolling_resistance: f64,
+    /// The drag of the air, newtons per (m/s)^2 of speed.
+    pub drag: f64,
+}
+
+/// What a driver asks of a vehicle, until the record is replaced ([`crate::Sim`]'s
+/// `sim.input` for an entity with a `vehicle` component): it holds until replaced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VehicleInput {
+    /// -1 (reverse) to 1 (forward): the share of the engine's force.
+    pub throttle: f64,
+    /// -1 (right) to 1 (left): the share of the steering wheels' lock, as a positive yaw
+    /// turns left.
+    pub steer: f64,
+    /// 0 to 1: the share of the brakes' force.
+    pub brake: f64,
+}
+
+impl VehicleInput {
+    /// Nothing asked.
+    pub const ZERO: VehicleInput = VehicleInput {
+        throttle: 0.0,
+        steer: 0.0,
+        brake: 0.0,
+    };
+
+    /// Whether anything is asked: a throttle or a brake (a steering angle alone moves
+    /// nothing).
+    pub fn asks(&self) -> bool {
+        self.throttle != 0.0 || self.brake > 0.0
+    }
+
+    /// The input with each share brought back into its range (the fence trusts nothing it
+    /// is handed, even though the simulation refused the rest).
+    pub fn clamped(self) -> VehicleInput {
+        VehicleInput {
+            throttle: self.throttle.clamp(-1.0, 1.0),
+            steer: self.steer.clamp(-1.0, 1.0),
+            brake: self.brake.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// A wheel of a vehicle as the last step left it ([`Physics::vehicle`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelState {
+    /// Whether the wheel's ray met something in the last step.
+    pub contact: bool,
+    /// The entity whose collider the ray met, `None` for the terrain, for a ground that is
+    /// nobody's collider, and in the air.
+    pub on: Option<EntityId>,
+    /// Where the ray met it, metres in the world; the end of the ray in the air.
+    pub point: [f64; 3],
+    /// The normal of what it met, out of it (up, on flat ground); straight up in the air.
+    pub normal: [f64; 3],
+    /// How long the suspension is, metres: its rest length less what it is compressed.
+    pub suspension_m: f64,
+    /// How far the wheel is turned, degrees: positive to the left.
+    pub steer_deg: f64,
+    /// The force its spring gave the body in the last step, newtons; 0 in the air.
+    pub force_n: f64,
+    /// How fast the tyre slides sideways over what it stands on, metres per second; 0 in the
+    /// air. A tyre that holds is under a few tenths; a tyre that slides is over one.
+    pub slip_mps: f64,
+    /// How far the wheel has rolled about its axle, degrees within 0 to 360, counted from
+    /// where the vehicle was made: for the picture.
+    pub spin_deg: f64,
+    /// The impulse the wheel gave the body along its rolling direction in the last step,
+    /// newton-seconds (the engine's push or the brake's hold).
+    pub forward_impulse_ns: f64,
+    /// The impulse it gave the body along its axle in the last step, newton-seconds: what
+    /// keeps it on its path, and what it could not give when it slides.
+    pub side_impulse_ns: f64,
+}
+
+/// A vehicle as the last step left it ([`Physics::vehicle`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VehicleState {
+    /// The entity.
+    pub id: EntityId,
+    /// How fast it goes along its own facing (the entity's -z, turned with it), metres per
+    /// second: negative when it reverses.
+    pub speed_mps: f64,
+    /// How fast it turns about its own up, degrees per second: positive to the left.
+    pub yaw_rate_dps: f64,
+    /// At rest, and not stepped until something touches it (a vehicle on its wheels is kept
+    /// awake, so this is false unless it lies on its side or its roof).
+    pub sleeping: bool,
+    /// Its wheels, in the order the document lists them.
+    pub wheels: Vec<WheelState>,
+}
+
+/// A vehicle of the physics world: the library's controller over the entity's body, with the
+/// numbers it was made from.
+#[derive(Clone)]
+struct Vehicle {
+    /// The chassis: the entity's body.
+    chassis: RigidBodyHandle,
+    /// What it was made from: the same spec keeps a controller, another makes it again.
+    spec: VehicleSpec,
+    /// The library's own controller.
+    controller: DynamicRayCastVehicleController,
+}
+
+impl Vehicle {
+    /// Hands an input to the controller's wheels: each steering wheel its share of the lock,
+    /// each driven wheel its share of the engine's force, each wheel its share of the
+    /// brakes' force as a cap on the impulse it may give in a step (the library's brake is an
+    /// impulse, the document's a force).
+    fn feed(&mut self, input: &VehicleInput, dt: f64) {
+        let wheels = self.spec.wheels.len();
+        let driven = self.spec.wheels.iter().filter(|wheel| wheel.drive).count();
+        let share = |force: f64, over: usize| {
+            if over == 0 { 0.0 } else { force / over as f64 }
+        };
+        for (spec, wheel) in self.spec.wheels.iter().zip(self.controller.wheels_mut()) {
+            wheel.steering = if spec.steer {
+                input.steer * self.spec.max_steer
+            } else {
+                0.0
+            };
+            wheel.engine_force = if spec.drive {
+                input.throttle * share(self.spec.engine_force_n, driven)
+            } else {
+                0.0
+            };
+            wheel.brake = input.brake * share(self.spec.brake_force_n, wheels) * dt;
+        }
+    }
+}
+
+/// How much more velocity the step just taken left in a body than it moved with on average:
+/// the step adds its gravity to the velocity before the body moves by it, substep by
+/// substep, so the body moved with the mean of the velocities along the way and ends with
+/// the last of them. Nothing without gravity or substeps.
+fn gravity_kick(world: &PhysicsWorld, dt: f64) -> Vector {
+    let substeps = world.integration_parameters.num_solver_iterations;
+    if substeps <= 1 {
+        return Vector::ZERO;
+    }
+    world.gravity * (dt * (substeps - 1) as f64 / (2.0 * substeps as f64))
+}
+
+/// What holds a vehicle back that the controller has not: the drag of the air against its
+/// motion, over the speed squared, and the rolling resistance of its wheels on the ground, a
+/// share of its weight against the way it rolls (the entity's facing). Each as one impulse at
+/// the centre of mass, never more than what stops that motion in this step (so it cannot
+/// push the vehicle backwards). `moved` is the velocity the body moved with on average over
+/// the step ([`gravity_kick`]): at rest that is nothing, so nothing holds a resting vehicle
+/// but its springs.
+fn resist(body: &mut RigidBody, spec: &VehicleSpec, on_ground: bool, moved: Vector, dt: f64) {
+    let mass = body.mass();
+    if !(mass.is_finite() && mass > 0.0) {
+        return;
+    }
+    let speed_squared = moved.dot(moved);
+    if speed_squared.is_finite() && speed_squared > 0.0 {
+        let speed = speed_squared.sqrt();
+        let force = spec.drag * speed_squared;
+        if force.is_finite() && force > 0.0 {
+            let impulse = (force * dt).min(mass * speed);
+            body.apply_impulse(moved * (-impulse / speed), false);
+        }
+    }
+    if !on_ground || !(spec.rolling_resistance.is_finite() && spec.rolling_resistance > 0.0) {
+        return;
+    }
+    // The way the wheels roll: the entity's -z, its facing, turned into the world.
+    let forward = body.rotation() * vector([0.0, 0.0, -1.0]);
+    let along = moved.dot(forward);
+    if !(along.is_finite() && along != 0.0) {
+        return;
+    }
+    let force = spec.rolling_resistance * mass * GRAVITY_MPS2;
+    let impulse = (force * dt).min(mass * along.abs());
+    body.apply_impulse(forward * (-impulse * along.signum()), false);
+}
+
 /// The world as a joint to the world holds on to: a fixed body at the origin, without a
 /// collider, standing for the world's frame.
 fn world_anchor(world: &mut PhysicsWorld) -> RigidBodyHandle {
@@ -646,11 +898,17 @@ fn world_anchor(world: &mut PhysicsWorld) -> RigidBodyHandle {
 /// The handle of entity `id`'s body for a joint of its own: a dynamic one. A fixed body is
 /// held to, not jointed.
 fn jointed_handle(physics: &Physics, id: EntityId) -> Result<RigidBodyHandle, SimError> {
+    moved_handle(physics, id, "a joint")
+}
+
+/// The handle of entity `id`'s body for something that moves it (a joint, a vehicle): a
+/// dynamic one. A fixed body is held to and stood on, not moved.
+fn moved_handle(physics: &Physics, id: EntityId, what: &str) -> Result<RigidBodyHandle, SimError> {
     match physics.kind(id) {
         Some(Kind::Dynamic) => physics.bodies.get(&id).copied().ok_or(SimError::NoBody(id)),
         Some(Kind::Fixed) => Err(SimError::BadInput(format!(
-            "entity {id} has a fixed body in the physics world, and a joint moves a dynamic \
-             one: joint the other entity to it, or make this one dynamic"
+            "entity {id} has a fixed body in the physics world, and {what} moves a dynamic one: \
+             give the entity a `body` component (body.add), or name another entity"
         ))),
         None => Err(SimError::NoBody(id)),
     }
@@ -765,6 +1023,9 @@ pub struct Physics {
     /// The world, as a joint to the world holds on to: a fixed body at the origin with no
     /// collider, made when the first such joint is ([`Physics::world_anchor`]).
     anchor: Option<RigidBodyHandle>,
+    /// Every vehicle by the entity whose it is, in id order when read
+    /// ([`Physics::sync_vehicle`]).
+    vehicles: BTreeMap<EntityId, Vehicle>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// For the tests of the simulation's fence around the terrain
@@ -797,6 +1058,7 @@ impl fmt::Debug for Physics {
             .field("grounds", &self.grounds.len())
             .field("terrain", &self.terrain.is_some())
             .field("joints", &self.joints.len())
+            .field("vehicles", &self.vehicles.len())
             .finish()
     }
 }
@@ -827,6 +1089,7 @@ impl Clone for Physics {
             terrain: self.terrain,
             joints: self.joints.clone(),
             anchor: self.anchor,
+            vehicles: self.vehicles.clone(),
             dynamic: self.dynamic,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
@@ -850,6 +1113,7 @@ impl Physics {
             terrain: None,
             joints: BTreeMap::new(),
             anchor: None,
+            vehicles: BTreeMap::new(),
             dynamic: 0,
             #[cfg(test)]
             refuse_terrain: false,
@@ -1132,6 +1396,9 @@ impl Physics {
             self.world.remove_body(handle);
             self.joints
                 .retain(|_, joint| self.world.impulse_joints.contains(*joint));
+            // A vehicle is the body: it goes with it (the next take-over takes it out of
+            // the simulation's lists).
+            self.vehicles.remove(&id);
             if was_dynamic {
                 self.dynamic = self.dynamic.saturating_sub(1);
             }
@@ -1327,6 +1594,88 @@ impl Physics {
     /// Advances the world by one tick: [`DT`] seconds in [`SUBSTEPS`] substeps.
     pub fn step(&mut self) {
         self.world.step();
+    }
+
+    /// Steps every vehicle ([`Physics::sync_vehicle`]) with the input its entity has in
+    /// `inputs` (nothing, for one without), to run after the library's step of the tick
+    /// ([`Physics::step`]): the rays of the wheels meet the world as the step left it, and
+    /// the impulses they give move the bodies in the next step. Nothing in a world without a
+    /// vehicle.
+    pub fn step_vehicles(&mut self, inputs: &BTreeMap<EntityId, VehicleInput>) {
+        if self.vehicles.is_empty() {
+            return;
+        }
+        let dt = self.world.integration_parameters.dt;
+        let mut gone: Vec<EntityId> = Vec::new();
+        for (id, vehicle) in &mut self.vehicles {
+            let chassis = vehicle.chassis;
+            // A chassis that is not there (or not finite) gets nothing this tick; the
+            // simulation takes such a body out, and the next take-over the vehicle.
+            let Some(body) = self.world.bodies.get(chassis) else {
+                gone.push(*id);
+                continue;
+            };
+            let still_there = pose_of(body).is_finite() && velocity_of(body).is_finite();
+            if !still_there {
+                continue;
+            }
+            let input = inputs
+                .get(id)
+                .copied()
+                .unwrap_or(VehicleInput::ZERO)
+                .clamped();
+            vehicle.feed(&input, dt);
+            if input.asks()
+                && let Some(body) = self.world.bodies.get_mut(chassis)
+            {
+                body.wake_up(true);
+            }
+            // The wheel rays meet everything but the chassis itself: a ray that starts on
+            // its own collider must not find it.
+            let filter = QueryFilter::default().exclude_rigid_body(chassis);
+            // The controller reads the chassis's velocity as it is now, at the end of the
+            // step: it carries the whole tick's gravity, while the body moved with the mean
+            // of the step, a smaller kick. Handed the mean, the springs' damper sees what
+            // moved the body (a resting body: nothing, so it sags by exactly
+            // `g / (wheels x stiffness)`), not the gravity that landed after. The kick is
+            // taken off again below, the controller's impulses staying.
+            let kick = gravity_kick(&self.world, dt);
+            let moved = self
+                .world
+                .bodies
+                .get(chassis)
+                .map(|body| body.linvel() - kick)
+                .unwrap_or(Vector::ZERO);
+            if let Some(body) = self.world.bodies.get_mut(chassis) {
+                body.set_linvel(moved, false);
+            }
+            let queries = self.world.broad_phase.as_query_pipeline_mut(
+                self.world.narrow_phase.query_dispatcher(),
+                &mut self.world.bodies,
+                &mut self.world.colliders,
+                filter,
+            );
+            vehicle.controller.update_vehicle(dt, queries);
+            let Some(body) = self.world.bodies.get_mut(chassis) else {
+                continue;
+            };
+            body.set_linvel(body.linvel() + kick, false);
+            let on_ground = vehicle
+                .controller
+                .wheels()
+                .iter()
+                .any(|wheel| wheel.raycast_info().is_in_contact);
+            resist(body, &vehicle.spec, on_ground, moved, dt);
+            // A body on its springs is held up by an impulse every tick: asleep, the
+            // impulses would pile up in its velocity until something woke it, and it would
+            // jump. So it is kept awake while a wheel touches anything.
+            if on_ground {
+                body.wake_up(true);
+            }
+        }
+        for id in gone {
+            self.vehicles.remove(&id);
+        }
     }
 
     /// The dynamic body of entity `id`: its pose (the entity's), its velocity and whether it
@@ -2173,6 +2522,183 @@ impl Physics {
         }
     }
 
+    /// Brings the vehicle of entity `id` in line with `spec`: made when the physics holds
+    /// none for it, made again when its body is another than the one it was made on (a body
+    /// that starts again at rest, as after a change to its entity) or when the spec changed
+    /// (the wheels, the lock, the forces), kept otherwise, with the state of its wheels (how
+    /// far they have rolled). Whether it was made. The entity needs a dynamic body
+    /// ([`SimError::NoBody`]), and the spec is checked before anything changes.
+    pub fn sync_vehicle(&mut self, id: EntityId, spec: VehicleSpec) -> Result<bool, SimError> {
+        check_vehicle(id, &spec)?;
+        let chassis = moved_handle(self, id, "a vehicle")?;
+        if let Some(vehicle) = self.vehicles.get(&id)
+            && vehicle.chassis == chassis
+            && vehicle.spec == spec
+        {
+            return Ok(false);
+        }
+        let mass = self
+            .world
+            .bodies
+            .get(chassis)
+            .map(RigidBody::mass)
+            .filter(|mass| mass.is_finite() && *mass > 0.0)
+            .ok_or(SimError::NoBody(id))?;
+        let mut controller = DynamicRayCastVehicleController::new(chassis);
+        for wheel in &spec.wheels {
+            let tuning = WheelTuning {
+                suspension_stiffness: wheel.stiffness,
+                suspension_compression: wheel.damping,
+                suspension_damping: wheel.damping,
+                // The spring travels its rest length each way: from nothing left to twice
+                // its rest length.
+                max_suspension_travel: wheel.rest_length,
+                side_friction_stiffness: SIDE_FRICTION_STIFFNESS,
+                friction_slip: wheel.friction_slip,
+                max_suspension_force: mass * SUSPENSION_FORCE_MAX_PER_KG,
+            };
+            controller.add_wheel(
+                vector(wheel.position),
+                vector(SUSPENSION_DIRECTION),
+                vector(WHEEL_AXLE),
+                wheel.rest_length,
+                wheel.radius,
+                &tuning,
+            );
+        }
+        self.vehicles.insert(
+            id,
+            Vehicle {
+                chassis,
+                spec,
+                controller,
+            },
+        );
+        Ok(true)
+    }
+
+    /// Takes the vehicle of entity `id` out of the world; its body goes on as any body.
+    /// Whether there was one.
+    pub fn remove_vehicle(&mut self, id: EntityId) -> bool {
+        self.vehicles.remove(&id).is_some()
+    }
+
+    /// The entities with a vehicle in the world, in id order.
+    pub fn vehicle_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.vehicles.keys().copied()
+    }
+
+    /// Whether the world holds a vehicle: something the step drives.
+    pub fn has_vehicle(&self) -> bool {
+        !self.vehicles.is_empty()
+    }
+
+    /// Whether entity `id` has a vehicle in the world.
+    pub fn has_vehicle_for(&self, id: EntityId) -> bool {
+        self.vehicles.contains_key(&id)
+    }
+
+    /// The vehicle of entity `id` as the last step left it ([`VehicleState`]): its speed,
+    /// how fast it turns, and each wheel's contact, suspension, steering angle, force and
+    /// slip. Before the first step nothing has touched anything.
+    pub fn vehicle(&self, id: EntityId) -> Result<VehicleState, SimError> {
+        let vehicle = self.vehicles.get(&id).ok_or(SimError::NoVehicle(id))?;
+        let chassis = self
+            .world
+            .bodies
+            .get(vehicle.chassis)
+            .ok_or(SimError::NoVehicle(id))?;
+        let pose = pose_of(chassis);
+        let velocity = velocity_of(chassis);
+        // The entity's facing and up, in the world.
+        let turn = rotation(pose.rotation);
+        let facing = turn.mul_vec3(Vector::new(0.0, 0.0, -1.0));
+        let speed: f64 = [facing.x, facing.y, facing.z]
+            .iter()
+            .zip(velocity.linear)
+            .map(|(a, b)| a * b)
+            .sum();
+        let wheels = vehicle
+            .controller
+            .wheels()
+            .iter()
+            .map(|wheel| {
+                let info = wheel.raycast_info();
+                let normal = info.contact_normal_ws;
+                let point = info.contact_point_ws;
+                let axle = wheel.axle();
+                let at = chassis.velocity_at_point(point);
+                WheelState {
+                    contact: info.is_in_contact,
+                    on: info
+                        .ground_object
+                        .and_then(|hit| self.entity_of_collider(hit)),
+                    point: [point.x, point.y, point.z],
+                    normal: [normal.x, normal.y, normal.z],
+                    suspension_m: info.suspension_length,
+                    steer_deg: rad_to_deg(wheel.steering),
+                    force_n: wheel.wheel_suspension_force,
+                    slip_mps: at.dot(axle),
+                    spin_deg: rad_to_deg(wheel.rotation.rem_euclid(core::f64::consts::TAU)),
+                    forward_impulse_ns: wheel.forward_impulse,
+                    side_impulse_ns: wheel.side_impulse,
+                }
+            })
+            .collect();
+        let state = VehicleState {
+            id,
+            speed_mps: speed,
+            yaw_rate_dps: rad_to_deg(velocity.angular[1]),
+            sleeping: chassis.is_sleeping(),
+            wheels,
+        };
+        let finite = state.speed_mps.is_finite()
+            && state.yaw_rate_dps.is_finite()
+            && state.wheels.iter().all(|wheel| {
+                [
+                    wheel.suspension_m,
+                    wheel.steer_deg,
+                    wheel.force_n,
+                    wheel.slip_mps,
+                    wheel.spin_deg,
+                    wheel.forward_impulse_ns,
+                    wheel.side_impulse_ns,
+                ]
+                .into_iter()
+                .chain(wheel.point)
+                .chain(wheel.normal)
+                .all(|v| v.is_finite())
+            });
+        if finite {
+            Ok(state)
+        } else {
+            Err(SimError::BadInput(format!(
+                "the vehicle of entity {id} is not at finite places; nothing can be read from it"
+            )))
+        }
+    }
+
+    /// The entity a collider of the physics world belongs to: a body's, a character's
+    /// capsule's; `None` for the terrain, for a ground that is nobody's collider, and for a
+    /// collider that is not there.
+    fn entity_of_collider(&self, collider: ColliderHandle) -> Option<EntityId> {
+        let parent = self
+            .world
+            .colliders
+            .get(collider)
+            .and_then(Collider::parent)?;
+        self.bodies
+            .iter()
+            .find(|(_, handle)| **handle == parent)
+            .map(|(id, _)| *id)
+            .or_else(|| {
+                self.characters
+                    .iter()
+                    .find(|(_, capsule)| capsule.body == parent)
+                    .map(|(id, _)| *id)
+            })
+    }
+
     /// Checks everything about a new body, then inserts `collider` at `at` on a body for
     /// `id` at `pose`: a fixed one, or with `dynamic` a dynamic one of that mass, starting
     /// with that velocity. Nothing is inserted until everything checked out.
@@ -2918,6 +3444,169 @@ fn check_material(id: EntityId, material: Material) -> Result<Material, SimError
         friction,
         restitution,
     })
+}
+
+/// A vehicle as the simulation hands it over, checked: at least one wheel and at most
+/// [`VEHICLE_WHEELS_MAX`]; each wheel's place finite and within the world, its radius and
+/// its rest length within their ranges, its stiffness and its grip above 0, its damping
+/// from 0; the lock within a quarter turn, the forces from 0, the rolling resistance a
+/// share. The document checked the same; the fence trusts nothing it is handed.
+fn check_vehicle(id: EntityId, spec: &VehicleSpec) -> Result<(), SimError> {
+    if spec.wheels.is_empty() {
+        return Err(SimError::BadInput(format!(
+            "the vehicle of entity {id} has no wheels; a vehicle needs at least one"
+        )));
+    }
+    if spec.wheels.len() > VEHICLE_WHEELS_MAX {
+        return Err(SimError::BadInput(format!(
+            "the vehicle of entity {id} has {} wheels, and the most is {VEHICLE_WHEELS_MAX}",
+            spec.wheels.len()
+        )));
+    }
+    for (n, wheel) in spec.wheels.iter().enumerate() {
+        within(
+            id,
+            &format!("position of wheel {n} of the vehicle of"),
+            "m",
+            wheel.position,
+            MAX_COORDINATE_M,
+            "give a smaller offset",
+        )?;
+        check_between(
+            id,
+            &format!("radius of wheel {n} of the vehicle of"),
+            wheel.radius,
+            WHEEL_RADIUS_MIN_M,
+            WHEEL_RADIUS_MAX_M,
+            "metres",
+        )?;
+        check_between(
+            id,
+            &format!("suspension of wheel {n} of the vehicle of"),
+            wheel.rest_length,
+            WHEEL_SUSPENSION_MIN_M,
+            WHEEL_SUSPENSION_MAX_M,
+            "metres",
+        )?;
+        check_between(
+            id,
+            &format!("stiffness of wheel {n} of the vehicle of"),
+            wheel.stiffness,
+            0.0,
+            WHEEL_STIFFNESS_MAX,
+            "newtons per kilogram per metre",
+        )?;
+        check_between(
+            id,
+            &format!("damping of wheel {n} of the vehicle of"),
+            wheel.damping,
+            0.0,
+            WHEEL_DAMPING_MAX,
+            "newtons per kilogram per metre per second",
+        )?;
+        check_between(
+            id,
+            &format!("friction slip of wheel {n} of the vehicle of"),
+            wheel.friction_slip,
+            0.0,
+            WHEEL_FRICTION_SLIP_MAX,
+            "a share",
+        )?;
+    }
+    check_between(
+        id,
+        "max steer of the vehicle of",
+        spec.max_steer,
+        0.0,
+        deg_to_rad(VEHICLE_MAX_STEER_LIMIT_DEG),
+        "radians",
+    )?;
+    check_between(
+        id,
+        "engine force of the vehicle of",
+        spec.engine_force_n,
+        0.0,
+        VEHICLE_FORCE_MAX_N,
+        "newtons",
+    )?;
+    check_between(
+        id,
+        "brake force of the vehicle of",
+        spec.brake_force_n,
+        0.0,
+        VEHICLE_FORCE_MAX_N,
+        "newtons",
+    )?;
+    check_between(
+        id,
+        "rolling resistance of the vehicle of",
+        spec.rolling_resistance,
+        0.0,
+        1.0,
+        "a share of the weight",
+    )?;
+    check_between(
+        id,
+        "drag of the vehicle of",
+        spec.drag,
+        0.0,
+        VEHICLE_DRAG_MAX,
+        "newtons per (m/s)^2",
+    )?;
+    Ok(())
+}
+
+/// One number of a vehicle (`field`, which ends in "of entity {id}" when the sentence is
+/// made): a finite number within `low..=high`; `unit` names what it is in.
+fn check_between(
+    id: EntityId,
+    field: &str,
+    value: f64,
+    low: f64,
+    high: f64,
+    unit: &str,
+) -> Result<f64, SimError> {
+    if !value.is_finite() {
+        return Err(not_finite(
+            id,
+            field,
+            value,
+            &format!("a number from {low} to {high} {unit}"),
+        ));
+    }
+    if value < low || value > high {
+        return Err(SimError::BadInput(format!(
+            "the {field} entity {id} is {value} {unit}, and it must be from {low} to {high}"
+        )));
+    }
+    Ok(value)
+}
+
+/// A vehicle's input as the simulation stores it, checked: each share finite and within its
+/// range (the simulation refuses the rest before anything changes).
+pub(crate) fn check_vehicle_input(
+    id: EntityId,
+    input: VehicleInput,
+) -> Result<VehicleInput, SimError> {
+    for (field, value, low, high, range) in [
+        (
+            "throttle",
+            input.throttle,
+            -1.0,
+            1.0,
+            "-1 (reverse) to 1 (forward)",
+        ),
+        ("steer", input.steer, -1.0, 1.0, "-1 (right) to 1 (left)"),
+        ("brake", input.brake, 0.0, 1.0, "0 to 1"),
+    ] {
+        if !(value.is_finite() && value >= low && value <= high) {
+            return Err(SimError::BadInput(format!(
+                "`{field}` of the input for entity {id} is {value}; it must be a finite number \
+                 from {range}"
+            )));
+        }
+    }
+    Ok(input)
 }
 
 /// The sentence for a `value` of `field` that is not a finite number.

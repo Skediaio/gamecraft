@@ -380,6 +380,16 @@ fn every_world_command_acts_on_the_running_world() {
                 &serde_json::json!({"entity": "Crate", "kind": "fixed"}),
             )
             .unwrap();
+        } else if name.starts_with("vehicle.") {
+            // Their examples drive the example world's crate, which has no body and no
+            // vehicle: it gets both first.
+            s.run("body.add", &serde_json::json!({"entity": "Crate"}))
+                .unwrap();
+            s.run(
+                "vehicle.add",
+                &serde_json::json!({"entity": "Crate", "wheels": [{"position": [0.0, 0.0, -1.0], "steer": true}, {"position": [0.0, 0.0, 1.0], "drive": true}]}),
+            )
+            .unwrap();
         } else if name == "camera.clear" {
             s.run("camera.set", &json!({"mode": "fixed"})).unwrap();
         }

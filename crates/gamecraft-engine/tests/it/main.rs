@@ -90,6 +90,7 @@ mod transfer;
 mod triggers;
 mod ui_screen;
 mod vault;
+mod vehicles;
 mod view_cmds;
 mod walk;
 mod water;

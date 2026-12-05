@@ -89,6 +89,37 @@ fn session_with_joint(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a vehicle: as the body commands', and with four wheels under
+/// the crate (`vehicle.add` replaces the vehicle, `vehicle.set` changes it, `vehicle.inspect`
+/// reads it).
+const NEEDS_VEHICLE: &str = "vehicle.";
+
+fn session_with_vehicle(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..gamecraft_world::Wheel::at([x, 0.0, z])
+    };
+    crate_.set_component(gamecraft_world::Component::Vehicle(
+        gamecraft_world::Vehicle::on(vec![
+            wheel(-0.8, -1.3),
+            wheel(0.8, -1.3),
+            wheel(-0.8, 1.3),
+            wheel(0.8, 1.3),
+        ]),
+    ));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a plate that wears: the example world's Scout wears none
 /// (giving it one would change its hash), so they run on the example world with a `ceramic`
 /// material that wears in the table and a plate of it over Scout's thorax added to the
@@ -298,6 +329,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_VEHICLE) {
+        session_with_vehicle(scope == Scope::Play)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
     } else if NEEDS_MIXER.contains(&name) {
