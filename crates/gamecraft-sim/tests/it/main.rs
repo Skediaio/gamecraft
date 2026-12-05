@@ -26,6 +26,7 @@ mod format;
 mod fracture;
 mod fragmentation;
 mod game_master;
+mod healing;
 mod hit_zones;
 mod hostile;
 mod index;

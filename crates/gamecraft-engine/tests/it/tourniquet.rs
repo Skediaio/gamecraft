@@ -2,7 +2,8 @@
 //! `treat` of `sim.input` starts an application, `sim.state` lists it under the one treated
 //! and the tourniquets of a character, the step's answer says `treating` and `treated`, a
 //! trigger on `treated` fires for its `$who` and `$target`, a journal replays it to the same
-//! hash, and what is refused names the field and changes nothing.
+//! hash, and what is refused names the field and changes nothing. The other treatments, as
+//! an item's data, are `healing.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -87,6 +88,8 @@ fn character(answer: &Value, id: u64) -> &Value {
 /// radius (0.3 m) to the right. A round at 0.4 m, 0.105 m to the right, goes through it.
 const THIGH_X_M: f64 = 0.105;
 const THIGH_M: f64 = 0.4;
+/// Where the medic stands from the one it treats: within its reach of 2 m.
+const MEDIC_X_M: f64 = 1.5;
 
 /// The `treat` of `sim.input` for `target`.
 fn treat(target: u64, zone: &str, duration_s: f64) -> Value {
@@ -105,7 +108,7 @@ fn a_medic_ties_a_tourniquet_through_sim_input_and_a_journal_replays_it_to_the_s
         json!([{"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.4, "offset": 0.35,
                 "damage": 0.6, "limb": "leg_right", "bleed_ml_per_min": 200}]),
     );
-    let medic = add_soldier(&mut s, "Medic", [3.0, 0.0, -10.0], json!([]));
+    let medic = add_soldier(&mut s, "Medic", [MEDIC_X_M, 0.0, -10.0], json!([]));
     // The trigger on `treated` renames whoever applied it.
     run(
         &mut s,
@@ -125,22 +128,36 @@ fn a_medic_ties_a_tourniquet_through_sim_input_and_a_journal_replays_it_to_the_s
     assert_eq!(c["down_at_tick"], json!(31501), "{state}");
     assert!(c.get("tourniquets").is_none(), "{state}");
     assert!(c.get("treating").is_none(), "{state}");
-    // The medic walks while it starts the treatment: one command, the input and the treat.
-    // The answer is the stored input, which keeps no `treat`.
-    let answer = run(
+    // A medic on the move treats nobody: refused, and the input is not stored either.
+    refuse(
         &mut s,
         "sim.input",
         json!({"entity": "Medic", "forward": 1, "treat": treat(target, "leg_right", 30.0)}),
+        &["`entity`", "to move"],
+    );
+    // Standing still within reach, it starts the treatment: one command. The answer is the
+    // stored input, which keeps no `treat`.
+    let answer = run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Medic", "treat": treat(target, "leg_right", 30.0)}),
     );
     assert_eq!(answer["entity"], json!(medic), "{answer}");
-    assert_eq!(answer["forward"], json!(1.0), "{answer}");
     assert!(answer.get("treat").is_none(), "{answer}");
-    // The state lists the application under the one treated, to be done at 601 + 1800.
+    // The state lists the application under the one treated, to be done at 601 + 1800, and
+    // under the treater as what it applies.
     let state = run(&mut s, "sim.state", json!({"hash": false}));
     let c = character(&state, target);
     assert_eq!(
         c["treating"],
-        json!({"treater": medic, "zone": "leg_right", "kind": "tourniquet", "done_at_tick": 2401}),
+        json!({"treater": medic, "zone": "leg_right", "kind": "tourniquet", "started_tick": 601,
+               "done_at_tick": 2401, "progress": 0.0}),
+        "{state}"
+    );
+    assert_eq!(
+        character(&state, medic)["applying"],
+        json!({"target": target, "zone": "leg_right", "kind": "tourniquet", "started_tick": 601,
+               "done_at_tick": 2401, "progress": 0.0}),
         "{state}"
     );
     let inputs: Vec<&Value> = state["inputs"]
@@ -150,13 +167,15 @@ fn a_medic_ties_a_tourniquet_through_sim_input_and_a_journal_replays_it_to_the_s
         .filter(|i| i["entity"] == json!(medic))
         .collect();
     assert_eq!(inputs.len(), 1, "{state}");
-    assert_eq!(inputs[0]["forward"], json!(1.0), "{state}");
     assert!(inputs[0].get("treat").is_none(), "{state}");
     // Thirty seconds on: `treating` (said when it started, at the tick that had just ended)
     // and `treated` in the answer, the trigger fired for `$who`, the thigh marked, nothing
     // bleeding and no down to wait for.
-    let answer = run(&mut s, "sim.step", json!({"ticks": 1800}));
-    assert_eq!(answer["tick"], json!(2401), "{answer}");
+    // Thirty seconds on: `treating` (said when it started, at the tick that had just ended)
+    // is in the first answer; halfway the progress is one half and nothing is applied until
+    // it is done.
+    let answer = run(&mut s, "sim.step", json!({"ticks": 900}));
+    assert_eq!(answer["tick"], json!(1501), "{answer}");
     let [treating] = events(&answer, "treating")[..] else {
         panic!("{answer}")
     };
@@ -166,6 +185,19 @@ fn a_medic_ties_a_tourniquet_through_sim_input_and_a_journal_replays_it_to_the_s
                "zone": "leg_right", "kind": "tourniquet", "done_at_tick": 2401}),
         "{answer}"
     );
+    assert_eq!(events(&answer, "treated").len(), 0, "{answer}");
+    assert_eq!(
+        character(&answer, target)["treating"]["progress"],
+        json!(0.5),
+        "{answer}"
+    );
+    assert_eq!(
+        character(&answer, medic)["applying"]["progress"],
+        json!(0.5),
+        "{answer}"
+    );
+    let answer = run(&mut s, "sim.step", json!({"ticks": 900}));
+    assert_eq!(answer["tick"], json!(2401), "{answer}");
     let [treated] = events(&answer, "treated")[..] else {
         panic!("{answer}")
     };
@@ -194,6 +226,10 @@ fn a_medic_ties_a_tourniquet_through_sim_input_and_a_journal_replays_it_to_the_s
     assert_eq!(c["bleed_ml_per_min"], json!(0.0), "{answer}");
     assert!(c.get("down_at_tick").is_none(), "{answer}");
     assert!(c.get("treating").is_none(), "{answer}");
+    assert!(
+        character(&answer, medic).get("applying").is_none(),
+        "{answer}"
+    );
     // A journal replays the shot, the steps and the treatment to the same hash.
     let live = run(&mut s, "sim.state", json!({}))["hash"].clone();
     let journal = s.journal().expect("a journal while playing");
@@ -240,7 +276,7 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
                {"name": "abdomen", "from": 0.58, "to": 0.70, "radius": 0.57, "damage": 0.9,
                 "bleed_ml_per_min": 250}]),
     );
-    let medic = add_soldier(&mut s, "Medic", [3.0, 0.0, -10.0], json!([]));
+    let medic = add_soldier(&mut s, "Medic", [MEDIC_X_M, 0.0, -10.0], json!([]));
     add_soldier(&mut s, "Second", [4.0, 0.0, -10.0], json!([]));
     let prop = add_gun(&mut s, [6.0, 0.0, -10.0], 1.0, 0.2);
     let bare = run(
@@ -253,7 +289,7 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
         .unwrap();
     let gun = add_gun(&mut s, [THIGH_X_M, 0.0, 0.0], THIGH_M, 0.2);
     let head_gun = add_gun(&mut s, [0.0, 0.0, 0.0], 1.674, 0.2);
-    let medic_head_gun = add_gun(&mut s, [3.0, 0.0, 0.0], 1.674, 0.2);
+    let medic_head_gun = add_gun(&mut s, [MEDIC_X_M, 0.0, 0.0], 1.674, 0.2);
     run(&mut s, "sim.start", json!({}));
     let input = |treat: Value| json!({"entity": "Medic", "treat": treat});
     let with = |zone: &str| treat(target, zone, 5.0);
@@ -293,7 +329,11 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
             json!({"target": target, "zone": "leg_right", "kind": "bandage",
                      "duration_s": 5}),
         ),
-        &["`treat.kind`", "bandage", "the kinds are tourniquet"],
+        &[
+            "`treat.kind`",
+            "bandage",
+            "the kinds are tourniquet, dressing, splint, heal",
+        ],
     );
     refuse(
         &mut s,
@@ -331,7 +371,7 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
                      "duration_s": 5, "tightness": 1}),
         ),
         &[
-            "`treat` takes target, zone, kind, duration_s",
+            "`treat` takes target, zone, item, kind, duration_s, remove",
             "`tightness`",
         ],
     );
@@ -345,19 +385,26 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
         &mut s,
         "sim.input",
         input(json!({"target": target, "kind": "tourniquet", "duration_s": 5})),
-        &["missing `treat.zone`"],
+        &["`treat.zone` is left out", "a tourniquet goes on one zone"],
     );
     refuse(
         &mut s,
         "sim.input",
         input(json!({"target": target, "zone": "leg_right", "duration_s": 5})),
-        &["missing `treat.kind`"],
+        &["`treat.duration_s` is given without `treat.kind`"],
     );
     refuse(
         &mut s,
         "sim.input",
         input(json!({"target": target, "zone": "leg_right", "kind": "tourniquet"})),
-        &["missing `treat.duration_s`"],
+        &["`treat.kind` is given without `treat.duration_s`"],
+    );
+    // Out of reach: the medic is 1.5 m from the target, `Second` 4 m.
+    refuse(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Second", "treat": treat(target, "arm_right", 5.0)}),
+        &["`treat.target`", "4.00 m from the eye", "reaches 2"],
     );
     // Who is treated, and who treats: entities that are no body, or nobody.
     refuse(
