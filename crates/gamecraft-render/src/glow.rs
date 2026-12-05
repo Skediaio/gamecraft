@@ -12,6 +12,13 @@
 //! [`crate::renderer::GLTF_EMISSIVE_CD_M2`]), over a dark matte surface of the same colour, so
 //! a pane reads as a pane in sunlight and as a light at dusk. One item per colour, strength and
 //! sides, an instance per glow: a street of windows that glow alike is one draw.
+//!
+//! **A room behind the pane** ([`Glow::interior`]) is not drawn by this build: the pinned
+//! VisionCraft offers no room behind a surface (no custom fragment path for an item, no
+//! emissive map; its parallax runs on upward-facing surfaces only; `docs/decisions.md`, *A room
+//! behind a `glow`*), so a glow with an interior is drawn as the plain glow of its colour and
+//! strength, at every distance, and each picture says so in a problem line
+//! ([`room_not_drawn`]). The room's data is complete, so the drawing is the renderer's to add.
 
 use gamecraft_world::{Entity, Glow};
 use glam::{DVec3, Mat3, Mat4, Vec3};
@@ -24,6 +31,8 @@ pub const ALBEDO: f32 = 0.25;
 pub const ROUGHNESS: f32 = 0.9;
 
 /// What glows share a draw item for: the bits of their colour and strength, and their sides.
+/// A room behind the pane is not of the key: it is drawn as the plain glow
+/// ([`room_not_drawn`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
     /// The colour's bits.
@@ -87,6 +96,33 @@ pub(crate) fn material(glow: &Glow) -> visioncraft_render::Material {
         double_sided: glow.two_sided,
         ..Default::default()
     }
+}
+
+/// How many glows with a room behind them [`room_not_drawn`] names at most.
+pub const MAX_NAMED: usize = 8;
+
+/// The problem line about the glows `names` (each as `2 ("Middle window")`), which have a
+/// room behind them ([`Glow::interior`]) that this build's renderer cannot draw: what is
+/// wrong, and what is drawn instead.
+pub fn room_not_drawn(names: &[String]) -> String {
+    let (subject, has, its, drawn) = if names.len() > 1 {
+        ("Glows", "have", "their", "they are")
+    } else {
+        ("Glow", "has", "its", "it is")
+    };
+    let named: Vec<&str> = names.iter().take(MAX_NAMED).map(String::as_str).collect();
+    let more = match names.len().saturating_sub(MAX_NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "{subject} {}{} {has} an `interior`, a room behind {its} pane, which this build's \
+         renderer cannot draw (it offers no room behind a surface): {drawn} drawn as plain glows \
+         of {its} own colour and strength, and will be drawn as rooms once the renderer offers \
+         them, with no change to the world.",
+        named.join(", "),
+        more
+    )
 }
 
 #[cfg(test)]
@@ -179,5 +215,43 @@ mod tests {
         assert!(!m.double_sided);
         assert!(material(&Glow::default().two_sided()).double_sided);
         assert_eq!(m.alpha_mode, visioncraft_render::AlphaMode::Opaque);
+    }
+
+    #[test]
+    fn a_glow_with_a_room_shares_the_plain_glow_s_item_and_its_line_says_so() {
+        let plain = Glow::new([1.2, 1.5], [1.0, 0.85, 0.6], 4.0);
+        let room = plain.clone().interior(5.0, 7);
+        assert_eq!(
+            Key::of(&plain),
+            Key::of(&room),
+            "the room is not of the key"
+        );
+        assert_eq!(material(&plain), material(&room), "drawn as the plain glow");
+        let one = room_not_drawn(&["2 (\"Middle window\")".into()]);
+        assert_eq!(
+            one,
+            "Glow 2 (\"Middle window\") has an `interior`, a room behind its pane, which this \
+             build's renderer cannot draw (it offers no room behind a surface): it is drawn as \
+             plain glows of its own colour and strength, and will be drawn as rooms once the \
+             renderer offers them, with no change to the world."
+        );
+        let many = room_not_drawn(&[
+            "2 (\"Middle window\")".into(),
+            "3 (\"East window\")".into(),
+            "4 (\"North window\")".into(),
+        ]);
+        assert!(
+            many.starts_with(
+                "Glows 2 (\"Middle window\"), 3 (\"East window\"), 4 (\"North window\") have an \
+                 `interior`, a room behind their pane"
+            ),
+            "{many}"
+        );
+        assert!(many.contains("they are drawn as plain glows"), "{many}");
+        // Eight are named, the rest counted.
+        let dozen: Vec<String> = (1..=12).map(|i| format!("{i} (\"W{i}\")")).collect();
+        let line = room_not_drawn(&dozen);
+        assert!(line.contains("8 (\"W8\") and 4 more"), "{line}");
+        assert!(!line.contains("W9"), "{line}");
     }
 }
