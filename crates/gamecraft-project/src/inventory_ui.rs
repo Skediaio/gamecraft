@@ -60,9 +60,6 @@ pub const REASONS: [&str; 12] = [
     "missing",
 ];
 
-/// The screens there are: `ui.open`'s `screen` (the pause menu's data is `pause_ui`).
-pub const SCREENS: [&str; 2] = ["inventory", "pause"];
-
 /// A pane of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]

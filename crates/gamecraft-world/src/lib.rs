@@ -127,6 +127,7 @@ pub mod vehicle;
 mod view;
 pub mod water;
 mod world;
+mod world_camera;
 
 #[cfg(test)]
 mod tests;
@@ -237,3 +238,4 @@ pub use vehicle::{Vehicle, Wheel};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
+pub use world_camera::{CameraMode, CameraProjection, CameraTarget, WorldCamera};

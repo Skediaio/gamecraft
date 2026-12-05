@@ -173,6 +173,7 @@ const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
     crate::clock_cmds::SPECS,
     crate::view_cmds::SPECS,
+    crate::camera_cmds::SPECS,
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,
@@ -212,6 +213,7 @@ const MODULES: &[&[Registration]] = &[
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
     crate::ui_cmds::SPECS,
+    crate::menu_cmds::SPECS,
     crate::graph_cmds::SPECS,
 ];
 
@@ -346,6 +348,9 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    /// The menus of the open project, the engine's own under the packs': a host's, outside
+    /// the world, the hash and the journal (`menu`).
+    pub(crate) menus: gamecraft_project::menu::Catalog,
     /// The state machines the packs give, beside the engine's own locomotion graph: a host's,
     /// outside the world, the hash and the journal (`graph_cmds`).
     pub(crate) graphs: crate::graph_cmds::Setup,
@@ -405,6 +410,7 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            menus: gamecraft_project::menu::Catalog::engine(),
             graphs: crate::graph_cmds::Setup::default(),
             debug: RefCell::default(),
             mixer: RefCell::default(),
@@ -970,7 +976,7 @@ impl Session {
         self.mixer.borrow().buses_json(self.current_world())
     }
 
-    /// The player's own volume of `bus`, 0 to 1 (the pause menu's sliders; `audio.player.set`).
+    /// The player's own volume of `bus`, 0 to 1 (a menu's sliders; `audio.player.set`).
     pub fn player_volume(&self, bus: &str) -> f64 {
         self.mixer.borrow().player(bus)
     }
@@ -981,9 +987,9 @@ impl Session {
         self.mixer.borrow().player_revision()
     }
 
-    /// The sliders of the pause menu: `(bus, label, volume)`, the player's own; the label is
-    /// the key's word in the language in use (`menu.volume.master`: Master, Hoofdvolume).
-    pub fn pause_mixer(&self) -> Vec<(&'static str, String, f64)> {
+    /// The sliders of the engine's menus: `(bus, label, volume)`, the player's own; the label
+    /// is the key's word in the language in use (`menu.volume.master`: Master, Hoofdvolume).
+    pub fn menu_mixer(&self) -> Vec<(&'static str, String, f64)> {
         self.mixer
             .borrow()
             .mixer_rows()

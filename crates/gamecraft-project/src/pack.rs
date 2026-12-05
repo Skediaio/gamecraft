@@ -92,6 +92,9 @@ pub(crate) struct Pack {
     /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
     /// ([`crate::graphs`]).
     pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
+    /// The menus the pack gives (`menus/<id>.json`, `docs/design/ui.md`), parsed, in the
+    /// order of their ids; a later pack's menu of the same id replaces an earlier one's.
+    pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
 }
 
 impl Pack {
@@ -148,6 +151,7 @@ pub(crate) fn parse_pack(
         inventory_ui: None,
         locale: crate::locale::pack_tables(&source.files, &source.location)?,
         graphs: BTreeMap::new(),
+        menus: Vec::new(),
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
         let file = pack.file(crate::inventory_ui::LAYOUT_FILE);
@@ -184,6 +188,26 @@ pub(crate) fn parse_pack(
         }
         match classify(path, &source.location)? {
             FileKind::Manifest | FileKind::Other => {}
+            FileKind::Menu(id) => {
+                let menu = crate::menu::Menu::parse(text, &file)?;
+                if menu.id != id {
+                    return Err(ProjectError::in_file(
+                        &file,
+                        format!(
+                            "the menu's id is `{}`, but its file is named after the menu `{id}`; \
+                             a menu's file is `menus/<its id>.json`",
+                            menu.id
+                        ),
+                    ));
+                }
+                if pack.menus.len() >= crate::menu::MAX_MENUS {
+                    return Err(ProjectError::in_file(
+                        &file,
+                        format!("a pack gives at most {} menus", crate::menu::MAX_MENUS),
+                    ));
+                }
+                pack.menus.push(std::sync::Arc::new(menu));
+            }
             FileKind::Graph(id) => {
                 if pack.graphs.len() >= crate::graphs::MAX_GRAPHS && !pack.graphs.contains_key(&id)
                 {

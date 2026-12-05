@@ -69,6 +69,8 @@ pub struct PackInfo {
     /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
     /// ([`crate::graphs`]).
     pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
+    /// The pack's menus (`menus/<id>.json`), parsed.
+    pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
 }
 
 impl PackInfo {
@@ -388,6 +390,7 @@ impl Project {
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
                     graphs: p.graphs.clone(),
+                    menus: p.menus.clone(),
                 })
                 .collect(),
             worlds,
@@ -421,6 +424,8 @@ impl Project {
                 }
             }
         }
+        // Every menu's buttons open menus and screens the project has.
+        project.menu_catalog().check_links()?;
         if let Some(layout) = project.inventory_layout() {
             for image in layout.images() {
                 if !project.assets.contains_key(image) {
@@ -503,6 +508,7 @@ impl Project {
                 inventory_ui: None,
                 locale: BTreeMap::new(),
                 graphs: BTreeMap::new(),
+                menus: Vec::new(),
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -652,8 +658,8 @@ impl Project {
         crate::locale::Catalog::of_packs(&self.locale_tables())
     }
 
-    /// The keys of the language files the project's files use: the HUD profiles' and the
-    /// inventory layout's.
+    /// The keys of the language files the project's files use: the HUD profiles', the
+    /// inventory layout's and the menus'.
     pub fn locale_used_keys(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for entry in &self.hud_catalog().profiles {
@@ -662,7 +668,21 @@ impl Project {
         if let Some(layout) = self.inventory_layout() {
             out.extend(layout.keys());
         }
+        out.extend(self.menu_catalog().keys());
         out
+    }
+
+    /// The menus of every pack of the project under the engine's own (`start`, `pause`,
+    /// `settings`), in load order: a later pack's menu of the same id replaces an earlier
+    /// one's (`docs/design/ui.md`), as a HUD profile does.
+    pub fn menu_catalog(&self) -> crate::menu::Catalog {
+        crate::menu::Catalog::of_packs(
+            &self
+                .packs
+                .iter()
+                .map(|p| (p.manifest.id.as_str(), p.menus.as_slice()))
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// What is wrong with the project's languages, as sentences (`locale: ...`): keys of `en` a

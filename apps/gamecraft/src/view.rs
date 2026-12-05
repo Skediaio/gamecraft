@@ -2,7 +2,6 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
-use crate::rig::ViewMode;
 use gamecraft_render::{FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer};
 use std::path::PathBuf;
 use web_time::Instant;
@@ -146,7 +145,7 @@ impl GameView {
         }
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
-        self.renderer.set_followed_character(game.player());
+        self.renderer.set_followed_character(game.camera_target());
         self.renderer
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
                 sim.carried_weapons()
@@ -191,14 +190,13 @@ impl GameView {
             self.renderer
                 .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
         }
-        self.renderer.set_crosshair(
-            game.view() == ViewMode::FirstPerson && game.player().is_some() && game.crosshair(),
-        );
+        self.renderer
+            .set_crosshair(game.first_person_view() && game.player().is_some() && game.crosshair());
         let (width, height) = self.renderer.size();
         // The player's latest shot kicks a first-person camera.
         let kick = game
             .player()
-            .filter(|_| game.view() == ViewMode::FirstPerson)
+            .filter(|_| game.first_person_view())
             .map_or(0.0, |player| {
                 self.renderer.recoil_deg(player, game.time_s())
             });
@@ -262,7 +260,7 @@ impl GameView {
         self.renderer.set_down(game.weapon_down());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
-        self.renderer.set_held(game.held_from(&camera));
+        self.renderer.set_held(game.held_from(&camera.camera));
         // What the player looks through, raised: the overlay over the frame and its compass
         // face, drawn after the world (`game/held_view.rs`).
         self.renderer
@@ -276,14 +274,14 @@ impl GameView {
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
         self.renderer
             .set_inventory(game.inventory_frame(width, height));
-        // The pause menu, in the HUD's place while it is open (`game/pause.rs`).
-        self.renderer.set_pause(game.pause_frame(width, height));
+        // The menu, in the HUD's place while one is open (`game/menu.rs`).
+        self.renderer.set_menu(game.menu_frame(width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));
         self.renderer.set_map(map);
         self.renderer
-            .draw(&camera, game.time_s(), target, encoder)?;
+            .draw_view(&camera, game.time_s(), target, encoder)?;
         // An image of the view the renderer cannot draw is told once, like a sync problem.
         if let Some(problem) = self.renderer.held_view_problem() {
             if self.held_view_told.as_deref() != Some(problem) {

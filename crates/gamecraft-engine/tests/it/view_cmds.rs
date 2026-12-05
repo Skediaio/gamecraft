@@ -35,6 +35,7 @@ fn strict() -> View {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        camera: None,
         fov_y_deg: gamecraft_world::VIEW_FOV_DEFAULT_DEG,
     }
 }
@@ -219,6 +220,7 @@ fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
             crosshair: true,
             game_master: false,
             hud_profiles: Vec::new(),
+            camera: None,
             fov_y_deg: gamecraft_world::VIEW_FOV_DEFAULT_DEG,
         }
     );
@@ -340,4 +342,82 @@ fn inspect_shows_the_view_of_a_world_that_says_nothing_about_it() {
     let mut s = Session::new(gamecraft_world::World::new("Bare", 1));
     let inspect = s.run("world.inspect", &json!({"entities": false})).unwrap();
     assert_eq!(inspect["view"], shown("third_person", true, true));
+}
+
+#[test]
+fn world_camera_is_editable_and_inspectable_during_play() {
+    let mut s = playing();
+    let camera = json!({"mode": "fixed", "position": [1.0, 5.0, 10.0], "look_at": [0.0, 0.0, 0.0]});
+    let cleared = json!({"camera": null});
+    let set = json!({"camera": camera});
+    assert_eq!(s.run("camera.get", &json!({})).unwrap(), cleared);
+    assert_eq!(s.run("camera.set", &camera).unwrap(), set);
+    assert_eq!(s.run("camera.get", &json!({})).unwrap(), set);
+    assert_eq!(
+        s.run("world.inspect", &json!({"entities": false})).unwrap()["view"]["camera"],
+        camera
+    );
+    assert!(!s.document().to_json().unwrap().contains("\"camera\""));
+    assert_eq!(s.run("camera.clear", &json!({})).unwrap(), cleared);
+    assert_eq!(s.run("camera.get", &json!({})).unwrap(), cleared);
+}
+
+#[test]
+fn world_camera_refuses_invalid_fields_atomically() {
+    let mut s = example();
+    let camera = json!({"mode": "fixed"});
+    s.run("camera.set", &camera).unwrap();
+    let revision = s.revision();
+    for (params, field) in [
+        (json!({"mode": "top_down"}), "camera.target"),
+        (
+            json!({"mode": "follow", "target": "missing"}),
+            "camera.target",
+        ),
+        (json!({"mode": "fixed", "roll_deg": 181}), "camera.roll_deg"),
+        (json!({"mode": "fixed", "position": [1, 0]}), "position"),
+        (
+            json!({"mode": "fixed", "near_m": 2, "far_m": 1}),
+            "camera.far_m",
+        ),
+        (
+            json!({"projection": "orthographic", "height_m": 0}),
+            "camera.height_m",
+        ),
+    ] {
+        refuse(&mut s, "camera.set", params, &[field]);
+    }
+    assert_eq!(
+        s.run("camera.get", &json!({})).unwrap(),
+        json!({"camera": camera})
+    );
+    assert_eq!(s.revision(), revision);
+}
+
+#[test]
+fn world_camera_tracks_the_stable_target_id_and_can_be_undone() {
+    let mut s = example();
+    let original = s.document().to_json().unwrap();
+    let camera = s
+        .run("camera.set", &json!({"mode": "follow", "target": "Scout"}))
+        .unwrap();
+    assert_eq!(camera["camera"]["target"], 3);
+    s.run("entity.set", &json!({"id": 3, "name": "Renamed Scout"}))
+        .unwrap();
+    let world = s.document();
+    let target = world
+        .view
+        .camera
+        .as_ref()
+        .unwrap()
+        .resolve_target(world)
+        .unwrap();
+    assert_eq!(target.name, "Renamed Scout");
+    s.run("camera.clear", &json!({})).unwrap();
+    assert!(s.document().view.camera.is_none());
+    s.undo().unwrap();
+    assert_eq!(s.run("camera.get", &json!({})).unwrap(), camera);
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(s.document().to_json().unwrap(), original);
 }

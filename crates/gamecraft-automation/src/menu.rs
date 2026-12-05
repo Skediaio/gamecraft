@@ -1,0 +1,192 @@
+//! A menu's operations, on the host's side (`docs/design/ui.md`): what `ui.act` does on the
+//! open menu, the key pressed while a rebind waits, and the view of a menu a picture draws.
+//!
+//! **Every change is the command an agent would send.** A profile is `hud.set`, a setting is
+//! `ui.setting` and a rebind is `input.bind`, each run as sent ([`Host::execute`]): the host
+//! owns the controls and the settings, so the engine could not bind a key or keep a setting
+//! itself (a window keeps both where the user's files are, [`Host::save_user_settings`]). The answer is `ui.act`'s shape for the inventory
+//! screen: what was sent, each command with its result or error, and what the menu shows
+//! afterwards (`ui.state`'s answer, with the controls' rows).
+
+use crate::host::Host;
+use gamecraft_engine::controls::{Binding, unknown_action};
+use gamecraft_project::menu::{MenuOp, MenuView};
+use serde_json::{Value, json};
+
+impl Host {
+    /// What the open menu shows now, with this host's controls; `None` when no menu is open.
+    pub fn menu_view(&self) -> Option<MenuView> {
+        let rows = self.session().menu_rows(self.controls());
+        self.session().menu_view(Some(&rows))
+    }
+
+    /// What the menu `menu` at the screen `screen` (its first when `None`) shows with this
+    /// host's controls, open or not (closed, its rebind, refusal and scroll are at rest):
+    /// what a picture of it draws (`view.render` with `ui: "<menu>"`). The error names the
+    /// menu or the screen and the nearest valid values.
+    pub fn menu_view_of(&self, menu: &str, screen: Option<&str>) -> Result<MenuView, String> {
+        let rows = self.session().menu_rows(self.controls());
+        self.session().menu_view_of(menu, screen, Some(&rows))
+    }
+
+    /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
+    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. A
+    /// key that another action has is refused with a sentence (the menu shows it) and the
+    /// wait goes on for another key. The answer is the entry `ui.act` gives.
+    pub fn press_for_rebind(&mut self, key: &str) -> Option<Value> {
+        let action = self.session().menu_rebinding()?.to_string();
+        Some(self.rebind(&action, key))
+    }
+
+    /// Rebinds `action` to `key` through `input.bind` (replace on): the entry of the answer
+    /// and, on the menu, the refusal or its end. A conflict is refused before it is made
+    /// ([`Host::conflict_of`]): nothing is bound, the menu shows why, and the wait goes on.
+    fn rebind(&mut self, action: &str, key: &str) -> Value {
+        let params = json!({"action": action, "binding": key, "replace": true});
+        if let Some(error) = self.conflict_of(action, key) {
+            self.session_mut().menu_refusal(Some(error.clone()));
+            return json!({"command": "input.bind", "params": params, "ok": false, "error": error});
+        }
+        let (entry, error) = sent(self, "input.bind", params);
+        self.session_mut().menu_arm(None);
+        self.session_mut().menu_refusal(error);
+        entry
+    }
+
+    /// Why `key` cannot go to `action` in the menu: another action has it (the same input
+    /// and modifiers, a press both would take), as `input.conflicts` would report it once
+    /// bound. `None` when the key is free, and when `key` is no binding the action takes
+    /// (`input.bind` then says what is wrong with it).
+    fn conflict_of(&self, action: &str, key: &str) -> Option<String> {
+        let map = self.controls();
+        let own = map.action(action)?;
+        let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
+        let mut after = map.clone();
+        after.bind(action, binding, true).ok()?;
+        let mut others: Vec<String> = after
+            .conflicts_of(action)
+            .iter()
+            .flat_map(|c| c.actions.iter())
+            .map(|(id, _)| id.clone())
+            .filter(|id| id != action)
+            .collect();
+        others.sort();
+        others.dedup();
+        let named: Vec<String> = others.iter().map(|id| format!("`{id}`")).collect();
+        let (last, head) = named.split_last()?;
+        let names = if head.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", head.join(", "))
+        };
+        let other = others.first()?.clone();
+        Some(format!(
+            "`{key}` is bound to {names}; both would act when it is pressed. Press another \
+             key, or unbind it there first (input.unbind {{action: \"{other}\", binding: \"{key}\"}})"
+        ))
+    }
+}
+
+/// One command sent as an agent would send it: the entry of the answer and its error.
+fn sent(host: &mut Host, command: &str, params: Value) -> (Value, Option<String>) {
+    match host.execute(command, &params) {
+        Ok(result) => (
+            json!({"command": command, "params": params, "ok": true, "result": result}),
+            None,
+        ),
+        Err(error) => (
+            json!({"command": command, "params": params, "ok": false, "error": error}),
+            Some(error),
+        ),
+    }
+}
+
+/// `ui.act` on the open menu, with `params` checked against the command's spec: what was
+/// sent and what the menu shows afterwards. An operation that cannot be asked (an op that
+/// names no action, a menu the project lacks) is an error naming the parameter; one that is
+/// refused (a profile the world does not allow) is the menu's refusal.
+pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
+    let map = params.as_object().cloned().unwrap_or_default();
+    let op = MenuOp::from_params(&map)?;
+    let mut sent_out = Vec::new();
+    match op {
+        MenuOp::Resume => {
+            host.session_mut().ui_close();
+        }
+        MenuOp::Hud { profile } => {
+            host.sync_hud_keys();
+            let (entry, error) = sent(host, "hud.set", json!({"profile": profile}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::Language { lang } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"lang": lang}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::TextSize { ui_scale } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"ui_scale": ui_scale}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::Palette { palette } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"palette": palette}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::ReduceMotion { on } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"reduce_motion": on}));
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::Rebind { action, key: None } => {
+            if host.controls().action(&action).is_none() {
+                return Err(format!("`action`: {}", unknown_action(&action)));
+            }
+            let session = host.session_mut();
+            session.menu_arm(Some(action));
+            session.menu_refusal(None);
+        }
+        MenuOp::Rebind {
+            action,
+            key: Some(key),
+        } => sent_out.push(host.rebind(&action, &key)),
+        MenuOp::CancelRebind => host.session_mut().menu_arm(None),
+        MenuOp::Scroll { by } => {
+            let rows = host.session().menu_rows(host.controls()).len();
+            host.session_mut().menu_scroll(by, rows);
+        }
+        // The player's own volume of a bus: the session's mixer, never the world.
+        MenuOp::Volume { bus, volume } => {
+            let (entry, error) = sent(
+                host,
+                "audio.player.set",
+                json!({"bus": bus, "volume": volume}),
+            );
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::Quit => host.session_mut().menu_ask_quit(),
+        // A button of a menu: the menu it names takes this one's place, where `back` returns.
+        MenuOp::Open { menu, screen } => {
+            host.session_mut().ui_open_menu(&menu, screen.as_deref())?;
+        }
+        // A button of a pack's menu: the command as an agent would send it.
+        MenuOp::Command { command, params } => {
+            let (entry, error) = sent(host, &command, params);
+            sent_out.push(entry);
+            host.session_mut().menu_refusal(error);
+        }
+        MenuOp::Back => host.session_mut().menu_back(),
+    }
+    let rows = host.session().menu_rows(host.controls());
+    let mut out = if host.session().menu_open() {
+        host.session().menu_json(Some(&rows))
+    } else {
+        json!({"open": false})
+    };
+    if let Value::Object(map) = &mut out {
+        map.insert("sent".into(), Value::Array(sent_out));
+    }
+    Ok(out)
+}

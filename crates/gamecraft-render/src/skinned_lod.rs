@@ -77,6 +77,18 @@ pub fn choose(
         .collect()
 }
 
+/// A plan or elevation chooses by its height for every character, as for rigid models.
+pub(crate) fn choose_orthographic(
+    height_m: f32,
+    count: usize,
+    ends: &[f32],
+    scale: f32,
+) -> Vec<usize> {
+    let level = vc::lod::select(height_m / scale, ends, None, vc::lod::HYSTERESIS_M)
+        .min(ends.len().saturating_sub(1));
+    vec![level; count]
+}
+
 /// The centre and radius of a box, `(min, max)` in a model's own axes; the origin and 0 for
 /// a box that is not finite.
 pub fn sphere_of(bounds: (Vec3, Vec3)) -> (Vec3, f32) {

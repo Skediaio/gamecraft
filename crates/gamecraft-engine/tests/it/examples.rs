@@ -253,7 +253,11 @@ const NEEDS_SCREEN: &str = "ui.";
 
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
-    if name == "script.remove" {
+    if name == "camera.clear" {
+        let mut world = example().document().clone();
+        world.view.camera = Some(gamecraft_world::WorldCamera::default());
+        Session::new(world)
+    } else if name == "script.remove" {
         let mut world = example().document().clone();
         world.scripts.push(gamecraft_world::Script {
             id: "count".into(),

@@ -8,7 +8,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_project::{MapNotes, MapSheet, Project};
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_world::{CameraMode, EntityId, HeightField, World, WorldCamera};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,15 @@ impl Access {
 pub enum CameraRequest {
     /// The whole world framed, from a default angle chosen by the renderer.
     Framing,
+    /// The world's camera settings or the picture's override.
+    Configured {
+        /// Validated camera settings.
+        settings: Box<WorldCamera>,
+        /// The resolved target, if this view follows one.
+        entity: Option<EntityId>,
+        /// The live eye pose of a first-person view.
+        eye: Option<Eye>,
+    },
     /// A camera at `position` looking at `target`, metres, with a vertical field of view.
     LookAt {
         /// Where the camera is, `[x, y, z]`.
@@ -359,10 +368,10 @@ pub struct RenderRequest {
     /// `None` for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_inventory`.
     pub ui: Option<UiRequest>,
-    /// `view.render`'s `ui: "pause"`: the pause menu over the picture (what it shows with the
-    /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
-    /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
-    pub pause: Option<PauseRequest>,
+    /// `view.render`'s `ui: "<menu>"`: a menu over the picture (what it shows with the host's
+    /// controls, [`crate::Host::menu_view_of`]); `None` for a picture without one. A renderer
+    /// applies it as `gamecraft_render::WorldRenderer::set_menu`.
+    pub menu: Option<MenuRequest>,
     /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
     /// is drawn: the player's settings (the palette, the text size) and the engine's own words
     /// in the language in use (`docs/design/locale.md`); `None` for a picture without
@@ -379,11 +388,11 @@ pub struct UiLook {
     pub texts: std::sync::Arc<gamecraft_project::locale::CatalogTexts>,
 }
 
-/// The pause menu over a picture.
+/// A menu over a picture.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PauseRequest {
+pub struct MenuRequest {
     /// What the menu shows.
-    pub view: gamecraft_project::pause_ui::PauseView,
+    pub view: gamecraft_project::menu::MenuView,
 }
 
 /// The inventory screen over a picture.
@@ -563,6 +572,9 @@ impl CameraRequest {
         match self {
             CameraRequest::FirstPerson { entity, .. } => Some((*entity, true)),
             CameraRequest::ThirdPerson { entity, .. } => Some((*entity, false)),
+            CameraRequest::Configured {
+                settings, entity, ..
+            } => entity.map(|id| (id, settings.mode == CameraMode::FirstPerson)),
             CameraRequest::Framing
             | CameraRequest::LookAt { .. }
             | CameraRequest::Stored { .. } => None,

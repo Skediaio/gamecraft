@@ -65,6 +65,8 @@ pub(crate) enum FileKind {
     TerrainEdits(String),
     /// `graphs/<id>.json`: a state machine of the pack.
     Graph(String),
+    /// `menus/<id>.json`: a menu of the pack (`docs/design/ui.md`).
+    Menu(String),
     /// Anything else (assets, notes): not read.
     Other,
 }
@@ -121,6 +123,19 @@ pub(crate) fn classify(path: &str, location: &str) -> Result<FileKind, ProjectEr
                     &shown,
                     format!(
                         "a graph file is named after its machine's id: 1 to {MAX_PLAIN_NAME_CHARS} \
+                         ASCII letters, digits, `-` and `_`"
+                    ),
+                ));
+            }
+            None => FileKind::Other,
+        },
+        ["menus", file] => match stem(file) {
+            Some(id) if is_plain_name(&id) => FileKind::Menu(id),
+            Some(_) => {
+                return Err(ProjectError::in_file(
+                    &shown,
+                    format!(
+                        "a menu file is named after its menu's id: 1 to {MAX_PLAIN_NAME_CHARS} \
                          ASCII letters, digits, `-` and `_`"
                     ),
                 ));
