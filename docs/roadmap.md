@@ -44,14 +44,14 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 6 done | joints (7), vehicles (8), the later steps of `design/physics.md` |
-| M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
-| M6 Characters and animation | skinning, poses, clips and the feet on the ground built | the weapon's states and slots, models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
+| M4 Physics | steps 1 to 6 done (step 6, queries and collision layers, 2026-12-05) | joints (7), vehicles (8), the later steps of `design/physics.md` |
+| M5 Gameplay and scripts | expressions, inventories, ballistics, treatment and healing (2026-12-05) done | statements and scripts (step 2), reviving a character at health 0, rules a pack writes as scripts |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols (2026-12-05) built | teams that act together (in progress), cover from vegetation, swimming and doors |
 | M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
-| M11 Mods and distribution | format versions, a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | version keys of the other readers, a Windows build on a runner with its linker, an export of every example in the release workflow, the browser place |
+| M11 Mods and distribution | format versions of every reader (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, an export of every example in the release workflow (in progress), the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
