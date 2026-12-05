@@ -212,8 +212,8 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `button` | `text`, `act` | One row; a click sends `act` as `ui.act` |
 | `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
 | `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
-| `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound" (the Courier example's start menu) |
-| `text` | `text` | A line of words; a click does nothing |
+| `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05) |
+| `text` | `text` | Words, wrapped at the column's width (2026-12-05: a line that does not fit is wrapped, never cut; see *One layout*); a click does nothing |
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
 
@@ -267,7 +267,17 @@ still wider (most keys at 200 %) is cut between characters. The words of
 each row are the placed ones (`gamecraft_render::menu::PlacedRow::text`, a `RowText` with its
 label, its lines and its keys' lines): the picture draws them, and a window hit-tests the rows
 they make. A
-column without a list whose items do not all fit (the settings at
+**A text item wraps** (2026-12-05): its line is laid out by the same fonts at its column's
+width, at a word, and takes as many lines as it needs (a row is as tall as its lines); it is
+never cut. The layout lays out the whole line, whatever its length (a file's line is at most
+128 characters, a bound value's is not bounded), and when the wrapped lines do not fit above
+the foot the row ends at the foot and the picture says so: the picture's `problems` name the
+menu, the screen, the item, how many lines it takes and how many pixels were left at which
+text size ("shorten the line, or widen the column"), and the items after it in the column are
+not drawn. A word wider than its column (which cannot wrap) is a problem of the picture too,
+by name. Up to 150 %, in a window of 16:9 or 16:10, every menu of the three example games
+draws every item with no problem, in English and in Flemish Dutch.
+A column without a list whose items do not all fit (the settings at
 200 %) moves by **blocks**, a block starting at the first item and at each item with a
 heading: from the top while the scroll is 0, else the first block from which all the rest fit,
 so the last block is reached with one notch of the wheel. The foot's buttons are stacked at the
