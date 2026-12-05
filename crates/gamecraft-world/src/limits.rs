@@ -429,6 +429,56 @@ pub const JOINT_MOTOR_SPEED_MAX_DPS: f64 = 2700.0;
 /// Most torque a joint's motor applies, newton-metres.
 pub const JOINT_MOTOR_TORQUE_MAX_NM: f64 = 1.0e9;
 
+/// Most wheels a vehicle has (`docs/design/physics.md`, *Vehicles*): each is a ray the
+/// physics casts every tick.
+pub const VEHICLE_WHEELS_MAX: usize = 32;
+/// The radius of a wheel whose component gives none, metres (a car's wheel).
+pub const WHEEL_RADIUS_DEFAULT_M: f64 = 0.35;
+/// Least radius of a wheel, metres (a toy cart's).
+pub const WHEEL_RADIUS_MIN_M: f64 = 0.01;
+/// Largest radius of a wheel, metres.
+pub const WHEEL_RADIUS_MAX_M: f64 = 50.0;
+/// The rest length of a suspension whose component gives none, metres.
+pub const WHEEL_SUSPENSION_DEFAULT_M: f64 = 0.3;
+/// Least rest length of a suspension, metres: a spring needs travel to work in (a rigid
+/// wheel is a short, stiff one).
+pub const WHEEL_SUSPENSION_MIN_M: f64 = 0.01;
+/// Largest rest length of a suspension, metres.
+pub const WHEEL_SUSPENSION_MAX_M: f64 = 50.0;
+/// The stiffness of a spring whose component gives none: the force per metre of compression
+/// for each kilogram of the body (a car of four wheels then sags 8 cm).
+pub const WHEEL_STIFFNESS_DEFAULT: f64 = 30.0;
+/// Largest stiffness of a spring, the same units: the spring is given as one impulse a
+/// tick, and above this its oscillation would grow instead of dying out.
+pub const WHEEL_STIFFNESS_MAX: f64 = 2000.0;
+/// The damping of a spring whose component gives none: the force per metre per second for
+/// each kilogram of the body (about half of critical for the default spring).
+pub const WHEEL_DAMPING_DEFAULT: f64 = 5.0;
+/// Largest damping of a spring, the same units, for the same reason.
+pub const WHEEL_DAMPING_MAX: f64 = 100.0;
+/// The grip of a tyre whose component gives none: the most friction impulse for each unit of
+/// suspension impulse (the library's own default, a road tyre that hardly slides).
+pub const WHEEL_FRICTION_SLIP_DEFAULT: f64 = 10.5;
+/// Largest grip of a tyre, the same share.
+pub const WHEEL_FRICTION_SLIP_MAX: f64 = 100.0;
+/// The lock of a steering wheel whose component gives none, degrees.
+pub const VEHICLE_MAX_STEER_DEFAULT_DEG: f64 = 45.0;
+/// Largest lock of a steering wheel, degrees: sideways.
+pub const VEHICLE_MAX_STEER_LIMIT_DEG: f64 = 90.0;
+/// The engine force of a vehicle whose component gives none, newtons (a small car).
+pub const VEHICLE_ENGINE_FORCE_DEFAULT_N: f64 = 5000.0;
+/// The brake force of a vehicle whose component gives none, newtons.
+pub const VEHICLE_BRAKE_FORCE_DEFAULT_N: f64 = 10000.0;
+/// Largest engine force or brake force of a vehicle, newtons.
+pub const VEHICLE_FORCE_MAX_N: f64 = 1.0e8;
+/// The rolling resistance of a vehicle whose component gives none: the share of its weight
+/// that holds it back while its wheels are on the ground (a car tyre on asphalt).
+pub const VEHICLE_ROLLING_RESISTANCE_DEFAULT: f64 = 0.015;
+/// The drag of a vehicle whose component gives none, newtons per (m/s)^2 (a car's air).
+pub const VEHICLE_DRAG_DEFAULT: f64 = 0.5;
+/// Largest drag of a vehicle, the same units.
+pub const VEHICLE_DRAG_MAX: f64 = 1.0e4;
+
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).
 pub const MAX_ACTION_NAME_CHARS: usize = 64;

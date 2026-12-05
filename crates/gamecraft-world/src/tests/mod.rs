@@ -39,6 +39,7 @@ mod team;
 mod terrain;
 mod text;
 mod validation;
+mod vehicle;
 mod view;
 mod water;
 
