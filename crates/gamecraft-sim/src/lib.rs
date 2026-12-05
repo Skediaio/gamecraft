@@ -253,8 +253,8 @@ pub mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
-pub mod drive;
 mod doors;
+pub mod drive;
 mod events;
 pub mod falls;
 mod incapacity;
@@ -297,10 +297,10 @@ pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
-pub use doors::DoorState;
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use incapacity::{DeathCause, Downed};
