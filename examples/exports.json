@@ -14,6 +14,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "hollow-bell",
+      "project": "examples/hollow-bell/project",
+      "world": "cave",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "assets-demo",
       "project": "examples/assets-demo",
       "world": "yard",

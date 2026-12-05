@@ -33,6 +33,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "example-600-ticks",
             "lantern-playthrough",
             "skirmish-playthrough",
+            "hollow-bell-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -530,6 +531,16 @@ fn the_skirmish_playthrough_is_won() {
     assert_eq!(o.hashes.len(), 60 + 1 + 1, "{:?}", labels(&o));
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective clear");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_hollow_bell_playthrough_is_won() {
+    let o = outcome("hollow-bell-playthrough");
+    assert_eq!(o.hashes.len(), 50 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[48].0, "tick 2880");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective escape");
     assert_eq!(won, "done");
 }
 

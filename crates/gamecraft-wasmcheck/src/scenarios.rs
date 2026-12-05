@@ -29,6 +29,15 @@ const SKIRMISH_PLAYTHROUGH: &str = include_str!("../../../examples/skirmish/play
 /// about 53 s).
 const SKIRMISH_END_S: u64 = 60;
 
+/// The Hollow Bell example, as committed.
+const HOLLOW_BELL_WORLD: &str = include_str!("../../../examples/hollow-bell/world.gamecraft");
+/// The playthrough that wins the Hollow Bell example.
+const HOLLOW_BELL_PLAYTHROUGH: &str =
+    include_str!("../../../examples/hollow-bell/playthrough.json");
+/// The Hollow Bell example is played to 50 s, as its CLI test does (its playthrough wins at
+/// 48 s; the tide comes at 600 s).
+const HOLLOW_BELL_END_S: u64 = 50;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -221,6 +230,18 @@ pub fn skirmish(hashes: &mut Hashes) -> Result<(), String> {
         SKIRMISH_PLAYTHROUGH,
         SKIRMISH_END_S,
         "clear",
+    )
+}
+
+/// The Hollow Bell example won by its playthrough: five chimes rung, the way open, the exit
+/// reached, its sounds and their echoes heard the same natively and as wasm.
+pub fn hollow_bell(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        HOLLOW_BELL_WORLD,
+        HOLLOW_BELL_PLAYTHROUGH,
+        HOLLOW_BELL_END_S,
+        "escape",
     )
 }
 

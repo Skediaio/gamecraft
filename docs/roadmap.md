@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols (2026-12-05) built | teams that act together (in progress), cover from vegetation, swimming and doors |
-| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
+| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times); the echo of a commanded sound (`sound.emit`, 2026-12-04) | a headless host handing a pack's ambience layers to the session |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
@@ -1197,6 +1197,12 @@ tracks as data (`music.add/remove`); the session plays music with an equal-power
 the browser, a native mixer behind `cpal`), decodes a track ahead and loops it as one stream,
 applies the ducks, and the pause menu has the player's own volumes (`audio.player.set`), kept
 in the player's settings with the controls.
+The echo of a sound, built 2026-12-04 for the Hollow Bell example (`design/sound.md`, *The
+echo of a sound*): `sound.emit` starts a sound at an entity (a bell, a chime, a door) as a
+command, heard as a `signal`; with `echo_rays` it finds the surfaces around it and each one's
+echo is heard back, 6 dB under the sound and by its way there and back, and the surfaces are
+shown as lights that fade (`WorldRenderer::set_reveals`). Not in the state hash, recorded in
+the journal, run by a trigger.
 
 **Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
 follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival
@@ -1597,3 +1603,13 @@ side), 2D sprites and tile maps (drawn by VisionCraft, which gets the feature fi
 interface from scripts, and audio playback (with M8). The examples that exist,
 `examples/lantern` and `examples/skirmish` (*Prototypes*, above), stay and keep their hashes.
 An editor and the game-master mode as an extension are under *Extensions*.
+
+**Hollow Bell** (8) is done 2026-12-04: `examples/hollow-bell`, a pack over a world built with
+commands, won by a scripted player with a pinned hash, natively and as wasm. It needed one
+capability of the engine, built for it as the smallest general command: `sound.emit`, a sound a
+command starts, whose echo finds the surfaces around it and shows them as lights that fade
+(`docs/design/sound.md`, *The echo of a sound*); the bell, the chimes and the gate are only
+sound events and triggers of the pack. It also found that a project's `world.json` lost a
+world's sound settings (`sound.set`), fixed the same day. A release exports it
+(`examples/exports.json`); open under M11: the export for the Web carries a world's models,
+not a pack's sounds, HUD profile and controls, so in a browser the cave is silent.
