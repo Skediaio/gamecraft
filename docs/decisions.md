@@ -8,6 +8,54 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
+
+Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).
+Decisions:
+
+- **The flyby is simulation state, hashed only where it was raised.** A round, sub- or
+  supersonic, that passes within `flyby_m` of a listener (10 m by default, 0 to 1000, a field
+  of the sound settings) is heard going by, once per round and listener, in the stretch of its
+  flight where it is nearest: a `heard` kind of its own with `miss_m` and `speed_mps`. What is
+  hashed is which rounds passed which listeners, only while such a round flies on, under a mark
+  of its own; so a scenario where no round passes near a listener keeps its hashes (the
+  `sound-crack` scenario's listener lies 5 m from the path and hears one from the crack's tick
+  on: its hash moves there and only there). The host's ear's flyby is nobody's.
+- **A flyby falls as a line of sources does**: 100 dB at 1 m from the path for the reference
+  round, by calibre and speed as a crack's is, less 10 dB per tenfold of the miss distance,
+  where a crack keeps the shock wave's 15. The window's default law for a `flyby` event follows
+  the simulation's; a pack names another with `level_law`. Both figures are engineering ones
+  until measured.
+- **A step's surface is a name.** The `heard` event of a step carries `surface`, the material
+  of what is under the foot: an entity's `material`, else the terrain's. The pack switches on
+  it (`step.<surface>`), and falls back to its one `step` event; the engine names no surface
+  where the world names no material. The surface comes from a ray of the simulation's own
+  from above the feet to below them, not from the solver's contacts: it asks nothing of the
+  physics adapter, and it finds a floor under a character at the rim of a ledge.
+- **`sound.audible` lists arrivals.** Each entry says when it reaches the point (`arrive_tick`,
+  `arrive_offset_s`, as a `heard` event's), a sound is kept until it has reached every ear that
+  could notice it in the open (at most 30 seconds), and `at_tick` asks for a window of 60 ticks
+  either side of a tick in the order of arrival. The answer without `at_tick` keeps its fields.
+- **Ambience is the pack's and the listener's ears', not the world's.** A pack names its layers
+  under `sounds.ambience` (files in a loop, `volume_db`, `bus`, `fade_s`, the weather each is
+  heard in and the environments of the zones it is heard in); the host that opened the pack
+  hands them to the session as it hands the pack's samples to a window's bank; the session
+  keeps each layer's crossfade on the mixer's clock, as it keeps what music plays (2026-12-04);
+  `audio.ambience.state` says per layer its share now and where it goes; the window plays each
+  as a bed and follows that state every frame. No state hash moves and no journal holds it.
+  `ui.state` is left as it was: it reports the player's volumes, not the mixer. The weather is
+  the world's environment as it stands (`rain`, `wind_speed_mps`, `time_of_day_h`): none was
+  invented, and a crossfade counts from the moment a change is first seen, which the window
+  sees the frame it happens.
+
+Why: the state hash is the oracle (rule 3), so what never happens in a play may not move its
+hash, and a listener's ears are not the world (the mixer's decision); whatever the engine knows
+an agent can ask for (rule 4): arrivals, shares; a world command acts on a running world (rule
+6): `environment.set` moves the ambience at once; a mechanism is the engine's and the things
+are a pack's (rule 16): the engine gives the rule, the pack its layers. Left to the developer:
+whether a headless host (the control protocol, MCP) hands a pack's layers to the session too,
+which the window does and a headless host does not yet.
+
 ### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
 
 The orchestrator's decision (roadmap M10, *Localisation and accessibility*;
