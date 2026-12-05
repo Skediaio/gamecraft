@@ -6717,6 +6717,7 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
         car_world(None),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -6904,7 +6905,10 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         car_world(Some(json!({
             "mode": "follow", "offset": [0.0, 5.0, 9.0], "turn_with_entity": true
         }))),
-        &Start::default(),
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
     )
     .unwrap();
     for _ in 0..30 {
@@ -6950,6 +6954,7 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         car_world(Some(json!({"mode": "first_person", "fov_deg": 80}))),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -6985,6 +6990,7 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         car_world(None),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
