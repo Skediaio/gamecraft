@@ -224,7 +224,40 @@ command. Decisions:
 - **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
   time of taking an item out of its slot, and a key of the window.
 
-### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
+### 2026-12-04: A door is a component whose panel the simulation swings by its own animation, a link on the mesh, and a command each
+
+Roadmap M7, *doors that open* (`design/navigation.md`, *Doors*): the `door` component, the
+swing in the simulation, the door as a way for a path, and `door.add`, `door.set`,
+`door.remove`, `door.open`, `door.close`, `door.lock`, `door.unlock` and `door.inspect`.
+Decisions:
+
+- **The hinge is an animated angle, not a joint.** The simulation turns the panel a constant
+  number of degrees a tick and writes its pose into the running world; the panel is a fixed
+  collider that is moved, never remade, so a listed take-over and a whole one hash the same.
+  Chosen over a `body` on a revolute `joint` with a motor because a rigid door is pushed open
+  by whoever walks into it, needs a motor, a limit and a spring per door to close again, and a
+  joint is made satisfied where its body stands: a door left open and taken over would be
+  hinged there. Both are deterministic; this is the one a game master can command by state.
+  An entity has a `door` or a `body` with joints, never both.
+- **A component of its own, not an extension of `nav_link` or `interactable`.** A door is
+  something an entity is: a panel that blocks and swings. The mesh link and the interaction
+  follow from it: the tile places a `door` link through every door, `interact` within 2 m
+  toggles it and the HUD prompt says `Open door`, `Close door` or `Locked`.
+- **The document's pose is the closed pose.** `open` is data; where the panel stands while it
+  plays is the simulation's, hashed under a mark of its own (`HASH_MARK_DOORS`). A world
+  without doors hashes as before.
+- **A door never closes on a character.** A closing panel stops at the first character its
+  next turn would meet and `door.inspect` names it; `door.close` is refused while one stands
+  in the sweep.
+- **The planner opens what is not locked.** A path takes a door's link when the door is not
+  locked, at 2 m of walking; whether a character holds the key is not the planner's to know
+  yet. A behaviour at the door asks, waits facing it until the swing is 70 % through, and
+  walks on; a locked door on a route blocks the stretch with the reason.
+- **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
+  the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
+  try, not for the command's success (`Edit::raise_even_when_failed`).
+
+
 
 Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).
 Decisions:

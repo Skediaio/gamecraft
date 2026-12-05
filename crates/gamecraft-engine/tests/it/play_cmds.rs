@@ -390,6 +390,17 @@ fn every_world_command_acts_on_the_running_world() {
                 &serde_json::json!({"entity": "Crate", "wheels": [{"position": [0.0, 0.0, -1.0], "steer": true}, {"position": [0.0, 0.0, 1.0], "drive": true}]}),
             )
             .unwrap();
+        } else if name.starts_with("door.") && name != "door.add" {
+            // Their examples move the example world's crate, which has no door (giving it
+            // one would change its hash): it gets one first, open for `door.close` and
+            // locked for `door.unlock`, which do nothing to a door already so.
+            s.run("door.add", &json!({"entity": "Crate"})).unwrap();
+            if name == "door.close" {
+                s.run("door.open", &json!({"entity": "Crate"})).unwrap();
+            }
+            if name == "door.unlock" {
+                s.run("door.lock", &json!({"entity": "Crate"})).unwrap();
+            }
         } else if name == "camera.clear" {
             s.run("camera.set", &json!({"mode": "fixed"})).unwrap();
         }

@@ -1463,6 +1463,53 @@ const COLLISION_FIELDS: &[Field] = &[
     ),
 ];
 
+const DOOR_FIELDS: &[Field] = &[
+    field(
+        "open",
+        "boolean",
+        None,
+        "Whether the panel stands open (turned `swing_deg` about its hinge) or closed (the \
+         entity's pose). A door on its way is the one it goes to. Written only when true.",
+    ),
+    field(
+        "locked",
+        "boolean",
+        None,
+        "Whether only a character holding `key` can open it (a character's interact, a \
+         behaviour at the door or door.open with `who`); door.unlock opens it for everyone. \
+         Written only when true.",
+    ),
+    field(
+        "open_s",
+        "number",
+        Some("s"),
+        "How long the swing takes, 0.05 to 60. Left out: 1. Written only when not 1.",
+    ),
+    field(
+        "swing_deg",
+        "number",
+        Some("deg"),
+        "How far the panel turns from its closed pose, -180 to 180 and never 0: positive \
+         into the entity's front (-z), negative into its back. Left out: 90. Written only when \
+         not 90.",
+    ),
+    field(
+        "hinge",
+        "\"left\"|\"right\"",
+        None,
+        "The vertical edge of the panel that stays: `left` its -x edge, seen from the entity's \
+         own front; `right` its +x edge. Left out: `left`. Written only when `right`.",
+    ),
+    field(
+        "key",
+        "id",
+        None,
+        "The item that unlocks the door while it is locked, by id: an entity with an `item` \
+         component, which a character holds when the item is inside a container it holds. Left \
+         out: nothing unlocks it but door.unlock. Written only when set.",
+    ),
+];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -1810,6 +1857,22 @@ const KINDS: &[Kind] = &[
             {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
         ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck"})
         },
+    },
+    Kind {
+        kind: "door",
+        summary: "A door is an entity whose solid box `shape` is the panel, standing upright \
+                  in its closed pose; the entity's pose is that pose. While a simulation runs \
+                  the panel swings about one of its edges over `open_s` seconds when a \
+                  character interacts with it, a behaviour reaches it on its route or door.open \
+                  asks for it, and stops before a character in its way. Closed, it blocks \
+                  walking, rays, lines of sight and shots as its box does; open, it does not \
+                  block the doorway. A locked door opens only for a character holding `key`. \
+                  door.add, door.set, door.remove, door.open, door.close, door.lock, \
+                  door.unlock and door.inspect drive it. An entity with a body, a joint, a \
+                  vehicle or a character cannot be a door.",
+        fields: DOOR_FIELDS,
+        minimal: || json!({"type": "door"}),
+        example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12}),
     },
 ];
 

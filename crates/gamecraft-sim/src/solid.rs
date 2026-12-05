@@ -74,6 +74,9 @@ pub(crate) struct Solids {
     /// The entity of each solid, in the same order: sorted.
     owners: Vec<EntityId>,
     moving: BTreeMap<EntityId, Solid>,
+    /// The panel of each door, where its swing has it ([`crate::doors`]): written every tick
+    /// it moves, so it is kept apart from the solids made once.
+    doors: BTreeMap<EntityId, Solid>,
 }
 
 impl Solids {
@@ -81,6 +84,11 @@ impl Solids {
     /// entities of a world in id order, where the rest is derived from them
     /// ([`Sim::replace_world`]).
     pub(crate) fn add(&mut self, world: &World, e: &Entity) {
+        // A door's panel is where its swing has it ([`Solids::set_door`]), not where the
+        // entity was made.
+        if e.door().is_some() {
+            return;
+        }
         if let Some(solid) = Solid::from_entity(e) {
             self.solids.push(solid);
             self.owners.push(e.id);
@@ -144,6 +152,28 @@ impl Solids {
         self.moving.remove(&id);
     }
 
+    /// Puts the panel of door `id` where its entity stands in `world`; away when the entity
+    /// is no door with a solid box anymore.
+    pub(crate) fn set_door(&mut self, world: &World, id: EntityId) {
+        match world
+            .entity(id)
+            .filter(|e| e.door().is_some())
+            .and_then(Solid::from_entity)
+        {
+            Some(solid) => {
+                self.doors.insert(id, solid);
+            }
+            None => {
+                self.doors.remove(&id);
+            }
+        }
+    }
+
+    /// Keeps the panels of the doors among `ids` only.
+    pub(crate) fn retain_doors(&mut self, ids: &[EntityId]) {
+        self.doors.retain(|id, _| ids.contains(id));
+    }
+
     pub(crate) fn clear_bodies(&mut self) {
         self.moving.clear();
     }
@@ -157,7 +187,7 @@ impl Solids {
     }
 
     pub(crate) fn all_including_bodies(&self) -> Vec<&Solid> {
-        if self.moving.is_empty() {
+        if self.moving.is_empty() && self.doors.is_empty() {
             return self.solids.iter().collect();
         }
         let mut owned: Vec<_> = self
@@ -165,6 +195,7 @@ impl Solids {
             .iter()
             .zip(&self.solids)
             .chain(&self.moving)
+            .chain(&self.doors)
             .collect();
         owned.sort_by_key(|(id, _)| **id);
         owned.into_iter().map(|(_, solid)| solid).collect()
@@ -183,6 +214,7 @@ impl Solids {
                 out.push((*owner, solid));
             }
             out.extend(self.moving.get(&id).map(|solid| (id, solid)));
+            out.extend(self.doors.get(&id).map(|solid| (id, solid)));
         }
         out
     }
@@ -196,6 +228,7 @@ impl Solids {
             let to = self.owners.partition_point(|&o| o <= id);
             out.extend(self.solids.get(from..to).into_iter().flatten());
             out.extend(self.moving.get(&id));
+            out.extend(self.doors.get(&id));
         }
         out
     }

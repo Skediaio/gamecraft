@@ -11,6 +11,7 @@ mod combat;
 mod cooked;
 mod decals;
 mod document;
+mod doors;
 mod flatten;
 mod format;
 mod fuzz;

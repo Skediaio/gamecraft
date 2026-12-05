@@ -314,6 +314,12 @@ impl Happening {
             | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
             | (Happening::Sim(EventKind::ItemMoved { .. }), When::ItemMoved { .. })
             | (Happening::Sim(EventKind::ItemPicked { .. }), When::ItemPicked { .. })
+            | (Happening::Sim(EventKind::DoorOpened { .. }), When::DoorOpened { .. })
+            | (Happening::Sim(EventKind::DoorClosed { .. }), When::DoorClosed { .. })
+            | (
+                Happening::Sim(EventKind::DoorLockedRefused { .. }),
+                When::DoorLockedRefused { .. },
+            )
             | (Happening::Sim(EventKind::ItemDropped { .. }), When::ItemDropped { .. })
             | (Happening::Sim(EventKind::InventoryFailed { .. }), When::InventoryFailed { .. })
             | (Happening::Start, When::Start) => true,
@@ -866,6 +872,9 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
         | When::Vault { who, target }
+        | When::DoorOpened { who, target }
+        | When::DoorClosed { who, target }
+        | When::DoorLockedRefused { who, target }
         | When::Wounded { who, target }
         | When::Bleeding { who, target }
         | When::Treated { who, target }

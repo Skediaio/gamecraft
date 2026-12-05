@@ -217,6 +217,19 @@ built, saved and changed with commands like everything else.
   steers a seated driver's vehicle to a point by pure pursuit and `ai.inspect` shows the order
   (`arrived`, `distance_m`); `to` left out ends it (`design/physics.md`, *Seats*; `design/ai.md`,
   *Driving*).
+- **A door** is a `door` component on an entity whose solid box `shape` is the panel:
+  `door.add {entity: "Door", open_s: 0.6, key: "Brass key"}` (the entity's pose is the closed
+  pose; the key is an item). Closed, it blocks walking, sight and shots as its box does; open,
+  the way is free, and the navigation mesh places a link through it that a patrol's path
+  takes when the door is not locked (the patrol opens it and walks through). `door.open
+  {entity: "Door", who: "Scout"}` swings it open over `open_s` seconds (`who` is a character
+  within 2 m: the `door_opened` event names it), `door.close` swings it back (never on a
+  character standing in the doorway: refused, naming the character), `door.lock
+  {entity: "Door"}` and `door.unlock {entity: "Door"}` keep it, `door.inspect` reads how far
+  the panel has turned, and a character's `interact` toggles it. A locked door refuses
+  `door.open` naming its key and raises `door_locked_refused`; a trigger can hear
+  `door_opened`, `door_closed` and `door_locked_refused` (`$who`, `$target`) and run the door
+  commands (`design/navigation.md`, *Doors*).
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
   `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?, role?}` puts a

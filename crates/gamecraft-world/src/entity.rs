@@ -1,5 +1,6 @@
 //! Entities: named things in the world, each with a stable id and a set of components.
 
+use crate::door::Door;
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
@@ -630,6 +631,64 @@ impl Entity {
             _ => None,
         })
     }
+    /// Whether the entity can be the door its `door` component says it is: it needs the
+    /// solid box that is the panel, standing upright, and no `body`, `joint`, `vehicle` or
+    /// `character`. The error is the sentence, for the world's check and for a command
+    /// that gives the component (`door.add`).
+    pub fn check_door(&self) -> Result<(), String> {
+        // A door is a panel that swings about one of its edges by its own animation: it
+        // needs the solid box that is the panel, standing upright.
+        if Door::panel(self).is_none() {
+            let why = match (self.shape(), self.orientation().is_upright()) {
+                (None, _) => "the entity has no `shape`",
+                (Some(_), false) => "the entity is tilted (a pitch or a roll)",
+                (Some(shape), true) if shape.kind != crate::ShapeKind::Box => {
+                    "its `shape` is not a box"
+                }
+                (Some(shape), true) if !shape.solid => "its `shape` is not solid",
+                _ => "its `shape` has no width",
+            };
+            return Err(format!(
+                "a door swings the panel its own solid box `shape` is, standing upright (x its \
+                 width along the wall, z its thickness, y its height), about one of its edges; \
+                 {why}: give it one such as {{\"type\": \"shape\", \"kind\": \"box\", \"size\": \
+                 [0.9, 2, 0.04]}} or remove the `door`"
+            ));
+        }
+        if self.body().is_some() || self.joint().is_some() || self.vehicle().is_some() {
+            return Err(
+                "a door swings by its own animation about its hinge, writing its panel's pose \
+                 every tick; a rigid body would be pushed open by a walking character and a \
+                 joint would be made again where the body stands. Take the `body`, the `joint` \
+                 or the `vehicle` off, or the `door`"
+                    .to_owned(),
+            );
+        }
+        if self.character().is_some() {
+            return Err(
+                "a character cannot be a door: a door is a panel that swings, a character \
+                 walks; take one of the two off"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The `door` component, if any: a panel that swings about one of its edges.
+    pub fn door(&self) -> Option<&Door> {
+        self.components.iter().find_map(|c| match c {
+            Component::Door(d) => Some(d),
+            _ => None,
+        })
+    }
+
+    /// The `door` component, if any, to change.
+    pub fn door_mut(&mut self) -> Option<&mut Door> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Door(d) => Some(d),
+            _ => None,
+        })
+    }
 
     /// The `plates` component, if any: the armour a character wears over zones of its body.
     pub fn plates(&self) -> Option<&Plates> {
@@ -825,6 +884,11 @@ impl Entity {
                 "a vehicle is the entity's rigid body on wheels that are data; add a `body` \
                  component first (body.add) or remove the `vehicle`",
             ));
+        }
+        if self.door().is_some()
+            && let Err(why) = self.check_door()
+        {
+            return Err(ctx.invalid("components.door", "set", why));
         }
         for (i, c) in self.components.iter().enumerate() {
             let kind = c.kind();

@@ -80,6 +80,32 @@ pub enum EventKind {
         /// The entity with the `interactable` component.
         target: EntityId,
     },
+    /// The door `target` finished opening: its panel stands open. `who` is the character
+    /// whose `interact` or `door.open` set it swinging, when a character did
+    /// (`crate::doors`).
+    DoorOpened {
+        /// The character, `None` when a command without a `who` opened it.
+        who: Option<EntityId>,
+        /// The entity with the `door` component.
+        target: EntityId,
+    },
+    /// The door `target` finished closing.
+    DoorClosed {
+        /// The character, `None` when a command without a `who` closed it.
+        who: Option<EntityId>,
+        /// The entity with the `door` component.
+        target: EntityId,
+    },
+    /// Somebody tried the locked door `target` without its key, by `interact`, by a
+    /// behaviour at it or by `door.open`: it did not move. `who` is `None` when no character
+    /// tried (a `door.open` by the game master without a `who`, which is refused with an
+    /// error and raises no event) and `Some` for the character that did.
+    DoorLockedRefused {
+        /// The character that tried, when one did.
+        who: Option<EntityId>,
+        /// The entity with the `door` component.
+        target: EntityId,
+    },
     /// Simulated time reached `at_s`, the moment of an enabled `time` trigger.
     Time {
         /// Seconds since the start.
@@ -699,6 +725,9 @@ impl EventKind {
             EventKind::Enter { .. } => "enter",
             EventKind::Leave { .. } => "leave",
             EventKind::Interact { .. } => "interact",
+            EventKind::DoorOpened { .. } => "door_opened",
+            EventKind::DoorClosed { .. } => "door_closed",
+            EventKind::DoorLockedRefused { .. } => "door_locked_refused",
             EventKind::Time { .. } => "time",
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
@@ -765,7 +794,10 @@ impl EventKind {
             | EventKind::Entered { who, .. }
             | EventKind::Exited { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
-            EventKind::Heard { who, .. } => *who,
+            EventKind::Heard { who, .. }
+            | EventKind::DoorOpened { who, .. }
+            | EventKind::DoorClosed { who, .. }
+            | EventKind::DoorLockedRefused { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. }
@@ -800,6 +832,9 @@ impl EventKind {
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::BodyHit { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
+            EventKind::DoorOpened { target, .. }
+            | EventKind::DoorClosed { target, .. }
+            | EventKind::DoorLockedRefused { target, .. } => Some(*target),
             EventKind::ItemMoved { item, .. }
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }
@@ -908,9 +943,10 @@ pub(crate) fn inside(who: &Entity, height_m: f64, zone: &Entity) -> bool {
 /// (`docs/design/inventory.md`, *Reach and state*). What a world keeps a list of; whether it
 /// is one now is [`implicit_interactable`].
 pub(crate) fn may_interact_implicitly(e: &Entity) -> bool {
-    e.item()
-        .and_then(|i| i.pickup_prompt.as_deref())
-        .is_some_and(|p| !p.is_empty())
+    e.door().is_some()
+        || e.item()
+            .and_then(|i| i.pickup_prompt.as_deref())
+            .is_some_and(|p| !p.is_empty())
         || e.container()
             .and_then(|c| c.loot_prompt.as_deref())
             .is_some_and(|p| !p.is_empty())
@@ -920,6 +956,9 @@ pub(crate) fn may_interact_implicitly(e: &Entity) -> bool {
 /// An entity that is an interactable without the component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Implicit {
+    /// A door: `interact` swings it open or closed, and the prompt says which, or that it
+    /// is locked ([`crate::doors`]).
+    Door,
     /// An item lying on the ground: its `pickup_prompt` is shown and `interact` picks it up.
     Pickup,
     /// A container others may take from now (a body that is down, a crate): its `loot_prompt`
@@ -930,13 +969,16 @@ pub(crate) enum Implicit {
     Vehicle,
 }
 
-/// The implicit interactable `target` is now, when it is one: an item with a `pickup_prompt`
-/// that lies on the ground (in no slot), or a container with a `loot_prompt` that others may
+/// The implicit interactable `target` is now, when it is one: a door, an item with a
+/// `pickup_prompt` that lies on the ground (in no slot), or a container with a `loot_prompt` that others may
 /// take from now (a down character's, with `lootable` allowing it; a crate that is always
 /// lootable), or a vehicle with seats. `None` when it is none. The one rule behind
 /// [`interaction_reach_m`], which says how far it is reached, and [`interaction_prompt`],
 /// which says what it shows.
 pub(crate) fn implicit_interactable(world: &World, target: &Entity) -> Option<Implicit> {
+    if target.door().is_some() {
+        return Some(Implicit::Door);
+    }
     if !may_interact_implicitly(target) || world.is_stowed(target.id) {
         return None;
     }
@@ -995,6 +1037,11 @@ pub fn interaction_prompt<'a>(world: &World, target: &'a Entity) -> Option<&'a s
         return Some(interactable.prompt.as_str());
     }
     match implicit_interactable(world, target)? {
+        Implicit::Door => Some(match target.door() {
+            Some(door) if door.locked => "Locked",
+            Some(door) if door.open => "Close door",
+            _ => "Open door",
+        }),
         Implicit::Pickup => target.item().and_then(|i| i.pickup_prompt.as_deref()),
         Implicit::Search => target.container().and_then(|c| c.loot_prompt.as_deref()),
         Implicit::Vehicle => target.vehicle().map(|v| v.enter_prompt.as_str()),

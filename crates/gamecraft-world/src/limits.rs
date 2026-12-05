@@ -411,6 +411,21 @@ pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
 pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
 /// Shortest `character.swim.breath_s`, seconds.
 pub const SWIM_BREATH_MIN_S: f64 = 0.1;
+/// The time a door takes to swing when its component gives none, seconds.
+pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
+/// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes
+/// three ticks, so the panel is never in two places at once for whoever meets it.
+pub const DOOR_OPEN_S_MIN: f64 = 0.05;
+/// Most time a door takes to swing, seconds: a minute is a door that does not move.
+pub const DOOR_OPEN_S_MAX: f64 = 60.0;
+/// How far a door swings when its component gives none, degrees: a quarter turn.
+pub const DOOR_SWING_DEFAULT_DEG: f64 = 90.0;
+/// Furthest a door swings (`door.swing_deg`), degrees either way: half a turn, back into
+/// its own frame.
+pub const DOOR_SWING_MAX_DEG: f64 = 180.0;
+/// How far from a character a door is worked (its panel's nearest point), metres: as far as
+/// an `interactable`'s default reach. A door is one without the component.
+pub const DOOR_REACH_M: f64 = 2.0;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).

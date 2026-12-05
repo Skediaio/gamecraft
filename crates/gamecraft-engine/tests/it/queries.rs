@@ -754,7 +754,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "treatment",
             "team",
             "joint",
-            "vehicle"
+            "vehicle",
+            "door"
         ]
     );
     for c in list {
@@ -766,9 +767,20 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             assert!(!f["doc"].as_str().unwrap().is_empty());
         }
         // The example is a component entity.add accepts. A `body` goes on an entity with a
-        // shape: that shape is what the physics moves.
-        let example = c["example"].clone();
+        // shape: that shape is what the physics moves; a door's panel is its solid box.
+        let mut example = c["example"].clone();
         assert_eq!(example["type"], c["type"]);
+        if example["type"] == "door" {
+            // Its example names a key: an item of the world, which gets one first.
+            s.run(
+                "entity.add",
+                &json!({"name": "Brass key", "position": [0, 0, 0], "components": [
+                    {"type": "item"}]}),
+            )
+            .unwrap();
+            let id = s.current_world().find("Brass key").unwrap().0;
+            example["key"] = json!(id);
+        }
         if matches!(
             example["type"].as_str(),
             Some("material" | "plates" | "hit_zones")
@@ -799,7 +811,10 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             continue;
         }
         let mut components = Vec::new();
-        if matches!(c["type"].as_str(), Some("body" | "joint" | "vehicle")) {
+        if matches!(
+            c["type"].as_str(),
+            Some("body" | "joint" | "vehicle" | "door")
+        ) {
             components.push(json!({"type": "shape", "kind": "box"}));
             if matches!(c["type"].as_str(), Some("joint" | "vehicle")) {
                 // A joint or a vehicle needs the entity's body.

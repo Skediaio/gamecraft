@@ -31,12 +31,15 @@ const HASH_MARK_PART_MATERIALS: u64 = 0x4DA7_4DA7_4DA7_4DA7;
 
 /// The entity as the static hash sees it: a character at the origin (wherever it stands: its
 /// position is hashed per tick), a rigid body at the origin and unturned (its pose is hashed
-/// from the physics' own state), a model without the distances at which it changes level of
+/// from the physics' own state), a door likewise (where its panel is on its swing is hashed
+/// apart), a model without the distances at which it changes level of
 /// detail and stops being drawn, and a road without its material and wear (what only changes
 /// a picture).
 fn at_rest(e: &Entity) -> Cow<'_, Entity> {
     let character = e.character().is_some();
-    let rigid = e.body().is_some();
+    // A door's pose is written every tick it swings; where its panel is on the way is hashed
+    // apart ([`crate::doors`]), and the closed pose with it.
+    let rigid = e.body().is_some() || e.door().is_some();
     let far = e
         .model()
         .is_some_and(|m| m.lod_distances_m.is_some() || m.draw_distance_m.is_some());

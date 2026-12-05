@@ -85,6 +85,7 @@ fn built(world: &World, field: &HeightField, agent: Agent, tile_m: f64) -> TileS
                 candidates: &candidates,
                 water: &water,
                 links: &candidates,
+                doors: &[],
             })
             .unwrap();
             set.meshes.insert([tx, tz], mesh);
@@ -282,7 +283,7 @@ fn a_ladder_link_is_placed_where_it_starts_and_lands_and_is_climbed_both_ways() 
             .iter()
             .all(|l| l.entity.is_some() && l.to.is_some() && tile.rejected.is_empty())
     );
-    assert_eq!(tile.link_counts(), [0, 2, 0]);
+    assert_eq!(tile.link_counts(), [0, 2, 0, 0]);
 
     // Up: from the ground east to the top, the ladder is taken (the sides are too high to
     // climb, and too high to drop for this agent).
@@ -512,5 +513,5 @@ fn a_link_whose_end_is_not_on_the_ground_is_rejected() {
         .count();
     assert_eq!((starts, ends), (1, 1), "{:?}", tile.rejected);
     assert!(tile.offmesh.is_empty());
-    assert_eq!(tile.link_counts(), [0, 0, 0]);
+    assert_eq!(tile.link_counts(), [0, 0, 0, 0]);
 }

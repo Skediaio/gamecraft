@@ -574,6 +574,25 @@ fn every_listed_example_runs() {
                 );
             }
         }
+        // The door commands' examples name the crate, which is no door in the example world
+        // (making it one would change its hash): the door is given to the document the same
+        // way, open for door.close and locked for door.unlock, which do nothing to a door
+        // already so; `door.inspect` a running simulation.
+        if id.starts_with("door.") && id != "door.add" {
+            let mut world = fresh.session().document().clone();
+            world
+                .entity_mut(gamecraft_world::EntityId(1))
+                .unwrap()
+                .set_component(gamecraft_world::Component::Door(gamecraft_world::Door {
+                    open: id == "door.close",
+                    locked: id == "door.unlock",
+                    ..gamecraft_world::Door::default()
+                }));
+            fresh.session_mut().replace_document(world);
+            if id == "door.inspect" {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
         // The vehicle commands' examples need a vehicle on that body, given to the document
         // the same way; `vehicle.inspect` a running simulation. (The seat commands above
         // bring their own, with seats.)

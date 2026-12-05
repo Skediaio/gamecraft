@@ -216,9 +216,11 @@ a wall, a wall dropped on a scout's way, a patrol through a gate; every order's 
 state hash at every second), characters steering towards what moves on it (`steer-the-mesh`:
 two pairs of riflemen closing on each other through a gate, giving way to their mates; the
 state hash at every second), and a launcher's sight and zero (`zeroed-shot`: the elevation it is
-solved to, as its bits; shots at screens; a zeroed guard's fight, every second), and a vault
+solved to, as its bits; shots at screens; a zeroed guard's fight, every second), a vault
 over a wall and onto a block (`vault-wall`: the press, the event, the hash every ten ticks,
-where it lands). The physics
+where it lands), and a door and a locked gate swung through the commands with a patrol
+through them (`door-patrol`: each swing every ten ticks, the refusals and the events, the
+door as `door.inspect` reads it, the patrol's orders and its walk). The physics
 scene (`physics-600-ticks`) is compared the same way: the
 scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
 through the simulation's physics adapter, the state of every dynamic body hashed every 60
