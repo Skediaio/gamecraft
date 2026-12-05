@@ -5,7 +5,9 @@
 //! A rectangle is a maximal run of columns of one region and one layer, merged over the rows
 //! where the run is the same; it keeps the height of every column, so a point's height inside
 //! it is read from its own columns. Rectangles cut no corner: a path over them stays inside
-//! what the raster found walkable.
+//! what the raster found walkable. A rectangle of swum columns (`swim`: the surface an agent
+//! that swims floats on, `docs/design/navigation.md`, *Swimming*) is never merged with one of
+//! ground beside it, so a search knows what part of a path is swimming.
 //!
 //! A **vertical** portal lies on a line of x and runs along z, between a rectangle west of
 //! the line and one east of it; a **horizontal** portal lies on a line of z and runs along x.
@@ -100,6 +102,9 @@ pub struct Rect {
     /// The height in millimetres of every column, row by row from `r0`, in each row from
     /// `c0`.
     pub heights: Vec<i32>,
+    /// Whether its columns are swum: water deeper than the agent wades, where it floats at
+    /// the surface. Only for an agent that swims.
+    pub swim: bool,
     /// The links to the rectangles beside it, into [`TileMesh::links`].
     pub links: Vec<u32>,
 }
@@ -268,6 +273,7 @@ struct Run {
     c1: u32,
     region: u32,
     k: u16,
+    swim: bool,
     rect: u32,
 }
 
@@ -667,6 +673,11 @@ impl TileMesh {
     /// The bytes of the tile: one layout for the same tile, whatever built it. The links are
     /// in them since layout 2 (`GCNAV02`): a tile without any has the same polygons, portals
     /// and borders as before, and another hash.
+    ///
+    /// Layout 3 (`GCNAV03`) is written for a tile with a swum polygon (an agent that swims,
+    /// over deep water): the same as 2, with a flag per polygon saying whether it is swum,
+    /// and the agent's float depth and swim cost at the end. Every other tile is written as it
+    /// was, in 2, and keeps its bytes and its hash.
     pub fn bytes(&self) -> Vec<u8> {
         fn u32s(out: &mut Vec<u8>, v: u32) {
             out.extend_from_slice(&v.to_le_bytes());
@@ -680,7 +691,10 @@ impl TileMesh {
             out.extend_from_slice(&p.h.to_le_bytes());
         }
         let mut out = Vec::new();
-        out.extend_from_slice(b"GCNAV02\0");
+        // Layout 3 only where something of the swim is in the tile: for any other agent the
+        // bytes are what they were.
+        let swimming = self.key.float_mm > 0 && self.rects.iter().any(|rect| rect.swim);
+        out.extend_from_slice(if swimming { b"GCNAV03\0" } else { b"GCNAV02\0" });
         i64s(&mut out, self.tile[0]);
         i64s(&mut out, self.tile[1]);
         u32s(&mut out, self.n);
@@ -706,6 +720,9 @@ impl TileMesh {
             u32s(&mut out, rect.heights.len() as u32);
             for &h in &rect.heights {
                 out.extend_from_slice(&h.to_le_bytes());
+            }
+            if swimming {
+                u32s(&mut out, u32::from(rect.swim));
             }
         }
         u32s(&mut out, self.links.len() as u32);
@@ -740,6 +757,10 @@ impl TileMesh {
             point(&mut out, &link.p);
             point(&mut out, &link.q);
             out.extend_from_slice(&link.entity.map_or(u64::MAX, |id| id.0).to_le_bytes());
+        }
+        if swimming {
+            u32s(&mut out, self.key.float_mm);
+            u32s(&mut out, self.key.swim_cost_q);
         }
         out
     }
@@ -785,7 +806,11 @@ fn cut_rectangles(cells: &[Cell]) -> (Vec<Rect>, Vec<u32>) {
             };
             let mut run_end = at + 1;
             while let (Some(next), Some(last)) = (cells.get(run_end), cells.get(run_end - 1)) {
-                if next.k != first.k || next.region != first.region || next.i != last.i + 1 {
+                if next.k != first.k
+                    || next.region != first.region
+                    || next.swim != first.swim
+                    || next.i != last.i + 1
+                {
                     break;
                 }
                 run_end += 1;
@@ -793,7 +818,11 @@ fn cut_rectangles(cells: &[Cell]) -> (Vec<Rect>, Vec<u32>) {
             let c1 = cells.get(run_end - 1).map_or(first.i, |c| c.i);
             // The run of the row above with the same columns, region and layer.
             let same = prev.iter().find(|r| {
-                r.c0 == first.i && r.c1 == c1 && r.region == first.region && r.k == first.k
+                r.c0 == first.i
+                    && r.c1 == c1
+                    && r.region == first.region
+                    && r.k == first.k
+                    && r.swim == first.swim
             });
             let rect = match same {
                 Some(above) => above.rect,
@@ -806,6 +835,7 @@ fn cut_rectangles(cells: &[Cell]) -> (Vec<Rect>, Vec<u32>) {
                         region: first.region,
                         k: first.k,
                         heights: Vec::new(),
+                        swim: first.swim,
                         links: Vec::new(),
                     });
                     u32::try_from(rects.len().saturating_sub(1)).unwrap_or(u32::MAX)
@@ -822,6 +852,7 @@ fn cut_rectangles(cells: &[Cell]) -> (Vec<Rect>, Vec<u32>) {
                 c1,
                 region: first.region,
                 k: first.k,
+                swim: first.swim,
                 rect,
             });
             rect_of.extend(cells.get(at..run_end).into_iter().flatten().map(|_| rect));

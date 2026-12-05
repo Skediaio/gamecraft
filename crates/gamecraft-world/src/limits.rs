@@ -397,6 +397,20 @@ pub const MAX_DROP_DEFAULT_M: f64 = 2.0;
 pub const MAX_DROP_MAX_M: f64 = 10.0;
 /// Smallest `character.max_drop_m`, metres (below the step it takes anyway, so nothing drops).
 pub const MAX_DROP_MIN_M: f64 = 0.01;
+/// Fastest a character swims (`character.swim.speed_mps`), metres per second: a pool
+/// sprint, faster than it runs is not.
+pub const SWIM_SPEED_MAX_MPS: f64 = 10.0;
+/// Smallest `character.swim.speed_mps`, metres per second: a float that barely moves.
+pub const SWIM_SPEED_MIN_MPS: f64 = 0.1;
+/// Deepest a character's body hangs in the water (`character.swim.float_depth_m`), metres
+/// (and less than its eye height, so the eye stays dry).
+pub const SWIM_FLOAT_DEPTH_MAX_M: f64 = 5.0;
+/// Smallest `character.swim.float_depth_m`, metres.
+pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
+/// Longest a character holds its breath (`character.swim.breath_s`), seconds: an hour.
+pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
+/// Shortest `character.swim.breath_s`, seconds.
+pub const SWIM_BREATH_MIN_S: f64 = 0.1;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).

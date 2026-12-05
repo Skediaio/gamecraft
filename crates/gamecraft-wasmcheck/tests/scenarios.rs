@@ -84,6 +84,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "character-body-lanes",
             "vault-wall",
             "hurting-fall",
+            "swim-across",
             "expressions",
             "tick-scripts",
             "sound-crack",
@@ -479,6 +480,18 @@ fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
             "tick 0", "tick 60", "tick 120", "tick 180", "landings", "health"
         ]
     );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The `swim-across` scenario (`docs/design/water.md`, *Swimming*): the three ways over the
+/// pond, tick 0 and every second for 20 s, and where the two ended.
+#[test]
+fn the_swim_across_scenario_hashes_its_ways_its_ticks_and_its_end() {
+    let o = outcome("swim-across");
+    let mut expected: Vec<String> = vec!["ways".to_owned()];
+    expected.extend((0..=20).map(|i| format!("tick {}", i * 60)));
+    expected.push("ended".to_owned());
+    assert_eq!(labels(&o), expected);
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 

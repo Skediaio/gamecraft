@@ -505,6 +505,11 @@ pub struct Character {
     /// The deepest it jumps down, metres, above 0 and at most 10. Left out: 2.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_drop_m: Option<f64>,
+    /// That it swims in deep water, how fast and how deep its body hangs
+    /// (`docs/design/water.md`, *Swimming*). Left out: it does not swim, and water deeper
+    /// than it wades is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swim: Option<crate::swim::Swim>,
 }
 
 impl Default for Character {
@@ -522,6 +527,7 @@ impl Default for Character {
             transfers: Vec::new(),
             can: None,
             max_drop_m: None,
+            swim: None,
         }
     }
 }
@@ -599,6 +605,9 @@ impl Character {
                 MAX_DROP_MAX_M,
                 " metres",
             )?;
+        }
+        if let Some(swim) = &self.swim {
+            swim.validate(ctx, self.eye_height_m)?;
         }
         if let Some(load) = &self.load {
             load.validate(ctx)?;

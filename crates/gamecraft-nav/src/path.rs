@@ -19,10 +19,16 @@
 //! runs over each stretch of walking between two links, so the path goes through both points of
 //! a link and cuts no corner across it. The landing of a link that lies in another tile is
 //! found there when the search asks for that tile.
+//!
+//! **Swimming** (`docs/design/navigation.md`, *Swimming*): for an agent that swims, a polygon
+//! of deep water is walked like any other, but the distance spent inside it costs its metre of
+//! swimming ([`AgentKey::swim_cost`]) against a metre of walking, so a way round is taken when
+//! it is shorter than that. A found path says how many metres of it are swum
+//! ([`Found::swim_m`]); the simulation floats the character over them by itself.
 
 use crate::tile::{BorderEdge, OffLink, Point, Portal, Rect, TileMesh, opposite};
 use crate::tile::{LINK_LANDING_M, LINK_SNAP_M};
-use crate::{AgentKey, FIXED, VOXEL_M};
+use crate::{AgentKey, FIXED, VOXEL_M, steppable};
 use gamecraft_world::{EntityId, LinkKind};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -114,6 +120,9 @@ pub struct Found {
     pub points: Vec<Point>,
     /// Its length in metres, over the ground plane.
     pub length_m: f64,
+    /// How many metres of it are swum: over the polygons of deep water an agent that swims
+    /// crosses. 0 for a path that only walks.
+    pub swim_m: f64,
     /// The links on the way, in the order they are crossed; empty for a path that only walks.
     pub links: Vec<PathLink>,
     /// Where it starts, on the mesh.
@@ -189,19 +198,23 @@ fn cross(a: (i128, i128), b: (i128, i128)) -> i128 {
     a.0 * b.1 - a.1 * b.0
 }
 
-/// A rectangle of the mesh as the search keeps it: its node and its centre.
+/// A rectangle of the mesh as the search keeps it: its node, its centre, and whether it is
+/// swum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
     node: Node,
     centre: (i64, i64),
+    swim: bool,
 }
 
 /// The rectangle `rect` of the mesh and its centre.
 fn span_of(mesh: &TileMesh, tile: [i64; 2], rect: u32) -> Option<Span> {
-    let [x0, z0, x1, z1] = mesh.rect_bounds(mesh.rects.get(rect as usize)?);
+    let rect_ref = mesh.rects.get(rect as usize)?;
+    let [x0, z0, x1, z1] = mesh.rect_bounds(rect_ref);
     Some(Span {
         node: Node { tile, rect },
         centre: ((x0 + x1) / 2, (z0 + z1) / 2),
+        swim: rect_ref.swim,
     })
 }
 
@@ -303,9 +316,12 @@ fn side_before(side: usize) -> bool {
 }
 
 /// The portals over the border `side` of `a` into its neighbour `b`: where an edge of a
-/// rectangle of `a` and one of `b` overlap, and the columns beside the line differ by at most
-/// the climb at both ends of the overlap. In the order of the edges.
-pub fn across(a: &TileMesh, side: usize, b: &TileMesh, climb_mm: u32) -> Vec<Crossing> {
+/// rectangle of `a` and one of `b` overlap, and the columns beside the line are a step at both
+/// ends of the overlap ([`steppable`]: the climb, or the swimmer's way out onto a bank). In
+/// the order of the edges.
+pub fn across(a: &TileMesh, side: usize, b: &TileMesh, key: AgentKey) -> Vec<Crossing> {
+    let climb_mm = key.climb_mm;
+    let float_mm = key.float_mm;
     let mut out = Vec::new();
     let vertical = matches!(side, crate::tile::WEST | crate::tile::EAST);
     let line = if vertical {
@@ -360,10 +376,25 @@ pub fn across(a: &TileMesh, side: usize, b: &TileMesh, climb_mm: u32) -> Vec<Cro
             }
             let mut ends = [(0i32, 0i32); 2];
             let mut joined = true;
+            let swum_a = a
+                .rects
+                .get(edge.rect as usize)
+                .is_some_and(|rect| rect.swim);
+            let swum_b = b
+                .rects
+                .get(other.rect as usize)
+                .is_some_and(|rect| rect.swim);
             for (n, along) in [lo, hi - 1].into_iter().enumerate() {
                 match (height(a, edge, true, along), height(b, other, false, along)) {
                     (Some(ha), Some(hb))
-                        if (i64::from(ha) - i64::from(hb)).abs() <= i64::from(climb_mm) =>
+                        if steppable(
+                            ha,
+                            swum_a,
+                            hb,
+                            swum_b,
+                            i64::from(climb_mm),
+                            i64::from(float_mm),
+                        ) =>
                     {
                         if let Some(slot) = ends.get_mut(n) {
                             *slot = (ha, hb);
@@ -506,7 +537,7 @@ impl<'a> Search<'a> {
             self.asked.insert(next);
             if !self.across.contains_key(&(node.tile, side)) {
                 let portals = match self.tiles.pair(node.tile, next) {
-                    Some((a, b)) => across(a, side, b, self.key.climb_mm),
+                    Some((a, b)) => across(a, side, b, self.key),
                     None => Vec::new(),
                 };
                 self.across.insert((node.tile, side), portals);
@@ -677,6 +708,58 @@ fn funnel(start: Point, portals: &[(Point, Point)], end: Point) -> Vec<Point> {
     kept
 }
 
+/// How many metres of a path are swum: of every stretch between two corners, the share of
+/// samples along it (half a voxel apart) that lie in a swum polygon among `nodes`, the
+/// polygons the path crosses. A sample in a crack between polygons (a tile's corner, the half
+/// voxel a polygon ends inside its columns) counts as the one before it.
+fn swim_m(tiles: &mut dyn Tiles, points: &[Point], nodes: &[Node]) -> f64 {
+    let tile_m = tiles.tile_m();
+    let under = |tiles: &mut dyn Tiles, x: i64, z: i64| -> Option<bool> {
+        let tile = tile_of_fixed(tile_m, x, z)?;
+        let mesh = tiles.tile(tile)?;
+        nodes
+            .iter()
+            .filter(|node| node.tile == tile)
+            .find_map(|node| {
+                let rect = mesh.rects.get(node.rect as usize)?;
+                mesh.contains(rect, x, z).then_some(rect.swim)
+            })
+    };
+    let half = FIXED / 2;
+    let mut swim = 0.0;
+    for pair in points.windows(2) {
+        let [a, b] = pair else {
+            continue;
+        };
+        let length = distance((a.x, a.z), (b.x, b.z));
+        let steps = ((i128::from(b.x - a.x))
+            .abs()
+            .max((i128::from(b.z - a.z)).abs())
+            / i128::from(half))
+        .clamp(1, 1_000_000);
+        let (mut wet, mut dry) = (0u64, 0u64);
+        let mut last: Option<bool> = None;
+        for i in 0..=steps {
+            let x = a.x as i128 + i128::from(b.x - a.x) * i / steps;
+            let z = a.z as i128 + i128::from(b.z - a.z) * i / steps;
+            let (Some(x), Some(z)) = (i64::try_from(x).ok(), i64::try_from(z).ok()) else {
+                continue;
+            };
+            let found = under(tiles, x, z).or(last);
+            match found {
+                Some(true) => wet += 1,
+                Some(false) => dry += 1,
+                None => continue,
+            }
+            last = found;
+        }
+        if wet + dry > 0 {
+            swim += length * wet as f64 / (wet + dry) as f64;
+        }
+    }
+    swim
+}
+
 /// A path not found, with nothing searched.
 fn no_path(reason: String) -> NotFound {
     NotFound {
@@ -723,8 +806,10 @@ pub fn find_path(
     let (ex, ez) = (goal.point.x, goal.point.z);
     let asked = |search: &Search<'_>, extra: usize| search.asked.len().saturating_add(extra);
     if start.node == goal.node {
+        let direct = [start.point, goal.point];
         return PathResult::Found(Found {
             length_m: distance((sx, sz), (ex, ez)),
+            swim_m: swim_m(tiles, &direct, &[start.node]),
             points: vec![start.point, goal.point],
             links: Vec::new(),
             from: start,
@@ -823,9 +908,11 @@ pub fn find_path(
                     length += distance((a.x, a.z), (b.x, b.z));
                 }
             }
+            let swum = swim_m(search.tiles, &points, &nodes);
             let tiles = nodes.iter().map(|n| n.tile).collect::<BTreeSet<_>>().len();
             return PathResult::Found(Found {
                 length_m: length,
+                swim_m: swum,
                 points,
                 links,
                 from: start,
@@ -889,11 +976,14 @@ pub fn find_path(
         for (there, portal, link) in next {
             let mid = ((portal.p.x + portal.q.x) / 2, (portal.p.z + portal.q.z) / 2);
             // A link costs its length (heights included) times its kind's factor, from where
-            // it starts; a portal costs the walk from the last one to its middle.
+            // it starts; a portal costs the walk from the last one to its middle, counted as
+            // swimming when the polygon it crosses is swum.
             let g = current.g
                 + match link {
                     Some(use_) => link_length(&portal.p, &portal.q) * link_cost(use_.kind),
-                    None => distance(here, mid),
+                    None => {
+                        distance(here, mid) * if here_span.swim { key.swim_cost() } else { 1.0 }
+                    }
                 };
             if best.get(&there.node).is_some_and(|b| *b <= g) {
                 continue;

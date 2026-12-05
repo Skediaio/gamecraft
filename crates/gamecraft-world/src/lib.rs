@@ -46,6 +46,9 @@
 //! between two points placed the same way ([`nav_link`]); the mesh places it, and a character
 //! crosses it because its behaviour walks the mesh.
 //!
+//! The `swim` block of a `character` component says it swims in deep water: how fast, and how
+//! deep its body hangs ([`swim`]); left out, deep water is refused.
+//!
 //! A `team` component is a squad that acts together, of one side: a leader, its members by id
 //! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
 //! step of their bounding overwatch ([`team`]); the simulation derives who leads.
@@ -117,6 +120,7 @@ pub mod sound;
 pub mod statemachine;
 mod store;
 mod stowage;
+pub mod swim;
 pub mod team;
 mod terrain;
 pub mod text;
@@ -224,6 +228,7 @@ pub use sound::{Footsteps, Sound};
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
+pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};

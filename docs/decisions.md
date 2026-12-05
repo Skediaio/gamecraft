@@ -60,6 +60,44 @@ branch's `sim.load` checked `gamecraft_save` by hand. Decisions:
   of its tests only. The brief had said "the crate that owns the state"; with a save that is
   the world, a boundary and a journal, that is the engine.
 
+### 2026-12-05: A `swim` block on the character, and deep water as ground to it
+
+Roadmap M7, *Swimming* (`design/water.md`, *Swimming*; `design/navigation.md`, *Swimming*).
+Decisions:
+
+- **The block is on `character`, not a component of its own.** The controller reads its
+  speeds from `character` (`walk_speed_mps`, `run_speed_mps`, `jump_speed_mps`): the swimming
+  speed is one more of them, and the wading depths are the same for every character. `swim
+  {enabled? = false, speed_mps? = 1, float_depth_m? = 1.5, breath_s?}`; every default is
+  skipped on write, so a document says no more than it means.
+- **Off, or absent, is the old world to the bit.** The character never floats, is refused by
+  water deeper than 1.5 m as it always was, `sim.state` has no `swimming` for it, the state
+  hash writes nothing, and every pinned scenario keeps its hash.
+- **A swimmer floats from the water it would be refused by.** Where the water is deeper than
+  `WADE_MAX_DEPTH_M` its height follows the surface at `float_depth_m` under it, whatever that
+  number is: `float_depth_m` says how deep the body hangs (the eye stays over the surface:
+  it is checked against `eye_height_m`), not where it starts to float. In shallower water it
+  wades as anyone does, so it wades into the pond and floats without a step in height.
+- **The surface is ground to it.** No water is refused: the surface takes its weight as the
+  ground takes a step. A bank more than a step above the float level is a wall: it swims on
+  along the bank. A fall into deep water lands on the surface and nobody is hurt (a fall is
+  stopped by the ground, and this is not the ground it hit); water too shallow to swim in
+  still hurts.
+- **It swims upright, and it does not fight from the water.** The stance it asks for is
+  ignored while it swims, as for a body on a vault (not refused: it counts again on the
+  shore), the jump is refused, and `fire` does nothing while it swims. A stroke, and a body
+  level with the surface, are animation (M6).
+- **The state hash writes who swims, only while the document has the block** (`HASH_MARK_SWIM`):
+  a replay that ended with one swimming and one wading at the same place must not be the same
+  state. A world without the block keeps every hash it had.
+- **On the mesh the float level is a surface**, a swum polygon, at `surface - float_depth_m`,
+  where the bed lies deeper than the agent wades; a step between it and the ground is at most
+  `max_climb_m` up, either way. The cost of a swum stretch is data of the agent (`cost` 1.6:
+  walk 1.6 m/s, swim 1 m/s), so a pack can make its water dear. Tiles with a swum polygon
+  are `GCNAV03`; every other tile keeps its `GCNAV02` bytes and hash.
+- **Not built** (*Open* of `design/water.md`): diving (`breath_s` is data for it and nothing
+  reads it), currents, boats.
+
 ### 2026-12-05: A character that goes down is down and alive on a clock when its `health` says so, and a revive stands it up
 
 Roadmap M5, *Reviving a character that is down* (`design/ballistics.md`, *Down, revive and

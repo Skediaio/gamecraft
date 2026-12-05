@@ -199,6 +199,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::hurting_fall,
     },
     Scenario {
+        name: "swim-across",
+        run: scenarios::swim_across,
+    },
+    Scenario {
         name: "expressions",
         run: scenarios::expressions,
     },

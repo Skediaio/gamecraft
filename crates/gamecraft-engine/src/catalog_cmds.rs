@@ -252,6 +252,19 @@ const CHARACTER_FIELDS: &[Field] = &[
          down of at most max_drop_m).",
     ),
     field(
+        "swim",
+        "{enabled?, speed_mps?, float_depth_m?, breath_s?}|null",
+        None,
+        "That the character swims (design/water.md, Swimming): with `enabled` (left out: false) \
+        it floats in water deeper than it wades, at the surface, and crosses it at `speed_mps` \
+         (0.1 to 10; left out: 1), its body hanging `float_depth_m` under the surface (0.1 to \
+         5, under eye_height_m, so the eye stays over it; left out: 1.5, the deepest water it \
+         wades). It does not crouch, lie down, sprint, jump or fire while it swims, and a fall \
+         into deep water lands on the surface. `breath_s` (0.1 to 3600) is for diving, which is \
+         not built: nothing reads it. Left out: it does not swim, and deep water is refused. \
+         Reported as `swimming` by sim.state and sim.step while the block is there.",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -1448,7 +1461,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",

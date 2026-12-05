@@ -1,13 +1,53 @@
-//! Water in the simulation: the water areas of the running world, and wading.
+//! Water in the simulation: the water areas of the running world, wading and swimming.
 //!
 //! A character whose feet are below the surface of a water area wades: it keeps the ground
-//! under the water (there is no swimming yet) and goes slower, by depth, from
-//! [`WADE_FREE_DEPTH_M`] (knee-deep: as fast as on dry land) to [`WADE_MAX_DEPTH_M`]
-//! (chest-deep: [`WADE_SLOWEST_SHARE`] of its speed). Water deeper than [`WADE_MAX_DEPTH_M`]
-//! is refused, as most engines refuse deep water without swimming: a character does not step
-//! into it (the step is not taken, as a wall blocks it); one that is in it (placed there, or
-//! dropped into it) wades at the slowest share until it is out. Rays, lines of sight and
-//! projectiles pass through water unchanged.
+//! under the water and goes slower, by depth, from [`WADE_FREE_DEPTH_M`] (knee-deep: as fast
+//! as on dry land) to [`WADE_MAX_DEPTH_M`] (chest-deep: [`WADE_SLOWEST_SHARE`] of its
+//! speed). Water deeper than [`WADE_MAX_DEPTH_M`] is refused, as most engines refuse deep
+//! water without swimming: a character does not step into it (the step is not taken, as a
+//! wall blocks it); one that is in it (placed there, or dropped into it) wades at the slowest
+//! share until it is out. Rays, lines of sight and projectiles pass through water unchanged.
+//!
+//! # Swimming
+//!
+//! The `swim` block of a `character` component ([`gamecraft_world::Swim`]) switches it on.
+//! With the block on (`enabled`, the default is off), a character whose feet are in water
+//! deeper than it wades floats at the surface instead of being refused or wading on the bed:
+//!
+//! - **It floats.** Its feet hang `float_depth_m` under the surface (the water is ground to
+//!   it, at that level), so its height follows the water level and not the bed. The default,
+//!   1.5 m, is the deepest water a character wades: it wades on until it floats, without a
+//!   step.
+//! - **It moves at `speed_mps`** over the water plane, along its facing or its course; what
+//!   it asks about running or its pace does not count, and a wound to the legs slows it as it
+//!   slows a walk.
+//! - **It does not crouch, lie down, sprint, jump or fire while it swims.** The stance is
+//!   ignored (as for a body on a vault: the character stands up as it goes, and the stance it
+//!   asks for counts again on the shore); the jump is refused, as it is for a body that
+//!   crouches; a press of `fire` does nothing, as for a body on a vault: it keeps its weapon
+//!   up. It gives no footsteps.
+//! - **No water is refused to it.** It steps from a bank into deep water whatever the level
+//!   of the surface: the surface takes its weight, as the ground takes a step, and it floats
+//!   up in the tick it enters.
+//! - **It floats from the water it is refused by**, deeper than it wades (1.5 m), whatever
+//!   its `float_depth_m`: in shallower water it wades on the bed, as anyone does.
+//! - **It walks out** where the water is wadeable again: the bed takes over from the surface
+//!   where the water is no deeper than it wades, and from there it wades ashore. A bank more
+//!   than a step above the level it floats at is a wall to it: it swims on along the bank to
+//!   where the shore is low enough to get out.
+//! - **It lands in it.** A fall into deep water lands on the surface at the speed of the
+//!   fall, and hurts nobody: a fall is stopped by the ground, and the water there is not the
+//!   ground it hit.
+//! - **It shows.** `sim.state` and `sim.step` say `swimming: true` of a character in deep
+//!   water, and the state hash writes who swims, only while the document has the block: every
+//!   world without it hashes as it did.
+//!
+//! Nothing of it is stored: whether a character swims follows from where its feet are and
+//! from the water there. There is no diving (the eye stays above the surface: `float_depth_m`
+//! is less than the eye height), no current, no breath (`breath_s` is data for diving, which
+//! nothing reads) and no animation: the pose of a swimming body is work on the models, not
+//! here. A pack sets the numbers; the engine has the mechanism (`docs/design/water.md`,
+//! *Swimming*).
 //!
 //! The areas come from the world's `water` components ([`gamecraft_world::water_areas`]) in
 //! id order; where several cover a point the highest surface counts. Nothing here has a
@@ -18,7 +58,8 @@ use gamecraft_world::{EntityId, WaterArea, World, depth_at};
 /// Up to this depth of water, metres, a character walks as fast as on dry land (knee-deep).
 pub const WADE_FREE_DEPTH_M: f64 = 0.5;
 /// From this depth of water, metres, a character goes at [`WADE_SLOWEST_SHARE`] of its speed
-/// (chest-deep on a 1.8 m character), and deeper water is refused.
+/// (chest-deep on a 1.8 m character), and deeper water is refused, or swum: a character with
+/// its `swim` block on floats from this depth.
 pub const WADE_MAX_DEPTH_M: f64 = 1.5;
 /// The share of its speed a character keeps in water [`WADE_MAX_DEPTH_M`] deep and deeper.
 pub const WADE_SLOWEST_SHARE: f64 = 0.4;

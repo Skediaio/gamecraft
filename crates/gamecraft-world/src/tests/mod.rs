@@ -35,6 +35,7 @@ mod sound;
 mod store;
 mod stowage;
 mod sun;
+mod swim;
 mod team;
 mod terrain;
 mod text;

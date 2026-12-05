@@ -1,8 +1,9 @@
 # Water
 
 Where a world has water, how deep it is, what it does to a character, and how it is drawn.
-Status: built 2026-11-26 (roadmap item 10). Decisions in `decisions.md` (*Water is a component:
-an outline and a level*).
+Status: built 2026-11-26 (roadmap item 10); swimming built 2026-12-05 (roadmap M7). Decisions in
+`decisions.md` (*Water is a component: an outline and a level*, *A `swim` block on the
+character, and deep water as ground to it*).
 
 ## The recipe
 
@@ -55,13 +56,74 @@ changes them, as the solids are) and, for each character, the depth at its feet
 Rays, lines of sight and projectiles pass through water unchanged. A world without water moves as
 before, to the bit: the wading code does nothing when the running world has no water.
 
+## Swimming
+
+A `character` gets an optional `swim` block. It sits there because that is where the controller
+reads its speeds from (`walk_speed_mps`, `run_speed_mps`, `jump_speed_mps`): the swimming speed
+is one more of them, and the wading depths are the same for every character.
+
+```json
+{"type": "character", "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}}
+```
+
+- `enabled`: default false. Off, or left out, the character does not swim and water deeper than
+  1.5 m is refused, as it always was: every world made before behaves as before, to the bit.
+- `speed_mps`: its speed over the water plane, 0.1 to 10. Default 1
+  (`gamecraft_world::SWIM_SPEED_DEFAULT_MPS`), a steady breaststroke, slower than the walk.
+- `float_depth_m`: how deep its body hangs under the surface while it swims, 0.1 to 5 and less
+  than the character's `eye_height_m`, so the eye stays over the water (there is no diving).
+  Default 1.5 (`SWIM_FLOAT_DEPTH_DEFAULT_M`), the deepest water a character wades
+  (`WADE_MAX_DEPTH_M`): its feet are 1.5 m under the surface, its eye (1.65 over its feet) 0.15 m
+  over it, and it wades on until it floats, without a step in height.
+- `breath_s`: how long it can hold its breath, 0.1 to 3600 s. Data for diving, which is not
+  built: nothing reads it.
+
+Each number is written only where it is not the default, so a document says no more than it
+means. A pack sets the numbers; the engine has the mechanism (`gamecraft_world::swim`).
+
+**With the block on**, a character whose feet are in water deeper than it wades floats
+(`gamecraft_sim::water`, *Swimming*):
+
+- **It floats from the water it would be refused by**: in water deeper than 1.5 m its height
+  follows the surface, not the bed; in shallower water it wades on the bed as anyone does,
+  whatever its `float_depth_m`. The water is ground to it at the level its body hangs at.
+- **It moves at `speed_mps`** along its facing or its course. What it asks about running or its
+  pace does not count; a wound to the legs slows it as it slows a walk.
+- **It does not crouch, lie down, sprint, jump or fire while it swims.** The stance is
+  *ignored*, as for a body on a vault: it stands up as it goes, and the stance it asks for
+  counts again on the shore. The jump is *refused*, as it is for a body that crouches. A press
+  of `fire` does nothing, as on a vault: it keeps its weapon up and fires again on the shore
+  with the trigger held. It gives no footsteps.
+- **No water is refused to it**: it steps from a bank into deep water whatever the level of the
+  surface, and floats up in the tick it enters.
+- **It walks out where the water is wadeable again**: the bed takes over from the surface where
+  the water is no deeper than 1.5 m (with another `float_depth_m` it comes down the difference),
+  and from there it wades ashore. A bank more than a step (0.35 m) above the level it floats at
+  is a wall to it: it swims on along the bank to where the shore is low enough to get out, as
+  the slope limit holds a walker on a steep bank.
+- **A fall into deep water lands on it**: the body lands at the level it floats at, at the speed
+  of the fall, and nobody is hurt: a fall is stopped by the ground, and the water there is not
+  the ground it hit. Water that is not deep enough to swim in does not catch it.
+- **It shows.** `sim.state` and `sim.step` say `swimming: true` of it (and `false` while the block
+  is there and it is not in deep water); a character without the block has no `swimming` at all.
+  The state hash writes who swims, only while the document has the block: every world without
+  one keeps its hash. (A world with the block hashes another anyway: the hash counts the
+  document, on or off.)
+
+Nothing of it is stored: whether a character swims follows from where its feet are and from the
+water there (`Sim::swimming`). The hash counts the block because two runs that ended with one
+swimming and one wading at the same place would otherwise be the same state.
+
 ## Asking
 
 - `query.ground {points}` and `query.ground_height {x, z}` say of each point whether the surface
   there is `ground` or `water` (water when the ground is below the surface), with
   `water_level_m` and `water_depth_m` (null on dry land, and without ground): for the generator
   of a map, before anything is simulated.
-- `sim.state` gives each character's `water_depth_m` while playing.
+- `sim.state` gives each character's `water_depth_m` while playing, and `swimming` while its
+  `character` has a `swim` block.
+- `nav.path` says how many metres of a way are swum (`swim_m`) for an agent that swims
+  (`navigation.md`, *Swimming*).
 
 ## The picture
 
@@ -92,7 +154,10 @@ the quality's budget allows (`gamecraft-render/src/water.rs`):
 
 ## Open
 
-- Swimming (M4, M6): a character in deep water floats and moves at a swimming speed; boats.
+- The pose of a swimming body (M6): the model stands as it swims; a stroke, and a body level
+  with the surface, are work on the models, not the simulation.
+- Diving (`breath_s` is data for it), breath, currents, and water that carries a body along;
+  boats.
 - Projectiles slow down and lose their way in water; sight under water.
 - A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
   water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
