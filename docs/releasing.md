@@ -32,7 +32,7 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in six shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
+| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in twelve shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
 | `export-games` | Every game of `examples/exports.json` (*The games of a release*), checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made, and for Windows when the cross-build works. Then `SHA256SUMS` is written again, over all of it. |
 | `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build` and `export-games`, so it runs only when the gate passed and the binaries and the games were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
@@ -50,18 +50,20 @@ no push to main can cancel a release.
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out. The `gpu-build`
-job builds the listed binaries once with `cargo test --no-run`, and the six `gpu-tests` jobs
-download the archive and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
+job builds the listed binaries once with `cargo test --no-run`, and the `gpu-tests` jobs (twelve:
+`SHARD_COUNT` of `xtask/src/gpu_tests.rs`; a test of `xtask` keeps the matrix of `ci.yml` equal
+to it) download the archive and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
 two picture tests at a time, the memory of a hosted runner. Locally,
-`cargo xtask gpu-tests --shard N/6` still builds its own binaries; `--dry-run` lists them and
+`cargo xtask gpu-tests --shard N/12` still builds its own binaries; `--dry-run` lists them and
 the seconds expected of each shard.
 Every integration test file of `gamecraft-render`, `gamecraft` and
 `gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
-tests take on a typical hosted runner, so the shards take about the same time) or as CPU-only; a
+tests take on a typical hosted runner, so the shards take about the same time; a binary heavier
+than the mean of a shard fills one alone, `skinned` over an hour and a half) or as CPU-only; a
 unit test of `xtask` fails for a file in neither list, so a new test file must
 be added there and every test binary runs in exactly one place. `cargo xtask ci` without a flag
 still runs everything. To re-measure the weights, read each binary's `finished in Ns` line from
-the `gpu-tests` job logs of a release gate.
+the `gpu-tests` job logs of a release gate and of the ci runs before it, and take the median.
 
 A failed check says what to do: the tag to use, or the version to set in the manifest. Every
 action the workflows use is pinned to the commit its version resolves to; to move one, change

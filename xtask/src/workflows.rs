@@ -1,6 +1,9 @@
 //! What CI must keep true of the workflow files in `.github/workflows`, read as text (xtask has
-//! no YAML parser, and the files are small and written by hand): a release publishes only after
-//! its gate passed, and no push cancels a run of the gate the release pipeline calls.
+//! no YAML parser, and the files are small and written by hand): the matrix of the picture
+//! shards is the shard count of `gpu_tests`, a release publishes only after its gate passed, and
+//! no push cancels a run of the gate the release pipeline calls.
+
+use crate::gpu_tests::SHARD_COUNT;
 
 const CI: &str = include_str!("../../.github/workflows/ci.yml");
 const RELEASE: &str = include_str!("../../.github/workflows/release.yml");
@@ -49,6 +52,39 @@ fn needs(job: &str) -> Vec<&str> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .collect()
+}
+
+#[test]
+fn gpu_matrix_is_the_shard_count() {
+    let job = block(CI, 2, "gpu-tests");
+    let matrix = format!(
+        "shard: [{}]",
+        (1..=SHARD_COUNT)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    assert!(
+        job.contains(&matrix),
+        "ci.yml: the gpu-tests matrix is not {matrix}"
+    );
+    let command = format!("--shard ${{{{ matrix.shard }}}}/{SHARD_COUNT} --prebuilt");
+    assert!(
+        job.contains(&command),
+        "ci.yml: gpu-tests does not run `{command}`"
+    );
+    for (at, _) in job.match_indices("matrix.shard }}/") {
+        let digits: String = job[at + "matrix.shard }}/".len()..]
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        assert_eq!(
+            digits,
+            SHARD_COUNT.to_string(),
+            "ci.yml: a shard count other than {SHARD_COUNT}"
+        );
+    }
 }
 
 #[test]
