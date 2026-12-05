@@ -39,6 +39,7 @@ mod hud_cmds;
 mod impact_marks;
 mod inspect;
 mod inventory;
+mod joints;
 mod journal;
 mod lantern;
 mod layers;

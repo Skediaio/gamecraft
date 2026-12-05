@@ -481,6 +481,29 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }
+        // The joint commands' examples need a joint on that body (hinged to the world),
+        // given to the document the same way; `joint.inspect` a running simulation.
+        if id.starts_with("joint.") {
+            let mut world = fresh.session().document().clone();
+            let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+            crate_.set_component(gamecraft_world::Component::Body(
+                gamecraft_world::Body::default(),
+            ));
+            crate_.set_component(gamecraft_world::Component::Joint(gamecraft_world::Joint {
+                anchor: [-0.5, 0.0, 0.0],
+                ..gamecraft_world::Joint::to_world(gamecraft_world::JointKind::Revolute(
+                    gamecraft_world::joint::Revolute {
+                        axis: [0.0, 1.0, 0.0],
+                        limits_deg: Some([0.0, 90.0]),
+                        motor: None,
+                    },
+                ))
+            }));
+            fresh.session_mut().replace_document(world);
+            if id == "joint.inspect" {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
         // The plate commands' examples need a plate that wears on the example world's Scout
         // (it wears none: giving it one would change its hash), and a running simulation.
         if id.starts_with("plate.") {

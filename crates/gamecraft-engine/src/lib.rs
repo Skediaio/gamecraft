@@ -61,6 +61,7 @@ pub mod graph_cmds;
 pub mod hud_cmds;
 mod inspect_cmds;
 mod inventory_cmds;
+mod joint_cmds;
 pub mod journal;
 mod journal_cmds;
 mod locale_cmds;
