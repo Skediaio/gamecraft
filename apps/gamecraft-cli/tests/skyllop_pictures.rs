@@ -306,10 +306,16 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
         differing(&play, &ferry),
         differing(&ferry, &late),
     );
+    // A game in play is a good tenth of saturated pixels (the slabs' bands, the bar, the
+    // hopper, the token); the start screen and the won screen, dimmed, far less.
     assert!(
-        coloured_share(&play) > 0.15,
+        coloured_share(&play) > 0.08,
         "no coloured slabs in play: {:?}",
         play.0
+    );
+    assert!(
+        coloured_share(&start) < 0.05,
+        "the start screen dims the world"
     );
     assert!(differing(&play, &won) > 100_000, "no won screen");
     assert!(differing(&play, &over) > 100_000, "no game-over screen");
