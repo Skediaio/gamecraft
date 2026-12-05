@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 29] = [
+const HOST_COMMANDS: [&str; 30] = [
     "asset.credits",
     "asset.import",
     "asset.list",
@@ -28,6 +28,7 @@ const HOST_COMMANDS: [&str; 29] = [
     "file.new",
     "file.open",
     "file.save",
+    "graph.state",
     "input.actions",
     "input.bind",
     "input.conflicts",
@@ -331,6 +332,16 @@ fn every_listed_example_runs() {
             });
             fresh.session_mut().replace_document(world);
         }
+        // The team examples of team.set, team.remove and team.inspect name the team `Section`
+        // (as tests/examples.rs gives it), which the example world has not (giving it one
+        // would change its hash): the session gets one first.
+        if matches!(id, "team.set" | "team.remove" | "team.inspect") {
+            ok(
+                &mut fresh,
+                "team.add",
+                json!({"name": "Section", "members": ["Scout"]}),
+            );
+        }
         // The audio.bus.remove example names a bus the example world has not (adding one would
         // change its hash): the session gets one first.
         if id == "audio.bus.remove" {
@@ -438,6 +449,10 @@ fn every_listed_example_runs() {
                 json!({"id": loose["id"], "name": "Loose Magazine"}),
             );
         }
+        // The graph.state example needs a picture that posed the character first.
+        if id == "graph.state" {
+            ok(&mut fresh, "view.render", json!({}));
+        }
         // `ui.act` acts on an open screen.
         if id == "ui.act" {
             ok(
@@ -452,13 +467,15 @@ fn every_listed_example_runs() {
             || id == "hud.check"
             || id == "timer.start"
             || id == "timer.stop"
+            || id == "query.shape_cast"
+            || id == "query.overlap"
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
         // The body commands' examples need a body on the example world's crate (the
         // example world has none: giving it one would change its hash), and the play
-        // ones a running simulation.
-        if id.starts_with("body.") {
+        // ones a running simulation; so does `query.contacts`.
+        if id.starts_with("body.") || id == "query.contacts" {
             let mut world = fresh.session().document().clone();
             world
                 .entity_mut(gamecraft_world::EntityId(1))
@@ -467,7 +484,10 @@ fn every_listed_example_runs() {
                     gamecraft_world::Body::default(),
                 ));
             fresh.session_mut().replace_document(world);
-            if matches!(id, "body.set_velocity" | "body.impulse" | "body.teleport") {
+            if matches!(
+                id,
+                "body.set_velocity" | "body.impulse" | "body.teleport" | "query.contacts"
+            ) {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }

@@ -81,6 +81,7 @@ fn build(world: &World, field: &HeightField, tile_m: f64, agent: Agent) -> TileS
                 heights: Some(field),
                 candidates: &candidates,
                 water: &water,
+                links: &[],
             })
             .unwrap();
             set.meshes.insert([tx, tz], mesh);
@@ -459,6 +460,7 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
                     heights: Some(&field),
                     candidates: &candidates,
                     water: &water,
+                    links: &[],
                 })
                 .unwrap();
                 set.meshes.insert([tx, tz], mesh);

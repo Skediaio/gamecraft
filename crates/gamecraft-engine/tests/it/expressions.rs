@@ -678,15 +678,24 @@ fn trigger_add_checks_every_expression_of_the_trigger() {
             "unknown function `frobnicate`",
         ],
     );
-    // An expression where the parameter takes none.
+    // An expression where the parameter takes none (`var.set`'s `name` is a plain string).
     refuse(
         &mut s,
         "trigger.add",
         json!({"id": "t", "when": {"event": "start"}, "do": [
+            {"command": "var.set", "params": {"name": {"expr": "\"x\""}, "value": 1}}
+        ]}),
+        &["step 1 (`var.set`)", "`name` takes string"],
+    );
+    // A message's text takes any value: a text by key, or an expression of a text.
+    s.run(
+        "trigger.add",
+        &json!({"id": "spoken", "when": {"event": "start"}, "do": [
             {"command": "message.show", "params": {"text": {"expr": "\"a\""}}}
         ]}),
-        &["step 1 (`message.show`)", "`text` takes string"],
-    );
+    )
+    .unwrap();
+    s.run("trigger.remove", &json!({"id": "spoken"})).unwrap();
     // The event decides whether `$who` and `$target` have a value.
     refuse(
         &mut s,

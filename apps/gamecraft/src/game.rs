@@ -26,7 +26,10 @@ use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
+use gamecraft_project::Settings;
+use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
+use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
@@ -36,6 +39,7 @@ use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook,
 };
+use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -393,6 +397,37 @@ fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), S
     Ok((follow, start.view))
 }
 
+/// The ground under a character's feet from where its ankles stood
+/// ([`gamecraft_render::foot_ik::under_feet`], for [`Game::feet_ground`]): a ray down from
+/// [`STEP_HEIGHT_M`] over each ankle, as `query.raycast` casts one ([`ray::cast_in`]) through
+/// the terrain, a road's surface, a solid's shape and a solid model's collider boxes, the
+/// character's own entity and what is not solid ([`solid`]) passed over.
+pub(crate) fn ground_under(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    e: &Entity,
+    ankles: &[[f32; 3]],
+) -> FootGround {
+    under_feet(
+        ankles,
+        gamecraft_sim::STEP_HEIGHT_M,
+        e.position[1],
+        |origin, max_m| {
+            let found = ray::cast_in(
+                world,
+                heights,
+                index,
+                origin,
+                [0.0, -1.0, 0.0],
+                max_m,
+                |id| id == e.id || !solid(world, id),
+            )?;
+            Some((found.hit.distance_m, found.hit.normal))
+        },
+    )
+}
+
 /// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
 /// solid `shape`, or a `model` that is solid (its collider boxes), on an entity that is not a
 /// character. What a held weapon is kept out of; everything else a ray can hit (a trigger, a
@@ -544,6 +579,17 @@ pub struct Game {
     /// Whether the window keeps the user's own settings when they change
     /// ([`Game::persist_controls`]): the controls' overrides and the mixer's volumes.
     keeps_controls: bool,
+    /// The player's settings when they were last kept ([`Game::keep_settings`]).
+    settings_saved: Settings,
+    /// Whether the window keeps the settings when they change ([`Game::persist_settings`]).
+    keeps_settings: bool,
+    /// The settings and the language the renderer was last given ([`Game::apply_ui`]), with
+    /// the translator that goes with them.
+    ui_given: Option<(
+        Settings,
+        String,
+        Arc<gamecraft_project::locale::CatalogTexts>,
+    )>,
     /// How many times a player's volume was set when the mixer's settings were last kept
     /// ([`Game::keep_player_mix`]).
     mix_saved: u64,
@@ -905,6 +951,9 @@ impl Game {
             owns_project,
             controls_saved: 0,
             keeps_controls: false,
+            settings_saved: Settings::default(),
+            keeps_settings: false,
+            ui_given: None,
             mix_saved: 0,
             gm,
             aspect: Cell::new(16.0 / 9.0),
@@ -1252,6 +1301,123 @@ impl Game {
         self.refresh_controls();
     }
 
+    /// Natively, the player's settings from their file in the config folder
+    /// (`docs/design/locale.md`): the window calls it once at its start, with the system's
+    /// language. A file that cannot be used is told once, and the defaults stand for it. In
+    /// the browser the page hands them over itself ([`Game::read_user_settings`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_user_settings(&mut self) {
+        if let Some(warning) = self.host.load_user_settings() {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        let system = gamecraft_project::locale::system_language(&|name| {
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        });
+        self.host
+            .session_mut()
+            .set_system_language(system.as_deref());
+        self.settings_saved = self.host.session().settings().clone();
+    }
+
+    /// The player's settings the page kept (its local storage), as the text of the settings
+    /// file; a text that cannot be used is told, and the defaults stand for it.
+    pub fn read_user_settings(&mut self, text: Option<String>) {
+        if let Some(text) = text
+            && let Some(warning) = self.host.take_settings_text(&text, "the page kept")
+        {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        self.settings_saved = self.host.session().settings().clone();
+    }
+
+    /// What the page (or a host) read of the system's language: the browser's own, as
+    /// `navigator.language` gives it. The language is used when the player chose none.
+    pub fn read_system_language(&mut self, tag: Option<String>) {
+        self.host.session_mut().set_system_language(tag.as_deref());
+    }
+
+    /// The settings the command line (`--lang`, `--ui-scale`, `--palette`, `--reduce-motion`)
+    /// or the page's address (`?lang=`...) asks for, over the player's file. What is not
+    /// given stays as it was. The error names the setting.
+    pub fn apply_settings_overrides(
+        &mut self,
+        lang: Option<Option<&str>>,
+        ui_scale: Option<f64>,
+        palette: Option<&str>,
+        reduce_motion: Option<bool>,
+    ) -> Result<(), String> {
+        let settings = &mut self.host.session_mut().locale_settings_mut();
+        if let Some(lang) = lang {
+            settings.set_lang(lang)?;
+        }
+        if let Some(scale) = ui_scale {
+            settings.set_ui_scale(scale)?;
+        }
+        if let Some(palette) = palette {
+            settings.set_palette(palette)?;
+        }
+        if let Some(on) = reduce_motion {
+            settings.reduce_motion = on;
+        }
+        self.settings_saved = self.host.session().settings().clone();
+        Ok(())
+    }
+
+    /// From now on the window keeps the player's settings whenever they change
+    /// ([`Game::keep_settings`]): natively in the config folder, in the browser in the page's
+    /// local storage. A game that is not a window (a test, a tool) keeps nothing.
+    pub fn persist_settings(&mut self, on: bool) {
+        self.keeps_settings = on;
+    }
+
+    /// Keeps the player's settings when they changed: natively in the config folder, in the
+    /// browser in the page's local storage. What cannot be kept is told once.
+    fn keep_settings(&mut self) {
+        let settings = self.host.session().settings().clone();
+        if settings == self.settings_saved || !self.keeps_settings {
+            return;
+        }
+        self.settings_saved = settings;
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.host.save_user_settings() {
+            Ok(_) => {}
+            Err(e) => self.error(format!(
+                "the settings are changed for this session only: {e}"
+            )),
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) =
+            crate::web::local_storage_set(crate::web::SETTINGS_KEY, &self.host.settings_text())
+        {
+            self.error(e);
+        }
+    }
+
+    /// The interface's palette and text size, as the player's settings give them: what the
+    /// renderer and the window's own hit-testing lay the screens out with.
+    pub fn theme(&self) -> gamecraft_render::Theme {
+        let settings = self.session().settings();
+        gamecraft_render::Theme::new(settings.palette, settings.ui_scale)
+    }
+
+    /// Gives the renderer the interface's look and language when the settings or the language
+    /// changed since the last call: the palette and the text size ([`gamecraft_render::Theme`])
+    /// and the translator the screens' words are read with.
+    pub fn apply_ui(&mut self, renderer: &mut gamecraft_render::WorldRenderer) {
+        let settings = self.host.session().settings().clone();
+        let lang = self.host.session().language();
+        if let Some((given, given_lang, _)) = &self.ui_given
+            && *given == settings
+            && *given_lang == lang
+        {
+            return;
+        }
+        let texts = Arc::new(self.host.session().catalog_texts());
+        let theme = gamecraft_render::Theme::new(settings.palette, settings.ui_scale);
+        renderer.set_ui(theme, texts.clone());
+        self.ui_given = Some((settings, lang, texts));
+    }
+
     /// From now on the window keeps the user's own settings whenever they change
     /// ([`Game::keep_controls`], [`Game::keep_player_mix`]): natively in the config folder,
     /// in the browser in the page's local storage. A game that is not a window (a test, a
@@ -1265,23 +1431,33 @@ impl Game {
     /// (`music.state`), which the window follows with its voices
     /// (`design/sound.md`, *Music and the mixer*). Nothing of it is in any state hash.
     pub fn mix_from_session(&mut self) {
-        let session = self.host.session();
-        let buses = session.buses();
-        let music = session.music();
-        let player: Vec<(String, f32)> = buses
-            .get("buses")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|bus| {
-                        let name = bus.get("name")?.as_str()?;
-                        Some((name.to_owned(), session.player_volume(name) as f32))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Where the listener is, and in what environment (the window's zones, on their grid:
+        // a frame never walks the world's entities), come first: they ask the session, which
+        // is borrowed after.
+        let at = self.listener().map(|l| l.position);
+        let environment = at.map(|p| self.zones().environment_at(p).to_owned());
+        let (buses, music, player): (Value, Value, Vec<(String, f32)>) = {
+            let session = self.host.session();
+            let player = session
+                .buses()
+                .get("buses")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|bus| {
+                            let name = bus.get("name")?.as_str()?;
+                            Some((name.to_owned(), session.player_volume(name) as f32))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (session.buses(), session.music(), player)
+        };
+        let ambience = self.host.session_mut().ambience(at, environment.as_deref());
         self.audio.set_buses(&buses);
-        self.audio.music_follow(&music, session.current_world());
+        self.audio
+            .music_follow(&music, self.host.session().current_world());
+        self.audio.ambience_follow(&ambience);
         for (bus, volume) in player {
             self.audio.set_player_volume(&bus, volume);
         }
@@ -1836,6 +2012,35 @@ impl Game {
             .collect()
     }
 
+    /// The ground under each character's feet for the picture, by entity
+    /// ([`FootGround`], for the renderer to put the feet on uneven ground:
+    /// `docs/design/animation.md`, *Feet on uneven ground*). It is found under where the
+    /// renderer drew the feet in the picture before ([`WorldRenderer::character_feet`]) with
+    /// the engine's own queries: a ray down from above each ankle, as `query.raycast` casts
+    /// one, through the terrain, a road's surface, a solid's shape and a solid model's
+    /// collider boxes ([`ray::cast_in`]); its height over the entity's position and the
+    /// surface's normal in world axes. The ray starts [`STEP_HEIGHT_M`] over the ankle, as
+    /// high as the simulation lets a character step, and reaches [`GROUND_LIMIT_M`] below
+    /// the ankle; the character's own entity and what is not solid ([`solid`]) are passed
+    /// over, as the character's collisions pass them. No ground there, a ray that started
+    /// inside a solid or a surface that faces down (`None` for that foot): the foot keeps its
+    /// clip. A character the renderer did not pose, or that lies down, is left out. The
+    /// renderer never queries the simulation itself: this is the host's half.
+    pub fn feet_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, FootGround> {
+        let session = self.session();
+        let (world, heights) = (session.current_world(), session.current_heights());
+        let index = session.live().map(Sim::index);
+        world
+            .entities()
+            .filter_map(|e| {
+                e.character()?;
+                let feet = renderer.character_feet(e.id)?;
+                let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
+                Some((e.id, ground_under(world, heights, index, e, &ankles)))
+            })
+            .collect()
+    }
+
     /// What the simulation has of the launchers' separable parts for the picture
     /// ([`PartsState`], for the renderer): held by state, loose in the world, and the nodes
     /// of a weapon's model that are out while their parts are. Nothing when nothing plays.
@@ -2040,6 +2245,7 @@ impl Game {
         self.map_motion();
         self.acted();
         self.keep_controls();
+        self.keep_settings();
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
@@ -2112,6 +2318,9 @@ impl Game {
         for problem in self.audio.take_problems() {
             self.told.push(problem);
         }
+        // The pack's ambience layers are the session's to report from now on.
+        let layers: Vec<gamecraft_project::AmbienceLayer> = self.audio.bank().ambience().to_vec();
+        self.host.session_mut().set_ambience(layers);
         self.audio_from_world();
     }
 
@@ -2319,6 +2528,7 @@ impl Game {
                 source_environment,
                 shooter,
                 material,
+                surface: None,
                 event: Some(event.clone()),
                 own_shot: None,
             });
@@ -2344,6 +2554,7 @@ impl Game {
                 source_environment: Some(here),
                 shooter: Some(shooter),
                 material: None,
+                surface: None,
                 event: None,
                 own_shot: Some(OwnShot {
                     point: shot.point,
@@ -2396,6 +2607,13 @@ impl Game {
     /// the player's latest shot).
     pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> CameraView {
         self.aspect.set(aspect);
+        // With reduced motion the player's shot does not kick the camera (the simulation's
+        // aim is unchanged: it is the picture's).
+        let kick_deg = if self.session().settings().reduce_motion {
+            0.0
+        } else {
+            kick_deg
+        };
         match self.sight_kicked(kick_deg) {
             Sight::Follow { camera, .. } | Sight::Configured { camera, .. } => camera,
             Sight::Free(camera) => camera.into(),
@@ -3008,7 +3226,10 @@ impl Game {
             }
         };
         let objectives = self.session().current_world().objectives.clone();
-        let lines = self.notices.update(&state, &objectives, self.player());
+        let texts = self.host.session().texts();
+        let lines = self
+            .notices
+            .update(&state, &objectives, self.player(), &texts);
         self.told.extend(lines);
         self.noticed = true;
     }

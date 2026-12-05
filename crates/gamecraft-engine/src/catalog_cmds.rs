@@ -237,6 +237,21 @@ const CHARACTER_FIELDS: &[Field] = &[
         "Steepest walkable slope, 1 to 89.",
     ),
     field(
+        "max_drop_m",
+        "number",
+        Some("m"),
+        "The deepest jump down the character takes off a ledge on its way over the navigation \
+         mesh, 0.01 to 10. Left out: 2.",
+    ),
+    field(
+        "can",
+        "[kind]",
+        None,
+        "The kinds of off-mesh link the character crosses on its way over the mesh, any of \
+         \"drop\", \"ladder\", \"vault\", each once. Left out or []: it only walks (and a jump \
+         down of at most max_drop_m).",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -722,6 +737,82 @@ const CABLE_FIELDS: &[Field] = &[
     ),
 ];
 
+const NAV_LINK_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "\"ladder\"|\"vault\"",
+        None,
+        "What crosses it: a ladder is climbed, a vault is leapt over an obstacle. A jump down \
+         is not declared: the mesh finds those at ledges.",
+    ),
+    field(
+        "from",
+        "[x, y, z]",
+        Some("m"),
+        "Where the character stands before the link: an offset from the entity's position in \
+         its frame (turned by its rotation_y_deg, times its scale), each within ±1000000, on \
+         the ground it stands on.",
+    ),
+    field(
+        "to",
+        "[x, y, z]",
+        Some("m"),
+        "Where the character stands after it: an offset in the same frame, on the ground it \
+         lands on, within 64 m of from and not the same place.",
+    ),
+    field(
+        "both_ways",
+        "boolean",
+        None,
+        "The link can be crossed back too. Left out: true.",
+    ),
+];
+
+const TEAM_FIELDS: &[Field] = &[
+    field(
+        "leader",
+        "id",
+        None,
+        "Who leads: a member's id. While it is a member that is there and standing it leads; \
+         else the next member by id does, round the file. Left out: the first member.",
+    ),
+    field(
+        "members",
+        "[id, ...]",
+        None,
+        "Required. The members, by entity id, 1 to 32, none twice: characters of one side, in \
+         no other team. Out of contact they keep their spacing behind the leader; in contact \
+         the squad bounds.",
+    ),
+    field(
+        "spacing_m",
+        "number",
+        Some("m"),
+        "How far each follower keeps behind the one in front of it, 1 to 100. Left out: 3.",
+    ),
+    field(
+        "share_delay_s",
+        "number",
+        Some("s"),
+        "Seconds after a member first knew an enemy before the others are told, 0 to 3600. \
+         Left out: 2.",
+    ),
+    field(
+        "share_loss",
+        "number",
+        None,
+        "What a told knowledge loses against the member that knows it, 0 to 1 (0.2: told at \
+         80 %). Left out: 0.2.",
+    ),
+    field(
+        "bound_s",
+        "number",
+        Some("s"),
+        "The step of the bounding overwatch, seconds: how long one half moves while the other \
+         holds, 1 to 3600. Left out: 20.",
+    ),
+];
+
 const LAUNCHER_FIELDS: &[Field] = &[
     field(
         "muzzle_velocity_mps",
@@ -1111,6 +1202,40 @@ const BODY_FIELDS: &[Field] = &[
         "Restitution, 0 (no bounce) to 1 (bounces back to where it fell from). Left out: 0. \
          Written only when set.",
     ),
+    field(
+        "events",
+        "boolean",
+        None,
+        "Whether a contact of its collider raises `hit` events (once a tick and a pair, on the \
+         tick a contact begins; a body resting on the ground is silent): for a breakable crate, \
+         a pane, a sensor. Left out: false. Written only when true.",
+    ),
+    field(
+        "events_above_impulse_ns",
+        "number",
+        Some("N.s"),
+        "The impulse a contact of a tick must carry for its event; a softer contact is silent. \
+         0 to 1e9. Left out: 50 (heavier than the touch of a resting body, lighter than a box of \
+         10 kg falling from a metre). Written only when set.",
+    ),
+];
+
+const COLLISION_FIELDS: &[Field] = &[
+    field(
+        "layer",
+        "string",
+        None,
+        "The collision layer its colliders are on: a name of the world's `physics.layers` \
+         (physics.set). Left out: `default`. Written only when set.",
+    ),
+    field(
+        "collides_with",
+        "[string]",
+        None,
+        "The layers its colliders collide with: names of the world's `physics.layers`. Two \
+         colliders meet only when each lets the other through. Left out: every layer. `[]`: \
+         none (a ghost). Written only when set.",
+    ),
 ];
 
 const KINDS: &[Kind] = &[
@@ -1138,7 +1263,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",
@@ -1267,6 +1392,18 @@ const KINDS: &[Kind] = &[
         example: || json!({"type": "cable", "from_entity": 3, "from": [0, 7, 0], "to_entity": 5, "to": [0, 7, 0], "sag_m": 1.5, "radius_m": 0.02, "color": [0.05, 0.05, 0.05]}),
     },
     Kind {
+        kind: "nav_link",
+        summary: "An off-mesh link for the navigation mesh: a ladder or a vault between two \
+                  points, each on walkable ground, crossed by a character whose `can` names \
+                  the kind. Placed on the tile of its start, where it snaps to the ground \
+                  within 1 m; the end snaps the same way, and a link that cannot be placed is \
+                  listed under `rejected` by nav.links. Its cost on a path is its length times \
+                  3 (ladder) or 2 (vault) a metre of walking.",
+        fields: NAV_LINK_FIELDS,
+        minimal: || json!({"type": "nav_link", "kind": "ladder"}),
+        example: || json!({"type": "nav_link", "kind": "ladder", "from": [0, 0, 0], "to": [0, 3, 0], "both_ways": false}),
+    },
+    Kind {
         kind: "decal",
         summary: "A flat image lying on a surface: a stain, a poster, a bullet pock. An image \
                   of the pack, size_m [w, h], centred on the entity's position and facing \
@@ -1300,7 +1437,7 @@ const KINDS: &[Kind] = &[
                   one volume. On a character only.",
         fields: HIT_ZONES_FIELDS,
         minimal: || json!({"type": "hit_zones"}),
-        example: || json!({"type": "hit_zones", "zones": [{"name": "head", "from": 0.84, "to": 1.0, "radius": 0.45, "damage": 5, "down_above_j": 60}, {"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.4, "offset": 0.35, "damage": 0.6, "limb": "leg_right", "bone_radius": 0.25, "fracture_above_j": 50}]}),
+        example: || json!({"type": "hit_zones", "zones": [{"name": "head", "from": 0.84, "to": 1.0, "radius": 0.45, "damage": 5, "down_above_j": 60}, {"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.4, "offset": 0.35, "damage": 0.6, "limb": "leg_right", "bone_radius": 0.25, "fracture_above_j": 50, "bleed_ml_per_min": 200}, {"name": "groin", "from": 0.47, "to": 0.50, "radius": 0.5, "junctional": true, "bleed_ml_per_min": 300}]}),
     },
     Kind {
         kind: "plates",
@@ -1325,7 +1462,7 @@ const KINDS: &[Kind] = &[
                   on a prefab's child, nor on an entity with children.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
-        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80}),
     },
     Kind {
         kind: "audio_zone",
@@ -1373,7 +1510,68 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "container"}),
         example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "primary", "weapon_key": 1}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4, "lootable_slot": true}], "held": "primary", "reload_from": ["mag_1"], "reload_empty": "keep", "lootable": "always", "loot_prompt": "Search", "pickup_order": ["main", "mag_1"]}),
     },
+    Kind {
+        kind: "collision",
+        summary: "On which collision layer the entity's colliders are and which layers they \
+                  collide with: read for a rigid body (its `shape`, or its `model`'s bounding \
+                  box), a solid `shape` or `model`, and the capsule of a `character`. The names \
+                  are layers of the world's `physics.layers` (physics.set). Two colliders meet \
+                  only when each lets the other through; without the component an entity is on \
+                  `default` and collides with every layer. Queries take the same names in \
+                  `layers`.",
+        fields: COLLISION_FIELDS,
+        minimal: || json!({"type": "collision"}),
+        example: || json!({"type": "collision", "layer": "props", "collides_with": ["default", "fx"]}),
+    },
+    Kind {
+        kind: "treatment",
+        summary: "What treating with an item does: its kind (a tourniquet, a dressing, a splint \
+                  or a heal), the zones of a body it goes on, how long the application takes and \
+                  its effect. On an item a pack declares; a character treats with it through the \
+                  `treat` of sim.input, naming the item, and one unit is used up when the \
+                  application is done. A tourniquet can also be applied by kind alone, in seconds \
+                  the game gives. The numbers are the pack's: how fast, how much.",
+        fields: TREATMENT_FIELDS,
+        minimal: || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5}),
+        example: || json!({"type": "treatment", "kind": "dressing", "applies_to": ["limb", "junctional", "truncal"], "duration_s": 4, "stop_share": 0.9}),
+    },
+    Kind {
+        kind: "team",
+        summary: "A squad that acts together, of one side: a leader, its members by id and a \
+                  spacing. Out of contact the followers keep their spacing behind the leader; \
+                  what one member knows of an enemy is told to the others after share_delay_s, \
+                  less share_loss; in contact the squad bounds, one half from cover to cover \
+                  while the other holds and fires, swapping every bound_s. Its entity is the \
+                  team itself: it collides with nothing and is drawn nowhere.",
+        fields: TEAM_FIELDS,
+        minimal: || json!({"type": "team", "members": [3]}),
+        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12}),
+    },
 ];
+
+/// An example of a component, as the catalog lists it.
+type Example = fn() -> Value;
+
+/// More examples of a component, by kind: for one whose fields exclude one another, so
+/// that no single valid example shows them all (a treatment's effect belongs to its kind),
+/// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
+/// component that has none.
+const MORE_EXAMPLES: &[(&str, &[Example])] = &[(
+    "treatment",
+    &[
+        || json!({"type": "treatment", "kind": "splint", "applies_to": ["limb"], "duration_s": 8, "function_share": 0.5}),
+        || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5, "blood_ml_per_s": 20, "up_to": 0.75}),
+        || json!({"type": "treatment", "kind": "tourniquet", "applies_to": ["limb", "junctional"], "duration_s": 5}),
+    ],
+)];
+
+/// The more examples of the component `kind` ([`MORE_EXAMPLES`]).
+fn more_examples(kind: &str) -> &'static [Example] {
+    MORE_EXAMPLES
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(&[], |(_, more)| more)
+}
 
 const ITEM_FIELDS: &[Field] = &[
     field(
@@ -1556,8 +1754,9 @@ const WEAPONS_FIELDS: &[Field] = &[
 
 const HIT_ZONES_FIELDS: &[Field] = &[field(
     "zones",
-    "[{name, from, to, radius, offset?, damage?, down_above_j?, limb?, bone_radius?, \
-     fracture_above_j?}, ...]",
+    "[{name, from, to, radius, offset?, damage?, down_above_j?, down_after_s?, \
+     down_after_above_j?, limb?, bone_radius?, fracture_above_j?, bleed_ml_per_min?, \
+     bleed_above_j?, junctional?}, ...]",
     None,
     "The zones that replace a default of the same name or add one, at most 24 beside the \
      eight defaults. Each: `name` (a plain name, at most 32 characters: the events say it and \
@@ -1573,8 +1772,75 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
      the limb's function is gone at once, and a broken leg keeps the body prone; \
      `fracture_above_j`, the energy the round must still carry when it reaches the bone (default \
      0: any round that reaches it; a pack sets it higher to let pistol rounds leave the bone \
-     whole), refused without `bone_radius` (design/ballistics.md, Bodies).",
+     whole), refused without `bone_radius`; `down_after_s` and `down_after_above_j`, a clock \
+     that downs the character so many seconds after a hit that leaves that much there; \
+     `bleed_ml_per_min` and `bleed_above_j`, how fast a hit that leaves that much there bleeds \
+     (design/ballistics.md, Bodies, A wound's clock and Bleeding); `junctional`, true for a zone \
+     of the body's junctions (the groin, the axilla, the neck) that a dressing made for them is \
+     for: without a `limb` such a zone is truncal otherwise. Default false; written only when \
+     true (design/ballistics.md, Treatment and healing).",
 )];
+
+const TREATMENT_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "\"tourniquet\"|\"dressing\"|\"splint\"|\"heal\"",
+        None,
+        "What it does. A tourniquet stops its zone's bleeding whole and can be taken off; a \
+         dressing stops a share of it; a splint raises a limb's function; a heal restores health \
+         and blood (design/ballistics.md, Treatment and healing).",
+    ),
+    field(
+        "applies_to",
+        "[\"limb\" | \"junctional\" | \"truncal\", ...]",
+        None,
+        "The zones it goes on, each site once: `limb`, a zone with a `limb`; `junctional`, a zone \
+         marked `junctional`; `truncal`, a zone without a `limb` that is not junctional. Left out \
+         only for a heal (the whole body). A tourniquet cannot name `truncal`, a splint names \
+         `limb` only. Written only when set.",
+    ),
+    field(
+        "duration_s",
+        "number",
+        Some("s"),
+        "How long the application takes, 0 to 600 seconds: whole ticks, rounded up.",
+    ),
+    field(
+        "stop_share",
+        "number",
+        None,
+        "A dressing: the share of what the zone's wounds bleed when it is applied that it stops, \
+         above 0 and at most 1 (0.9: a tenth goes on). A wound opened later bleeds in full. \
+         Written only when set.",
+    ),
+    field(
+        "function_share",
+        "number",
+        None,
+        "A splint: the share of its function the limb is raised to, above 0 and at most 1; a \
+         broken bone included. Written only when set.",
+    ),
+    field(
+        "health_per_s",
+        "number",
+        Some("1/s"),
+        "A heal: the health it restores a second, 0 to 10000. Written only when set.",
+    ),
+    field(
+        "blood_ml_per_s",
+        "number",
+        Some("mL/s"),
+        "A heal: the blood it restores a second, 0 to 1000 millilitres; never beyond what the \
+         character lost. Written only when set.",
+    ),
+    field(
+        "up_to",
+        "number",
+        None,
+        "A heal: the share of its `max` health it restores up to, above 0 and at most 1. Left \
+         out: 1. Written only when set.",
+    ),
+];
 
 const PLATES_FIELDS: &[Field] = &[field(
     "plates",
@@ -1639,12 +1905,22 @@ fn components(_session: &Session, _p: Params<'_>) -> Result<Value, CommandError>
                 json!({"name": f.name, "type": f.ty, "unit": f.unit, "default": default, "doc": f.doc})
             })
             .collect();
-        list.push(json!({
+        let mut listed = json!({
             "type": kind.kind,
             "summary": kind.summary,
             "fields": fields,
             "example": (kind.example)(),
-        }));
+        });
+        let more = more_examples(kind.kind);
+        if !more.is_empty()
+            && let Value::Object(fields) = &mut listed
+        {
+            fields.insert(
+                "examples".to_owned(),
+                Value::Array(more.iter().map(|example| example()).collect()),
+            );
+        }
+        list.push(listed);
     }
     Ok(json!({"components": list}))
 }
@@ -1676,26 +1952,33 @@ mod tests {
                 .copied()
                 .filter(|f| !keys.contains(f))
                 .collect();
-            let example = (kind.example)();
+            let examples: Vec<Value> = std::iter::once((kind.example)())
+                .chain(more_examples(kind.kind).iter().map(|example| example()))
+                .collect();
             for field in &unset {
                 assert!(
-                    example.get(field).is_some(),
-                    "{}: `{field}` is neither written by default nor in the example",
+                    examples.iter().any(|e| e.get(*field).is_some()),
+                    "{}: `{field}` is neither written by default nor in an example",
                     kind.kind
                 );
                 keys.push(field);
             }
             keys.sort_unstable();
             assert_eq!(keys, documented, "{}", kind.kind);
-            let parsed: Component = serde_json::from_value(example.clone()).unwrap();
-            assert_eq!(parsed.kind(), kind.kind);
-            // What the example sets is written back, and reads the same again.
-            let written = serde_json::to_value(&parsed).unwrap();
-            for field in &unset {
-                assert!(written.get(*field).is_some(), "{}.{}", kind.kind, field);
+            // Every example parses; what it sets is written back, and reads the same again.
+            for example in examples {
+                let parsed: Component = serde_json::from_value(example.clone()).unwrap();
+                assert_eq!(parsed.kind(), kind.kind);
+                let written = serde_json::to_value(&parsed).unwrap();
+                for field in &unset {
+                    // (Numbers may come back as 1.0 for 1: what was set is there.)
+                    if example.get(*field).is_some() {
+                        assert!(written.get(*field).is_some(), "{}.{}", kind.kind, field);
+                    }
+                }
+                let again: Component = serde_json::from_value(written).unwrap();
+                assert_eq!(again, parsed, "{}", kind.kind);
             }
-            let again: Component = serde_json::from_value(written).unwrap();
-            assert_eq!(again, parsed, "{}", kind.kind);
         }
     }
 

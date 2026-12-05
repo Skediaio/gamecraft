@@ -182,6 +182,7 @@ const MODULES: &[&[Registration]] = &[
     crate::inspect_cmds::SPECS,
     crate::find_cmds::SPECS,
     crate::geometry_cmds::SPECS,
+    crate::physics_cmds::SPECS,
     crate::aim_cmds::SPECS,
     crate::catalog_cmds::SPECS,
     crate::scatter_cmds::SPECS,
@@ -190,11 +191,14 @@ const MODULES: &[&[Registration]] = &[
     crate::sound_cmds::SPECS,
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
+    crate::ambience_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
+    crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::ai_cmds::SPECS,
+    crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
     crate::water_cmds::SPECS,
@@ -208,6 +212,7 @@ const MODULES: &[&[Registration]] = &[
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
     crate::ui_cmds::SPECS,
+    crate::graph_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -341,6 +346,9 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    /// The state machines the packs give, beside the engine's own locomotion graph: a host's,
+    /// outside the world, the hash and the journal (`graph_cmds`).
+    pub(crate) graphs: crate::graph_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// What music plays and the fades of the buses under way: the session's, outside the
     /// world, the hash and the journal (`mixer`), because a listener's ears are not the world.
@@ -348,6 +356,9 @@ pub struct Session {
     /// The open screen of the window (the inventory screen) and its layout: the window's,
     /// outside the world, the hash and the journal (`ui_cmds`).
     pub(crate) ui: crate::ui_cmds::Screen,
+    /// The language files, the language in use and the player's settings: the player's own,
+    /// outside the world, the hash and the journal (`locale_cmds`).
+    pub(crate) locale: crate::locale_cmds::Locale,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -394,9 +405,11 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            graphs: crate::graph_cmds::Setup::default(),
             debug: RefCell::default(),
             mixer: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
+            locale: crate::locale_cmds::Locale::default(),
         }
     }
 
@@ -904,6 +917,26 @@ impl Session {
         self.mixer.borrow().music_json()
     }
 
+    /// The ambience layers of the pack the host opened (`sounds.ambience`): what
+    /// `audio.ambience.state` reports from now on. Handed over as the pack's samples are to
+    /// a window's bank; the pack's, not the world's: in no state hash and in no journal. A
+    /// layer that stays by name keeps its crossfade.
+    pub fn set_ambience(&mut self, layers: Vec<gamecraft_project::AmbienceLayer>) {
+        self.mixer.get_mut().set_ambience(layers);
+    }
+
+    /// `audio.ambience.state` for the listener at `at`, in the environment `environment`
+    /// when the host knows it (a window asks every frame and keeps the zones on a grid: it
+    /// must not walk them again); else the environment at `at` is looked up in the world,
+    /// which walks its zones once per ask, and is the one outside every zone when `at` is
+    /// `None`. A crossfade that starts here is remembered (the listener's ears', never the
+    /// world's).
+    pub fn ambience(&self, at: Option<[f64; 3]>, environment: Option<&str>) -> Value {
+        self.mixer
+            .borrow_mut()
+            .ambience_json(self.current_world(), at, environment)
+    }
+
     /// Advances timed annotations and the mixer's music and fades on the window's edit
     /// clock. While playing, only simulation ticks advance the clock.
     pub fn advance_debug_wall_time(&mut self, seconds: f64) {
@@ -948,9 +981,15 @@ impl Session {
         self.mixer.borrow().player_revision()
     }
 
-    /// The sliders of the pause menu: `(bus, label, volume)`, the player's own.
-    pub fn pause_mixer(&self) -> Vec<(&'static str, &'static str, f64)> {
-        self.mixer.borrow().mixer_rows()
+    /// The sliders of the pause menu: `(bus, label, volume)`, the player's own; the label is
+    /// the key's word in the language in use (`menu.volume.master`: Master, Hoofdvolume).
+    pub fn pause_mixer(&self) -> Vec<(&'static str, String, f64)> {
+        self.mixer
+            .borrow()
+            .mixer_rows()
+            .into_iter()
+            .map(|(bus, key, volume)| (bus, self.locale_text(key, &[]).0, volume))
+            .collect()
     }
 
     /// The fade of the bus under way, as `audio.bus.set` shows it.

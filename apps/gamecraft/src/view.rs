@@ -204,6 +204,10 @@ impl GameView {
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton: the stance, and the locomotion from the motion.
         self.renderer.set_bodies(game.bodies());
+        // The ground under their feet, as the host finds it under where they stood in the
+        // picture before: from the next picture on each foot is on it.
+        self.renderer
+            .set_feet_ground(game.feet_ground(&self.renderer));
         // What the simulation has of the launchers' separable parts: the cover and the bolt
         // held by state, the cases and magazines loose in the world, and the nodes of a
         // weapon's model that are out while their parts are.
@@ -261,6 +265,9 @@ impl GameView {
         // face, drawn after the world (`game/held_view.rs`).
         self.renderer
             .set_held_view(game.held_view_frame(width, height));
+        // The interface's palette, text size and language, when the player's settings changed
+        // (`design/locale.md`).
+        game.apply_ui(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
         let hud = game.hud_frame();
         self.renderer.set_hud(hud);

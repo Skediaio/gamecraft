@@ -110,6 +110,19 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "graph.state",
+            "Locomotion State",
+            "Says what the pictures play for the locomotion of a character at their last \
+             picture or frame, as the renderer has it: the state machine (the engine's own or \
+             the one the character's model names), the states still playing with their shares \
+             and clocks (the last is the one now), and the parameters it was fed. Needs \
+             pictures (the command line's renderer); the document does not change.",
+            vec![param("entity", T::Entity, "The character: its id or name.").required()],
+            "{entity, machine, layers: [{id, name, clip, share, time_s, since_s}], parameters: \
+             {name: value}, rate, fading, problems}",
+            json!({"entity": "Scout"}),
+        ),
+        host_spec(
             "view.render",
             "Render",
             "Draws the current world (the running world while playing) to a PNG: the whole \
@@ -206,7 +219,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      ground within reach) as ui.state reports it, drawn in the window's way with \
                      the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
                      host's controls as ui.state reports it. The answer's `ui` says {screen, \
-                     drawn}. Left out: no screen.",
+                     drawn}: the inventory screen's items, the pause menu's rows (Resume, the \
+                     profiles, the languages, the settings, the controls, the refusal, Quit; \
+                     what fits the picture is the renderer's). Left out: no screen.",
                 )
                 .allowed(&["inventory", "pause"]),
                 param(
@@ -640,6 +655,7 @@ impl Host {
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
             "attachment.posed" => self.attachment_posed(p),
+            "graph.state" => self.graph_state(p),
             #[cfg(not(target_arch = "wasm32"))]
             "file.new" => self.file_new(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -871,6 +887,8 @@ impl Host {
             debug_shapes: self.session.debug_shapes(),
             ui: None,
             pause: None,
+            // Nothing of the interface is drawn here.
+            look: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -1315,7 +1333,7 @@ impl Host {
                 pause.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
-                        "drawn": 2 + m.view.profiles.len() + m.view.mixer.len() + m.view.actions.len(),
+                        "drawn": m.view.rows(),
                     })
                 })
             });
@@ -1325,6 +1343,11 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
+        let look =
+            (hud.is_some() || ui.is_some() || pause.is_some()).then(|| crate::host::UiLook {
+                settings: self.session().settings().clone(),
+                texts: std::sync::Arc::new(self.session().catalog_texts()),
+            });
         let request = RenderRequest {
             width,
             height,
@@ -1358,6 +1381,7 @@ impl Host {
             hud,
             debug_shapes: self.session.debug_shapes(),
             ui,
+            look,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -1434,6 +1458,35 @@ impl Host {
 
     /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
     /// path: base64, with the size from the PNG itself and what the window says of it.
+    /// `graph.state`: what the pictures played for a character's locomotion
+    /// ([`Pictures::locomotion_state`]).
+    fn graph_state(&mut self, p: &Fields) -> Result<Value, String> {
+        let world = self.session.current_world();
+        let Some(value) = p.get("entity") else {
+            return Err("`entity` must be given: a character's id or name".into());
+        };
+        let entity = entity_of("`entity`", value, world)?;
+        if world.entity(entity).is_none_or(|e| e.character().is_none()) {
+            return Err(format!(
+                "`entity` must be a character; {entity} is not one (entity.add with a \
+                 `character` component makes one)"
+            ));
+        }
+        let pictures = self.pictures.as_mut().ok_or_else(|| {
+            "this host has no pictures, so nothing poses a character: the command line's \
+             renderer has (a GPU or a software adapter); a window draws its own frames, and \
+             graph.state there is a later step"
+                .to_string()
+        })?;
+        pictures.locomotion_state(entity).ok_or_else(|| {
+            format!(
+                "the pictures have not posed `{entity}` by a locomotion graph yet: view.render \
+                 first, and its model must be a character's with locomotion clips (asset.list \
+                 says what a model's file holds, and why a clip is not played)"
+            )
+        })
+    }
+
     fn view_screenshot(&mut self) -> Result<Value, String> {
         let rendered = self
             .frame

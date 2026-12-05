@@ -8,6 +8,175 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: Treatment is an item's data; an application takes time, needs a still treater within reach, and is interrupted
+
+Roadmap M5, *Healing and treatment* (`design/ballistics.md`, *Treatment and healing*). The
+tourniquet of 2026-12-01 was the one treatment, with its seconds passed by the game on every
+command. Decisions:
+
+- **What a treatment does is data of the item.** A pack's item carries a `treatment`: its kind
+  (`tourniquet`, `dressing`, `splint`, `heal`), the sites it goes on (`limb`, `junctional`,
+  `truncal`), how long it takes and its effect. The engine has no table of how fast a medkit
+  gives blood back: a realism pack has, and the numbers are the pack's. `sim.input {treat:
+  {target, zone?, item}}` names the item the treater carries; one unit is used up when the
+  application is done. The by-kind form `{kind: "tourniquet", duration_s}` stays for a game
+  that keeps no items (every journal, test and pinned hash of 2026-12-01 is as it was); the two
+  forms are not mixed, and a kind but the tourniquet by name is refused: its numbers are an
+  item's.
+- **A zone keeps its wounds, what a dressing stops and the tourniquet apart.** So a dressing
+  goes under a tourniquet, and a tourniquet taken off (`remove: true`) gives back what remains
+  of the zone's bleeding instead of all of it; a wound opened after a dressing bleeds in full;
+  a wound opened under a tourniquet opens nothing until it comes off. Chosen over one rate per
+  zone because the three facts have different lifetimes and each changes what the next command
+  does. A zone a pack marks `junctional` (the groin, the axilla, the neck) is the site between
+  a limb's and the trunk's: a limb's tourniquet does not go there, a junctional dressing does.
+- **An application takes time, and the treater is busy.** A treater whose input moves, jumps,
+  vaults or fires treats nobody: the command is refused (on the input it is about to store,
+  not the one stored: `sim.input` builds the whole input first), and an application in progress
+  is **interrupted**, by moving, firing, being hit or hurt by a fall, or by the treated getting
+  out of reach. The progress is **lost**: the simplest rule, nothing is applied until it is
+  done, and the next `treat` starts over. The treated may be moved (carried, dragged); only
+  losing it ends the application. Reach is the character's `reach_m` (2 m), from the treater's
+  eye to the treated body's axis; self-aid needs none.
+- **A splinted broken leg carries weight.** The bone is not mended (`broken` still names it);
+  the limb's function is raised to the splint's share, and the rise no longer counts a
+  splinted broken leg: asked to stand, the body rises. A limb that works at the share already
+  is not splinted (refused).
+- **A heal is a closed form from a base.** Health is restored at `health_per_s` from where the
+  heal started, up to `up_to` of `max` and never beyond `max`, so the cap is reached on the tick
+  the numbers say (40 at 10 a second up to three quarters is exactly 75.0 after 210 ticks), not
+  one tick late by the drift of 210 additions. When anything else moved the health meanwhile
+  (a round, a command) the heal restores from what there is now. Blood is given back at
+  `blood_ml_per_s`, never beyond what was lost, taken from the zones in the order they were
+  opened; the down tick counts at the rate that remains. A heal is done early, with `treated`,
+  when nothing is left to restore.
+- **A target at health 0 stays refused** (the orchestrator's decision of 2026-12-05): the
+  brief's "a downed one" means a prone, wounded character that is alive, which is treated as a
+  standing one. Reviving a character at health 0 (what it returns to: stance, clocks, the
+  `down` event) is its own feature, under *Open*.
+- **In the state hash only where there is any**: what each dressing stops and on which wounds,
+  the zones a splint is on, and the six fields of an application that is not a plain
+  tourniquet; the event JSON of the three treatment events gains `remove` only when true. So
+  every world that ties a plain tourniquet or nothing keeps its hashes (`cargo xtask
+  wasm-hash`: the pinned scenarios are as they were).
+- **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
+  time of taking an item out of its slot, reviving, and a key of the window.
+
+### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
+
+Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).
+Decisions:
+
+- **The flyby is simulation state, hashed only where it was raised.** A round, sub- or
+  supersonic, that passes within `flyby_m` of a listener (10 m by default, 0 to 1000, a field
+  of the sound settings) is heard going by, once per round and listener, in the stretch of its
+  flight where it is nearest: a `heard` kind of its own with `miss_m` and `speed_mps`. What is
+  hashed is which rounds passed which listeners, only while such a round flies on, under a mark
+  of its own; so a scenario where no round passes near a listener keeps its hashes (the
+  `sound-crack` scenario's listener lies 5 m from the path and hears one from the crack's tick
+  on: its hash moves there and only there). The host's ear's flyby is nobody's.
+- **A flyby falls as a line of sources does**: 100 dB at 1 m from the path for the reference
+  round, by calibre and speed as a crack's is, less 10 dB per tenfold of the miss distance,
+  where a crack keeps the shock wave's 15. The window's default law for a `flyby` event follows
+  the simulation's; a pack names another with `level_law`. Both figures are engineering ones
+  until measured.
+- **A step's surface is a name.** The `heard` event of a step carries `surface`, the material
+  of what is under the foot: an entity's `material`, else the terrain's. The pack switches on
+  it (`step.<surface>`), and falls back to its one `step` event; the engine names no surface
+  where the world names no material. The surface comes from a ray of the simulation's own
+  from above the feet to below them, not from the solver's contacts: it asks nothing of the
+  physics adapter, and it finds a floor under a character at the rim of a ledge.
+- **`sound.audible` lists arrivals.** Each entry says when it reaches the point (`arrive_tick`,
+  `arrive_offset_s`, as a `heard` event's), a sound is kept until it has reached every ear that
+  could notice it in the open (at most 30 seconds), and `at_tick` asks for a window of 60 ticks
+  either side of a tick in the order of arrival. The answer without `at_tick` keeps its fields.
+- **Ambience is the pack's and the listener's ears', not the world's.** A pack names its layers
+  under `sounds.ambience` (files in a loop, `volume_db`, `bus`, `fade_s`, the weather each is
+  heard in and the environments of the zones it is heard in); the host that opened the pack
+  hands them to the session as it hands the pack's samples to a window's bank; the session
+  keeps each layer's crossfade on the mixer's clock, as it keeps what music plays (2026-12-04);
+  `audio.ambience.state` says per layer its share now and where it goes; the window plays each
+  as a bed and follows that state every frame. No state hash moves and no journal holds it.
+  `ui.state` is left as it was: it reports the player's volumes, not the mixer. The weather is
+  the world's environment as it stands (`rain`, `wind_speed_mps`, `time_of_day_h`): none was
+  invented, and a crossfade counts from the moment a change is first seen, which the window
+  sees the frame it happens.
+
+Why: the state hash is the oracle (rule 3), so what never happens in a play may not move its
+hash, and a listener's ears are not the world (the mixer's decision); whatever the engine knows
+an agent can ask for (rule 4): arrivals, shares; a world command acts on a running world (rule
+6): `environment.set` moves the ambience at once; a mechanism is the engine's and the things
+are a pack's (rule 16): the engine gives the rule, the pack its layers. Left to the developer:
+whether a headless host (the control protocol, MCP) hands a pack's layers to the session too,
+which the window does and a headless host does not yet.
+
+### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
+
+The orchestrator's decision (roadmap M10, *Localisation and accessibility*;
+`design/locale.md`). A pack gives its words as `lang/<bcp47>.json`: a flat map from a key to
+its text, with named placeholders and a plural form (a small subset of ICU MessageFormat, the
+categories of CLDR); a later pack's key overrides an earlier one's, and the engine's own `en`
+and `nl-BE` are the lowest layer. A key the language in use lacks falls back to the language
+alone, then to `en`, then to the key itself, and is reported once. The engine's own words (the
+HUD by feel, the menus, the inventory's refusals, the notices) are keys too, so the built-in
+profile speaks every language the engine ships; wherever a pack's file or a command took a
+literal, it takes `{"key", "args"}` (in a HUD profile an argument may be another binding's
+value; in `message.show` the arguments are plain values, or an expression of a text in a
+trigger). The language, the text size (0.75 to 2), the colour palette (the default, three for
+colour blindness, a high-contrast one) and reduced motion are a person's own, as the controls'
+bindings are: kept by the host beside them, never in the document, the state hash or the
+journal, changed while the world runs by `ui.setting`, and the pause menu's rows are that
+command. A widget's colour may name its role (friend, foe, warning, objective, health), which a
+palette remaps; the colour-blind palettes leave the menus' chrome to the packs, the
+high-contrast one replaces it too. The palettes keep 3:1 between friend and foe and between
+warning and health under the colour-blindness each is made for (Machado, Oliveira and Fernandes
+2009, `ATTRIBUTION.md`), and the tests check the numbers.
+
+Why: the document is the source of truth and holds recipes, and what follows from it is derived
+(rule 2): a player's language and size are not the world's and may never enter the hash (rule
+3); whatever the engine knows, an agent can ask for, so `ui.state` and `hud.state` report the
+language and the words by key (rule 4); a mechanism belongs in the engine and the things in
+packs (rule 16): the engine gives the format, the fallback and the commands, a pack gives its
+words. The ICU subset rather than the whole of MessageFormat: a plural and a named placeholder
+are what a HUD, a menu and a notice need, and a file that uses more is refused, naming the key,
+rather than half understood. Left to the developer: pack fonts for scripts egui's default font
+lacks, and a right-to-left layout.
+
+Added 2026-12-05, on merging the mixer (the entry below): **the player's volumes are a block
+of the settings column too.** Their labels are the engine's keys (`menu.volume`,
+`menu.volume.master`, `.music`, `.effects`, `.ui`), resolved by the engine in the language in
+use, so the menu's words speak every language it ships; a click or a drag on a slider is
+`audio.player.set`, as an agent would send it. The panel is 8 % in from each side and its
+columns are 30, 40 and 30 %, for a slider needs a label, a track and a value side by side; the
+settings column fits at every text size of the menu but 200 %, where each slider takes two
+lines and the menu's `scroll` moves the column.
+
+### 2026-12-04: The ground under the feet is data the host hands over, and the leg is solved onto it
+
+Roadmap M6, *Feet on uneven ground* (`design/animation.md`, *Feet on uneven ground*). Decisions:
+
+- **The renderer never queries the simulation.** A host hands over, per character, the height
+  and the normal of the ground under where each foot stood in the picture before
+  (`FootGround`), found with the engine's own queries (a ray down through the terrain and the
+  solids, as `query.raycast` casts one): the window every frame, `gamecraft-cli`'s stills after
+  a pose pass without drawing (`WorldRenderer::pose_picture`). So the renderer stays a drawer
+  of data, a game can hand ground the queries do not know (a moving platform, a pack's own
+  surface), and nothing of it is hashed: the correction is for the picture, like the pose.
+- **Two bones, never a stretch.** The ankle goes to the ground, keeping the clip's own lift; the
+  knee bends in the plane of the clip's leg (a straight leg bends forward); the pelvis comes
+  down by the larger drop so that the lowest foot keeps its leg's length and the other knee
+  folds; the foot turns to the normal by at most 30 degrees. The alternative, scaling a leg to
+  reach, makes a body that walks over a slope look made of rubber; the drop makes it bob as a
+  person does.
+- **A swing foot follows the ground until the clip lifts it clear.** The correction fades out
+  from 3 cm to 12 cm of the clip's own lift, so a walking foot keeps a clearance over the
+  slope it crosses and a planted foot is on it within 1.5 cm; nothing in the air, nothing
+  prone. Retargeted mocap may change those numbers; they are constants with a name.
+- **One frame of lag in the window.** The ground is found under the feet of the picture before,
+  not of a pose pass of the picture at hand: at 60 ticks a foot moves a few centimetres a
+  frame and the correction changes smoothly, where a second skinning of every character per
+  frame is the cost the stills pay because they are single pictures.
+
 ### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
 
 Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
@@ -35,8 +204,8 @@ Roadmap M8, *Found by comparing with other engines*: every engine has a mixer an
   sounded; `audio.bus.list` shows both. So an agent sets what it means and still sees what a
   player hears mid-fade.
 - **Not built now** (`design/sound.md`, *What is left out*): a position within a track, a
-  seamless join between files, streaming, and a player's own volume slider in the window (the
-  `--volume` flag and the `mute` action stay the player's master).
+  seamless join between files and streaming. (A player's own volume slider was left out here
+  at first; it came in the same day as `audio.player.set` and the menu's sliders, above.)
 
 ### 2026-12-04: World cameras inherit the world's perspective field of view
 
@@ -5084,6 +5253,93 @@ made with GameCraft, not only of the engine's own apps). Decisions:
   the examples yet: the pool has no linker for Windows, and a Windows build per example waits
   for a runner that has one (roadmap, M11).
 
+### 2026-12-04: State machines are data: the format, the evaluator and the locomotion graph in it
+
+Decided by the orchestrator's brief of 2026-12-04 for M6's *Found by comparing with other
+engines* (`feat/state-machines`, step 1); built by a worker. `design/state-machines.md` has the
+whole.
+
+- **A general format in L1.** A machine is named parameters (number or bool, with a default),
+  states that name what they play (a clip, a fallback chain, a rate rule, loop or once, a last
+  resort, a band) and transitions with conditions on the parameters, a least time, a crossfade
+  and a priority (the file's order breaks ties); hysteresis is two transitions with different
+  thresholds. It has no animation word in it beyond what a locomotion state needs, so a
+  behaviour (step 2) is a document of the same shape. The format and the evaluator live in
+  `gamecraft-world::statemachine`, not in a new crate: both the renderer and the simulation
+  need the evaluator and neither may depend on the other, and L1 is the lowest layer with
+  serde. Chosen over an animation graph in the renderer (which a behaviour could not share)
+  and over a new crate (one more registration in the layers for a module's worth of code).
+- **The evaluator is a pure step in f64:** the same machine, clips, values and `dt_s` give the
+  same bits on every platform, natively and as wasm. The crossfade is as the renderer's was
+  (four layers, shares that sum to one, a state at share one drops the rest exactly, a gait
+  that follows a gait keeps the cycle's phase), so no picture moves; the hops of one step are
+  bounded to eight and a cycle without conditions or a least time is reported, never spun on.
+- **The built-in locomotion graph is a file in the engine**, `crates/gamecraft-project/src/
+  locomotion.graph.json`, included in the binary with `include_str!` and parsed once. Chosen
+  over a loose file under `assets/` (which a host would read from disk, in the browser
+  fetch, and a pack could not replace byte for byte) and over a `const` JSON string broken
+  over lines (which an author could not copy into a pack as it is). Its thresholds are the
+  renderer's `f32` constants widened, written out, so a picture taken before is a picture
+  taken after: `tests/locomotion_equiv.rs` replays 718 recorded steps against a fixture the
+  old code path wrote before it was removed, to the bit, and the locomotion tests are
+  unchanged. Only the idles end in the stance pose; a gait without a clip is never entered,
+  as the code had it.
+- **A pack layers graphs by id** as it layers prefabs, and a model names its graph in
+  `asset.extras.gamecraft.locomotion_graph`. The host hands every graph of the open project to
+  the pictures through `provide_asset` by its path in a pack, as a model's files are handed,
+  rather than adding a method to `Pictures`: the graph is a file a model is read from, so a
+  new version of it reads the model again by the rule every other file follows, and the
+  window's hand-over needed no change of its own. A named graph that was not handed or is not
+  valid plays the engine's own, said.
+- **`optional` on a state** says the file may lack its clips without a word (the turns, the
+  jump, the landing): the old code decided that by the kind of state, which a document cannot.
+  A parameter no transition reads is not a warning: the host feeds some for its own use
+  (`move_dir_deg` picks the directional variants).
+- **What is exposed today:** `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
+  `grounded`, `run`. Wounded and bleeding are the simulation's but not on the host's motion;
+  a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
+  them on the motion. Nothing of a graph is in the world, the state hash or the journal.
+- **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
+  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
+  for step 2 with the behaviours.
+
+### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
+
+A character reached a surface only by walking. It now jumps down a ledge, climbs a ladder and
+vaults a fence on its way over the mesh (`design/navigation.md`, *Off-mesh links*). Decisions:
+
+- **A link is a directed edge with a kind: `drop`, `ladder` or `vault`.** A jump down is found
+  by the raster at every ledge of more than `max_climb_m` and at most the agent's `max_drop_m`
+  (a sixth number of the agent, 2 m by default, 0.01 to 10). A ladder and a vault are data: a
+  `nav_link` component (kind, two world points at most 64 m apart, `both_ways`, default
+  true), like a `cable`. `kind: "drop"` is refused: the mesh finds jumps itself, so a
+  declared one could disagree with the geometry.
+- **Links are placed per tile, for every agent; `can` is decided by the search.** The tile of
+  a link's start places it (both ends snapped to the ground within 1 m, the end within 1 m of
+  its height) and a link that cannot be placed is kept as *rejected* with its reason, listed
+  by `nav.links`: a bad link never stops a plan. An agent crosses a kind only when its `can`
+  names it (`character.can`, default `["drop"]`), so two agents that differ only in `can`
+  share their tiles. A link across a tile border is placed by the tile of its start and lands
+  in the tile of its end, snapped the same way on the way.
+- **The cost is the length times a factor per kind**, in metres of walking: a jump down 2, a
+  ladder 3, a vault 2. So a ledge is taken when walking round costs more, a ladder when
+  nothing else goes up, and a character that cannot cross takes the long way or has no way.
+- **A link is a portal of no width in the search**; the funnel runs per stretch of walking
+  between two links, and both points of a link are corners of the path, one after the other
+  (`nav.path`'s `links` names the first).
+- **The walk carries the kind and the landing per corner; the behaviour crosses.** A drop is
+  walked off (the fall is the simulation's), a vault holds `vault` (the vault mechanic takes
+  it), and a ladder is the smallest climb: the body moves along the link at 1 m/s and waits
+  0.5 s at the top (`gamecraft_sim::climb`), hashed only while somebody is on a ladder. A
+  link not crossed in 3 s (a ladder: its length plus 2.5 s) blocks the stretch with the
+  reason and the `path: "straight"` hint; the behaviour re-plans as for a blocked way.
+- **Patrols give way too.** Any character that walks the mesh (a patrol or one that steers)
+  avoids; a character crossing a link is committed to it and does not; a player's character
+  is never moved by avoidance but is avoided. Every hash is unchanged except where patrols
+  walk near each other, and the tiles' (their bytes are `GCNAV02`, with the links).
+- **A wasmcheck scenario, `steer-offmesh`**, pins the paths, the links listed and a patrol
+  over a ledge and up a ladder, natively and in the browser.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
@@ -5162,3 +5418,55 @@ the drawn weapon, in the third person too, and the first person hands nothing ov
 posture: a hash change for every run with loose parts fired from a crouched or lying body
 (their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
 call. `design/clips.md`, *Open*.
+
+### 2026-12-05: Every reader is on the one format framework; a typed reader refuses by version first
+
+M11's open item, "a version key for the other readers". The audit of every file the engine
+opens (`design/formats.md`, the table) found five readers already on the framework and absent
+from the table (HUD profiles, inventory layouts, map notes, the bundled-game marker, beside the
+three documents), five with a check of their own (layer files, terrain edits, the bake record,
+the journal, controls) and five without a key (prefab files, licence records, `ammo.json`, a
+sheet's vector file, a model's joint map). Localisation is not on the integration branch of the
+day, so there is no locale file; graphs and music are fields of `world.json`.
+
+- **All of them are on `gamecraft_world::format::Format`.** A file without the key is version 1,
+  a newer one is refused with the framework's sentence, and the writers write the current
+  version. No state hash moved: the key of a prefab file is the file's, written by a wrapper
+  around the prefab and never by `Prefab`, which the hashed world document holds.
+- **A typed reader refuses by its version first.** A layer file, the journal and the ammunition
+  catalog are read typed and in one pass, which each needs (serde's line and column in a layer
+  file's refusals, a round's `meta` as its own text, a million journal entries), so they are not
+  parsed as a value first. A file the typed reader cannot read is looked at for its version
+  before anything else: when that is what is wrong with it (newer, or not a version), the
+  framework's sentence is the error and nothing else of the file is reported; when the file is
+  older, it goes through the value path and the steps; else the reader's own sentence, as it
+  always was. A well-formed file pays nothing.
+- **An explicit `null` is not an absent key** (`gamecraft_world::format::present`): a typed
+  reader's probe reads it as a value, which the framework refuses as not a version. The world
+  document's own probe still reads it as an absent key; it is left as it was, to keep this
+  change out of the hashed document's reader. Open.
+- **The bake record keeps its two formats and gains the step it never had.** Format 1 held the
+  layers and the terrain edits; format 2 adds the `prefabs` the bake makes. A record of format 1
+  cannot say which prefabs the bake made, and no step can put it in: the step changes no key and
+  only refuses a record of format 1 that has `prefabs`. The reader keeps what the format does
+  not say (such a record has no prefabs, and the next bake takes every prefab its script makes
+  again as the last bake's), and since format 2 must say which prefabs the bake made, a
+  first-format record is written as one again. It is the one writer that does not write the
+  current version: format 2 cannot say "not tracked" except by a text the engine of the day
+  before refuses.
+- **A joint map's key sits beside its entries.** The file is a bare object of names, and a file
+  without the key is version 1. An engine of before this change reads the key as an entry, says
+  so in its problems and leaves it out.
+- **A prefab file gets version 1 with no step**: no prefab layout change was pending, so there
+  is nothing to bring up.
+- **Readers without a writer** (`ammo.json`, a vector file, a joint map: the engine never writes
+  them, a pack brings them) have no round trip; they know the key so that the day their layout
+  changes the version moves and a step is written, as for any other file.
+- **The two readers the localisation work added to the integration branch the day before**
+  (a pack's language file, `LANG_FORMAT`; the player's settings, `SETTINGS_FORMAT`) were written
+  on the framework from the start. Their rows of the design table still said "required; own
+  check", as the form of 2026-11-29 did; they say now what the code does, and tests say it too
+  (green from the start, since nothing moved).
+- **The unknown-key hint is not added** to the refusals of the journal, a layer file and a
+  controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
+  are. Open.

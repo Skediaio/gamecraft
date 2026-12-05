@@ -41,9 +41,10 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   `cylinder` with a `size` `[x, y, z]`, a `color` `[r, g, b]` and `solid`), `plant` (a `species`
   of the plant library, a `seed`, a `growth` 0 to 1) and `character` (a body that input moves:
   `height_m`, `radius_m`, `walk_speed_mps` 1.6, `run_speed_mps` 5, `jump_speed_mps`,
-  `max_slope_deg`). Fields left out take their defaults. Later pages add `model`, `road`, `water`,
-  `cable` (a wire hanging between two entities: `design/cables.md`) and the components of play
-  below. A camera is world data too: `entity.add
+  `max_slope_deg`; `can` and `max_drop_m` say which off-mesh links it crosses: *Navigation*).
+  Fields left out take their defaults. Later pages add `model`, `road`, `water`, `cable` (a wire
+  hanging between two entities: `design/cables.md`), `nav_link` (a ladder or a vault for the
+  navigation mesh) and the components of play below. A camera is world data too: `entity.add
   {name: "Gate cam", position: [x, y, z], rotation_y_deg: 30, components: [{type: "camera",
   fov_y_deg: 50, pitch_deg: -15}]}` keeps a fixed camera in the world, `view.render {camera:
   {entity: "Gate cam"}}` draws from it, and "the gate cam, 2 m higher" is `entity.set {id,
@@ -374,8 +375,17 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   they walk straight. With `path: "nav"` on any order, a character that fights, searches or
   returns steers the same way: towards the enemy, the last place it saw one or the shot it
   heard, and home, a new way planned every tick it needs one; with no way it holds and
-  `gm.overview`'s `steer.blocked` says why. Characters that steer give way to each other and
-  never walk through one another (`design/navigation.md`, *Steering towards what moves*).
+  `gm.overview`'s `steer.blocked` says why. Characters that walk the mesh give way to each
+  other and never walk through one another (`design/navigation.md`, *Local avoidance*).
+- A character leaves a surface by a link too (`design/navigation.md`, *Off-mesh links*): it
+  jumps down a ledge of at most its `max_drop_m` (2 m; `character.max_drop_m`), and climbs a
+  ladder or vaults a fence declared as a `nav_link` component when its `can` names the kind
+  (`{"type": "character", "can": ["drop", "ladder", "vault"]}`, default `["drop"]`):
+  `{"type": "nav_link", "kind": "ladder", "from": [2.5, 0, 5.5], "to": [1, 1.5, 5.5]}` on an
+  entity is a ladder between two points on walkable ground, `both_ways` unless `false`. The
+  way may cross such links: `nav.path`'s `links` lists them with their kinds, `nav.links
+  {near, radius_m}` lists those of an area and the ones that could not be placed with the
+  reason, `nav.info` counts them.
 
 ## Debug drawing
 
@@ -536,10 +546,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   character within the launcher's `sound_range_m`. A world with `sound` settings (`sound.set`)
   hears by level instead, and when the sound reaches the ear (343 m/s): `{who, target, point,
   kind, level_db, arrive_tick, arrive_offset_s, distance_m, direction_deg}` for a shot's
-  `blast` (with its `distance_band`), a supersonic round's `crack` (with its `miss_m`), a
-  `footstep` or an `impact`, to every character whose ear is above `threshold_db`
-  (`design/sound.md`); `sim.listen {at}` puts an ear of your own at a point (its events have
-  no `who`), and `sound.audible {at}` lists what the last 60 ticks started near a point. What
+  `blast` (with its `distance_band`), a supersonic round's `crack` or a passing round's
+  `flyby` (with its `miss_m`), a `footstep` (with the material under the foot as `surface`) or
+  an `impact`, to every character whose ear is above `threshold_db` (`design/sound.md`);
+  `sim.listen {at}` puts an ear of your own at a point (its events have no `who`), and
+  `sound.audible {at, at_tick?}` lists what reaches a point and when (a window of 60 ticks
+  either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
+  of the pack sound for a listener, by the weather and the audio zone it stands in. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
@@ -573,6 +586,15 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
+- **A squad that acts together** is a `team` component on an entity of its own:
+  `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
+  bound_s?}`. Out of contact the members keep a file `spacing_m` behind their leader (the
+  first member, or `leader`), over the navigation mesh when their behaviour walks it; what one
+  member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
+  (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
+  moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
+  `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
+  member and the overwatch (`design/ai.md`, *Teams*).
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by

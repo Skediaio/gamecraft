@@ -22,8 +22,10 @@ use gamecraft_world::{EntityId, WalkStyle, World};
 use serde_json::{Value, json};
 
 /// The state hash at the end of `a_squad_walks_round_a_wall_to_the_far_side`: the walk, the
-/// wall and the simulation are the same on every platform.
-const PINNED_SQUAD: &str = "11a57b647e432b0f";
+/// wall, the three giving way to each other on the way and the simulation are the same on
+/// every platform. Moved on 2026-12-04 with the avoidance for patrols (before, the three
+/// walked through each other).
+const PINNED_SQUAD: &str = "2deb4505bedfc39d";
 
 /// A session on flat ground of `size_m`, 2 m cells.
 fn flat(size_m: f64) -> Session {
@@ -157,18 +159,32 @@ fn a_squad_walks_round_a_wall_to_the_far_side() {
         }
     }
     assert!(round_the_south_end, "the short way is round the south end");
+    // All three were sent to one point. The first walks up to it; the others give way to it
+    // (they walk the mesh), cannot come closer than their discs allow, and count the point as
+    // reached within a metre of the way's end, a little further from the point itself.
+    let mut distances: Vec<f64> = Vec::new();
     for name in SQUAD {
-        assert!(
-            far(position(&s, name), [10.0, 0.0]) <= 1.0,
-            "{name} did not arrive: {:?}",
-            position(&s, name)
-        );
+        let d = far(position(&s, name), [10.0, 0.0]);
+        assert!(d <= 1.2, "{name} did not arrive: {:?}", position(&s, name));
+        distances.push(d);
     }
-    // There, they stay: the walk is over.
+    assert!(
+        distances[0] <= 0.5,
+        "the first is at the point: {distances:?}"
+    );
+    // There, they stay, apart: the walk is over.
     step(&mut s, 5);
     for name in SQUAD {
-        assert!(far(position(&s, name), [10.0, 0.0]) <= 1.0, "{name}");
+        assert!(far(position(&s, name), [10.0, 0.0]) <= 1.2, "{name}");
         assert_eq!(walk_of(&s, name).target(), None);
+    }
+    for (i, a) in SQUAD.iter().enumerate() {
+        for b in &SQUAD[i + 1..] {
+            let (pa, pb) = (position(&s, a), position(&s, b));
+            let (dx, dz) = (pa[0] - pb[0], pa[2] - pb[2]);
+            let apart = (dx * dx + dz * dz).sqrt();
+            assert!(apart >= 0.6 - 0.01, "{a} and {b} overlap: {pa:?} {pb:?}");
+        }
     }
     let o = s.run("gm.overview", &json!({})).unwrap();
     let one = o["characters"]
@@ -244,8 +260,9 @@ fn a_patrol_walks_through_a_gate() {
 }
 
 /// The state hash at the end of `a_patrol_walks_round_a_wall_sunk_into_the_ground`: the two
-/// walks, the wall and the simulation are the same on every platform.
-const PINNED_SUNK: &str = "011892e49e92aa5a";
+/// walks, the wall, the two patrols giving way where they pass each other and the simulation
+/// are the same on every platform. Moved on 2026-12-04 with the avoidance for patrols.
+const PINNED_SUNK: &str = "3dd5bac8fd039b14";
 
 /// A solid box of `size` with its base at y = `y`, centred on (`x`, `z`).
 fn wall_at(s: &mut Session, name: &str, x: f64, y: f64, z: f64, size: [f64; 3]) {
@@ -639,5 +656,188 @@ fn bad_parameters_name_what_is_wrong() {
             .unwrap()
             .path,
         WalkStyle::Straight
+    );
+}
+
+#[test]
+fn a_move_over_the_mesh_jumps_down_a_ledge() {
+    let mut s = flat(80.0);
+    // A platform 1.5 m high: the character starts on top of it, the point is on the ground
+    // north of it. The way over the mesh jumps off the ledge.
+    wall_at(&mut s, "Platform", 0.0, 0.0, 5.5, [4.0, 1.5, 5.0]);
+    s.run(
+        "entity.add",
+        &json!({
+            "name": "Scout",
+            "position": [0, 1.5, 5.5],
+            "components": [{"type": "character"}, {"type": "behaviour"}],
+        }),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let answer = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Scout", "order": "move", "point": [0, -4], "path": "nav"}),
+        )
+        .unwrap();
+    let walk = &answer["ordered"][0]["walk"];
+    assert_eq!(walk["ok"], true, "{answer}");
+    assert_eq!(walk["links"], 1, "{answer}");
+    let scout = walk_of(&s, "Scout");
+    assert_eq!(scout.link_count(), 1);
+    assert_eq!(
+        scout.stretches()[0].link_kinds(),
+        vec![gamecraft_world::LinkKind::Drop]
+    );
+    let mut fell = false;
+    let mut crossed = false;
+    let mut seen_overview = false;
+    for _ in 0..60 {
+        step(&mut s, 1);
+        let p = position(&s, "Scout");
+        if p[1] > 0.05 && p[1] < 1.45 {
+            fell = true;
+            let scout = walk_of(&s, "Scout");
+            assert_eq!(
+                scout.crossing().map(|c| c.corner),
+                Some(1),
+                "the walk says it is over the link"
+            );
+            // So does the overview.
+            let overview = s
+                .run("gm.overview", &json!({"near": [0, 5.5], "radius_m": 30}))
+                .unwrap();
+            let entry = overview["characters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == "Scout")
+                .unwrap();
+            assert_eq!(entry["walk"]["links"], 1, "{overview}");
+            assert_eq!(entry["walk"]["crossing"], 1, "{overview}");
+            seen_overview = true;
+        }
+        assert!(p[1] >= 0.0, "never below the ground: {p:?}");
+        if fell && walk_of(&s, "Scout").crossing().is_none() {
+            crossed = true;
+        }
+    }
+    assert!(fell && crossed && seen_overview, "it jumped off the ledge");
+    let p = position(&s, "Scout");
+    assert!(
+        p[1] == 0.0 && far(p, [0.0, -4.0]) <= 1.0,
+        "at the point: {p:?}"
+    );
+    assert!(walk_of(&s, "Scout").blocked().is_none());
+}
+
+#[test]
+fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
+    let mut s = flat(80.0);
+    wall_at(&mut s, "Platform", 0.0, 0.0, 5.5, [4.0, 1.5, 5.0]);
+    // A ladder from the ground east of the platform onto its top.
+    s.run(
+        "entity.add",
+        &json!({
+            "name": "Ladder",
+            "position": [0, 0, 0],
+            "components": [{"type": "nav_link", "kind": "ladder", "from": [2.5, 0, 5.5], "to": [1, 1.5, 5.5]}],
+        }),
+    )
+    .unwrap();
+    // A character on the platform that drops (the default 2 m) and climbs.
+    s.run(
+        "entity.add",
+        &json!({
+            "name": "Scout",
+            "position": [0, 1.5, 5.5],
+            "components": [
+                {"type": "character", "can": ["drop", "ladder"]},
+                {"type": "behaviour"}
+            ],
+        }),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let answer = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Scout", "order": "patrol", "route": [[0, 5.5], [0, -4]], "path": "nav"}),
+        )
+        .unwrap();
+    let walk = &answer["ordered"][0]["walk"];
+    assert_eq!(walk["ok"], true, "{answer}");
+    // Down the ledge (cheaper than the ladder), back up the ladder: two links.
+    assert_eq!(walk["links"], 2, "{answer}");
+    let scout = walk_of(&s, "Scout");
+    assert_eq!(
+        scout.stretches()[1].link_kinds(),
+        vec![gamecraft_world::LinkKind::Drop],
+        "down"
+    );
+    assert_eq!(
+        scout.stretches()[2].link_kinds(),
+        vec![gamecraft_world::LinkKind::Ladder],
+        "up"
+    );
+    // One lap: off the ledge, to the point, back to the ladder, up it (climbing, with a wait
+    // at the top), and home on the platform.
+    let mut fell = false;
+    let mut climbed = false;
+    let mut waited = false;
+    let mut home = false;
+    let mut point = false;
+    let mut orders: Vec<char> = Vec::new();
+    let push = |orders: &mut Vec<char>, what: char| {
+        if orders.last() != Some(&what) {
+            orders.push(what);
+        }
+    };
+    for _ in 0..240 {
+        step(&mut s, 1);
+        let p = position(&s, "Scout");
+        let body = s.live().unwrap().body(id(&s, "Scout")).unwrap();
+        if p[1] > 0.05 && p[1] < 1.45 && body.climbing.is_none() {
+            fell = true;
+            push(&mut orders, 'D');
+        }
+        if let Some(climb) = body.climbing {
+            climbed = true;
+            if climb.at_top() {
+                waited = true;
+            }
+            push(&mut orders, 'L');
+        }
+        // The patrol turns at the route point within a metre of it, sampled every second.
+        if far(p, [0.0, -4.0]) <= 1.4 {
+            point = true;
+            push(&mut orders, 'P');
+        }
+        // Home: on the top, off the ladder, past the link.
+        if fell
+            && point
+            && p[1] == 1.5
+            && far(p, [0.0, 5.5]) <= 1.0
+            && body.climbing.is_none()
+            && walk_of(&s, "Scout").crossing().is_none()
+        {
+            home = true;
+            push(&mut orders, 'H');
+        }
+        if home {
+            break;
+        }
+    }
+    assert!(fell && climbed && waited && point && home, "{orders:?}");
+    assert_eq!(orders, vec!['D', 'P', 'L', 'H'], "{orders:?}");
+    let p = position(&s, "Scout");
+    assert!(p[1] == 1.5, "back on the platform: {p:?}");
+    let scout = walk_of(&s, "Scout");
+    assert!(scout.crossing().is_none());
+    assert!(
+        scout.blocked().is_none(),
+        "{}",
+        scout.blocked().unwrap_or("")
     );
 }

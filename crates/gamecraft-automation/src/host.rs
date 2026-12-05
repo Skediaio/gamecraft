@@ -372,6 +372,20 @@ pub struct RenderRequest {
     /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
     /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
     pub pause: Option<PauseRequest>,
+    /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
+    /// is drawn: the player's settings (the palette, the text size) and the engine's own words
+    /// in the language in use (`docs/design/locale.md`); `None` for a picture without
+    /// interface. A renderer applies it as `gamecraft_render::WorldRenderer::set_ui`.
+    pub look: Option<UiLook>,
+}
+
+/// The interface's look and language for a picture ([`RenderRequest::look`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiLook {
+    /// The player's settings.
+    pub settings: gamecraft_project::Settings,
+    /// The engine's strings under the packs', and the language in use.
+    pub texts: std::sync::Arc<gamecraft_project::locale::CatalogTexts>,
 }
 
 /// The pause menu over a picture.
@@ -519,13 +533,26 @@ pub trait Pictures {
 
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their
-    /// own paths). The host calls it before [`Pictures::render`] for every model asset the
-    /// world shows that it has not handed over yet, and again for a model whose files changed
+    /// own paths), and of a state machine graph the project has, by its path in a pack
+    /// (`graphs/<id>.json`; `docs/design/state-machines.md`). The host calls it before
+    /// [`Pictures::render`] for every model asset the world shows that it has not handed over
+    /// yet, and again for a model whose files changed
     /// on disk since (`asset.reimport` rewrites a pack's models in place): a picture after
     /// that shows the model as its new bytes read, which a reimport makes the same picture.
     /// The default keeps nothing.
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let _ = (path, bytes);
+    }
+
+    /// What the pictures played for the locomotion of the character `entity` at their last
+    /// picture or frame ([`Pictures::render`]): the graph, the states still playing with
+    /// their shares and clocks, and the parameters it was fed, as JSON for `graph.state`
+    /// (`docs/design/state-machines.md`). `None` when the pictures do not pose the entity by
+    /// a locomotion graph (not a character's model with locomotion clips, or nothing drawn
+    /// yet). The default knows nothing.
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let _ = entity;
+        None
     }
 
     /// Names where the cooked far levels of the open project are kept: the folder

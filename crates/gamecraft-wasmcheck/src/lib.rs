@@ -127,6 +127,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::steering,
     },
     Scenario {
+        name: "steer-offmesh",
+        run: scenarios::offmesh,
+    },
+    Scenario {
         name: "loot-and-load",
         run: scenarios::looting,
     },
@@ -209,6 +213,14 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ai-skill",
         run: scenarios::ai_skill,
+    },
+    Scenario {
+        name: "treat-wounds",
+        run: scenarios::treat_wounds,
+    },
+    Scenario {
+        name: "ai-teams",
+        run: scenarios::ai_teams,
     },
 ];
 

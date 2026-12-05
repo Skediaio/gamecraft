@@ -22,8 +22,9 @@ use gamecraft_world::{EntityId, WalkStyle, World};
 use serde_json::{Value, json};
 
 /// The hash of the squad of `tests/walk.rs` (`a_squad_walks_round_a_wall_to_the_far_side`),
-/// pinned there: nobody in it steers, so steering and avoidance move nothing.
-const PINNED_SQUAD: &str = "11a57b647e432b0f";
+/// pinned there: nobody in it steers; the three walk the mesh, so they give way to each
+/// other since 2026-12-04 (before, only a character that steers did).
+const PINNED_SQUAD: &str = "2deb4505bedfc39d";
 
 /// Two discs of the default character (radius 0.3 m) are never allowed to overlap by more
 /// than this, metres.
@@ -480,9 +481,10 @@ fn the_journal_replays_a_fight_over_the_mesh_to_the_same_hash() {
 }
 
 #[test]
-fn nobody_that_does_not_steer_is_moved_by_one_that_does() {
-    // The squad of tests/walk.rs: three that walk a move over the mesh, nobody steers, and
-    // the hash is the one pinned there.
+fn a_squad_that_walks_the_mesh_gives_way_and_nobody_steers() {
+    // The squad of tests/walk.rs: three that walk a move over the mesh to one point. Nobody
+    // steers; the three give way to each other, so they end apart, and the hash is the one
+    // pinned there.
     let mut s = flat_of_walk(128.0);
     wall(&mut s, "Wall", 0.0, 5.0, [1.0, 3.0, 30.0]);
     for (name, z) in [("One", -1.0), ("Two", 0.0), ("Three", 1.0)] {
@@ -497,10 +499,50 @@ fn nobody_that_does_not_steer_is_moved_by_one_that_does() {
     step(&mut s, 40);
     step(&mut s, 5);
     let state = s.run("sim.state", &json!({})).unwrap();
-    assert_eq!(state["hash"], PINNED_SQUAD, "a world where nobody steers");
+    assert_eq!(state["hash"], PINNED_SQUAD, "a squad that walks the mesh");
     for name in ["One", "Two", "Three"] {
         let c = overview_of(&mut s, name);
         assert!(c.get("steer").is_none(), "{name} does not steer: {c}");
+    }
+}
+
+#[test]
+fn nobody_that_does_not_walk_the_mesh_is_moved_by_one_that_does() {
+    // Three walk a move in a straight line (not over the mesh) and end against the wall; a
+    // fourth walks the mesh to where they stand. They end exactly where they end without it:
+    // a character that does not walk the mesh is never moved by one that does, only avoided.
+    let run = |fourth: bool| -> Vec<[f64; 3]> {
+        let mut s = flat(128.0);
+        wall(&mut s, "Wall", 0.0, 5.0, [1.0, 3.0, 30.0]);
+        for (name, z) in [("One", -1.0), ("Two", 0.0), ("Three", 1.0)] {
+            soldier(&mut s, name, [-10.0, z], 0.0, json!({"path": "straight"}));
+        }
+        if fourth {
+            soldier(&mut s, "Four", [10.0, 0.0], 180.0, json!({"path": "nav"}));
+        }
+        s.run("sim.start", &json!({})).unwrap();
+        s.run(
+            "gm.order",
+            &json!({"entity": ["One", "Two", "Three"], "order": "move", "point": [10, 0]}),
+        )
+        .unwrap();
+        if fourth {
+            s.run(
+                "gm.order",
+                &json!({"entity": "Four", "order": "move", "point": [-2, 0], "path": "nav"}),
+            )
+            .unwrap();
+        }
+        step(&mut s, 45);
+        ["One", "Two", "Three"]
+            .iter()
+            .map(|name| position(&s, name))
+            .collect()
+    };
+    let alone = run(false);
+    assert_eq!(alone, run(true), "the fourth moved one of the three");
+    for (i, p) in alone.iter().enumerate() {
+        assert!(p[0] < -0.5, "{i} is not against the wall: {p:?}");
     }
 }
 

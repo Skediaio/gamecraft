@@ -12,9 +12,18 @@
 //! it into the one ahead: for the direction `d` of that walk and the centre `c` of the polygon
 //! behind, an end `p` is on the left when `cross(d, p - c) < 0`, with `cross(a, b) = a.x * b.z
 //! - a.z * b.x` (north is -Z, so west is on the left of north).
+//!
+//! An **off-mesh link** (`docs/design/navigation.md`, *Off-mesh links*) is a one-way portal of
+//! no width from the rectangle it starts in to the one it lands on: the search crosses it for
+//! the kind's cost, its length times a factor ([`link_cost`]), when the agent `can`; the funnel
+//! runs over each stretch of walking between two links, so the path goes through both points of
+//! a link and cuts no corner across it. The landing of a link that lies in another tile is
+//! found there when the search asks for that tile.
 
-use crate::tile::{BorderEdge, Point, Portal, Rect, TileMesh, opposite};
+use crate::tile::{BorderEdge, OffLink, Point, Portal, Rect, TileMesh, opposite};
+use crate::tile::{LINK_LANDING_M, LINK_SNAP_M};
 use crate::{AgentKey, FIXED, VOXEL_M};
+use gamecraft_world::{EntityId, LinkKind};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Most polygons a search looks at before it gives up (a path across a large world visits a
@@ -26,6 +35,23 @@ pub const MAX_TILES: usize = 4096;
 pub const DEFAULT_SNAP_M: f64 = 2.0;
 /// Most a caller may ask for.
 pub const MAX_SNAP_M: f64 = 16.0;
+/// What a jump down costs per metre of its length, against a metre of walking: a landing
+/// hurts from about 1.8 m, and a way round that is this much longer is taken instead.
+pub const COST_DROP: f64 = 2.0;
+/// What a ladder costs per metre of its length: it is climbed at a ladder's slow speed.
+pub const COST_LADDER: f64 = 3.0;
+/// What a vault costs per metre of its length: a second or so on the way.
+pub const COST_VAULT: f64 = 2.0;
+
+/// The cost of a link of `kind` per metre of its length (3D), as a multiple of a metre of
+/// walking.
+pub fn link_cost(kind: LinkKind) -> f64 {
+    match kind {
+        LinkKind::Drop => COST_DROP,
+        LinkKind::Ladder => COST_LADDER,
+        LinkKind::Vault => COST_VAULT,
+    }
+}
 
 /// A portal over a border of a tile: the rectangle on this side, the one beyond, and the
 /// portal between them.
@@ -63,13 +89,33 @@ pub struct Anchored {
     pub snapped_um: u32,
 }
 
+/// A link on a found path: where it starts (into [`Found::points`]), where it lands, and the
+/// entity whose `nav_link` declares it (`None` for a jump down the mesh found).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathLink {
+    /// What crosses it.
+    pub kind: LinkKind,
+    /// The index of the corner the link starts from, into [`Found::points`]; the corner after
+    /// it is where it lands.
+    pub at: usize,
+    /// Where it starts.
+    pub from: Point,
+    /// Where it lands.
+    pub to: Point,
+    /// The entity whose `nav_link` declares it.
+    pub entity: Option<EntityId>,
+}
+
 /// A path that was found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    /// The corners, from `from` to `to`, the two places included.
+    /// The corners, from `from` to `to`, the two places included. Both points of a link are
+    /// corners, one after the other.
     pub points: Vec<Point>,
-    /// Its length in metres.
+    /// Its length in metres, over the ground plane.
     pub length_m: f64,
+    /// The links on the way, in the order they are crossed; empty for a path that only walks.
+    pub links: Vec<PathLink>,
     /// Where it starts, on the mesh.
     pub from: Anchored,
     /// Where it ends.
@@ -157,6 +203,31 @@ fn span_of(mesh: &TileMesh, tile: [i64; 2], rect: u32) -> Option<Span> {
         node: Node { tile, rect },
         centre: ((x0 + x1) / 2, (z0 + z1) / 2),
     })
+}
+
+/// The length of a link in metres, its two heights included.
+fn link_length(p: &Point, q: &Point) -> f64 {
+    // Heights are millimetres, points quarter millimetres: four per millimetre.
+    let (dx, dz, dy) = (q.x - p.x, q.z - p.z, (i64::from(q.h) - i64::from(p.h)) * 4);
+    ((dx * dx + dz * dz + dy * dy) as f64).sqrt() / FIXED as f64 * VOXEL_M
+}
+
+/// The polygon a link lands on: the one holding the landing point, or the nearest within
+/// [`LINK_SNAP_M`] whose ground there is within [`LINK_LANDING_M`] of the point's height, in
+/// the tile of the point (asked for when missing). `None` when the landing is not on the mesh:
+/// the link is dead for this agent.
+fn landing(tiles: &mut dyn Tiles, q: Point) -> Option<Span> {
+    let side = ((tiles.tile_m() / VOXEL_M).round() as i64).saturating_mul(FIXED);
+    let tile_of =
+        |v: i64| -> Option<i64> { i64::try_from((v as i128).div_euclid(side as i128)).ok() };
+    let tile = [tile_of(q.x)?, tile_of(q.z)?];
+    let mesh = tiles.tile(tile)?;
+    let snap = (LINK_SNAP_M / VOXEL_M * FIXED as f64).round() as i64;
+    let landing = (LINK_LANDING_M * crate::MM_PER_M).round() as i64;
+    let (rect, point) = mesh.snap_point(q.x, q.z, q.h, snap)?;
+    ((i64::from(point.h) - i64::from(q.h)).abs() <= landing)
+        .then(|| span_of(mesh, tile, rect))
+        .flatten()
 }
 
 /// The closest point of the rectangle to (`x`, `z`), and its distance in metres.
@@ -335,13 +406,15 @@ pub fn across(a: &TileMesh, side: usize, b: &TileMesh, climb_mm: u32) -> Vec<Cro
     out
 }
 
-/// An entry of the open list: a node reached through a portal.
+/// An entry of the open list: a node reached through a portal or over a link.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Open {
     f: f64,
     g: f64,
     node: Node,
     portal: Portal,
+    /// The link it was reached over, when it was.
+    link: Option<LinkUse>,
 }
 
 impl Eq for Open {}
@@ -362,6 +435,21 @@ impl PartialOrd for Open {
     }
 }
 
+/// A link as the search crosses it: its kind and the entity that declares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LinkUse {
+    kind: LinkKind,
+    entity: Option<EntityId>,
+}
+
+/// How a node was reached from the one before it: through a portal (its ends as seen walking
+/// on), or over a link (both its points, and what it is).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hop {
+    Portal(Point, Point),
+    Link(Point, Point, LinkKind, Option<EntityId>),
+}
+
 /// What a search keeps between its steps.
 struct Search<'a> {
     tiles: &'a mut dyn Tiles,
@@ -375,11 +463,13 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    /// The polygons beside `node`, each with the portal from `node` into it: through the
-    /// links of its tile, and over the borders its rectangle reaches.
-    fn beside(&mut self, node: Node) -> Vec<(Span, Portal)> {
+    /// The polygons beside `node`, each with the portal from `node` into it and, over an
+    /// off-mesh link, what it is: through the links of its tile, over the borders its
+    /// rectangle reaches, and over the off-mesh links that start in it.
+    fn beside(&mut self, node: Node) -> Vec<(Span, Portal, Option<LinkUse>)> {
         let mut out = Vec::new();
         let mut sides: Vec<(usize, [i64; 2])> = Vec::new();
+        let mut links: Vec<OffLink> = Vec::new();
         {
             let Some(mesh) = self.tiles.tile(node.tile) else {
                 return out;
@@ -395,7 +485,12 @@ impl<'a> Search<'a> {
                 if let (Some(there), Some(portal)) =
                     (span_of(mesh, node.tile, other), mesh.portal(link))
                 {
-                    out.push((there, portal));
+                    out.push((there, portal, None));
+                }
+            }
+            for link in mesh.offmesh.iter().filter(|l| l.from == node.rect) {
+                if self.key.can().has(link.kind) {
+                    links.push(*link);
                 }
             }
             for (side, list) in mesh.border.iter().enumerate() {
@@ -426,12 +521,50 @@ impl<'a> Search<'a> {
                 if let Some(next_mesh) = self.tiles.tile(next)
                     && let Some(there) = span_of(next_mesh, next, rect_b)
                 {
-                    out.push((there, portal));
+                    out.push((there, portal, None));
                 }
             }
         }
+        for link in links {
+            // The landing: the rectangle kept with the link, or the one in the tile of its
+            // point, asked for here.
+            let there = match link.to {
+                Some(rect) => self
+                    .tiles
+                    .tile(node.tile)
+                    .and_then(|mesh| span_of(mesh, node.tile, rect)),
+                None => {
+                    let tile = tile_of_fixed(self.tiles.tile_m(), link.q.x, link.q.z);
+                    if let Some(tile) = tile.filter(|t| *t != node.tile) {
+                        self.asked.insert(tile);
+                    }
+                    landing(self.tiles, link.q)
+                }
+            };
+            let Some(there) = there else {
+                continue;
+            };
+            out.push((
+                there,
+                Portal {
+                    p: link.p,
+                    q: link.q,
+                },
+                Some(LinkUse {
+                    kind: link.kind,
+                    entity: link.entity,
+                }),
+            ));
+        }
         out
     }
+}
+
+/// The tile a point of the ground plane (fixed voxels) lies in for tiles of `tile_m` metres.
+pub fn tile_of_fixed(tile_m: f64, x: i64, z: i64) -> Option<[i64; 2]> {
+    let side = ((tile_m / VOXEL_M).round() as i64).saturating_mul(FIXED);
+    let at = |v: i64| i64::try_from((v as i128).div_euclid(side as i128)).ok();
+    Some([at(x)?, at(z)?])
 }
 
 /// Orders the ends of a portal as seen walking from `from` into `to`: `(left, right)`.
@@ -593,6 +726,7 @@ pub fn find_path(
         return PathResult::Found(Found {
             length_m: distance((sx, sz), (ex, ez)),
             points: vec![start.point, goal.point],
+            links: Vec::new(),
             from: start,
             to: goal,
             polygons: 1,
@@ -610,7 +744,7 @@ pub fn find_path(
     };
     let mut open = BinaryHeap::new();
     let mut best: BTreeMap<Node, f64> = BTreeMap::new();
-    let mut came: BTreeMap<Node, (Node, Point, Point)> = BTreeMap::new();
+    let mut came: BTreeMap<Node, (Node, Hop)> = BTreeMap::new();
     let start_portal = Portal {
         p: start.point,
         q: start.point,
@@ -620,6 +754,7 @@ pub fn find_path(
         g: 0.0,
         node: start.node,
         portal: start_portal,
+        link: None,
     });
     best.insert(start.node, 0.0);
     let mut expanded = 0usize;
@@ -630,15 +765,15 @@ pub fn find_path(
             continue;
         }
         if current.node == goal.node {
-            // Walk back to the start, then pull the corners.
+            // Walk back to the start; the crossings from there to here, in order.
+            let mut chain: Vec<Hop> = Vec::new();
             let mut nodes = vec![goal.node];
-            let mut portals: Vec<(Point, Point)> = Vec::new();
             let mut at = goal.node;
             let mut guard = 0usize;
-            while let Some((parent, left, right)) = came.get(&at).cloned() {
-                portals.push((left, right));
-                nodes.push(parent);
-                at = parent;
+            while let Some((parent, crossing)) = came.get(&at) {
+                chain.push(*crossing);
+                nodes.push(*parent);
+                at = *parent;
                 guard += 1;
                 if at == start.node || guard > MAX_EXPANDED {
                     break;
@@ -650,9 +785,38 @@ pub fn find_path(
                 miss.tiles_asked = asked(&search, 0);
                 return PathResult::NotFound(miss);
             }
-            portals.reverse();
+            chain.reverse();
             nodes.dedup();
-            let points = funnel(start.point, &portals, goal.point);
+            // The corners: the funnel runs over each stretch of walking between two links,
+            // and both points of a link are corners, one after the other.
+            let mut points = vec![start.point];
+            let mut links = Vec::new();
+            let mut leg: Vec<(Point, Point)> = Vec::new();
+            // The funnel from the last corner over the portals of `leg` to `end`.
+            fn run_to(points: &mut Vec<Point>, leg: &[(Point, Point)], start: Point, end: Point) {
+                let from = points.last().copied().unwrap_or(start);
+                let run = funnel(from, leg, end);
+                points.extend(run.into_iter().skip(1));
+            }
+            for crossing in chain {
+                match crossing {
+                    Hop::Portal(left, right) => leg.push((left, right)),
+                    Hop::Link(p, q, kind, entity) => {
+                        run_to(&mut points, &leg, start.point, p);
+                        leg.clear();
+                        let at = points.len().saturating_sub(1);
+                        links.push(PathLink {
+                            kind,
+                            at,
+                            from: p,
+                            to: q,
+                            entity,
+                        });
+                        points.push(q);
+                    }
+                }
+            }
+            run_to(&mut points, &leg, start.point, goal.point);
             let mut length = 0.0;
             for pair in points.windows(2) {
                 if let [a, b] = pair {
@@ -663,6 +827,7 @@ pub fn find_path(
             return PathResult::Found(Found {
                 length_m: length,
                 points,
+                links,
                 from: start,
                 to: goal,
                 polygons: nodes.len(),
@@ -691,10 +856,15 @@ pub fn find_path(
             return PathResult::NotFound(miss);
         }
         search.entered.insert(current.node.tile);
-        let here = (
-            (current.portal.p.x + current.portal.q.x) / 2,
-            (current.portal.p.z + current.portal.q.z) / 2,
-        );
+        // Where this node was reached: the middle of its portal, or the landing of its link.
+        let here = if current.link.is_some() {
+            (current.portal.q.x, current.portal.q.z)
+        } else {
+            (
+                (current.portal.p.x + current.portal.q.x) / 2,
+                (current.portal.p.z + current.portal.q.z) / 2,
+            )
+        };
         let far = distance(here, (ex, ez));
         if far < nearest.0 {
             let h = current.portal.p.h.max(current.portal.q.h);
@@ -716,20 +886,38 @@ pub fn find_path(
             continue;
         };
         let next = search.beside(current.node);
-        for (there, portal) in next {
+        for (there, portal, link) in next {
             let mid = ((portal.p.x + portal.q.x) / 2, (portal.p.z + portal.q.z) / 2);
-            let g = current.g + distance(here, mid);
+            // A link costs its length (heights included) times its kind's factor, from where
+            // it starts; a portal costs the walk from the last one to its middle.
+            let g = current.g
+                + match link {
+                    Some(use_) => link_length(&portal.p, &portal.q) * link_cost(use_.kind),
+                    None => distance(here, mid),
+                };
             if best.get(&there.node).is_some_and(|b| *b <= g) {
                 continue;
             }
-            let (left, right) = orient(here_span.centre, there.centre, &portal);
+            let crossing = match link {
+                Some(use_) => Hop::Link(portal.p, portal.q, use_.kind, use_.entity),
+                None => {
+                    let (left, right) = orient(here_span.centre, there.centre, &portal);
+                    Hop::Portal(left, right)
+                }
+            };
+            let far = if link.is_some() {
+                (portal.q.x, portal.q.z)
+            } else {
+                mid
+            };
             best.insert(there.node, g);
-            came.insert(there.node, (current.node, left, right));
+            came.insert(there.node, (current.node, crossing));
             open.push(Open {
-                f: g + distance(mid, (ex, ez)),
+                f: g + distance(far, (ex, ez)),
                 g,
                 node: there.node,
                 portal,
+                link,
             });
         }
     }

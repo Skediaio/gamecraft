@@ -1,12 +1,15 @@
-//! Music in the window (`docs/design/sound.md`, *Music and the mixer*). The session says what
-//! plays (`music.state`: the track, how far it is, the crossfade under way) and the window
-//! follows it with voices: each a track decoded ahead ([`stream`]) and started where the
-//! session says it is, its gain moved by the crossfade. Natively the mixer reads the track; in
-//! the browser the window hands the backend pieces as it decodes them. Nothing here is in any
-//! state hash: a listener's ears are not the world.
+//! Music in the window (`docs/design/sound.md`, *Music and the mixer*), and its ambience
+//! (*Ambience*). The session says what plays (`music.state`: the track, how far it is, the
+//! crossfade under way) and the window follows it with voices: each a track decoded ahead
+//! ([`stream`]) and started where the session says it is, its gain moved by the crossfade.
+//! The ambience is followed the same way (`audio.ambience.state`): a layer whose share is
+//! above 0 is a voice looping its files, at its volume times its share. Natively the mixer
+//! reads the stream; in the browser the window hands the backend pieces as it decodes them.
+//! Nothing here is in any state hash: a listener's ears are not the world.
 
 use super::backend::{Backend, MusicPiece, MusicStart};
 use super::stream::{DECODE_BUDGET_FRAMES, LOOKAHEAD_S, Shared, TrackBuffer, share, with_buffer};
+use gamecraft_project::AmbienceLayer;
 use gamecraft_world::{World, mixer::Track};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -58,6 +61,33 @@ struct Voice {
     fed: u64,
     /// Whether it is the track that comes (`true`) or the one that goes.
     incoming: bool,
+    /// An ambience layer (looping its files, its gain the session's share) rather than a
+    /// track.
+    bed: bool,
+}
+
+/// What a stream is in the problems told: a track's music or a layer's ambience.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Track,
+    Layer,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Track => "track",
+            Kind::Layer => "layer",
+        }
+    }
+
+    /// `the music of the track` or `the ambience of the layer`.
+    fn of(self) -> &'static str {
+        match self {
+            Kind::Track => "the music of the track",
+            Kind::Layer => "the ambience of the layer",
+        }
+    }
 }
 
 /// What a voice sounds at: its track, its position in seconds and its gain.
@@ -166,9 +196,13 @@ impl Music {
                 ),
             }
         }
-        // The outgoing voice, and nothing else.
+        // The outgoing voice, and nothing else that is a track (the ambience follows its own
+        // state).
         let mut stopped = Vec::new();
         for voice in &mut self.voices {
+            if voice.bed {
+                continue;
+            }
             if voice.incoming && Some(voice.track.as_str()) == track {
                 continue;
             }
@@ -216,28 +250,8 @@ impl Music {
             ));
             return;
         };
-        let Some(loader) = self.loader.as_mut() else {
-            self.tell(format!(
-                "the track {id:?} cannot play: nothing reads its files (no pack is open)"
-            ));
+        let Some(buffer) = self.open(id, &track.files, Kind::Track) else {
             return;
-        };
-        let mut files = Vec::with_capacity(track.files.len());
-        for path in &track.files {
-            match loader(path) {
-                Ok(bytes) => files.push((path.clone(), bytes)),
-                Err(e) => {
-                    self.tell(format!("the music of the track {id:?} cannot play: {e}"));
-                    return;
-                }
-            }
-        }
-        let buffer = match TrackBuffer::open(id, files) {
-            Ok(buffer) => buffer,
-            Err(e) => {
-                self.tell(format!("the music of the track {id:?} cannot play: {e}"));
-                return;
-            }
         };
         let rate = buffer.rate_hz();
         self.next_id = self.next_id.wrapping_add(1).max(1);
@@ -254,6 +268,7 @@ impl Music {
             start_frame: (position_s.max(0.0) * f64::from(rate.max(1))) as u64,
             fed: (position_s.max(0.0) * f64::from(rate.max(1))) as u64,
             incoming,
+            bed: false,
         };
         backend.play_music(MusicStart {
             voice: voice.id,
@@ -265,6 +280,139 @@ impl Music {
             loop_: voice.loop_,
         });
         self.voices.push(voice);
+    }
+
+    /// Follows `audio.ambience.state` with the layers `layers` of the pack: a layer whose
+    /// share is above 0, or on its way up, is a voice looping its files on its bus, its gain
+    /// the layer's volume times its share; one at 0 and going nowhere is stopped. A layer of
+    /// the state the pack has not is a problem, told once.
+    pub fn follow_ambience(
+        &mut self,
+        state: &Value,
+        layers: &[AmbienceLayer],
+        backend: &mut dyn Backend,
+    ) {
+        let now = backend.now_s();
+        let heard: Vec<(String, f64, f64)> = state
+            .get("layers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|layer| {
+                let name = layer.get("name")?.as_str()?.to_owned();
+                let number = |field: &str| {
+                    layer
+                        .get(field)
+                        .and_then(Value::as_f64)
+                        .map_or(0.0, clamp01)
+                };
+                Some((name, number("gain"), number("target")))
+            })
+            .collect();
+        let mut stopped = Vec::new();
+        for (name, gain, target) in &heard {
+            match self.voices.iter_mut().find(|v| v.bed && v.track == *name) {
+                Some(voice) => {
+                    if *gain <= 0.0 && *target <= 0.0 {
+                        stopped.push(voice.id);
+                    } else {
+                        voice.gain = voice.volume * *gain as f32;
+                    }
+                }
+                None => {
+                    if *target > 0.0 || *gain > 0.0 {
+                        self.start_bed(name, layers, *gain, now, backend);
+                    }
+                }
+            }
+        }
+        // A layer the state no longer names.
+        stopped.extend(
+            self.voices
+                .iter()
+                .filter(|v| v.bed && !heard.iter().any(|(name, ..)| name == &v.track))
+                .map(|v| v.id),
+        );
+        self.stop(&stopped, backend);
+        for voice in &self.voices {
+            backend.set_music_gain(voice.id, voice.gain);
+        }
+    }
+
+    /// Starts the ambience layer `name` of `layers` at the share `gain`, from the top of its
+    /// files.
+    fn start_bed(
+        &mut self,
+        name: &str,
+        layers: &[AmbienceLayer],
+        gain: f64,
+        now: f64,
+        backend: &mut dyn Backend,
+    ) {
+        let Some(layer) = layers.iter().find(|l| l.name == name) else {
+            self.tell(format!(
+                "the ambience layer {name:?} plays nowhere: the pack has no such layer"
+            ));
+            return;
+        };
+        let Some(buffer) = self.open(name, &layer.files, Kind::Layer) else {
+            return;
+        };
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let volume = gamecraft_world::mixer::gain_of_db(layer.volume_db) as f32;
+        let voice = Voice {
+            id: self.next_id,
+            track: name.to_owned(),
+            bus: layer.bus_or_default().to_owned(),
+            buffer: share(buffer),
+            loop_: true,
+            volume,
+            gain: volume * clamp01(gain) as f32,
+            start_backend_s: now,
+            start_frame: 0,
+            fed: 0,
+            incoming: false,
+            bed: true,
+        };
+        backend.play_music(MusicStart {
+            voice: voice.id,
+            bus: &voice.bus,
+            stream: super::stream::Shared::clone(&voice.buffer),
+            at_frame: 0,
+            when_s: now,
+            gain: voice.volume,
+            loop_: true,
+        });
+        self.voices.push(voice);
+    }
+
+    /// Reads the files of the track or the ambience layer `id` and opens them as one stream;
+    /// what cannot be read or decoded is a problem, told once.
+    fn open(&mut self, id: &str, files: &[String], kind: Kind) -> Option<TrackBuffer> {
+        let Some(loader) = self.loader.as_mut() else {
+            self.tell(format!(
+                "the {} {id:?} cannot play: nothing reads its files (no pack is open)",
+                kind.as_str()
+            ));
+            return None;
+        };
+        let mut read = Vec::with_capacity(files.len());
+        for path in files {
+            match loader(path) {
+                Ok(bytes) => read.push((path.clone(), bytes)),
+                Err(e) => {
+                    self.tell(format!("{} {id:?} cannot play: {e}", kind.of()));
+                    return None;
+                }
+            }
+        }
+        match TrackBuffer::open(id, read) {
+            Ok(buffer) => Some(buffer),
+            Err(e) => {
+                self.tell(format!("{} {id:?} cannot play: {e}", kind.of()));
+                None
+            }
+        }
     }
 
     fn stop(&mut self, ids: &[u64], backend: &mut dyn Backend) {
@@ -307,7 +455,8 @@ impl Music {
                 .unwrap_or((0, None));
                 if let Some(problem) = problem {
                     let track = voice.track.clone();
-                    (Some((track, problem)), false)
+                    let kind = if voice.bed { Kind::Layer } else { Kind::Track };
+                    (Some((track, problem, kind)), false)
                 } else {
                     // Pieces of at most a second, each where it sounds on the backend's clock.
                     while voice.fed < buffered {
@@ -337,10 +486,8 @@ impl Music {
                     (None, !voice.loop_ && lap.is_some_and(|lap| at >= lap))
                 }
             };
-            if let Some((track, problem)) = problem {
-                self.tell(format!(
-                    "the music of the track {track:?} stopped: {problem}"
-                ));
+            if let Some((track, problem, kind)) = problem {
+                self.tell(format!("{} {track:?} stopped: {problem}", kind.of()));
                 self.stop(&[id], backend);
             } else if over {
                 self.stop(&[id], backend);

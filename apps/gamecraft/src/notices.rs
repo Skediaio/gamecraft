@@ -1,10 +1,15 @@
 //! What the scenario tells the player: new messages and objective changes, as lines for the
 //! console, and the current message for the window's title. A real heads-up display is M10.
 //!
+//! The lines' own words are by key (`notice.message`, `notice.objective_done`, ...,
+//! `docs/design/locale.md`), in the language in use; a message's text is the engine's, by key
+//! where the scenario gave one.
+//!
 //! The window is the screen of the player it follows: it tells only the messages addressed to
 //! that player ([`shown_to`]): to it, to a tag it has, or to everyone. The messages for others
 //! stay in the journal and in `gm.overview`.
 
+use gamecraft_project::locale::Translate;
 use gamecraft_world::{EntityId, Objective, ObjectiveStatus};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,6 +46,7 @@ impl Notices {
         state: &Value,
         objectives: &[Objective],
         viewer: Option<EntityId>,
+        texts: &dyn Translate,
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let showing: Vec<String> = state
@@ -56,7 +62,7 @@ impl Notices {
             .unwrap_or_default();
         for text in &showing {
             if !self.messages.contains(text) {
-                lines.push(format!("Message: {text}"));
+                lines.push(texts.text("notice.message", &[("text", Value::String(text.clone()))]));
             }
         }
         self.messages = showing;
@@ -65,11 +71,12 @@ impl Notices {
             if told == Some(o.status) {
                 continue;
             }
-            lines.push(match o.status {
-                ObjectiveStatus::Open => format!("Objective: {}", o.title),
-                ObjectiveStatus::Done => format!("Objective done: {}", o.title),
-                ObjectiveStatus::Failed => format!("Objective failed: {}", o.title),
-            });
+            let key = match o.status {
+                ObjectiveStatus::Open => "notice.objective",
+                ObjectiveStatus::Done => "notice.objective_done",
+                ObjectiveStatus::Failed => "notice.objective_failed",
+            };
+            lines.push(texts.text(key, &[("title", Value::String(o.title.clone()))]));
         }
         lines
     }

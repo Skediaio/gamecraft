@@ -6,7 +6,10 @@
 //! yaw, and by its pitch and roll when it is tilted), a sphere or a capped cylinder, sized by
 //! `size * scale` and standing on the entity's position. With `plants: true` a plant is hit too, as an upright cylinder
 //! ([`plant_cylinder`]): its trunk where its species has one, else the cylinder around the whole
-//! plant. Characters are not hit yet. A ray that starts inside a shape hits it at distance 0.
+//! plant. While a simulation runs, a rigid body is hit through the physics, at the pose of
+//! the tick (`kind: "body"`), and a character as its capsule (`kind: "character"`). With
+//! `layers`, only what is on those collision layers is hit (`physics.set`,
+//! [`gamecraft_world::Collision`]). A ray that starts inside a shape hits it at distance 0.
 //! The ray maths is [`gamecraft_sim::ray`], the very code the simulation uses for projectiles
 //! and perception (which never hit plants: a line of sight says beside `clear` how much the
 //! leaves along it leave visible, [`gamecraft_sim::vegetation`], as a character's sight counts
@@ -22,10 +25,13 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::{Portable, rad_to_deg};
+use gamecraft_sim::physics::Groups;
 use gamecraft_sim::ray::{self, Found, PlantCylinder, along, normalize};
 use gamecraft_sim::vegetation;
 use gamecraft_world::debug_draw::Geometry;
-use gamecraft_world::{Entity, WaterArea, depth_at, surface_at, water_areas};
+use gamecraft_world::{
+    Entity, EntityId, LayerTable, MAX_COLLIDES_WITH, WaterArea, depth_at, surface_at, water_areas,
+};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -59,9 +65,60 @@ pub const MAX_GROUND_POINTS: usize = 65_536;
 /// Largest absolute value of a coordinate of a point of `query.ground`, metres.
 const MAX_POINT_COORDINATE_M: f64 = 1e6;
 
-const NOT_HIT: &str = "Characters are not hit yet.";
+const NOT_HIT: &str = "While a simulation runs, rigid bodies are hit at the pose of the tick and \
+characters as their capsules; while none runs, characters are not hit.";
 /// What the answer says of a plant hit as the cylinder around its whole size.
 const BOUNDING_CYLINDER: &str = "bounding cylinder";
+
+/// The collision layers a query asks for: the layers of the current world by bit, and the
+/// groups of its `layers` parameter (`everywhere`: every layer, when left out). An error for
+/// a list that is empty or too long, or that names a layer the world does not have (the
+/// sentence says which there are).
+pub(crate) fn layers_of(
+    session: &Session,
+    p: &Params<'_>,
+) -> Result<(LayerTable, Groups), CommandError> {
+    let layers: LayerTable = match session.live() {
+        Some(sim) => sim.layers().clone(),
+        None => LayerTable::of(session.current_world()),
+    };
+    let Some(value) = p.value("layers") else {
+        return Ok((layers, Groups::EVERYWHERE));
+    };
+    let Some(list) = value.as_array() else {
+        return Err(bad(format!(
+            "`layers` must be a list of layer names such as [\"props\", \"fx\"]; got {}",
+            crate::spec::kind_of(value)
+        )));
+    };
+    if list.len() > MAX_COLLIDES_WITH {
+        return Err(bad(format!(
+            "`layers` holds {} names; give at most {MAX_COLLIDES_WITH}",
+            list.len()
+        )));
+    }
+    let mut names: Vec<String> = Vec::with_capacity(list.len());
+    for (i, item) in list.iter().enumerate() {
+        let Some(name) = item.as_str() else {
+            return Err(bad(format!(
+                "`layers[{i}]` must be a layer name such as \"props\"; got {}",
+                crate::spec::kind_of(item)
+            )));
+        };
+        names.push(name.to_owned());
+    }
+    let groups =
+        gamecraft_sim::query_groups(&layers, Some(&names)).map_err(|e| bad(e.to_string()))?;
+    Ok((layers, groups))
+}
+
+/// Whether `entity` is on a layer the query `layers` asks for, read of its `collision`
+/// component: a query meets a collider that is on a layer it names, whatever the collider
+/// lets through.
+fn asked(layers: &(LayerTable, Groups), entity: &Entity) -> bool {
+    let on = layers.0.masks(entity.collision()).on;
+    gamecraft_sim::on_layers(layers.1, Groups { on, with: u32::MAX })
+}
 
 fn ground_height_spec() -> CommandSpec {
     spec(
@@ -209,16 +266,20 @@ fn plant_cylinder(e: &Entity) -> Option<PlantCylinder> {
 /// The nearest hit within `max_m` of a ray with a unit `dir` in the current world, through
 /// its spatial index: only the entities the ray's ground projection crosses are looked at.
 /// With `plants`, a plant is hit as [`plant_cylinder`] says.
-fn cast(
+/// The nearest hit within `max_m` of a ray with a unit `dir` in the current world, through
+/// its spatial index, with the entities `skip` names passed through.
+fn cast_skipping(
     session: &Session,
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
     plants: bool,
+    skip: &dyn Fn(EntityId) -> bool,
 ) -> Option<Found> {
     session.with_index(|index| {
         let (world, heights) = (session.current_world(), session.current_heights());
         if plants {
+            // No plant is skipped: a plant has no collision layers beyond the default.
             ray::cast_counted_with_plants(
                 world,
                 heights,
@@ -230,7 +291,9 @@ fn cast(
             )
             .0
         } else {
-            ray::cast_in(world, heights, Some(index), origin, dir, max_m, |_| false)
+            ray::cast_in(world, heights, Some(index), origin, dir, max_m, |id| {
+                skip(id)
+            })
         }
     })
 }
@@ -250,6 +313,12 @@ fn describe(
             v.insert("kind".into(), json!("entity"));
             v.insert("entity".into(), json!(id.0));
             v.insert("name".into(), json!(name));
+            // Whether it blocks: a solid shape or a model's collider (a body is one while it
+            // is a body).
+            v.insert(
+                "solid".into(),
+                json!(entity.is_some_and(|e| gamecraft_sim::is_solid(session.current_world(), e))),
+            );
             // A plant hit says its species and the cylinder it was hit as.
             if let Some(plant) = entity.and_then(Entity::plant) {
                 v.insert(
@@ -283,14 +352,18 @@ fn raycast_spec() -> CommandSpec {
         "query.raycast",
         "Raycast",
         &format!(
-            "Casts a ray in the current world and reports the nearest hit: the terrain or the \
+            "Casts a ray in the current world and reports the nearest hit: the terrain, the \
              shape of an entity (solid or not; a box turned by the entity's rotation, a sphere \
-             or a capped cylinder, sized by size times scale). With plants: true a plant is hit \
-             too, as an upright cylinder standing on its position: its trunk where the species \
-             has one (a tree's or a conifer's stem up to its crown base, a palm's up to its \
-             crown), else the cylinder around the whole plant; both sized by the plant's growth \
-             and the entity's scale, and the answer's plant says which it was. A ray that \
-             starts inside a shape hits it at distance 0. {NOT_HIT}"
+             or a capped cylinder, sized by size times scale; `solid` says whether it blocks), a \
+             rigid body at the pose of the tick (kind body, through the physics, while a \
+             simulation runs) or a character's capsule (kind character, while a simulation \
+             runs). With plants: true a plant is hit too, as an upright cylinder standing on its \
+             position: its trunk where the species has one (a tree's or a conifer's stem up to \
+             its crown base, a palm's up to its crown), else the cylinder around the whole \
+             plant; both sized by the plant's growth and the entity's scale, and the answer's \
+             plant says which it was. With layers, only what is on those collision layers is \
+             hit (physics.set names them; an entity is on a layer by its collision component, \
+             else on default). A ray that starts inside a shape hits it at distance 0. {NOT_HIT}"
         ),
         vec![
             param(
@@ -319,10 +392,18 @@ fn raycast_spec() -> CommandSpec {
                  must pass through leaves leaves it out).",
             )
             .default(json!(false)),
+            param(
+                "layers",
+                T::Array,
+                "The collision layers to look at, by name: only what is on one of them is hit. \
+                 Left out: every layer.",
+            ),
         ],
-        "{hit: false} or {hit: true, kind: \"terrain\" | \"entity\", entity (id, for an \
-         entity), name (for an entity), plant (for a plant): {species, cylinder: \"trunk\" | \
-         \"bounding cylinder\"}, point: [x, y, z], normal: [x, y, z], distance_m}",
+        "{hit: false} or {hit: true, kind: \"terrain\" | \"entity\" | \"body\" | \"character\", \
+         entity (id, for anything but the terrain), name, solid (whether it blocks: an \
+         entity's or a body's shape does, a character does not), plant (for a plant): {species, \
+         cylinder: \"trunk\" | \"bounding cylinder\"}, \
+         point: [x, y, z], normal: [x, y, z], distance_m}",
         json!({"origin": [0, 30, 0], "direction": [0, -1, 0.2]}),
     )
     .query()
@@ -341,6 +422,22 @@ fn direction(p: Params<'_>, name: &str) -> Result<[f64; 3], CommandError> {
     })
 }
 
+/// What a ray met first: something of the document ([`Found`]) or a body or a character the
+/// physics holds ([`gamecraft_sim::QueryHit`]).
+enum Nearest {
+    Document(Found),
+    Moving(gamecraft_sim::QueryHit),
+}
+
+impl Nearest {
+    fn distance_m(&self) -> f64 {
+        match self {
+            Nearest::Document(found) => found.hit.distance_m,
+            Nearest::Moving(hit) => hit.at,
+        }
+    }
+}
+
 fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let origin = p.point3("origin")?.ok_or_else(|| bad("missing `origin`"))?;
     let dir = direction(p, "direction")?;
@@ -352,16 +449,40 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let plants = p.bool("plants")?.unwrap_or(false);
     let debug = p.bool("debug")?.unwrap_or(false);
+    let layers = layers_of(session, &p)?;
     if debug {
         crate::debug_cmds::check_point(origin, "origin")?;
     }
-    let found = cast(session, origin, dir, max_m, plants);
+    // The document's hits: the terrain, the roads and the shapes. What is not on the layers
+    // asked for is passed through, and so is a rigid body while a simulation runs: the
+    // physics answers for it, at the pose of the tick.
+    let skip = |id: EntityId| {
+        session.current_world().entity(id).is_some_and(|entity| {
+            !asked(&layers, entity) || session.live().is_some_and(|sim| sim.is_body(id))
+        })
+    };
+    let document = cast_skipping(session, origin, dir, max_m, plants, &skip);
+    let moving = session
+        .live()
+        .and_then(|sim| sim.raycast_moving(origin, dir, max_m, layers.1));
+    let nearest = match (document, moving) {
+        (Some(found), Some(hit)) => {
+            if hit.at <= found.hit.distance_m + 1.0e-9 {
+                Some(Nearest::Moving(hit))
+            } else {
+                Some(Nearest::Document(found))
+            }
+        }
+        (Some(found), None) => Some(Nearest::Document(found)),
+        (None, Some(hit)) => Some(Nearest::Moving(hit)),
+        (None, None) => None,
+    };
     if debug {
         let reach = crate::debug_cmds::check_point(
             along(
                 origin,
                 dir,
-                found.as_ref().map_or(max_m, |hit| hit.hit.distance_m),
+                nearest.as_ref().map_or(max_m, Nearest::distance_m),
             ),
             "origin and max_m",
         )?;
@@ -369,7 +490,7 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             from: origin,
             to: reach,
         };
-        let hit = found.as_ref().map(|_| Geometry::Sphere {
+        let hit = nearest.as_ref().map(|_| Geometry::Sphere {
             center: reach,
             radius: 0.12,
         });
@@ -380,12 +501,38 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             std::iter::once(ray).chain(hit),
         )?;
     }
-    let Some(found) = found else {
+    let Some(nearest) = nearest else {
         return Ok(json!({"hit": false}));
     };
     let mut v = Map::new();
     v.insert("hit".into(), json!(true));
-    v.extend(describe(session, &found, origin, dir));
+    match &nearest {
+        Nearest::Document(found) => v.extend(describe(session, found, origin, dir)),
+        Nearest::Moving(hit) => {
+            // The physics' own hit: a body at the pose of the tick, or a character's capsule.
+            let entity = hit
+                .met
+                .entity()
+                .and_then(|id| session.current_world().entity(id));
+            v.insert("kind".into(), json!(hit.met.name()));
+            v.insert(
+                "entity".into(),
+                json!(hit.met.entity().map_or(0, |id| id.0)),
+            );
+            v.insert("name".into(), json!(entity.map_or("", |e| e.name.as_str())));
+            // A body blocks like a solid; a character does not (walkers pass each other).
+            v.insert(
+                "solid".into(),
+                json!(!matches!(hit.met, gamecraft_sim::Met::Character(_))),
+            );
+            v.insert("point".into(), json!(hit.point));
+            v.insert("normal".into(), json!(hit.normal));
+            v.insert("distance_m".into(), json!(hit.at));
+            if hit.inside {
+                v.insert("inside".into(), json!(true));
+            }
+        }
+    }
     Ok(Value::Object(v))
 }
 

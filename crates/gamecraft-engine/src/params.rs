@@ -295,6 +295,12 @@ fn wrong_field(object: &Map<String, Value>, kind: &str, field: &str, fallback: &
             "plant" => {
                 m.insert("species".into(), Value::from("x"));
             }
+            // Its required fields, so that a probe of one field parses and the field's own
+            // error (an unknown kind) is the one told.
+            "treatment" => {
+                m.insert("kind".into(), Value::from("tourniquet"));
+                m.insert("duration_s".into(), Value::from(1.0));
+            }
             _ => {}
         }
         m

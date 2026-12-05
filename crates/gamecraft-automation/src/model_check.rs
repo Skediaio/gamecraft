@@ -279,6 +279,7 @@ impl Host {
             debug_shapes: Default::default(),
             ui: None,
             pause: None,
+            look: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.
         let revision = u64::MAX ^ gamecraft_project::content_hash(bytes);

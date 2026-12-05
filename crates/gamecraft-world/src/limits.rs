@@ -207,6 +207,9 @@ pub const AIR_DB_PER_KM_MAX: f64 = 1000.0;
 pub const STRIDE_MIN_M: f64 = 0.05;
 /// Longest stride between two steps (`sound.stride_m`), metres.
 pub const STRIDE_MAX_M: f64 = 10.0;
+/// Largest distance a round may pass from a listener for its flyby to be heard
+/// (`sound.flyby_m`), metres.
+pub const FLYBY_MAX_M: f64 = 1000.0;
 /// Largest height of a launcher's sight line over its bore (`sight_height_m`), metres.
 pub const SIGHT_HEIGHT_MAX_M: f64 = 1.0;
 /// Largest far zero of a launcher (`zero_m`), metres.
@@ -279,6 +282,24 @@ pub const AIM_ERROR_MAX_MRAD: f64 = 1000.0;
 pub const BEHAVIOUR_TIME_MAX_S: f64 = 3600.0;
 /// Farthest a `behaviour` looks around itself for cover, metres.
 pub const COVER_SEARCH_MAX_M: f64 = 100.0;
+/// Most members of a `team` (a squad that acts together).
+pub const TEAM_MEMBERS_MAX: usize = 32;
+/// Closest a follower of a `team` keeps behind the one in front of it, metres (two characters'
+/// discs and the clearance avoidance keeps).
+pub const TEAM_SPACING_MIN_M: f64 = 1.0;
+/// Farthest a follower of a `team` keeps behind the one in front of it, metres.
+pub const TEAM_SPACING_MAX_M: f64 = 100.0;
+/// The spacing of a `team` when none is given, metres.
+pub const TEAM_SPACING_DEFAULT_M: f64 = 3.0;
+/// Seconds after a member first knew an enemy before the others are told, when none is given.
+pub const TEAM_SHARE_DELAY_DEFAULT_S: f64 = 2.0;
+/// What a told knowledge loses against the member that knows it, when none is given.
+pub const TEAM_SHARE_LOSS_DEFAULT: f64 = 0.2;
+/// Shortest step of a `team`'s bounding overwatch, seconds.
+pub const TEAM_BOUND_MIN_S: f64 = 1.0;
+/// The step of a `team`'s bounding overwatch when none is given, seconds: long enough to
+/// reach the next cover and to fire from it.
+pub const TEAM_BOUND_DEFAULT_S: f64 = 20.0;
 
 /// Fewest points of a `road`'s centre line.
 pub const ROAD_POINTS_MIN: usize = 2;
@@ -357,6 +378,16 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
+/// Longest `nav_link` (the distance between its two points, before its entity's scale),
+/// metres: a ladder, a fence, not a way across the world.
+pub const NAV_LINK_LENGTH_MAX_M: f64 = 64.0;
+/// Deepest a character jumps down when its `max_drop_m` says nothing, metres: a landing that
+/// hurts nobody is about 1.8 m (`gamecraft_sim::falls`).
+pub const MAX_DROP_DEFAULT_M: f64 = 2.0;
+/// Deepest a character may jump down (`character.max_drop_m`), metres.
+pub const MAX_DROP_MAX_M: f64 = 10.0;
+/// Smallest `character.max_drop_m`, metres (below the step it takes anyway, so nothing drops).
+pub const MAX_DROP_MIN_M: f64 = 0.01;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).

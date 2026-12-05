@@ -83,6 +83,7 @@ mod culling;
 mod debug_draw;
 pub mod decals;
 pub mod effects;
+pub mod foot_ik;
 pub mod held;
 pub mod held_item;
 pub mod held_view;
@@ -114,6 +115,7 @@ mod scope;
 mod shadows;
 pub mod skinned_lod;
 mod sprites;
+pub mod theme;
 mod ui;
 mod water;
 
@@ -160,6 +162,7 @@ pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 pub use renderer::headless_gpu;
 pub use reticle::{Dot, dot, drawn_radius_px, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
+pub use theme::Theme;
 
 /// Smallest picture side, pixels.
 pub const PICTURE_MIN_SIDE: u32 = 16;

@@ -5,7 +5,9 @@
 
 use crate::WorldError;
 use crate::error::Ctx;
-use crate::limits::{AIR_DB_PER_KM_MAX, LEVEL_MAX_DB, SOLID_DB_MAX, STRIDE_MAX_M, STRIDE_MIN_M};
+use crate::limits::{
+    AIR_DB_PER_KM_MAX, FLYBY_MAX_M, LEVEL_MAX_DB, SOLID_DB_MAX, STRIDE_MAX_M, STRIDE_MIN_M,
+};
 use serde::{Deserialize, Serialize};
 
 /// How sound travels and what may be heard in a world, and what a step and an impact sound
@@ -38,6 +40,11 @@ pub struct Sound {
     /// 85.
     #[serde(skip_serializing_if = "impact_is_default")]
     pub impact_db: f64,
+    /// How near a round passes a listener for its flyby to be heard, metres: the hiss of a
+    /// round that goes by, given out once per round and listener as a `heard` event of kind
+    /// `flyby` with its miss distance and its speed. 0 (none) to [`FLYBY_MAX_M`]. Default 10.
+    #[serde(skip_serializing_if = "flyby_is_default")]
+    pub flyby_m: f64,
 }
 
 /// The sound of a step, by how fast the character goes and how upright its body is (the
@@ -83,6 +90,8 @@ pub const RUN_DEFAULT_DB: f64 = 75.0;
 pub const CROUCH_DEFAULT_DB: f64 = 50.0;
 /// A crawl of [`Footsteps::default`], decibels at 1 m.
 pub const PRONE_DEFAULT_DB: f64 = 45.0;
+/// The flyby distance of [`Sound::default`], metres.
+pub const FLYBY_DEFAULT_M: f64 = 10.0;
 
 impl Default for Sound {
     /// The stated defaults (`docs/design/sound.md`): a quiet night's threshold, 10 dB per
@@ -95,6 +104,7 @@ impl Default for Sound {
             solid_db: SOLID_DEFAULT_DB,
             footstep: Footsteps::default(),
             impact_db: IMPACT_DEFAULT_DB,
+            flyby_m: FLYBY_DEFAULT_M,
         }
     }
 }
@@ -123,6 +133,9 @@ fn solid_is_default(v: &f64) -> bool {
 }
 fn impact_is_default(v: &f64) -> bool {
     *v == IMPACT_DEFAULT_DB
+}
+fn flyby_is_default(v: &f64) -> bool {
+    *v == FLYBY_DEFAULT_M
 }
 fn stride_is_default(v: &f64) -> bool {
     *v == STRIDE_DEFAULT_M
@@ -177,7 +190,8 @@ impl Sound {
             0.0,
             LEVEL_MAX_DB,
             " decibels",
-        )
+        )?;
+        ctx.range("sound.flyby_m", self.flyby_m, 0.0, FLYBY_MAX_M, " metres")
     }
 }
 

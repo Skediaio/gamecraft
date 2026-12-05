@@ -38,6 +38,8 @@ pub enum Kind {
     Step,
     /// An impact.
     Impact,
+    /// The hiss of a round passing.
+    Flyby,
     /// The listener's own shot.
     OwnShot,
 }
@@ -127,13 +129,21 @@ impl LayerVoice {
 /// The event's law: the one it names, else by its kind (a crack's by the miss distance, the
 /// shock wave's three-quarter power; everything else's by the distance, 1/r).
 pub fn law_of(event: &SoundEvent, kind: Kind) -> LevelLaw {
-    event.level_law.unwrap_or(LevelLaw {
-        from: if kind == Kind::Crack {
-            LevelFrom::Miss
-        } else {
-            LevelFrom::Distance
+    event.level_law.unwrap_or(match kind {
+        Kind::Crack => LevelLaw {
+            from: LevelFrom::Miss,
+            exponent: None,
         },
-        exponent: None,
+        // A flyby's hiss spreads as the shock wave's energy does not: 10 dB per tenfold of
+        // the miss distance, as the simulation hears it.
+        Kind::Flyby => LevelLaw {
+            from: LevelFrom::Miss,
+            exponent: Some(gamecraft_sim::sound::FLYBY_DB_PER_DECADE / 20.0),
+        },
+        _ => LevelLaw {
+            from: LevelFrom::Distance,
+            exponent: None,
+        },
     })
 }
 
@@ -266,9 +276,9 @@ pub fn voices(input: &mut MixIn<'_>, files: &[LayerFiles]) -> Vec<LayerVoice> {
     if !law_db.is_finite() {
         return Vec::new();
     }
-    // Beyond the event's distance the tails come from where the sound was made; a crack
-    // always from where it passed.
-    let environment: Option<&str> = if input.kind == Kind::Crack
+    // Beyond the event's distance the tails come from where the sound was made; a crack or
+    // a flyby always from where the round passed.
+    let environment: Option<&str> = if matches!(input.kind, Kind::Crack | Kind::Flyby)
         || input.distance_m <= event.environment_from_shooter_beyond_m()
     {
         input.listener_environment
@@ -503,6 +513,20 @@ mod tests {
         assert!(
             (level_law_db(&by_miss, 999.0, Some(3.0)) - 20.0 * 0.75 * 3.0f64.log10()).abs() < 1e-9
         );
+        let flyby = law_of(&event(vec![]), Kind::Flyby);
+        assert_eq!(flyby.from, LevelFrom::Miss);
+        assert!(
+            (flyby.exponent_or_default() - 0.5).abs() < 1e-12,
+            "10 dB per tenfold"
+        );
+        assert!((level_law_db(&flyby, 999.0, Some(3.0)) - 10.0 * 3.0f64.log10()).abs() < 1e-9);
+        // A pack names its own law where it wants another.
+        let mut loud = event(vec![]);
+        loud.level_law = Some(LevelLaw {
+            from: LevelFrom::Distance,
+            exponent: Some(2.0),
+        });
+        assert_eq!(law_of(&loud, Kind::Flyby), loud.level_law.unwrap());
         // ISO 9613-1's octave bands, and slopes beyond them.
         assert!((air_db_per_km(1000.0) - 5.45).abs() < 1e-9);
         assert!((air_db_per_km(4000.0) - 62.49).abs() < 1e-9);

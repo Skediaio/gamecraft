@@ -61,9 +61,11 @@
 //! `bleed_ml_per_min` opens a wound, every tick costs blood at the rates of the wounds added
 //! up, and when the loss reaches `bleed_down_share` of the character's blood it is down from
 //! that tick on, `delayed` and `cause: bleed`, unless it went down earlier. A character can
-//! treat a wound as an input ([`treat`] docs): a tourniquet on a limb's zone, applied over the
-//! ticks a game says it takes, stops that zone's bleeding from the tick it is done, with
-//! `treating`, `treated` and `treatment_dropped` events.
+//! treat a wound as an input ([`treat`] docs): a tourniquet, a dressing, a splint or a heal,
+//! an item's data or a tourniquet's seconds, applied over whole ticks by a treater that
+//! stands still within reach, changes the body from the tick it is done (a heal restores from
+//! the next tick on), with `treating`, `treated`, `treatment_interrupted` and
+//! `treatment_dropped` events.
 //!
 //! In a world with `sound` settings every sound is heard by level at the ear ([`sound`]), and
 //! when it reaches it: a sound's `heard` events are given out in the tick the sound arrives,
@@ -220,10 +222,11 @@ use std::sync::Arc;
 use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
+use gamecraft_world::layers::LayerTable;
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
-    Entity, EntityId, FireMode, Ground, HeightField, Launcher, LoadFactors, Part, PartRole,
-    PartStates, WalkStyle, World,
+    Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
+    PartRole, PartStates, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -239,6 +242,7 @@ pub mod behaviour;
 mod bleed;
 pub mod carry;
 pub mod cells;
+pub mod climb;
 pub mod clock;
 mod colliders;
 pub mod combat;
@@ -254,12 +258,14 @@ mod parts;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
+mod queries;
 pub mod ray;
 mod solid;
 pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+pub mod teams;
 mod transfer;
 pub mod treat;
 pub mod vault;
@@ -282,22 +288,35 @@ pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MP
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
-pub use physics::{Dynamic, Impulse, Kind, Material, Pose, Shape, Velocity};
+pub use physics::{
+    Dynamic, Groups, Impulse, Kind, Material, Pose, Probe, Shape, Strike, Touch, Velocity, meet,
+    on_layers,
+};
+pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
-pub use treat::{DropReason, MAX_TREAT_S, Treat, TreatKind, Treating};
+pub use teams::Overwatch;
+pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
-pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
+pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 pub use weapon::{Breath, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
 pub use zones::Spot;
 
+use climb::Climb;
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
+
+/// Whether `entity` is a solid the physics gives a fixed collider: a `shape` with `solid`, or
+/// a `model` with collider boxes (once the host handed its parts over). Not a character, and
+/// not a body (its collider moves with it: [`Sim::is_body`]).
+pub fn is_solid(world: &World, entity: &Entity) -> bool {
+    colliders::fixed(world, entity).is_some()
+}
 
 /// Simulation ticks per second.
 pub const TICK_HZ: u32 = 60;
@@ -350,8 +369,13 @@ const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 /// Marks how far each character has gone since its last step in the state hash (a world with
 /// `sound` settings only).
 const HASH_MARK_SOUND: u64 = 0x50A1_5D5E_90A7_5E17;
+/// Marks the flybys rounds raised for characters in the state hash (a world with `sound`
+/// settings, where a round passed near a character, only).
+const HASH_MARK_FLYBY: u64 = 0xF1B7_6B07_F1B7_6B07;
 /// Marks the vaults in progress in the state hash.
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
+/// The ladders being climbed: written only while somebody climbs.
+const HASH_MARK_CLIMB: u64 = 0xC11B_0C11_B0C1_1B0C;
 /// Marks the pace of characters whose input is not at the default pace in the state hash.
 const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
@@ -375,6 +399,9 @@ const HASH_MARK_PENDING_DOWN: u64 = 0xDA7A_CC10_5C0C_DA7A;
 const HASH_MARK_BLEED: u64 = 0xB1EE_D5B1_EED5_B1EE;
 /// Marks the tourniquets and the treatments in progress in the state hash.
 const HASH_MARK_TREAT: u64 = 0x70EA_770E_A77E_47EA;
+/// Marks the dressings on wounds and the splints on limbs in the state hash (only while any
+/// is, so every world without them hashes as it did).
+const HASH_MARK_DRESSED: u64 = 0xD8E5_5ED0_5B17_5B17;
 /// Marks the actions a pack declares that are on for a character in the state hash (only
 /// while any is, so every world without them hashes as it did).
 const HASH_MARK_ACTIONS: u64 = 0xAC70_1A5A_C70A_1C75;
@@ -411,6 +438,9 @@ pub enum TimerRun {
 const HASH_MARK_WALK: u64 = 0x7A1C_07A1_C07A_1C07;
 /// Marks the ways towards what moves handed to the behaviours in the state hash.
 const HASH_MARK_STEER: u64 = 0x57EE_7057_EE70_57EE;
+/// The links on routes and ways ([`walk::LinkStart`]) and the crossings in progress: written
+/// only for a world where a route has any, so every other world hashes as it did.
+const HASH_MARK_LINKS: u64 = 0x11A6_11A6_11A6_ED11;
 /// Marks the rigid bodies in the state hash.
 const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
@@ -586,6 +616,25 @@ fn is_off(set: &bool) -> bool {
     !*set
 }
 
+/// The characters a round hit, a round went through or a fall hurt in this tick, from the
+/// events of it: who treats is interrupted by it ([`treat`] docs).
+fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
+    hits.iter().chain(falls).fold(Vec::new(), |mut hurt, kind| {
+        let id = match kind {
+            EventKind::Hit {
+                target: Some(id), ..
+            }
+            | EventKind::Fall { who: id, .. } => Some(*id),
+            EventKind::Penetrate { target: id, .. } => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|id| !hurt.contains(id)) {
+            hurt.push(id);
+        }
+        hurt
+    })
+}
+
 impl Default for Input {
     /// Standing still, facing north, standing tall at the top notch of the ladder (a derived
     /// default would ask for the lowest one).
@@ -642,6 +691,10 @@ pub struct Body {
     /// The vault in progress, from the tick a press of `vault` starts it to the tick its feet
     /// land ([`vault`] docs); `None` while the character walks, stands or falls.
     pub vaulting: Option<Vault>,
+    /// The climb of a ladder in progress, from the tick the behaviour asks for it at the
+    /// foot of the link to the tick the character stands at its landing ([`climb`] docs);
+    /// `None` while the character walks, stands, vaults or falls.
+    pub climbing: Option<Climb>,
 }
 
 /// The incapacitation a wound counts down to ([`zones`] docs, [`bleed`] docs): a hit left
@@ -854,6 +907,9 @@ pub struct Sim {
     /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
     /// the world.
     healths: Vec<EntityId>,
+    /// The entities of the running world with a `team` component, in id order: the teams the
+    /// tick acts on ([`teams`]), found when the world is taken over, never by walking it.
+    team_entities: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
     /// How many characters the substeps of projectiles have tested for a hit so far: the
@@ -961,6 +1017,9 @@ pub struct Sim {
     loose: parts::LooseWorld,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
+    /// What the simulation keeps of every team of the running world with a member that acts
+    /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
+    teams: BTreeMap<EntityId, teams::TeamMind>,
     /// The route of corners over the navigation mesh of every character handed one
     /// ([`walk`]).
     walks: BTreeMap<EntityId, Walk>,
@@ -970,10 +1029,14 @@ pub struct Sim {
     /// The ways the behaviours asked for in the last tick ([`Sim::wanted`]): character and
     /// goal. Asked again every tick; not in the state hash.
     wanted: BTreeMap<EntityId, [f64; 3]>,
-    /// The characters that steer this tick, with the enemy each closes on, if any
-    /// ([`avoid`]): they give way to other characters. Decided every tick; not in the state
-    /// hash.
+    /// The characters that give way this tick, with the enemy each closes on, if any
+    /// ([`avoid`]): they walk over the mesh towards something. Decided every tick; not in
+    /// the state hash.
     steering: BTreeMap<EntityId, Option<EntityId>>,
+    /// The characters whose behaviour asks for a ladder this tick, with the landing of the
+    /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
+    /// itself is).
+    climb_asks: BTreeMap<EntityId, [f64; 3]>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, where it started), in order.
@@ -981,9 +1044,10 @@ pub struct Sim {
     /// How far each character on the ground has gone since its last step, metres, in a world
     /// with `sound` settings ([`sound`]); empty otherwise.
     strides: BTreeMap<EntityId, f64>,
-    /// The sounds of the last [`sound::AUDIBLE_TICKS`] ([`Sim::audible`]), in the order they
-    /// started. Not in the state hash: they follow from what was started, which a journal
-    /// replays.
+    /// The sounds [`Sim::audible`] lists, in the order they started: each until it has reached
+    /// every ear that could hear it and a second passed ([`sound::audible_until`]), at most
+    /// [`sound::MAX_AUDIBLE_SOUNDS`] of them. Not in the state hash: they follow from what was
+    /// started, which a journal replays.
     recent: Vec<SoundSource>,
     /// Sounds started since the last tick began: the cap of [`sound::MAX_SOURCES_PER_TICK`].
     started: usize,
@@ -997,9 +1061,16 @@ pub struct Sim {
     /// Where the host listens, an ear without a body ([`Sim::listen`]): it hears as a character
     /// does, in `heard` events without a `who`. Not in the state hash: it is nobody's.
     ear: Option<[f64; 3]>,
-    /// The stretches of flight of the tick being stepped, whose cracks are heard once the
-    /// tick ended ([`Sim::hear_cracks`]): filled by [`Sim::fly`], emptied every tick.
-    cracks: Vec<CrackStretch>,
+    /// The stretches of flight of the tick being stepped, whose cracks and flybys are heard
+    /// once the tick ended ([`Sim::hear_passes`]): filled by [`Sim::fly`], emptied every tick.
+    cracks: Vec<FlightStretch>,
+    /// The flybys raised, by round, with the characters that heard each: once per round and
+    /// listener. Part of the state hash only while any is there, so a world where no round
+    /// passed near a character hashes as it did; emptied as its rounds are gone.
+    flybys: BTreeMap<u64, BTreeSet<EntityId>>,
+    /// The rounds whose flyby the host's ear heard: once per round. Not in the state hash:
+    /// the ear is nobody's ([`Sim::listen`]).
+    ear_flybys: BTreeSet<u64>,
     /// Sounds left out because more than [`sound::MAX_SOURCES_PER_TICK`] started in a tick.
     sounds_dropped: u64,
     /// The shooters a shot reveals ([`perception::REVEAL_S`]), each until the first tick it no
@@ -1032,6 +1103,14 @@ pub struct Sim {
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
     rigids: Vec<EntityId>,
+    /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
+    /// made at every take-over.
+    layers: LayerTable,
+    /// The pairs (lower id, higher id) that touched after the tick before, among which a
+    /// body asked for events: what the `contact` events of a tick are read against. `None`
+    /// when nothing is known (the tick after bodies began asking for events): pairs are
+    /// remembered then, and no event is raised.
+    touching_before: Option<BTreeSet<(EntityId, Option<EntityId>)>>,
     /// The entities with a fixed collider in the physics world, in id order: the solid
     /// shapes and models, from the moment the world has a dynamic body.
     statics: Vec<EntityId>,
@@ -1042,6 +1121,9 @@ pub struct Sim {
     waiting: Vec<Waiting>,
     /// The height field the terrain collider was made from.
     terrain_of: Option<Arc<HeightField>>,
+    /// The terrain kept for the queries in a world the physics holds no collider for, with
+    /// the field it was made from.
+    spare_terrain: Option<(Arc<HeightField>, physics::Standing)>,
     /// The pose of each rigid body as it was last written into its entity.
     written: BTreeMap<EntityId, physics::Pose>,
     /// What could not be done, as sentences an agent can act on.
@@ -1050,12 +1132,14 @@ pub struct Sim {
     problems_dropped: u64,
 }
 
-/// The stretch of a round's flight during one tick, for the crack it may give
-/// ([`Sim::hear_cracks`]).
+/// The stretch of a round's flight during one tick, for the crack and the flyby it may give
+/// ([`Sim::hear_passes`]).
 #[derive(Clone, Copy, Debug)]
-struct CrackStretch {
+struct FlightStretch {
     /// Who fired it.
     shooter: EntityId,
+    /// The round's number ([`crate::Projectile::id`]): its flyby is raised once per listener.
+    round: u64,
     /// Where it was at the start of the tick, and where it came: where it hit, else where it
     /// was at the end of the tick.
     from: [f64; 3],
@@ -1074,7 +1158,7 @@ struct CrackStretch {
 /// it (`None`: the host's ear), whose own entity is not a solid in the way.
 fn crack_event(
     field: &combat::Field<'_>,
-    stretch: &CrackStretch,
+    stretch: &FlightStretch,
     at: [f64; 3],
     who: Option<EntityId>,
     calibre_mm: f64,
@@ -1109,6 +1193,57 @@ fn crack_event(
             distance_band: None,
             miss_m: Some(crack.miss_m),
             round: None,
+            speed_mps: None,
+            surface: None,
+        },
+    ))
+}
+
+/// The `heard` event of the flyby of the round of `stretch` at the ear `at`, with when it
+/// reaches it, when the round passed within the world's `flyby_m` of the ear in this stretch
+/// and its level there is above the threshold ([`sound::flyby_on_segment`]); `None` otherwise.
+/// `who` is the character that hears it (`None`: the host's ear), whose own entity is not a
+/// solid in the way.
+fn flyby_event(
+    field: &combat::Field<'_>,
+    stretch: &FlightStretch,
+    at: [f64; 3],
+    who: Option<EntityId>,
+    calibre_mm: f64,
+    sound: &gamecraft_world::Sound,
+) -> Option<(Arrival, EventKind)> {
+    let flyby = sound::flyby_on_segment(
+        at,
+        stretch.from,
+        stretch.to,
+        stretch.t_from_s,
+        stretch.t_from_s + DT,
+        sound.flyby_m,
+    )?;
+    let (level_db, _) = sound::flyby_at_ear(field, &flyby, calibre_mm, sound, at, |other| {
+        Some(other) == who
+    });
+    if level_db <= sound.threshold_db {
+        return None;
+    }
+    let arrival = Arrival::at_time(flyby.at_s)?;
+    Some((
+        arrival,
+        EventKind::Heard {
+            who,
+            target: stretch.shooter,
+            point: flyby.point,
+            kind: Some(SoundKind::Flyby),
+            level_db: Some(level_db),
+            arrive_tick: Some(arrival.tick),
+            arrive_offset_s: Some(arrival.offset_s),
+            distance_m: Some(flyby.miss_m),
+            direction_deg: yaw_of(flyby.point[0] - at[0], flyby.point[2] - at[2]),
+            distance_band: None,
+            miss_m: Some(flyby.miss_m),
+            round: None,
+            speed_mps: Some(flyby.speed_mps),
+            surface: None,
         },
     ))
 }
@@ -1152,6 +1287,7 @@ impl Sim {
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
             healths: Vec::new(),
+            team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
             layers_crossed: 0,
@@ -1191,10 +1327,12 @@ impl Sim {
             kit_events: Vec::new(),
             slotted: Vec::new(),
             brains: BTreeMap::new(),
+            teams: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
+            climb_asks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
             strides: BTreeMap::new(),
@@ -1204,6 +1342,8 @@ impl Sim {
             pending_count: 0,
             ear: None,
             cracks: Vec::new(),
+            flybys: BTreeMap::new(),
+            ear_flybys: BTreeSet::new(),
             sounds_dropped: 0,
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
@@ -1214,10 +1354,13 @@ impl Sim {
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
+            layers: LayerTable::default(),
+            touching_before: None,
             statics: Vec::new(),
             statics_made: false,
             waiting: Vec::new(),
             terrain_of: None,
+            spare_terrain: None,
             written: BTreeMap::new(),
             problems: Vec::new(),
             problems_dropped: 0,
@@ -1924,6 +2067,25 @@ impl Sim {
     /// none of the skill numbers (then it knows an enemy at first sight and feels nothing).
     pub fn ai(&self, id: EntityId) -> Option<&Ai> {
         self.brains.get(&id).and_then(|b| b.ai.as_ref())
+    }
+
+    /// The bounding overwatch of the team `team` (the entity carrying its `team` component)
+    /// as the last tick left it ([`teams`]): `None` before the first tick and for a team
+    /// without a member that acts.
+    pub fn overwatch(&self, team: EntityId) -> Option<Overwatch> {
+        self.teams.get(&team).map(|m| m.overwatch)
+    }
+
+    /// Every team of the running world with a member that acts, by the id of its entity, with
+    /// its overwatch as the last tick left it ([`Sim::overwatch`]).
+    pub fn teams(&self) -> impl Iterator<Item = (EntityId, Overwatch)> + '_ {
+        self.teams.iter().map(|(id, mind)| (*id, mind.overwatch))
+    }
+
+    /// The members of the team `team` that acted at the last tick, by id, and who led: as
+    /// [`Sim::overwatch`] reads them.
+    pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
+        self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
     }
 
     /// The state of the entity's own `launcher` component, `None` without one (a character
@@ -2659,10 +2821,28 @@ impl Sim {
     /// ([`sound`]). Empty in a world without `sound` settings, which hears shots by
     /// `sound_range_m` only, and before anything sounded.
     pub fn audible(&self, at: [f64; 3], radius_m: Option<f64>) -> Vec<Audible> {
+        self.audible_in(at, radius_m, None)
+    }
+
+    /// [`Sim::audible`], and with `window` the sounds that reach `at` within it, in the order
+    /// they arrive, from all it keeps ([`sound::audible_until`]): what arrives around a tick,
+    /// not only what started in the last second.
+    pub fn audible_in(
+        &self,
+        at: [f64; 3],
+        radius_m: Option<f64>,
+        window: Option<(u64, u64)>,
+    ) -> Vec<Audible> {
         match self.world.sound.as_ref() {
-            Some(settings) if !self.recent.is_empty() => {
-                sound::audible_at(&self.field(), settings, &self.recent, at, radius_m)
-            }
+            Some(settings) if !self.recent.is_empty() => sound::audible_at(
+                &self.field(),
+                settings,
+                &self.recent,
+                at,
+                radius_m,
+                self.tick,
+                window.map(|(from_tick, to_tick)| sound::ArrivalWindow { from_tick, to_tick }),
+            ),
             _ => Vec::new(),
         }
     }
@@ -2856,7 +3036,11 @@ impl Sim {
             point,
             level_db: sound::shot_level_db(entity, launcher),
             tick: self.tick,
+            // Heard from the start of the tick it was fired in, when the round starts flying.
+            start_tick: self.tick,
+            until_tick: 0,
             round: round.map(str::to_owned),
+            surface: None,
         })
     }
 
@@ -2875,7 +3059,7 @@ impl Sim {
         tick: u64,
         round: Option<&str>,
     ) -> Vec<EventKind> {
-        let Some(source) = source else {
+        let Some(mut source) = source else {
             let Some(shooter) = shooter else {
                 return Vec::new();
             };
@@ -2893,10 +3077,16 @@ impl Sim {
             return Vec::new();
         }
         self.started += 1;
-        self.recent.push(source.clone());
         let Some(settings) = self.world.sound.as_ref() else {
             return Vec::new();
         };
+        // How long it stays listed: until it reached every ear that could hear it.
+        source.until_tick = sound::audible_until(source.level_db, settings, tick);
+        self.recent.push(source.clone());
+        if self.recent.len() > sound::MAX_AUDIBLE_SOUNDS {
+            let oldest = self.recent.len() - sound::MAX_AUDIBLE_SOUNDS;
+            self.recent.drain(..oldest);
+        }
         let ear = self.ear;
         for (arrival, kind) in sound::heard(&self.field(), &source, settings, tick, ear) {
             self.arrive(arrival, kind);
@@ -2985,9 +3175,9 @@ impl Sim {
             && self.brains.contains_key(who)
             && self.sounds.len() < MAX_PENDING_EVENTS
             && match kind {
-                // An impact and a crack are the shot's consequence: the blast was heard or
-                // was not.
-                Some(SoundKind::Impact | SoundKind::Crack) => false,
+                // An impact, a crack and a flyby are the shot's consequence: the blast was
+                // heard or was not.
+                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby) => false,
                 Some(SoundKind::Footstep) => !self.same_team(*who, *target),
                 _ => true,
             }
@@ -3033,6 +3223,24 @@ impl Sim {
                     .map(|c| (*id, [c.at.point[0], c.at.point[2]]))
             })
             .collect();
+        // The teams tell their members what they know, and move their overwatch on by a tick
+        // (`teams`): from what the behaviours knew at the end of the tick before, so every
+        // member decides on the same telling.
+        let teams = teams::views(&self.world, &self.team_entities);
+        teams::share(
+            &teams,
+            &self.world,
+            &mut self.brains,
+            &self.taken_over,
+            self.tick,
+        );
+        teams::overwatch(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            &mut self.teams,
+        );
         let ids: Vec<EntityId> = self.brains.keys().copied().collect();
         for id in ids {
             if self.taken_over.contains(&id) {
@@ -3083,6 +3291,8 @@ impl Sim {
                 solids: &self.solids,
                 covers: &covers,
                 tick: self.tick,
+                teams: &teams,
+                minds: &self.teams,
             };
             let mut next = brain.clone();
             let walk = self.walks.get_mut(&id);
@@ -3092,9 +3302,11 @@ impl Sim {
             let decision = mind.decide(&mut next, walk, steer.as_mut());
             decided.push((id, next, decision, steer));
         }
-        // Asked for and steering again from this tick on: what the last tick asked is gone.
+        // Asked for, giving way and climbing again from this tick on: what the last tick
+        // asked is gone.
         self.wanted.clear();
         self.steering.clear();
+        self.climb_asks.clear();
         for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
             let input = decision.input;
@@ -3107,8 +3319,13 @@ impl Sim {
             if let Some(goal) = decision.wanted {
                 self.wanted.insert(id, goal);
             }
-            if decision.steering {
+            if decision.gives_way {
                 self.steering.insert(id, decision.closes_on);
+            }
+            if let Some(link) = decision.link
+                && link.kind == LinkKind::Ladder
+            {
+                self.climb_asks.insert(id, link.landing);
             }
             if let Some(steer) = steer {
                 self.steers.insert(id, steer);
@@ -3458,8 +3675,9 @@ impl Sim {
                     EventKind::Hit { point, .. } => Some(*point),
                     _ => None,
                 });
-                stretches.push(CrackStretch {
+                stretches.push(FlightStretch {
                     shooter: p.shooter,
+                    round: p.id,
                     from,
                     to: hit.unwrap_or(p.position),
                     t_from_s,
@@ -3609,7 +3827,7 @@ impl Sim {
             self.went_on.clear();
             // What went down since, by a clock just now or by a command, treats nobody and
             // is not treated; then what is done at the start of this tick is applied.
-            let mut treatments = self.drop_broken_treatments();
+            let mut treatments = self.drop_broken_treatments(stepping);
             treatments.extend(self.finish_treatments(stepping));
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
@@ -3636,13 +3854,6 @@ impl Sim {
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
             let tests = Cell::new(0u64);
-            let around = Surroundings {
-                heights: self.heights.as_deref(),
-                solids: &self.solids,
-                index: &self.index,
-                tests: &tests,
-                water: &self.water,
-            };
             let mut vaults: Vec<EventKind> = Vec::new();
             // The lamps the `flashlight` action switched in this tick.
             let mut lamps: Vec<EventKind> = Vec::new();
@@ -3665,19 +3876,50 @@ impl Sim {
                 let Some(character) = entity.character() else {
                     continue;
                 };
+                // The bodies the layers keep from this character are no obstacles for its
+                // walk: out of the solids until it stepped.
+                let through =
+                    walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
+                for body in &through {
+                    self.solids.remove_body(*body);
+                }
+                let around = Surroundings {
+                    heights: self.heights.as_deref(),
+                    solids: &self.solids,
+                    index: &self.index,
+                    tests: &tests,
+                    water: &self.water,
+                };
                 let mut state = State {
                     position: entity.position,
                     rotation_y_deg: entity.rotation_y_deg,
                     body: self.bodies.get(&id).copied().unwrap_or_default(),
                 };
                 // A character that is down takes no input; a vault it was on ends where it
-                // stands, and it falls from there.
+                // stands, a ladder it was on is let go, and it falls from there.
                 let input = if entity.is_down() {
                     state.body.vaulting = None;
+                    state.body.climbing = None;
                     None
                 } else {
                     self.inputs.get(&id).cloned()
                 };
+                // A ladder: the behaviour asks for the climb of the link it reached, and the
+                // body goes up from where it stands ([`climb`]) until it lets go (the ask
+                // stops) or stands at the landing.
+                if let Some(&landing) = self.climb_asks.get(&id) {
+                    if state.body.climbing.is_none()
+                        && state.body.grounded
+                        && state.body.vaulting.is_none()
+                        && let Some(climb) = Climb::new(state.position, landing)
+                    {
+                        state.body.climbing = Some(climb);
+                    }
+                } else if state.body.climbing.is_some() {
+                    state.body.climbing = None;
+                    state.body.grounded = false;
+                    state.body.velocity = [0.0; 3];
+                }
                 if let Some(i) = input.as_ref()
                     && i.vault
                 {
@@ -3825,6 +4067,9 @@ impl Sim {
                 self.bodies.insert(id, next.body);
                 landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
                 pushes.extend(push);
+                for body in &through {
+                    self.solids.update_body(&self.world, *body);
+                }
             }
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
@@ -3876,6 +4121,7 @@ impl Sim {
                 self.physics.push_from_character(id, wanted);
             }
             self.step_rigids();
+            self.contact_hits();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
             for (id, speed_mps) in landings {
@@ -3888,6 +4134,9 @@ impl Sim {
             let actions = self.sync_actions();
             let shots = self.shoot();
             let hits = self.fly();
+            // Who a round hit or a fall hurt in this tick, before the events go their way:
+            // it interrupts whoever treats among them.
+            let hurt = hurt_of(&hits, &falls);
             let cracks = std::mem::take(&mut self.cracks);
             self.tick = self.tick.saturating_add(1);
             // The parts thrown in this tick fall from now on.
@@ -3933,16 +4182,20 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             // What a round or a landing of this tick did to who treats or is treated: said
-            // after their `down`.
-            for kind in self.drop_broken_treatments() {
+            // after their `down`. Then what those and the ticks' inputs ended: a treater
+            // that was hit or hurt, that moved or fired, or a target out of its reach.
+            for kind in self.drop_broken_treatments(tick) {
+                self.push_event(tick, kind);
+            }
+            for kind in self.interrupt_treatments(tick, &hurt) {
                 self.push_event(tick, kind);
             }
             self.feel(&cracks);
-            self.hear_cracks(cracks);
+            self.hear_passes(cracks);
             // What reached the ears in this tick, after everything else that happened in it.
             self.flush_arrivals();
-            self.recent
-                .retain(|s| s.tick.saturating_add(sound::AUDIBLE_TICKS) > self.tick);
+            // What reached every ear that could hear it, and a second passed, is not listed.
+            self.recent.retain(|s| s.until_tick > self.tick);
         }
     }
 
@@ -3993,6 +4246,8 @@ impl Sim {
             } else {
                 0.0
             };
+            // The surface under the foot, before the step is kept.
+            let surface = self.surface_under(id, entity.position);
             self.strides.insert(id, left);
             out.push(SoundSource {
                 kind: SoundKind::Footstep,
@@ -4000,7 +4255,11 @@ impl Sim {
                 point: entity.position,
                 level_db,
                 tick,
+                // Heard with the tick's sounds, from the start of the tick.
+                start_tick: tick.saturating_sub(1),
+                until_tick: 0,
                 round: None,
+                surface,
             });
         }
         out
@@ -4033,7 +4292,10 @@ impl Sim {
                     point: ray::along(*point, *normal, sound::IMPACT_OFF_SURFACE_M),
                     level_db: settings.impact_db,
                     tick,
+                    start_tick: tick.saturating_sub(1),
+                    until_tick: 0,
                     round: None,
+                    surface: None,
                 }),
                 _ => None,
             };
@@ -4064,7 +4326,7 @@ impl Sim {
     /// whether or not a round flew. Then the alertness is derived again, so it also follows a
     /// near miss for a character an agent drives, whose behaviour decides nothing. Nothing for
     /// a behaviour that sets none of the skill numbers, nor for a character that is down.
-    fn feel(&mut self, stretches: &[CrackStretch]) {
+    fn feel(&mut self, stretches: &[FlightStretch]) {
         for (id, brain) in &mut self.brains {
             let state = brain.state;
             let Some(ai) = brain.ai.as_mut() else {
@@ -4119,67 +4381,134 @@ impl Sim {
                 let where_it_stands = enemy.character().map_or(enemy.position, |c| {
                     posture.chest(enemy.position, enemy.rotation_y_deg, c)
                 });
-                let known = ai.knowledge.entry(shooter).or_insert(Knowledge {
-                    knowledge: 0.0,
-                    last_known: where_it_stands,
-                    seen: false,
-                });
+                let known = ai
+                    .knowledge
+                    .entry(shooter)
+                    .or_insert_with(|| Knowledge::first(0.0, where_it_stands, self.tick));
                 known.knowledge = known.knowledge.max(ai::REACT_KNOWLEDGE);
                 known.last_known = where_it_stands;
             }
         }
     }
 
-    /// The cracks of the rounds that flew the tick that just ended, in a world with `sound`
-    /// settings ([`sound::crack_on_segment`]): for every character of the running world but
-    /// the shooter, not down, and for the host's ear, whose ear a round's shock wave swept in
-    /// this tick's stretch of its flight, the `heard` event of the crack, put on its way to
-    /// the tick it reaches that ear. `stretches` say, per round, where it was at the start of
-    /// the tick and where it came (where it hit), with the simulation's time at the start: the
-    /// tick's stretch of its flight, in the timeline a sound starts in. A round whose shooter
-    /// is gone from the world cracks with the calibre of its mass.
-    fn hear_cracks(&mut self, stretches: Vec<CrackStretch>) {
-        let Some(settings) = self.world.sound.clone() else {
-            return;
+    /// The surface under the feet of the character `id` at `position`: the material of what
+    /// a projectile would strike coming down from within its own capsule
+    /// ([`sound::SURFACE_PROBE_UP_M`] above its feet) to [`sound::SURFACE_PROBE_DOWN_M`]
+    /// below them, as the impacts name it: the terrain's, a road's (the terrain's), the
+    /// `material` of an entity's shape or of the part of a model's collider it stands on.
+    /// `None` when nothing is under it within that, or the surface names no material. The
+    /// character's own entity is not a surface.
+    pub fn surface_under(&self, id: EntityId, position: [f64; 3]) -> Option<String> {
+        let origin = [
+            position[0],
+            position[1] + sound::SURFACE_PROBE_UP_M,
+            position[2],
+        ];
+        if !origin.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        ray::strike_in(
+            &self.world,
+            self.heights.as_deref(),
+            Some(&self.index),
+            origin,
+            [0.0, -1.0, 0.0],
+            sound::SURFACE_PROBE_UP_M + sound::SURFACE_PROBE_DOWN_M,
+            |other| other == id,
+        )
+        .and_then(|struck| struck.material.map(str::to_owned))
+    }
+
+    /// Whether the round `round` raised its flyby for the ear `who` (`None`: the host's ear).
+    fn flyby_raised(&self, round: u64, who: Option<EntityId>) -> bool {
+        match who {
+            Some(who) => self
+                .flybys
+                .get(&round)
+                .is_some_and(|listeners| listeners.contains(&who)),
+            None => self.ear_flybys.contains(&round),
+        }
+    }
+
+    /// Notes that the round `round` raised its flyby for the ear `who` (`None`: the host's).
+    fn raise_flyby(&mut self, round: u64, who: Option<EntityId>) {
+        match who {
+            Some(who) => self.flybys.entry(round).or_default().insert(who),
+            None => self.ear_flybys.insert(round),
         };
+    }
+
+    /// The cracks and the flybys of the rounds that flew the tick that just ended, in a world
+    /// with `sound` settings ([`sound::crack_on_segment`], [`sound::flyby_on_segment`]): for
+    /// every character of the running world but the shooter, not down, and for the host's
+    /// ear, whose ear a round's shock wave swept in this tick's stretch of its flight, the
+    /// `heard` event of the crack; and where a round passed within the world's `flyby_m` of
+    /// an ear, the `heard` event of its flyby, once per round and listener ([`Sim::flybys`]).
+    /// Each is put on its way to the tick it reaches that ear. `stretches` say, per round,
+    /// where it was at the start of the tick and where it came (where it hit), with the
+    /// simulation's time at the start: the tick's stretch of its flight, in the timeline a
+    /// sound starts in. A round whose shooter is gone from the world cracks with the calibre
+    /// of its mass. The flybys of rounds that are gone are forgotten.
+    fn hear_passes(&mut self, stretches: Vec<FlightStretch>) {
         if stretches.is_empty() {
             return;
         }
+        let Some(settings) = self.world.sound.clone() else {
+            return;
+        };
         let ear = self.ear;
         let field = self.field();
+        // The ears: every character's (not down), then the host's.
+        let mut ears: Vec<(Option<EntityId>, [f64; 3])> = Vec::new();
+        for &id in &self.characters {
+            let Some(e) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(c) = e.character() else {
+                continue;
+            };
+            if e.is_down() {
+                continue;
+            }
+            let [x, _, z] = e.position;
+            let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
+            ears.push((Some(id), [x, eye_y, z]));
+        }
+        if let Some(at) = ear {
+            ears.push((None, at));
+        }
         let mut out = Vec::new();
+        let mut raised: Vec<(u64, Option<EntityId>)> = Vec::new();
         for stretch in &stretches {
             let calibre = match self.launcher_of(stretch.shooter) {
                 Some(launcher) => sound::calibre_mm(launcher),
                 None => sound::CALIBRE_PER_CBRT_MASS * stretch.mass_kg.pcbrt(),
             };
-            for &id in &self.characters {
-                let Some(e) = self.world.entity(id) else {
-                    continue;
-                };
-                let Some(c) = e.character() else {
-                    continue;
-                };
-                if e.id == stretch.shooter || e.is_down() {
+            for &(who, at) in &ears {
+                if who == Some(stretch.shooter) {
                     continue;
                 }
-                let [x, _, z] = e.position;
-                let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
-                let at = [x, eye_y, z];
-                if let Some(reached) =
-                    crack_event(&field, stretch, at, Some(e.id), calibre, &settings)
+                if let Some(reached) = crack_event(&field, stretch, at, who, calibre, &settings) {
+                    out.push(reached);
+                }
+                if !self.flyby_raised(stretch.round, who)
+                    && let Some(reached) = flyby_event(&field, stretch, at, who, calibre, &settings)
                 {
+                    raised.push((stretch.round, who));
                     out.push(reached);
                 }
             }
-            if let Some(at) = ear
-                && let Some(reached) = crack_event(&field, stretch, at, None, calibre, &settings)
-            {
-                out.push(reached);
-            }
+        }
+        for (round, who) in raised {
+            self.raise_flyby(round, who);
         }
         for (arrival, kind) in out {
             self.arrive(arrival, kind);
+        }
+        if !self.flybys.is_empty() || !self.ear_flybys.is_empty() {
+            let flying = |round: u64| self.projectiles.iter().any(|p| p.id == round);
+            self.flybys.retain(|round, _| flying(*round));
+            self.ear_flybys.retain(|round| flying(*round));
         }
     }
 
@@ -4716,6 +5045,7 @@ impl Sim {
                 self.slotted.clear();
                 self.rigids.clear();
                 self.healths.clear();
+                self.team_entities.clear();
                 self.watch = events::Watch::default();
                 self.solids = solid::Solids::default();
                 let mut ids = Vec::with_capacity(world.entity_count());
@@ -4737,6 +5067,7 @@ impl Sim {
                         &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
+                        &mut self.team_entities,
                         &mut self.watch,
                         &self.world,
                         entity,
@@ -4780,6 +5111,7 @@ impl Sim {
                         &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
+                        &mut self.team_entities,
                         &mut self.watch.zones,
                         &mut self.watch.interactables,
                     ] {
@@ -4799,6 +5131,7 @@ impl Sim {
                             &mut self.slotted,
                             &mut self.rigids,
                             &mut self.healths,
+                            &mut self.team_entities,
                             &mut self.watch,
                             &self.world,
                             entity,
@@ -4823,14 +5156,22 @@ impl Sim {
         // steps, and for the characters it still has.
         if world.sound.is_none() {
             self.strides.clear();
-            // Nothing is on its way to an ear in a world that does not hear by level.
+            // Nothing is on its way to an ear in a world that does not hear by level, and
+            // nothing is listed or raised.
             self.pending.clear();
             self.pending_count = 0;
+            self.recent.clear();
+            self.flybys.clear();
+            self.ear_flybys.clear();
         }
         self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
         self.wanted.retain(|id, _| self.brains.contains_key(id));
+        // What a team kept goes with its component.
+        self.teams
+            .retain(|id, _| world.entity(*id).and_then(Entity::team).is_some());
         self.steering.retain(|id, _| self.brains.contains_key(id));
+        self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.
         self.steers.retain(|id, steer| {
@@ -4917,14 +5258,27 @@ impl Sim {
         }
         self.index = index;
         self.sync_kits();
+        // The collision layers of the world just taken over, by bit.
+        self.layers = LayerTable::of(&self.world);
+        // Whether a body asks for contact events went from none to some: what touches then
+        // is not known to have begun, so nothing is raised for it.
+        let asks = |world: &World| world.entities().any(queries::asks_contacts);
+        if !asks(&running) && asks(&self.world) {
+            self.touching_before = None;
+        }
         // The physics world last: the rigid bodies from the world just taken over, then the
         // fixed colliders, which exist while a body does. `running` is the world before.
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
+        // Another table of layers gives every named layer another bit: every collider takes
+        // the layers its entity names now.
+        if running.physics != self.world.physics {
+            self.re_layer();
+        }
         self.takeover_reads = read;
         // What the change did to who treats or is treated (a character removed, one shown
         // down) is said now, between the ticks, as the tick that just ended.
-        for kind in self.drop_broken_treatments() {
+        for kind in self.drop_broken_treatments(self.tick.saturating_add(1)) {
             self.push_event(self.tick, kind);
         }
         self.sync_wear();
@@ -5092,13 +5446,6 @@ impl Sim {
                 .is_some_and(|entity| entity.character().is_some())
         });
         let tests = Cell::new(0);
-        let around = Surroundings {
-            heights: self.heights.as_deref(),
-            solids: &self.solids,
-            index: &self.index,
-            tests: &tests,
-            water: &self.water,
-        };
         let mut riders = BTreeMap::new();
         for (&id, body) in &self.bodies {
             let Some(entity) = self.world.entity(id) else {
@@ -5107,19 +5454,37 @@ impl Sim {
             let Some(character) = entity.character() else {
                 continue;
             };
+            let groups = self.groups_of(entity);
             self.physics.place_character(
                 id,
                 entity.position,
                 character.radius_m,
                 body.posture.collider_height(character),
+                groups,
             );
+            // A body the layers keep from this character cannot be what it stands on.
+            let through = walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
+            for body in &through {
+                self.solids.remove_body(*body);
+            }
+            let around = Surroundings {
+                heights: self.heights.as_deref(),
+                solids: &self.solids,
+                index: &self.index,
+                tests: &tests,
+                water: &self.water,
+            };
             if body.grounded
                 && let Some(support) = around.riding(entity.position, character.radius_m)
                 && let Ok(pose) = self.physics.pose(support)
             {
                 riders.insert(id, (support, pose.position));
             }
+            for body in &through {
+                self.solids.update_body(&self.world, *body);
+            }
         }
+        self.solid_tests = self.solid_tests.saturating_add(tests.get());
         riders
     }
 
@@ -5127,21 +5492,27 @@ impl Sim {
     /// solid that moved into anyone's movement footprint during the rigid-body step.
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
         let tests = Cell::new(0);
-        let around = Surroundings {
-            heights: self.heights.as_deref(),
-            solids: &self.solids,
-            index: &self.index,
-            tests: &tests,
-            water: &self.water,
-        };
         for (&id, body) in &mut self.bodies {
-            let Some(entity) = self.world.entity_mut(id) else {
+            let Some((character, position)) = self.world.entity(id).and_then(|entity| {
+                entity
+                    .character()
+                    .map(|character| (character, entity.position))
+            }) else {
                 continue;
             };
-            let Some(character) = entity.character() else {
-                continue;
+            // The bodies the layers keep from this character do not make room for it: out of
+            // the solids until it was carried.
+            let through = walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
+            for body in &through {
+                self.solids.remove_body(*body);
+            }
+            let around = Surroundings {
+                heights: self.heights.as_deref(),
+                solids: &self.solids,
+                index: &self.index,
+                tests: &tests,
+                water: &self.water,
             };
-            let position = entity.position;
             let support = riders.get(&id).and_then(|&(support, previous)| {
                 let pose = self.physics.pose(support).ok()?;
                 Some((support, previous, pose.position))
@@ -5159,10 +5530,15 @@ impl Sim {
                 &body.posture,
                 support.map(|(id, _, _)| id),
             );
-            entity.position = position;
+            if let Some(entity) = self.world.entity_mut(id) {
+                entity.position = position;
+            }
             if landed && body.velocity[1] <= 0.0 {
                 body.grounded = true;
                 body.velocity[1] = 0.0;
+            }
+            for body in &through {
+                self.solids.update_body(&self.world, *body);
             }
         }
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
@@ -5197,9 +5573,33 @@ impl Sim {
         }
     }
 
+    /// The terrain for the queries in a world the physics holds no collider for: the shape the
+    /// terrain's collider is made from, kept apart from the physics world so that nothing is
+    /// inserted in it behind the simulation's back. Made again when the ground is another
+    /// field than the one it was made from.
+    fn keep_spare_terrain(&mut self) {
+        let Some(field) = self.heights.clone() else {
+            self.spare_terrain = None;
+            return;
+        };
+        if self
+            .spare_terrain
+            .as_ref()
+            .is_some_and(|(from, _)| Arc::ptr_eq(from, &field))
+        {
+            return;
+        }
+        // A ground the library refuses is not kept: the sentence is said by the terrain the
+        // physics gets once a body is there.
+        self.spare_terrain = physics::Physics::spare_terrain(&field)
+            .ok()
+            .map(|standing| (Arc::clone(&field), standing));
+    }
+
     /// Takes the fixed colliders out of the physics world: what a world without a dynamic
     /// body keeps of its solids.
     fn drop_statics(&mut self) {
+        self.keep_spare_terrain();
         self.physics.retain_characters(|_| false);
         if self.statics_made {
             self.physics.remove_statics();
@@ -5271,10 +5671,13 @@ impl Sim {
             self.solids.update_body(&self.world, id);
         }
         if !self.physics.has_dynamic() {
-            // Nothing steps and nothing collides: the fixed colliders are not kept.
+            // Nothing steps and nothing collides: the fixed colliders are not kept. The
+            // queries still answer for the ground, off a terrain kept apart
+            // ([`Sim::keep_spare_terrain`]).
             self.drop_statics();
             return;
         }
+        self.spare_terrain = None;
         self.sync_terrain();
         self.sync_statics(before, touched);
     }
@@ -5315,6 +5718,8 @@ impl Sim {
             let again = !built && unchanged;
             self.physics.remove(id);
             self.written.remove(&id);
+            // What it meets: its collision layers, given as soon as it exists.
+            let groups = self.groups_of(entity);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
                     .add_dynamic(
@@ -5328,6 +5733,7 @@ impl Sim {
                         },
                         spec.material,
                     )
+                    .and_then(|()| self.physics.set_groups(id, groups))
                     .map(|()| spec.pose)
             });
             match made {
@@ -5540,12 +5946,15 @@ impl Sim {
             friction: colliders::FIXED_FRICTION,
             restitution: 0.0,
         };
+        // What it meets: the entity's collision layers.
+        let groups = self.groups_of(entity);
         let made = match fixed {
             colliders::Fixed::Shape { pose, shape, at } => {
                 self.physics.add_fixed(id, pose, shape, at, material)
             }
             colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
-        };
+        }
+        .and_then(|()| self.physics.set_groups(id, groups));
         match made {
             Ok(()) => insert_sorted(&mut self.statics, id),
             Err(why) => self.problem(why.to_string()),
@@ -5673,11 +6082,13 @@ impl Sim {
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
+        self.hash_splints(&mut hasher);
         self.hash_pending_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
+        self.hash_climb(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()
@@ -5806,9 +6217,34 @@ impl Sim {
             hasher.write_u64(bleeding.zones.len() as u64);
             for zone in &bleeding.zones {
                 hasher.write_str(&zone.name);
-                hasher.write_u64(zone.rate_ul_per_min);
+                hasher.write_u64(zone.rate_ul_per_min());
                 hasher.write_u64(zone.credit);
                 hasher.write_u64(zone.shooter.map_or(0, |s| s.0));
+            }
+        }
+    }
+
+    /// The limbs a splint is on, of every character with one, in id order, written only when
+    /// there are any: the splint decides what a broken leg carries and what the function
+    /// means, which the function alone would not say.
+    fn hash_splints(&self, hasher: &mut StateHasher) {
+        let splinted: Vec<(EntityId, [bool; 4])> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                let flags = body.limbs.splint_flags();
+                flags.iter().any(|f| *f).then_some((*id, flags))
+            })
+            .collect();
+        if splinted.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_DRESSED);
+        hasher.write_u64(splinted.len() as u64);
+        for (id, flags) in splinted {
+            hasher.write_u64(id.0);
+            for flag in flags {
+                hasher.write_bool(flag);
             }
         }
     }
@@ -5817,7 +6253,11 @@ impl Sim {
     /// kind, the tick it started and the tick it will be done), then the zones a tourniquet
     /// is on, per character in id order, written only when there is any of either, so a world
     /// where nobody treats hashes as it did: the mark on a zone decides what a later wound
-    /// there does, which the rate of 0 alone would not say.
+    /// there does, which the rate of 0 alone would not say. An application that is not a plain
+    /// tourniquet writes what makes it another one after them: whether it takes one off, the
+    /// item it uses and the numbers of its effect. The zones a dressing is on are written
+    /// after the tourniquets under their own mark, each with what it stops: what a
+    /// tourniquet taken off gives back depends on it.
     fn hash_treatments(&self, hasher: &mut StateHasher) {
         let tied: Vec<EntityId> = self
             .bleeds
@@ -5825,7 +6265,13 @@ impl Sim {
             .filter(|(_, b)| b.tourniquets().next().is_some())
             .map(|(id, _)| *id)
             .collect();
-        if self.treatments.is_empty() && tied.is_empty() {
+        let dressed: Vec<EntityId> = self
+            .bleeds
+            .iter()
+            .filter(|(_, b)| b.dressed_zones().next().is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        if self.treatments.is_empty() && tied.is_empty() && dressed.is_empty() {
             return;
         }
         hasher.write_u64(HASH_MARK_TREAT);
@@ -5834,9 +6280,25 @@ impl Sim {
             hasher.write_u64(treater.0);
             hasher.write_u64(t.target.0);
             hasher.write_str(&t.zone);
-            hasher.write_u64(t.kind as u64);
+            hasher.write_u64(t.data.kind as u64);
             hasher.write_u64(t.started_tick);
             hasher.write_u64(t.done_at_tick);
+            if t.remove || t.data.kind != TreatKind::Tourniquet {
+                hasher.write_u64(u64::from(t.remove));
+                hasher.write_u64(t.item.map_or(0, |i| i.0));
+                for v in [
+                    t.data.stop_share,
+                    t.data.function_share,
+                    t.data.health_per_s,
+                    t.data.blood_ml_per_s,
+                    t.data.up_to,
+                ] {
+                    hasher.write_bool(v.is_some());
+                    if let Some(v) = v {
+                        hasher.write_f64(v);
+                    }
+                }
+            }
         }
         hasher.write_u64(tied.len() as u64);
         for id in tied {
@@ -5848,6 +6310,29 @@ impl Sim {
             hasher.write_u64(zones.len() as u64);
             for zone in zones {
                 hasher.write_str(zone);
+            }
+        }
+        // Only where there is any: the bytes before are those a world without dressings
+        // always wrote.
+        if !dressed.is_empty() {
+            hasher.write_u64(HASH_MARK_DRESSED);
+            hasher.write_u64(dressed.len() as u64);
+            for id in dressed {
+                let Some(bleeding) = self.bleeds.get(&id) else {
+                    continue;
+                };
+                hasher.write_u64(id.0);
+                let zones: Vec<(&str, u64)> = bleeding
+                    .zones
+                    .iter()
+                    .filter(|z| z.dressed)
+                    .map(|z| (z.name.as_str(), z.dressed_ul_per_min))
+                    .collect();
+                hasher.write_u64(zones.len() as u64);
+                for (zone, stopped) in zones {
+                    hasher.write_str(zone);
+                    hasher.write_u64(stopped);
+                }
             }
         }
     }
@@ -5863,6 +6348,45 @@ impl Sim {
         for (id, gone) in &self.strides {
             hasher.write_u64(id.0);
             hasher.write_f64(*gone);
+        }
+        // The flybys raised for characters, by round then listener, only while any is: a
+        // world where no round passed near a character hashes as it did before them. The
+        // host's ear's are nobody's and are not hashed.
+        if !self.flybys.is_empty() {
+            hasher.write_u64(HASH_MARK_FLYBY);
+            hasher.write_u64(self.flybys.len() as u64);
+            for (round, listeners) in &self.flybys {
+                hasher.write_u64(*round);
+                hasher.write_u64(listeners.len() as u64);
+                for id in listeners {
+                    hasher.write_u64(id.0);
+                }
+            }
+        }
+    }
+
+    /// The characters on a ladder, in id order, with the whole of their climb, written only
+    /// while anybody climbs: a world where nobody climbs hashes as it did.
+    fn hash_climb(&self, hasher: &mut StateHasher) {
+        let climbing: Vec<(EntityId, Climb)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.climbing.map(|c| (*id, c)))
+            .collect();
+        if climbing.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_CLIMB);
+        hasher.write_u64(climbing.len() as u64);
+        for (id, c) in climbing {
+            hasher.write_u64(id.0);
+            for w in [c.from, c.to] {
+                for x in w {
+                    hasher.write_f64(x);
+                }
+            }
+            hasher.write_f64(c.gone_m);
+            hasher.write_u64(u64::from(c.top_ticks));
         }
     }
 
@@ -6358,6 +6882,40 @@ impl Sim {
             hasher.write_u64(walk.next as u64);
             hasher.write_u64(walk.corner as u64);
         }
+        // The links on routes, and the crossings in progress, under their own mark and only
+        // for a world where a route has any: every other world hashes as it did.
+        let linked = self.walks.iter().any(|(_, walk)| {
+            walk.crossing.is_some() || walk.stretches.iter().any(|s| !s.kinds.is_empty())
+        });
+        if linked {
+            hasher.write_u64(HASH_MARK_LINKS);
+            hasher.write_u64(self.walks.len() as u64);
+            for (id, walk) in &self.walks {
+                hasher.write_u64(id.0);
+                hasher.write_u64(walk.stretches.len() as u64);
+                for stretch in &walk.stretches {
+                    hasher.write_u64(stretch.kinds.len() as u64);
+                    for link in &stretch.kinds {
+                        match link {
+                            Some(link) => {
+                                hasher.write_u64(u64::from(link.kind.index()));
+                                for v in link.landing {
+                                    hasher.write_f64(v);
+                                }
+                            }
+                            None => hasher.write_u64(u64::MAX),
+                        }
+                    }
+                }
+                match walk.crossing {
+                    Some(c) => {
+                        hasher.write_u64(c.corner as u64);
+                        hasher.write_u64(c.since);
+                    }
+                    None => hasher.write_u64(u64::MAX),
+                }
+            }
+        }
         // Written only for rounds a surface turned: a world without materials hashes as before.
         let turned: Vec<(u64, u32)> = self
             .projectiles
@@ -6426,6 +6984,37 @@ impl Sim {
                 None => hasher.write_u64(steer.next as u64),
             }
         }
+        // The links on ways and the crossings in progress, as for routes.
+        let linked = self
+            .steers
+            .iter()
+            .any(|(_, steer)| steer.crossing.is_some() || !steer.kinds.is_empty());
+        if linked {
+            hasher.write_u64(HASH_MARK_LINKS);
+            hasher.write_u64(self.steers.len() as u64);
+            for (id, steer) in &self.steers {
+                hasher.write_u64(id.0);
+                hasher.write_u64(steer.kinds.len() as u64);
+                for link in &steer.kinds {
+                    match link {
+                        Some(link) => {
+                            hasher.write_u64(u64::from(link.kind.index()));
+                            for v in link.landing {
+                                hasher.write_f64(v);
+                            }
+                        }
+                        None => hasher.write_u64(u64::MAX),
+                    }
+                }
+                match steer.crossing {
+                    Some(c) => {
+                        hasher.write_u64(c.corner as u64);
+                        hasher.write_u64(c.since);
+                    }
+                    None => hasher.write_u64(u64::MAX),
+                }
+            }
+        }
         // What the behaviours know and feel, under their own mark and only where any does: a
         // world whose behaviours set no skill number hashes as it did.
         let minds: Vec<(EntityId, &Ai)> = self
@@ -6439,6 +7028,16 @@ impl Sim {
             for (id, mind) in minds {
                 hasher.write_u64(id.0);
                 mind.write_hash(hasher);
+            }
+        }
+        // What the teams do and were told, under their own mark and only where a team has a
+        // member that acts: a world without teams hashes as it did.
+        if !self.teams.is_empty() {
+            hasher.write_u64(teams::HASH_MARK_TEAMS);
+            hasher.write_u64(self.teams.len() as u64);
+            for (id, mind) in &self.teams {
+                hasher.write_u64(id.0);
+                mind.write_hash(hasher, &self.brains);
             }
         }
     }
@@ -6460,6 +7059,7 @@ fn gather(
     slotted: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
+    team_entities: &mut Vec<EntityId>,
     watch: &mut events::Watch,
     old: &World,
     entity: &Entity,
@@ -6481,6 +7081,9 @@ fn gather(
     }
     if entity.health().is_some() {
         insert_sorted(healths, entity.id);
+    }
+    if entity.team().is_some() {
+        insert_sorted(team_entities, entity.id);
     }
     if entity.zone().is_some() {
         insert_sorted(&mut watch.zones, entity.id);
@@ -6643,6 +7246,44 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
 }
 
 /// Whether the sorted list of ids holds `id`.
+/// The bodies a character's walk takes no notice of, by the collision layers: those whose
+/// `collision` component and the character's do not let each other through. They are no
+/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
+/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+fn walked_through(
+    world: &World,
+    layers: &LayerTable,
+    rigids: &[EntityId],
+    solids: &solid::Solids,
+    character: EntityId,
+) -> Vec<EntityId> {
+    let Some(entity) = world.entity(character) else {
+        return Vec::new();
+    };
+    let mine = layers.masks(entity.collision());
+    let mine = Groups {
+        on: mine.on,
+        with: mine.with,
+    };
+    rigids
+        .iter()
+        .copied()
+        .filter(|id| {
+            solids.moving(*id).is_some()
+                && world.entity(*id).is_some_and(|body| {
+                    let its = layers.masks(body.collision());
+                    !physics::meet(
+                        mine,
+                        Groups {
+                            on: its.on,
+                            with: its.with,
+                        },
+                    )
+                })
+        })
+        .collect()
+}
+
 fn sorted_has(list: &[EntityId], id: EntityId) -> bool {
     list.binary_search(&id).is_ok()
 }

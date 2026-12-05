@@ -161,11 +161,15 @@ bytes per character; a hundred characters near the camera are 0.7 MiB a frame.
 
 ## Clips by name and the locomotion graph
 
-A character's locomotion is a set of clips found **by name**, played by a small graph that
-follows what the simulation says the character does. Built 2026-11-29
+A character's locomotion is a set of clips found **by name**, played by a small state
+machine that follows what the simulation says the character does. Built 2026-11-29
 (`gamecraft-render/src/locomotion.rs`, M6, stage 5): pure maths on the CPU, drawn since
 2026-12-01. Decisions in `decisions.md` (*A character's locomotion clips are found by
-name, with eight directions and a declared speed*).
+name, with eight directions and a declared speed*). Since 2026-12-04 the graph itself is
+**data**, a state machine document of `state-machines.md`: the engine's own
+`locomotion.graph.json` is the graph this page describes, a pack may replace it or add
+others, and the renderer runs it through the evaluator of `gamecraft-world`. This page
+keeps the clips and the blending; the format, the evaluator and the pack's side are there.
 
 ### The file
 
@@ -195,8 +199,9 @@ name, with eight directions and a declared speed*).
   around the model's origin; a prone one has the feet end at the origin and the body along the
   facing, as the stance pose has (`StanceClips`). A looping clip whose root travels more than
   3 % of the model's stand height over its cycle is said: it must be made in place.
-- **Fallback chains.** A clip the file lacks is replaced by the next of its chain, and the
-  last resort is the stance pose:
+- **Fallback chains.** A clip the file lacks is replaced by the next of its chain. The idles
+  end in the stance pose (`last_resort: "stance"`); a moving state whose chain the file has
+  none of is never entered, so the body takes its band's idle (`last_resort: "none"`):
 
   | State | Chain |
   |---|---|
@@ -209,8 +214,9 @@ name, with eight directions and a declared speed*).
   | prone crawl | `crawl`, `prone_idle`, the stance pose |
 
   A clip of another band stands or crouches where the simulation has the body lower; the
-  sentence says so. The optional clips have no fallback: without them a turning character
-  plays its idle, and one in the air what it played on the ground.
+  sentence says so. The optional clips (`optional: true`: the turns, `jump`, `land`) have no
+  fallback and no sentence: without them a turning character plays its idle, and one in the
+  air what it played on the ground.
 - **Said once per asset** (`LocomotionClips::sentences`, for `asset.list`): a clip that is not
   well-formed (it is not played), a `speed_mps` that is not a positive number (ignored), the
   nodes a clip moves that carry no joint of the skin (their channels are left out; the root
@@ -223,16 +229,23 @@ name, with eight directions and a declared speed*).
 ### The graph
 
 The host keeps a `LocomotionState` per character and calls `step(set, skeleton, motion, dt_s)`
-every frame. Each step:
+every frame. The graph is the machine the set was built for (`LocomotionClips::machine`: the
+engine's own, or a pack's the model names), stepped by the evaluator
+(`gamecraft_world::statemachine::Instance::step`) with what the file plays; what follows is
+what it comes to. Each step:
 
-1. **The state the motion asks for.** In the air, `jump`, when the file has it. Landing, for
-   as long as the `land` clip lasts, when the character is back on the ground after a step off
-   it. Otherwise in the **band** of the posture (`upright`: prone below 0.325, crouch below
-   0.725, standing above, the simulation's own bands): **idle** below 0.05 m/s (the
-   simulation's `MOVING_SPEED_MPS`), **turning in place** when still and the facing turns
-   faster than 60 degrees a second, going on until it turns slower than 30 (standing, with
-   the clips), **running** when the simulation lets it run and its input asks to, else
-   **moving**.
+1. **The state the motion asks for**, as the machine's transitions say on the parameters of
+   the motion (`locomotion_params`: `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
+   `grounded`, `run`). In the air, `jump`, when the file has it. Landing, for
+   as long as the `land` clip lasts (`min_time_s: "clip"`), when the character is back on the
+   ground after a step off it (the edge `grounded` was false). Otherwise in the **band** of the
+   posture (`upright`: prone below 0.325, crouch below 0.725, standing above, the simulation's
+   own bands): **idle** below 0.05 m/s (the simulation's `MOVING_SPEED_MPS`), **turning in
+   place** when still and the facing turns faster than 60 degrees a second, going on until it
+   turns slower than 30 (standing, with the clips: hysteresis, two transitions), **running**
+   when the simulation lets it run and its input asks to, else **moving**. A gait, a turn, a
+   jump or a landing without a clip of its chain is never entered (`last_resort: "none"`); an
+   idle without one plays the stance pose.
 2. **The crossfade.** A new state fades in over `FADE_S`, 0.2 s, over all that still played;
    each state under it keeps what the fades above leave, so the shares sum to one at every
    time. When a state's share is exactly the whole picture the rest is dropped: from then on
@@ -300,6 +313,10 @@ numbers and gives a pose, and a run that steps it every tick hashes as one that 
   those of a run that never poses. The same inputs give the same bits, step for step.
 - Counts (build server, a debug build, 104 joints): 37 µs a step with one state playing, 64 µs
   while states crossfade.
+- Since the graph is data (2026-12-04), `tests/locomotion_equiv.rs` replays 718 recorded steps
+  of every state and threshold against a fixture the code graph wrote before it was removed:
+  the same states, shares, clocks, rates, palettes and heads to the bit
+  (`state-machines.md`, *Tests*).
 
 ### Drawn since 2026-12-01
 
@@ -323,11 +340,76 @@ and aimed are blended by an eased amount (0.25 s); prone is always aimed. The ma
 `hold.rs` (`Skeleton::hold`), the description and the numbers in `characters.md`, *Drawing*.
 It is picture only and a function of the simulation's state; it is part of no hash.
 
+### Feet on uneven ground (2026-12-04)
+
+Clips are authored on a flat plane, and the world is not one: across a 20 degree slope the
+downhill shoe of the mannequin floats 7 cm and the uphill one sinks 9 cm; on a 0.3 m step a
+foot stands inside the step. After the stance pose or the locomotion clip under the posture,
+each foot is moved onto the ground under it, for the picture only (`foot_ik.rs`,
+`Skeleton::feet_on`; the decisions in `decisions.md`, *The ground under the feet is data the
+host hands over*). It is `f32` with `libm` on plain numbers, like the pose: the same inputs
+give the same bits, nothing is hashed and nothing reaches the simulation.
+
+**The ground is data.** The renderer never queries the simulation. A host hands over, per
+character, a `FootGround`: for each leg of the skeleton's roles the height of the ground over
+the entity's position and its normal in world axes, or nothing where it found none. The host
+finds it under where the renderer drew the ankles in the picture before
+(`WorldRenderer::character_feet`): the window casts a ray down from a step's height
+(`STEP_HEIGHT_M`) over each ankle every frame (`Game::feet_ground`), and the CLI's stills pose
+the bodies once without drawing (`WorldRenderer::pose_picture`), cast the same rays and draw
+the picture at the same instant, so it poses them the same way. The rays are `query.raycast`'s
+(`gamecraft_sim::ray::cast_in`): through the terrain, the roads, the solids' shapes and the
+solid models' collider boxes, the character's own entity and what is not solid passed over; a
+metre under the ankle is the reach (`foot_ik::under_feet`). A ray that started inside a solid
+or a surface that faces down is no ground.
+
+**The solve**, for each foot with ground:
+
+1. **Height.** The ankle goes to the ground's height under it, keeping the clip's own lift:
+   the least of the ankle and of the joints under it over their bind heights, so the ball of
+   a foot at a toe-off still counts as planted while its heel rises. A sole turned by the
+   angle of the slope meets it only when the ankle is its planted height over it divided by
+   the cosine; that rise is added.
+2. **Turn.** The foot turns from the up to the ground's normal, about the axis between them,
+   by at most `FOOT_TILT_MAX_DEG` (30 degrees): on a steeper slope the sole keeps pointing up
+   the hill as far as the foot bends, and a clip's own roll (a heel strike) keeps it.
+3. **Pelvis.** The body comes down by the larger drop the feet ask for, at most
+   `PELVIS_DROP_MAX_M` (0.35 m): the foot on the lowest ground keeps the length its clip gave
+   its leg and every other knee bends. It never rises: on a step up, the leg folds.
+4. **Leg.** The leg is solved by `two_bone` (the law of cosines) from the hip to the ankle's
+   new place, the knee towards the clip's knee in the plane of the clip's leg; a clip whose
+   leg is nearly straight (`POLE_MIN_SHARE`) says no side, and the hips' forward serves. A
+   knee that would go through the ground bends the other way. Thigh and shin keep their
+   lengths: a leg is never stretched, and how far the ankle fell short of its ground is in the
+   report (`FootCorrection::miss_m`).
+
+**When.** Each foot takes the correction times a share: nothing in the air (`grounded`),
+scaled by how upright the body is (nothing prone, from the crouch up in full), and fading out
+with the lift the clip gives the foot: in full up to 3 cm, smoothly to nothing at 12 cm
+(`SWING_LIFT_FROM_M`, `SWING_LIFT_TO_M`). The mannequin's walk lifts the ball 3 cm at a
+toe-off and 5 to 8 cm in mid-swing, so a walking foot follows the ground under it over most
+of its swing and keeps a clearance over it; a foot lifted clear is left alone, moved only by
+the pelvis. A foot with no ground handed keeps its clip. On level ground at the entity's
+height nothing moves, to the bit. What was done is in the pose's report (`StanceReport::feet`,
+`pelvis_drop_m`), and the head's and the eye's misses are taken again on the pose as it ends.
+
+**Checked.** `tests/foot_ik.rs`, on the CPU: level ground changes nothing to the bit; a drop
+or a rise under one foot moves that ankle there and the other not; the leg keeps the length of
+its bones over a ledge; a 20 degree slope across and along the facing turns each foot to it by
+20 degrees and the pelvis comes down by the larger drop; the same inputs give the same bits and
+no simulation state changes; a prone or an airborne body keeps its clip; the box mannequin's
+walk and the mannequin's walk on the slope keep every planted foot within 1.5 cm of it, on
+its normal, with no sole below it. On the GPU (`the_mannequin_stands_on_a_slope_and_on_a_step`):
+the renderer draws the palette the maths gives to 2e-4, each shoe's sole is on the ground of
+the scene within 1.5 cm where before one floated and one sank, and the stills are the evidence
+(`out/foot-ik-evidence/`). `gamecraft-cli`'s `view.render` draws the body lower on the slope
+than on flat ground by the pelvis drop (`out/foot-ik-picture/`).
+
 ### Not yet
 
 - Retargeted mocap for the body's clips (CMU, 100STYLE, own recordings: the research's
   list), with directional variants, turns in place, jumps and landings, a crawl.
-- Foot IK (stage 7), a richer upper-body layer for a reload than the sequence of
+- A richer upper-body layer for a reload than the sequence of
   `held-weapon.md` (*A visible reload*, 2026-12-04; the weapon pose above is the layer for
   holding), a clip's root *turn* (a turn
   clip that rotates its root turns twice: the simulation turns the character too), phase

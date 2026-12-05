@@ -5,42 +5,53 @@
 //! per edit. `world.json` keeps the rest of the terrain recipe (size, cell, source, layers,
 //! paint rules). The file of a later pack replaces the edits of earlier packs as a whole.
 //! The resolved heights are a cache the host keeps in `terrain/cache/` (ignored by git).
+//!
+//! The file says its format version in `gamecraft_terrain_edits` ([`TERRAIN_EDITS_FILE_FORMAT`],
+//! `docs/design/formats.md`): a file without the key is version 1, and a newer one is refused
+//! whole, naming both versions and the engine.
 
 use crate::ProjectError;
 use gamecraft_world::TerrainEdit;
+use gamecraft_world::format::Format;
 use serde_json::Value;
 
 /// The version of the terrain edits file format (`gamecraft_terrain_edits`).
 pub const TERRAIN_EDITS_FORMAT: u32 = 1;
+
+/// The terrain edits file format: its version key, the version this engine writes
+/// ([`TERRAIN_EDITS_FORMAT`]) and the steps from older versions. Every file ever written is
+/// version 1, so there are no steps; a file without the key is version 1 too
+/// (`docs/design/formats.md`).
+pub const TERRAIN_EDITS_FILE_FORMAT: Format = Format {
+    kind: "a terrain edits file",
+    key: "gamecraft_terrain_edits",
+    current: TERRAIN_EDITS_FORMAT,
+    steps: &[],
+};
 
 /// The path of a world's terrain edits, relative to its pack.
 pub(crate) fn edits_path(world: &str) -> String {
     format!("worlds/{world}/terrain/edits.json")
 }
 
-/// Reads a terrain edits file (`file` names it in errors). The numbers are checked with the
-/// world (a paint edit needs the terrain's layers).
+/// Reads a terrain edits file (`file` names it in errors): its format version first (a file
+/// without the key is version 1, a newer one is refused whole), then its two keys and each
+/// edit. The numbers are checked with the world (a paint edit needs the terrain's layers).
 pub(crate) fn parse_edits(text: &str, file: &str) -> Result<Vec<TerrainEdit>, ProjectError> {
     let shape = "a terrain edits file is {\"gamecraft_terrain_edits\": 1, \"edits\": [...]}";
     let value: Value = serde_json::from_str(text)
         .map_err(|e| ProjectError::in_file(file, format!("not valid JSON: {e}; {shape}")))?;
-    let Value::Object(map) = value else {
+    let Value::Object(mut map) = value else {
         return Err(ProjectError::in_file(file, shape));
     };
-    if map.get("gamecraft_terrain_edits").and_then(Value::as_u64)
-        != Some(u64::from(TERRAIN_EDITS_FORMAT))
-    {
-        return Err(ProjectError::in_file(
-            file,
-            format!(
-                "`gamecraft_terrain_edits` must be {TERRAIN_EDITS_FORMAT}, the format this \
-                 engine reads; {shape}"
-            ),
-        ));
-    }
+    // The version first, so a file of another version is refused as such, never as a list of
+    // unknown keys (`gamecraft_world::format`).
+    TERRAIN_EDITS_FILE_FORMAT
+        .read(&mut map)
+        .map_err(|e| ProjectError::in_file(file, e))?;
     if let Some(key) = map
         .keys()
-        .find(|k| *k != "gamecraft_terrain_edits" && *k != "edits")
+        .find(|k| *k != TERRAIN_EDITS_FILE_FORMAT.key && *k != "edits")
     {
         return Err(ProjectError::in_file(
             file,

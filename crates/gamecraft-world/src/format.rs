@@ -42,6 +42,19 @@ pub const MAX_EXCERPT_CHARS: usize = 40;
 /// only `doc`, and its error says what in the document cannot be brought up.
 pub type Step = fn(&mut Map<String, Value>) -> Result<(), String>;
 
+/// The value of a version key as a typed reader's probe holds it: `Some` of what the key holds
+/// when the document has it, `null` included, which is not a version ([`Format::check`]);
+/// `None` when it has not. A probe field is written
+/// `#[serde(default, deserialize_with = "gamecraft_world::format::present")] key: Option<Value>`:
+/// without `deserialize_with`, serde reads an explicit `null` as `None` too, and a document
+/// that says `null` is not a document without the key.
+pub fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// The format of one kind of document: the key that holds its version, the version this
 /// engine reads and writes, and the steps from older versions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

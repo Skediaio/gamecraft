@@ -87,6 +87,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "flashlight", 38),
     gpu("gamecraft-render", "first_person_arms", 60),
     gpu("gamecraft-render", "fp_loose", 259),
+    gpu("gamecraft-render", "foot_ik", 310),
     gpu("gamecraft-render", "gpu", 609),
     gpu("gamecraft-render", "ground_bounce", 155),
     gpu("gamecraft-render", "held", 488),
@@ -124,7 +125,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft", "offscreen", 250),
     gpu("gamecraft-cli", "attachment_textures", 63),
     gpu("gamecraft-cli", "debug_draw", 25),
-    gpu("gamecraft-cli", "gpu", 286),
+    gpu("gamecraft-cli", "gpu", 310),
     gpu("gamecraft-cli", "guide", 47),
     gpu("gamecraft-cli", "reimport", 74),
     gpu("gamecraft-cli", "sights", 60),
@@ -193,7 +194,9 @@ pub fn ci_gpu(args: impl Iterator<Item = String>) -> Result<(), String> {
 /// The test files that need no GPU, as (package, file): they run with the rest of the tests.
 const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "base_body"),
+    ("gamecraft-render", "graphs"),
     ("gamecraft-render", "locomotion"),
+    ("gamecraft-render", "locomotion_equiv"),
     ("gamecraft-render", "roads"),
     ("gamecraft-render", "stance_pose"),
     ("gamecraft-render", "weapon_hold"),
@@ -592,6 +595,10 @@ fn run_gpu(mine: &[&Gpu], harness: &[String]) -> Result<(), String> {
 /// whole, then the unit tests, the CPU-only test files and the doc tests of the three packages
 /// that have GPU files.
 pub fn run_without_gpu() -> Result<(), String> {
+    // The debug CLI first: the tests of xtask open the example games with the engine, as an
+    // export does before it copies anything (`export::list`), and the packages' tests below
+    // build the same binary for their integration tests anyway.
+    run_cargo(&["build", "--locked", "-p", "gamecraft-cli"])?;
     let mut workspace = vec!["test", "--workspace"];
     for package in &PACKAGES {
         workspace.push("--exclude");
