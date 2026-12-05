@@ -12,23 +12,14 @@ use gamecraft_render::{
     Camera, CameraView, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer,
     encode_png, headless_gpu,
 };
+use gamecraft_sim::collisions_pass_over;
 use gamecraft_sim::ray;
+use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{CameraMode, EntityId, HeightField, World};
 use glam::Mat4;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
-/// solid `shape`, or a `model` that is solid (its collider boxes), on an entity that is not a
-/// character. As the window's `solid` (apps/gamecraft/src/game.rs) has it; a ray from a
-/// character's feet passes over what its collisions pass over.
-fn solid_to_a_character(world: &World, id: EntityId) -> bool {
-    world.entity(id).is_some_and(|e| {
-        e.character().is_none()
-            && (e.shape().is_some_and(|s| s.solid) || e.model().is_some_and(|m| m.solid))
-    })
-}
 
 /// Over how long a time between two pictures a character's facing is taken to have turned:
 /// the net turn over it is its turn rate; a longer time (a pause between pictures) turns
@@ -131,35 +122,8 @@ impl Pictures for GpuPictures {
     fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
         let gpu = self.gpu.as_ref()?.as_ref().ok()?;
         let report = gpu.renderer.locomotion_of(entity)?;
-        let parameters: serde_json::Map<String, Value> = report
-            .parameters
-            .iter()
-            .map(|(name, value)| (name.clone(), value.to_json()))
-            .collect();
-        Some(json!({
-            "entity": entity.0,
-            "machine": report.machine,
-            "layers": report
-                .layers
-                .iter()
-                .map(|l| json!({
-                    "id": l.id,
-                    "name": l.name,
-                    "clip": l.clip,
-                    "share": l.share,
-                    "time_s": l.time_s,
-                    "since_s": l.since_s,
-                }))
-                .collect::<Vec<_>>(),
-            "parameters": parameters,
-            "rate": report.rate,
-            "fading": report.fading,
-            "problems": report
-                .problems
-                .iter()
-                .map(|p| p.text().to_string())
-                .collect::<Vec<_>>(),
-        }))
+        // The one JSON of `graph.state`: a window's own frames answer from the same method.
+        Some(report.to_json(entity))
     }
 
     fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
@@ -515,6 +479,12 @@ impl Pictures for GpuPictures {
             gpu.renderer.set_lamps(&request.lamps);
             gpu.renderer.set_lamp_look(request.lamp_look);
         }
+        // The surfaces the echoes of sounds showed, aged at the picture's tick. Their lights
+        // are part of the scene from the next `sync`: every step grows the view revision, and
+        // an echo is found, fades and goes with steps, so a picture never reuses a scene of
+        // another tick.
+        gpu.renderer
+            .set_reveals(request.reveals.iter().copied(), request.tick);
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
@@ -545,6 +515,9 @@ impl Pictures for GpuPictures {
                     &view,
                 )
                 .map_err(|e| e.to_string())?;
+            // The ground under their feet is found through what each one's collisions pass
+            // over (`gamecraft_sim::collisions_pass_over`), by the world's collision layers.
+            let layers = LayerTable::of(world);
             let mut feet: BTreeMap<EntityId, FootGround> = BTreeMap::new();
             for e in world.entities().filter(|e| e.character().is_some()) {
                 let id = e.id;
@@ -566,7 +539,7 @@ impl Pictures for GpuPictures {
                                 origin,
                                 [0.0, -1.0, 0.0],
                                 max_m,
-                                |hit| hit == id || !solid_to_a_character(world, hit),
+                                |hit| collisions_pass_over(world, &layers, id, hit),
                             )?;
                             Some((found.hit.distance_m, found.hit.normal))
                         },

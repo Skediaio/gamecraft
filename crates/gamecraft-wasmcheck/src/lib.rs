@@ -2,7 +2,7 @@
 //! *Determinism*).
 //!
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
-//! world played for 600 ticks with scripted input, the Lantern and Skirmish prototypes played
+//! world played for 600 ticks with scripted input, the Lantern, Skirmish and Hollow Bell prototypes played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, a road that levels the ground under it, the navigation mesh of a built world and
 //! characters walking it and steering towards what moves on it, a burst through walls and off
@@ -53,6 +53,13 @@
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
 //!
+//! The treatments (`treat-wounds`) dress, splint, heal, tie and untie through the commands.
+//!
+//! Down, revive and die (`revive-downed`): two soldiers with the `incapacitation` block of
+//! their `health` on are shot down and alive on a clock; a medic stabilises one with a
+//! tourniquet, unstabilises it, heals it and revives it through the commands, while the other
+//! dies of its clock: a hash after each, every event and the state of the revived and the dead.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -97,6 +104,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "skirmish-playthrough",
         run: scenarios::skirmish,
+    },
+    Scenario {
+        name: "hollow-bell-playthrough",
+        run: scenarios::hollow_bell,
     },
     Scenario {
         name: "query-aim",
@@ -229,6 +240,14 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ai-teams",
         run: scenarios::ai_teams,
+    },
+    Scenario {
+        name: "revive-downed",
+        run: scenarios::revive_downed,
+    },
+    Scenario {
+        name: "behaviour-graph",
+        run: scenarios::behaviour_graph,
     },
 ];
 

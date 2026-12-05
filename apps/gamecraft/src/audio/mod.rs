@@ -68,6 +68,10 @@ pub const COMPRESS: f64 = 0.6;
 pub const AIR_REFERENCE_DB_PER_KM: f64 = gamecraft_world::sound::AIR_DEFAULT_DB_PER_KM;
 /// The Nyquist frequency the layered mix assumes of the output, hertz: half of 48 kHz.
 pub const NYQUIST_HZ: f64 = 24_000.0;
+/// The name of the pack's event the echo of a commanded sound plays (`sound.emit` with
+/// echoes): the echo is the pack's to give, as the window's own sample stands in without it.
+pub const ECHO_EVENT: &str = "echo";
+
 /// How near an impact's `heard` event must be of a hit the window saw for the material of
 /// that hit to be the impact's, metres.
 pub const HIT_MATCH_M: f64 = 0.5;
@@ -442,6 +446,17 @@ impl Audio {
                 .flyby_event()
                 .and_then(|_| self.bank.event_index("flyby"))
                 .map(|i| ("flyby".to_owned(), i)),
+            // A signal plays the event its command named (`sound.emit {event}`), as a
+            // launcher's names its shot's; an echo the pack's `echo`.
+            Kind::Signal => hearing
+                .event
+                .as_ref()
+                .and_then(named_event)
+                .and_then(|name| self.bank.event_index(&name).map(|i| (name, i))),
+            Kind::Echo => self
+                .bank
+                .event_index(ECHO_EVENT)
+                .map(|i| (ECHO_EVENT.to_owned(), i)),
         };
         let Some((name, index)) = event else {
             self.one_sample(&sound, shooter, when_s);
@@ -474,6 +489,8 @@ impl Audio {
             Kind::Step => self.bank.step(),
             Kind::Impact => self.bank.impact(),
             Kind::Flyby => self.bank.flyby(),
+            Kind::Signal => self.bank.chime(),
+            Kind::Echo => self.bank.echo(),
         };
         // A blast's level is the simulation's at the ear; the shooter's own is its launcher's
         // at 1 m.
@@ -837,8 +854,20 @@ fn heard_kind(event: &Value) -> Option<Kind> {
         "footstep" => Some(Kind::Step),
         "impact" => Some(Kind::Impact),
         "flyby" => Some(Kind::Flyby),
+        "signal" => Some(Kind::Signal),
+        "echo" => Some(Kind::Echo),
         _ => None,
     }
+}
+
+/// The name of the pack's event a `heard` event of a signal names (`event`), while it is a
+/// name the manifest allows.
+fn named_event(event: &Value) -> Option<String> {
+    event
+        .get("sound_event")
+        .and_then(Value::as_str)
+        .filter(|s| is_environment_name(s))
+        .map(str::to_owned)
 }
 
 /// The surface a `heard` step event names, for its `step.<surface>` event.
@@ -1898,6 +1927,85 @@ mod tests {
         assert_eq!(id_count(&audio), 1, "the birds still cannot be read");
         audio.ambience_follow(&state(json!([])));
         assert!(audio.music_sounding().is_empty());
+    }
+
+    #[test]
+    fn a_signal_is_the_event_it_names_or_the_window_s_own_bell_and_an_echo_the_pack_s() {
+        // A pack without events: the window's own chime stands in, at the level and from the
+        // side the simulation gives.
+        let mut audio = Audio::silent(pack_bank());
+        audio.set_listener(Listener {
+            position: [0.0, 1.65, 0.0],
+            yaw_deg: 0.0,
+        });
+        audio.hear(
+            &heard(
+                "signal",
+                1,
+                0.0,
+                95.0,
+                json!({"distance_m": 0.0, "sound_event": "bell.ring"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:chime");
+        assert_eq!(played[0].bus, "effects");
+        assert_eq!(played[0].pan, 0.0, "it is where the listener is");
+        let bell = played[0].gain;
+        // An echo the pack gives no event for: the window's own, from its surface's side,
+        // softer: the level is the simulation's.
+        audio.hear(
+            &heard(
+                "echo",
+                2,
+                0.007,
+                70.0,
+                json!({"distance_m": 2.4, "direction_deg": 270.0, "sound_event": "bell.ring"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 2);
+        assert_eq!(played[1].sample, "synth:echo");
+        assert!(
+            played[1].pan > 0.0,
+            "east is the right ear: {}",
+            played[1].pan
+        );
+        assert!(played[1].gain < bell, "70 dB under 95");
+        // A pack with the event the signal names: its layers, as a shot's event plays.
+        let mut audio = Audio::silent(layered_bank());
+        audio.set_listener(Listener {
+            position: [0.0, 1.65, 0.0],
+            yaw_deg: 0.0,
+        });
+        audio.hear(
+            &heard(
+                "signal",
+                1,
+                0.0,
+                95.0,
+                json!({"distance_m": 0.0, "sound_event": "rifle.shot"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert!(
+            played
+                .iter()
+                .any(|p| p.sample == "assets/s/close_a.wav" || p.sample == "assets/s/close_b.wav"),
+            "{played:?}"
+        );
+        assert!(
+            !played.iter().any(|p| p.sample == "synth:chime"),
+            "the pack's, not the window's"
+        );
+        // A kind the window does not know sounds nothing.
+        audio.backend_clear();
+        audio.hear(&heard("whisper", 1, 0.0, 95.0, json!({})), None);
+        assert!(audio.backend_played().is_empty());
     }
 
     impl backend::Played {

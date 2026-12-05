@@ -2,7 +2,10 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
+use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer};
+use gamecraft_world::EntityId;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use web_time::Instant;
 
@@ -169,6 +172,12 @@ impl GameView {
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);
+        // The surfaces the echoes of commanded sounds showed, as lights that fade.
+        let (reveals, tick) = game.session().live().map_or_else(
+            || (Vec::new(), 0),
+            |sim| (sim.reveals().collect(), sim.tick()),
+        );
+        self.renderer.set_reveals(reveals, tick);
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
@@ -306,5 +315,12 @@ impl GameView {
     /// How many times the scene was built: a walk moves characters without a rebuild.
     pub fn rebuild_count(&self) -> u64 {
         self.renderer.rebuild_count()
+    }
+
+    /// What the latest frame played for the locomotion of every character it posed by a graph
+    /// ([`WorldRenderer::locomotion_of_all`]): what the control hands the host for
+    /// `graph.state`. Nothing before the first frame.
+    pub fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.renderer.locomotion_of_all()
     }
 }

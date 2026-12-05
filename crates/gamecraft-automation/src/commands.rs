@@ -111,15 +111,29 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         ),
         host_spec(
             "graph.state",
-            "Locomotion State",
+            "Graph State",
             "Says what the pictures play for the locomotion of a character at their last \
              picture or frame, as the renderer has it: the state machine (the engine's own or \
              the one the character's model names), the states still playing with their shares \
              and clocks (the last is the one now), and the parameters it was fed. Needs \
-             pictures (the command line's renderer); the document does not change.",
-            vec![param("entity", T::Entity, "The character: its id or name.").required()],
+             pictures (the command line's renderer) or a window's own frames. With `graph: \"behaviour\"` it says, from \
+             the simulation and without pictures, what the character's behaviour decides with: \
+             the machine (the engine's own or the one the behaviour names), the state it is in \
+             (its `clip` is what it does), what the last step was fed and what it found odd; \
+             while not playing there is no state. The document does not change.",
+            vec![
+                param("entity", T::Entity, "The character: its id or name.").required(),
+                param(
+                    "graph",
+                    T::String,
+                    "`behaviour`: the character's behaviour machine, from the simulation. Left \
+                     out: the locomotion the pictures play.",
+                )
+                .allowed(&["behaviour"]),
+            ],
             "{entity, machine, layers: [{id, name, clip, share, time_s, since_s}], parameters: \
-             {name: value}, rate, fading, problems}",
+             {name: value}, rate, fading, problems; with graph \"behaviour\": graph, own, \
+             refused}",
             json!({"entity": "Scout"}),
         ),
         host_spec(
@@ -871,6 +885,7 @@ impl Host {
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
             lamp_look: None,
+            reveals: Vec::new(),
             parts: self
                 .session
                 .live()
@@ -1201,6 +1216,11 @@ impl Host {
                 (sim.lamps_switched().clone(), look)
             },
         );
+        // The surfaces the echoes of commanded sounds showed, still shown at this tick.
+        let reveals = self
+            .session
+            .live()
+            .map_or_else(Vec::new, |sim| sim.reveals().collect());
         // What the simulation has of the launchers' separable parts: held by state, loose in
         // the world, and the nodes of a weapon's model that are out.
         let parts = self
@@ -1368,6 +1388,7 @@ impl Host {
             hands: self.live_hands(),
             lamps,
             lamp_look,
+            reveals,
             parts,
             tracers,
             marks: self
@@ -1454,10 +1475,10 @@ impl Host {
         self.session.set_hud_keys(keys);
     }
 
-    /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
-    /// path: base64, with the size from the PNG itself and what the window says of it.
     /// `graph.state`: what the pictures played for a character's locomotion
-    /// ([`Pictures::locomotion_state`]).
+    /// ([`Pictures::locomotion_state`]), or what a window's latest frame played
+    /// ([`Frame::locomotion_state`]); with `graph: "behaviour"` what the simulation
+    /// runs the character's behaviour on, without pictures ([`Self::behaviour_graph_state`]).
     fn graph_state(&mut self, p: &Fields) -> Result<Value, String> {
         let world = self.session.current_world();
         let Some(value) = p.get("entity") else {
@@ -1470,21 +1491,88 @@ impl Host {
                  `character` component makes one)"
             ));
         }
-        let pictures = self.pictures.as_mut().ok_or_else(|| {
-            "this host has no pictures, so nothing poses a character: the command line's \
-             renderer has (a GPU or a software adapter); a window draws its own frames, and \
-             graph.state there is a later step"
-                .to_string()
-        })?;
-        pictures.locomotion_state(entity).ok_or_else(|| {
+        // `graph: "behaviour"` (the only other value the spec allows): the simulation says.
+        if matches!(p.get("graph"), Some(Value::String(g)) if g == "behaviour") {
+            return self.behaviour_graph_state(entity);
+        }
+        // A picture's renderer says, or a window's own frames ([`Frame::locomotion_state`]).
+        let (said, by, have) = match (self.pictures.as_mut(), self.frame.as_mut()) {
+            (Some(pictures), _) => (pictures.locomotion_state(entity), "the pictures", "have"),
+            (None, Some(frame)) => (
+                frame.locomotion_state(entity),
+                "the window's latest frame",
+                "has",
+            ),
+            (None, None) => {
+                return Err(
+                    "this host has no pictures, so nothing poses a character: the command \
+                     line's renderer has (a GPU or a software adapter), and a window answers \
+                     from its own frames (gamecraft-cli mcp --bridge)"
+                        .to_string(),
+                );
+            }
+        };
+        // Said by name and by id: the name is what the caller gave, the id what the answer holds.
+        let named = world.entity(entity).map_or_else(
+            || format!("`{entity}`"),
+            |e| format!("`{}` ({entity})", e.name),
+        );
+        said.ok_or_else(|| {
             format!(
-                "the pictures have not posed `{entity}` by a locomotion graph yet: view.render \
-                 first, and its model must be a character's with locomotion clips (asset.list \
-                 says what a model's file holds, and why a clip is not played)"
+                "{by} {have} not posed {named} by a locomotion graph yet: draw first, and its \
+                 model must be a character's with locomotion clips (asset.list says what a \
+                 model's file holds, and why a clip is not played)"
             )
         })
     }
 
+    /// `graph.state {graph: "behaviour"}`: the state machine the character's behaviour
+    /// decides with, from the simulation ([`gamecraft_engine::Session::run`] of
+    /// `ai.inspect`), in the shape of the pictures' answer: the machine (the engine's own
+    /// or the one the behaviour names; `refused` says why it is not that one), the one
+    /// state a behaviour is in, what the last step was fed and what it found odd. While not
+    /// playing there is no state.
+    fn behaviour_graph_state(&mut self, entity: EntityId) -> Result<Value, String> {
+        let v = self
+            .session
+            .run("ai.inspect", &json!({ "entity": entity.0 }))
+            .map_err(|e| e.to_string())?;
+        let Some(g) = v.get("graph").filter(|g| g.is_object()) else {
+            return Err(format!(
+                "`entity` must be a character with a behaviour; {entity} has none (entity.add \
+                 or ai.set gives it one)"
+            ));
+        };
+        let playing = g["state"].is_object();
+        let layers: Vec<Value> = g["state"]
+            .as_object()
+            .map(|s| {
+                vec![json!({
+                    "id": s["id"],
+                    "name": s["id"],
+                    "clip": s["doing"],
+                    "share": 1.0,
+                    "time_s": s["time_s"],
+                    "since_s": s["since_s"],
+                })]
+            })
+            .unwrap_or_default();
+        Ok(json!({
+            "entity": entity.0,
+            "graph": "behaviour",
+            "machine": g["id"],
+            "own": g["own"],
+            "refused": g["refused"],
+            "layers": layers,
+            "parameters": if playing { g["fed"].clone() } else { Value::Null },
+            "rate": if playing { json!(1.0) } else { Value::Null },
+            "fading": Value::Null,
+            "problems": if playing { g["problems"].clone() } else { Value::Null },
+        }))
+    }
+
+    /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
+    /// path: base64, with the size from the PNG itself and what the window says of it.
     fn view_screenshot(&mut self) -> Result<Value, String> {
         let rendered = self
             .frame
@@ -1786,6 +1874,7 @@ impl Host {
         self.handed = None;
         self.pack = None;
         self.clear_pack_controls();
+        self.session.set_ambience(Vec::new());
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -1846,10 +1935,11 @@ impl Host {
             may_cache(&self.access, &path),
         )?;
         // The pack whose assets the world's models come from; its models measured, their
-        // bounds handed over with the world. Nothing is kept until all of it could be read.
+        // bounds handed over with the world, and its ambience layers handed to the session.
+        // Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir) = match pack {
+        let (pack_json, assets, pack_dir, ambience) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -1866,6 +1956,7 @@ impl Host {
                     controls,
                     warnings,
                     ammo,
+                    ambience,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -1888,9 +1979,14 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir))
+                (described, catalog, Some(dir), ambience)
             }
-            None => (Value::Null, std::collections::BTreeMap::new(), None),
+            None => (
+                Value::Null,
+                std::collections::BTreeMap::new(),
+                None,
+                Vec::new(),
+            ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
         // export wrote beside the file are read here, for every entry point that opens a
@@ -1916,6 +2012,9 @@ impl Host {
             self.clear_pack_controls();
         }
         self.pack = pack_dir;
+        // As the window hands its bank's layers to the session: a world without a pack
+        // hands none.
+        self.session.set_ambience(ambience);
         self.saved_revision = self.session.revision();
         Ok(result)
     }

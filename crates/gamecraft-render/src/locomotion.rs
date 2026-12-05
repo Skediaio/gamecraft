@@ -35,6 +35,7 @@ use crate::pose::{
     Skeleton, StanceClips, StancePose,
 };
 use gamecraft_math::{Portable, rad_to_deg, wrap_deg_signed, yaw_forward};
+use gamecraft_world::EntityId;
 use gamecraft_world::statemachine::{
     self as graph, Active, Instance, Machine, Params, Play, Rate, StateDef,
 };
@@ -1186,6 +1187,43 @@ pub struct LocomotionReport {
     pub fading: Option<f32>,
     /// What the step found odd; empty when nothing.
     pub problems: Vec<graph::Problem>,
+}
+
+impl LocomotionReport {
+    /// The report as `graph.state` answers it (`docs/control-protocol.md`): the character, the
+    /// machine, the layers, the parameters, the rate, the fading and the problems. One shape
+    /// for every host: a picture (the command line) and a window's own frame answer from this.
+    pub fn to_json(&self, entity: EntityId) -> serde_json::Value {
+        let parameters: serde_json::Map<String, serde_json::Value> = self
+            .parameters
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_json()))
+            .collect();
+        serde_json::json!({
+            "entity": entity.0,
+            "machine": self.machine,
+            "layers": self
+                .layers
+                .iter()
+                .map(|l| serde_json::json!({
+                    "id": l.id,
+                    "name": l.name,
+                    "clip": l.clip,
+                    "share": l.share,
+                    "time_s": l.time_s,
+                    "since_s": l.since_s,
+                }))
+                .collect::<Vec<_>>(),
+            "parameters": parameters,
+            "rate": self.rate,
+            "fading": self.fading,
+            "problems": self
+                .problems
+                .iter()
+                .map(|p| p.text())
+                .collect::<Vec<_>>(),
+        })
+    }
 }
 
 impl LocomotionState {

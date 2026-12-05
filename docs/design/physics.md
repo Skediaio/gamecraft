@@ -512,6 +512,18 @@ the character neither stops at it nor pushes it (`Sim::walked_through`, which le
 bodies out of the solids for that character's step only). Queries are not bodies: `layers`
 asks what a collider is on, never what it lets through.
 
+**What a character's collisions pass over is one public rule** (2026-12-05):
+`gamecraft_sim::collisions_pass_over(world, layers, character, id)`. The walk decides by it
+(`Sim::walked_through` for the bodies among the solids), and so does a host that asks on the
+character's behalf, the ground under its feet (`design/animation.md`, *Feet on uneven
+ground*) and a held weapon's ray, so the two cannot disagree. Passed over: the character
+itself, another character (characters do not collide with each other), anything that is no
+collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model without
+boxes), a body whose `collision` component and the character's do not let each other through,
+and what is not in the world. Met: a body on a layer they share, and a fixed solid whatever
+its layer: the walk's circle stops at a solid shape as the solids hold it, whether or not the
+capsule's pairs would let it through (`bodies.rs`, *one rule*).
+
 - **Sixteen layers, not thirty-two.** The library's groups are 32 bits. The lower 16 are the
   layers; the upper 16 carry a heavy body's copy (above). `MAX_LAYERS` is 16, and
   `physics.set` says so.

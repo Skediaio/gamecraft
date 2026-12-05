@@ -1508,3 +1508,85 @@ fn a_picture_puts_a_character_s_feet_on_the_ground_under_them() {
     );
     let _ = (bottom_flat, bottom_slope);
 }
+
+/// The pixels of an RGBA picture over `threshold` in luminance.
+fn lit_pixels(rgba: &(u32, u32, Vec<u8>), threshold: f64) -> u32 {
+    let (_, _, data) = rgba;
+    data.as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| {
+            let [r, g, b] = [p[0], p[1], p[2]].map(|v| f64::from(v) / 255.0);
+            0.2126 * r + 0.7152 * g + 0.0722 * b > threshold
+        })
+        .count() as u32
+}
+
+/// Two pictures of one playing world in a row over the control protocol: the cave of the
+/// Hollow Bell example is black, and after its bell rang (`sound.emit` with its echo, run by
+/// a trigger) the surfaces the echo came back from are lit in the next picture, through the
+/// whole path of a host (the simulation's reveals, the `RenderRequest`, the renderer).
+#[test]
+fn a_picture_after_an_echo_shows_the_surfaces_the_sound_found() {
+    let dir = Temp::new("echo-picture");
+    let project = std::fs::canonicalize(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hollow-bell/project"),
+    )
+    .unwrap();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--file",
+            project.to_str().unwrap(),
+            "--automation-write-root",
+            dir.0.to_str().unwrap(),
+        ],
+        &dir.0,
+    );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    let eyes = json!({
+        "width": 320,
+        "height": 180,
+        "follow": {"entity": "Player", "view": "first_person"}
+    });
+    let reply = s.reply("view.render", {
+        let mut p = eyes.clone();
+        p["path"] = json!("dark.png");
+        p
+    });
+    if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    let dark = decode_rgba(&std::fs::read(dir.path("dark.png")).unwrap());
+    // The bell rings (the pack's `ring` action runs `sound.emit` with its echo), and the
+    // echoes come back from the cave's surfaces within half a second.
+    s.ok(
+        "sim.input",
+        json!({"entity": "Player", "actions": {"ring": true}}),
+    );
+    let stepped = s.ok("sim.step", json!({"ticks": 46}));
+    let echoes = stepped["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "heard" && e["kind"] == "echo")
+        .count();
+    assert!(echoes >= 24, "{echoes} echoes heard: {stepped}");
+    let rung = s.ok("view.render", {
+        let mut p = eyes.clone();
+        p["path"] = json!("rung.png");
+        p
+    });
+    assert!(rung["problems"].as_array().unwrap().is_empty(), "{rung}");
+    let rung = decode_rgba(&std::fs::read(dir.path("rung.png")).unwrap());
+    let (lit_dark, lit_rung) = (lit_pixels(&dark, 0.04), lit_pixels(&rung, 0.04));
+    println!("dark: {lit_dark} lit pixels; rung: {lit_rung} lit pixels over 0.04");
+    assert_eq!(lit_dark, 0, "the cave is dark before the bell rings");
+    assert!(
+        lit_rung > 320 * 180 / 40,
+        "the echo lights the surfaces it came back from: {lit_rung} pixels"
+    );
+    assert!(s.finish());
+}

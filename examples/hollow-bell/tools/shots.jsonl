@@ -1,0 +1,8 @@
+{"id": 1, "method": "engine.execute", "params": {"command": "sim.start", "params": {}}}
+{"id": 2, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 3, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/hub-dark.png", "width": 960, "height": 540, "follow": {"entity": "Player", "view": "first_person"}, "hud": "cave"}}}
+{"id": 4, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "actions": {"ring": true}}}}
+{"id": 5, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 6, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 45}}}
+{"id": 7, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/hub-ring.png", "width": 960, "height": 540, "follow": {"entity": "Player", "view": "first_person"}, "hud": "cave"}}}
+{"id": 8, "method": "engine.execute", "params": {"command": "sim.state", "params": {}}}

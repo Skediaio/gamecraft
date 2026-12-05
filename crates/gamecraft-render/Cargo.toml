@@ -26,11 +26,11 @@ egui-wgpu = { workspace = true }
 png = { workspace = true }
 # The words of the screens are resolved by key with JSON arguments (`inventory.rs`).
 serde_json = { workspace = true }
+# The surfaces the echoes of commanded sounds showed, as lights that fade (`WorldRenderer::set_reveals`).
+gamecraft-sim = { workspace = true }
 
 # Blocks on wgpu's futures in the native entry points (`headless_gpu`, `WorldRenderer::render`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true }
 
 [dev-dependencies]
-# The stance pose's oracles are checked against the simulation's own posture (tests/stance_pose.rs).
-gamecraft-sim = { workspace = true }

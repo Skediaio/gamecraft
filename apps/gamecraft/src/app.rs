@@ -21,7 +21,13 @@ use crate::view::GameView;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_automation::Rendered;
 use gamecraft_engine::controls::Input;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{Quality, ShadowFilter};
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_world::EntityId;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -533,7 +539,7 @@ impl App {
     /// The control lines that arrived since the loop last ran (`--stdin`, `--control`), each
     /// through the session between two frames: a tick boundary, so the journal and the hash
     /// stay as they are. A line that runs `view.screenshot` gets the window's frame, drawn
-    /// again offscreen.
+    /// again offscreen; one that runs `graph.state` gets what the latest frame played.
     #[cfg(not(target_arch = "wasm32"))]
     fn serve_control(&mut self) {
         let (Some(control), Some(game)) = (&mut self.control, &mut self.game) else {
@@ -545,16 +551,10 @@ impl App {
             // what the next frame shows.
             Some(gpu) => {
                 gpu.view.provide_assets(game.take_assets());
-                control.serve(game, &mut |game| take_picture(game, gpu), &mut out);
+                control.serve(game, &mut Frames { gpu }, &mut out);
             }
             None => {
-                control.serve(
-                    game,
-                    &mut |_: &mut Game| {
-                        Err("the window has no graphics device, so it drew no frame".to_string())
-                    },
-                    &mut out,
-                );
+                control.serve(game, &mut NoGpu, &mut out);
             }
         }
     }
@@ -931,6 +931,39 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     match app.failure {
         Some(why) => Err(why),
         None => Ok(()),
+    }
+}
+
+/// The window the control asks for a frame or for what the latest frame played
+/// ([`crate::control::Window`]): its device, and the view that drew the frame.
+#[cfg(not(target_arch = "wasm32"))]
+struct Frames<'a> {
+    gpu: &'a mut Gpu,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::control::Window for Frames<'_> {
+    fn picture(&mut self, game: &mut Game) -> Result<Rendered, String> {
+        take_picture(game, self.gpu)
+    }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.gpu.view.played()
+    }
+}
+
+/// A window without a graphics device: no frame, and nothing played.
+#[cfg(not(target_arch = "wasm32"))]
+struct NoGpu;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::control::Window for NoGpu {
+    fn picture(&mut self, _game: &mut Game) -> Result<Rendered, String> {
+        Err("the window has no graphics device, so it drew no frame".to_string())
+    }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        BTreeMap::new()
     }
 }
 

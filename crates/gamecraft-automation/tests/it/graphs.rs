@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{TempDir, err, host_in, ok};
+use common::{TempDir, empty_host, err, host_in, ok};
 use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};
 use gamecraft_world::{EntityId, HeightField, World, statemachine::Machine};
 use serde_json::{Value, json};
@@ -86,10 +86,19 @@ fn a_pack_s_graph_is_read_listed_and_given() {
             .iter()
             .map(|g| (g["id"].as_str().unwrap(), g["pack"].as_str()))
             .collect::<Vec<_>>(),
-        [("limp", Some("assets-demo")), ("locomotion", None)],
+        [
+            ("limp", Some("assets-demo")),
+            ("locomotion", None),
+            ("behaviour", None)
+        ],
         "{listed}"
     );
     assert_eq!(graphs[0]["states"], 3);
+    assert_eq!(graphs[0]["behaviour"], false, "a locomotion graph");
+    assert_eq!(
+        graphs[2]["behaviour"], true,
+        "the engine's own behaviour graph"
+    );
     let got = ok(&mut h, "graph.get", json!({"id": "limp"}));
     assert_eq!(got["pack"], "assets-demo");
     assert_eq!(got["machine"]["states"].as_array().unwrap().len(), 3);
@@ -178,8 +187,24 @@ fn the_pictures_are_handed_each_graph_once() {
     assert!(!got.iter().any(|(p, _)| p == "graphs/locomotion.json"));
 }
 
-/// `graph.state` says what the pictures play; without pictures, before a picture, or for what
-/// is not a character, it says why it cannot.
+/// A window's frame in tests, saying what it is told of a character's locomotion, or nothing.
+struct WindowFrame(Rc<RefCell<Option<Value>>>);
+
+impl gamecraft_automation::Frame for WindowFrame {
+    fn frame(&mut self) -> Result<Rendered, String> {
+        Err("the window has not drawn a frame yet".into())
+    }
+
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(|said| json!({"entity": entity.0, "said": said}))
+    }
+}
+
+/// `graph.state` says what the pictures play, or what a window's latest frame played; without
+/// either, before a picture or a frame, or for what is not a character, it says why it cannot.
 #[test]
 fn graph_state_says_what_the_pictures_play() {
     let (_dir, h) = demo_with_limp("graphs-state", LIMP);
@@ -187,6 +212,7 @@ fn graph_state_says_what_the_pictures_play() {
     ok(&mut bare, "project.open", json!({"path": "demo"}));
     let e = err(&mut bare, "graph.state", json!({"entity": "Walker"}));
     assert!(e.contains("no pictures"), "{e}");
+    assert!(e.contains("--bridge"), "{e}");
 
     let mut h = bare.with_pictures(Box::new(Keeper {
         given: Rc::new(RefCell::new(Vec::new())),
@@ -216,6 +242,128 @@ fn graph_state_says_what_the_pictures_play() {
         json!({"entity": "Walker", "id": "limp"}),
     );
     assert!(e.contains("`id`"), "{e}");
+}
+
+/// A window's own frames answer `graph.state` through the host's frame hook, with the JSON the
+/// pictures give and words of its own; a frame that knows nothing says so.
+#[test]
+fn graph_state_is_answered_by_a_window_s_latest_frame() {
+    let (_dir, h) = demo_with_limp("graphs-state-window", LIMP);
+    let mut window = h.with_frame(Box::new(WindowFrame(Rc::new(RefCell::new(None)))));
+    ok(&mut window, "project.open", json!({"path": "demo"}));
+    let e = err(&mut window, "graph.state", json!({"entity": "Walker"}));
+    assert!(
+        e.contains("the window's latest frame has not posed `Walker`"),
+        "{e}"
+    );
+    let said: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+    let mut window = window.with_frame(Box::new(WindowFrame(said.clone())));
+    *said.borrow_mut() =
+        Some(json!({"machine": "locomotion", "layers": [{"id": "walk", "share": 1.0}]}));
+    let out = ok(&mut window, "graph.state", json!({"entity": "Walker"}));
+    assert_eq!(out["said"]["machine"], "locomotion");
+    assert!(out["entity"].as_u64().unwrap() > 0);
+    let e = err(&mut window, "graph.state", json!({"entity": "Crate 1"}));
+    assert!(e.contains("must be a character"), "{e}");
+    let e = err(&mut window, "graph.state", json!({}));
+    assert!(e.contains("`entity`"), "{e}");
+}
+
+/// `graph.state {graph: "behaviour"}` says, without pictures, what the simulation runs a
+/// character's behaviour on: the engine's own graph while nothing else is handed over, the
+/// state it is in, what it was fed; while not playing there is no state; for what is not a
+/// character with a behaviour, or another graph, it says why it cannot.
+#[test]
+fn graph_state_says_what_the_simulation_runs_a_behaviour_on() {
+    let mut h = empty_host();
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Guard", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "launcher", "rate_s": 1},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0}]}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Crate", "at": [5, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [1, 1, 1]}]}),
+    );
+    let guard = ok(&mut h, "entity.get", json!({"id": "Guard"}))["id"]
+        .as_u64()
+        .unwrap();
+    // Not playing: the machine it will run, and no state.
+    let out = ok(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Guard", "graph": "behaviour"}),
+    );
+    assert_eq!(out["entity"], guard);
+    assert_eq!(out["graph"], "behaviour");
+    assert_eq!(out["machine"], "behaviour");
+    assert_eq!(out["own"], true);
+    assert_eq!(out["layers"], json!([]));
+    assert_eq!(out["parameters"], Value::Null);
+
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.step", json!({"ticks": 2}));
+    let out = ok(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Guard", "graph": "behaviour"}),
+    );
+    assert_eq!(out["machine"], "behaviour");
+    let layers = out["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 1, "a behaviour is in one state");
+    assert_eq!(layers[0]["id"], "guard");
+    assert_eq!(layers[0]["clip"], "guard", "what it does");
+    assert_eq!(layers[0]["share"], 1.0);
+    assert!(layers[0]["since_s"].as_f64().unwrap() > 0.0);
+    assert_eq!(out["parameters"]["mode"], 2.0);
+    assert_eq!(out["parameters"]["enemy"], false);
+    assert_eq!(out["rate"], 1.0);
+    assert_eq!(out["fading"], Value::Null);
+    assert_eq!(out["problems"], json!([]));
+    assert_eq!(out["refused"], Value::Null);
+    // The document did not change, and no pictures were needed.
+    assert!(out.get("said").is_none());
+
+    // Not a character with a behaviour, or another graph.
+    let e = err(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Crate", "graph": "behaviour"}),
+    );
+    assert!(e.contains("must be a character"), "{e}");
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Walker", "at": [9, 0], "components": [{"type": "character"}]}),
+    );
+    let e = err(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Walker", "graph": "behaviour"}),
+    );
+    assert!(e.contains("has none"), "{e}");
+    let e = err(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Guard", "graph": "limp"}),
+    );
+    assert!(e.contains("`graph` must be one of \"behaviour\""), "{e}");
+    let e = err(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Guard", "graph": 5}),
+    );
+    assert!(e.contains("`graph`"), "{e}");
 }
 
 /// The machine the host hands over is the file's, read again: the same document.

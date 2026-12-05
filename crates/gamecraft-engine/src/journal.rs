@@ -57,7 +57,7 @@ pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
 pub const CHECKPOINT_TICKS: u64 = 600;
 
 /// The play commands a journal records, besides every world command.
-pub const RECORDED_PLAY_COMMANDS: [&str; 14] = [
+pub const RECORDED_PLAY_COMMANDS: [&str; 15] = [
     "sim.input",
     "sim.fire",
     "sim.release",
@@ -66,6 +66,7 @@ pub const RECORDED_PLAY_COMMANDS: [&str; 14] = [
     "message.show",
     "timer.start",
     "timer.stop",
+    "sound.emit",
     "body.set_velocity",
     "body.impulse",
     "body.teleport",

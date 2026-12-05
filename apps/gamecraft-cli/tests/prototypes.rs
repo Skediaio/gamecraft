@@ -1,4 +1,4 @@
-//! The two prototype games of `examples/`, through the built binary: each is rebuilt from its
+//! The three example games of `examples/`, through the built binary: each is rebuilt from its
 //! `build.json` and must equal the committed world, its `playthrough.json` must win it with a
 //! pinned state hash that a second run repeats, and a player who does nothing useful loses.
 #![allow(
@@ -219,4 +219,44 @@ fn skirmish_is_lost_by_walking_into_the_open_without_firing() {
     assert_eq!(status(&state, "clear"), "failed", "{state}");
     assert_eq!(status(&state, "alive"), "failed", "{state}");
     assert!(player_is_down(&state));
+}
+
+/// The state hash after the Hollow Bell playthrough and 50 s in all (its playthrough ends at
+/// 48 s). A change means the simulation, the triggers or the example changed.
+const HOLLOW_BELL_HASH: &str = "09710711580bd7d4";
+
+#[test]
+fn hollow_bell_world_is_what_its_build_script_builds() {
+    assert_build_matches("hollow-bell", r#"{"name": "Hollow Bell", "seed": 8}"#);
+}
+
+#[test]
+fn hollow_bell_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("hollow-bell").join("playthrough.json"));
+    let first = play("hollow-bell", Some(&script), "50");
+    for id in [
+        "escape",
+        "chime-east",
+        "chime-south-east",
+        "chime-south",
+        "chime-south-west",
+        "chime-west",
+        "open-way",
+        "reach-exit",
+    ] {
+        assert_eq!(status(&first, id), "done", "{id}: {first}");
+    }
+    assert_eq!(first["trigger_errors"], json!([]));
+    assert_eq!(first["hash"], HOLLOW_BELL_HASH, "golden hash changed");
+    let second = play("hollow-bell", Some(&script), "50");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
+    let state = play("hollow-bell", None, "601");
+    assert_eq!(status(&state, "escape"), "failed", "{state}");
+    for chamber in ["east", "south-east", "south", "south-west", "west"] {
+        assert_eq!(status(&state, &format!("chime-{chamber}")), "open");
+    }
 }

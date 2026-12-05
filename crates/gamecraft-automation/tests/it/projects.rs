@@ -103,6 +103,128 @@ fn project_open_reads_the_pack_ammo_catalog() {
     );
 }
 
+/// The names of the layers of an `audio.ambience.state` answer, and one layer by name.
+fn layers_of(state: &Value) -> (Vec<&str>, Option<&Value>) {
+    let layers = state["layers"].as_array().unwrap();
+    (
+        layers.iter().map(|l| l["name"].as_str().unwrap()).collect(),
+        layers.iter().find(|l| l["name"] == "birds"),
+    )
+}
+
+/// Gives the pack of the project `game` two ambience layers under `sounds.ambience`, and
+/// their files with a licence record each (`design/sound.md`, *Ambience*).
+fn ambience_in(dir: &Path) {
+    let path = dir.join("game/pack.json");
+    let mut manifest: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["sounds"] = json!({"ambience": [
+        {"name": "rain", "files": ["assets/sounds/amb_rain_a.wav"], "volume_db": -6,
+         "bus": "ambience", "fade_s": 3, "weather": {"rain": [0.2, 0.8]}},
+        {"name": "birds", "files": ["assets/sounds/amb_birds_a.wav"], "fade_s": 4,
+         "weather": {"time_of_day_h": [5, 21]}}
+    ]});
+    fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    fs::create_dir_all(dir.join("game/assets/sounds")).unwrap();
+    for file in ["amb_rain_a.wav", "amb_birds_a.wav"] {
+        fs::write(dir.join(format!("game/assets/sounds/{file}")), b"RIFF").unwrap();
+        fs::write(
+            dir.join(format!("game/assets/sounds/{file}.license.json")),
+            r#"{"license": "CC0-1.0", "author": "Ada", "source_url": "https://example.org/amb"}"#,
+        )
+        .unwrap();
+    }
+}
+
+/// A pack's ambience layers (`sounds.ambience`) are the session's from the moment its pack is
+/// opened, as the window hands them over from its bank: `project.open` hands the project's
+/// pack, `file.open` the world file's pack, and a world without one hands none; so
+/// `audio.ambience.state` answers the same headless as in the window, with the mixer's clock.
+#[test]
+fn a_pack_s_ambience_layers_are_handed_to_the_session_when_it_opens() {
+    let dir = TempDir::new("pack-ambience");
+    let mut h = game(&dir);
+    // The new project's pack names none: nothing is handed over, and the state says why.
+    let state = ok(&mut h, "audio.ambience.state", json!({}));
+    assert_eq!(state["layers"], json!([]), "{state}");
+    assert!(
+        state["why"].as_str().unwrap().contains("no ambience layer"),
+        "{state}"
+    );
+
+    ambience_in(dir.path());
+    let made = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(made["packs"], json!(["game"]), "{made}");
+    // Outdoors, at two in the afternoon: the birds are on their way up over their four
+    // seconds, the rain waits for rain. Nothing of it is the window's own.
+    let outside = json!({"at": [30, 1.5, 0]});
+    let state = ok(&mut h, "audio.ambience.state", outside.clone());
+    let (names, birds) = layers_of(&state);
+    assert_eq!(names, ["rain", "birds"], "in the pack's order: {state}");
+    assert!(state.get("why").is_none(), "{state}");
+    let birds = birds.unwrap();
+    assert_eq!(
+        (
+            birds["gain"].as_f64().unwrap(),
+            birds["target"].as_f64().unwrap()
+        ),
+        (0.0, 1.0)
+    );
+    assert_eq!(birds["fade_s"], 4.0);
+    assert_eq!(birds["bus"], "effects", "the default bus");
+    assert_eq!(
+        birds["fade"],
+        json!({"elapsed_s": 0.0, "duration_s": 4.0, "remaining_s": 4.0})
+    );
+    let rain = &state["layers"][0];
+    assert_eq!(
+        (
+            rain["gain"].as_f64().unwrap(),
+            rain["target"].as_f64().unwrap()
+        ),
+        (0.0, 0.0)
+    );
+    assert_eq!(rain["volume_db"], -6.0);
+    assert_eq!(rain["bus"], "ambience");
+    assert_eq!(rain["fade_s"], 3.0);
+    // The clock is the session's: two seconds of play bring the birds halfway.
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.step", json!({"ticks": 120}));
+    let state = ok(&mut h, "audio.ambience.state", outside.clone());
+    let (_, birds) = layers_of(&state);
+    assert_eq!(birds.unwrap()["gain"], 0.5, "{state}");
+
+    // A world file with that pack (`file.open`), opened over a host that was given the pack
+    // as the window's `--pack`: the same layers.
+    ok(&mut h, "file.save", json!({"path": "valley.gamecraft"}));
+    let mut filed = host_in(&dir).with_pack(dir.join("game"));
+    ok(&mut filed, "file.open", json!({"path": "valley.gamecraft"}));
+    let state = ok(&mut filed, "audio.ambience.state", outside.clone());
+    let (names, _) = layers_of(&state);
+    assert_eq!(names, ["rain", "birds"], "{state}");
+    // Without the pack (`pack: null`): none, and a new world forgets them.
+    ok(
+        &mut filed,
+        "file.open",
+        json!({"path": "valley.gamecraft", "pack": null}),
+    );
+    let state = ok(&mut filed, "audio.ambience.state", outside.clone());
+    assert_eq!(state["layers"], json!([]), "{state}");
+    assert!(
+        state["why"].as_str().unwrap().contains("no ambience layer"),
+        "{state}"
+    );
+    ok(
+        &mut filed,
+        "file.open",
+        json!({"path": "valley.gamecraft", "pack": "game"}),
+    );
+    let state = ok(&mut filed, "audio.ambience.state", outside.clone());
+    assert_eq!(layers_of(&state).0, ["rain", "birds"], "{state}");
+    ok(&mut filed, "file.new", json!({"name": "Elsewhere"}));
+    let state = ok(&mut filed, "audio.ambience.state", outside.clone());
+    assert_eq!(state["layers"], json!([]), "{state}");
+}
+
 #[test]
 fn project_new_writes_the_folder_and_the_project_is_open_and_clean() {
     let dir = TempDir::new("project-new");

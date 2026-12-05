@@ -79,6 +79,7 @@ fn blood(max: f64, current: f64) -> Health {
         armor: 0.0,
         blood_volume_ml: Some(5000.0),
         bleed_down_share: Some(0.35),
+        incapacitation: None,
     }
 }
 
@@ -155,6 +156,7 @@ fn dressing() -> Treatment {
         health_per_s: None,
         blood_ml_per_s: None,
         up_to: None,
+        revive_health: None,
     }
 }
 
@@ -169,6 +171,7 @@ fn splint() -> Treatment {
         health_per_s: None,
         blood_ml_per_s: None,
         up_to: None,
+        revive_health: None,
     }
 }
 
@@ -184,6 +187,7 @@ fn medkit(up_to: Option<f64>) -> Treatment {
         health_per_s: Some(10.0),
         blood_ml_per_s: Some(100.0),
         up_to,
+        revive_health: None,
     }
 }
 

@@ -852,8 +852,9 @@ pub fn common_ancestor(a: &Path, b: &Path) -> PathBuf {
 }
 
 /// What opening a pack's assets gives: the host's catalog, the root pack's id, the ids of the
-/// packs in load order, and the controls layer their `controls.json` files make together
-/// ([`crate::controls::of_packs`]) with a warning per file that is not used.
+/// packs in load order, the controls layer their `controls.json` files make together
+/// ([`crate::controls::of_packs`]) with a warning per file that is not used, and the root
+/// pack's ambience layers.
 pub(crate) struct PackAssets {
     /// The models measured, by asset path.
     pub catalog: crate::assets::Catalog,
@@ -867,6 +868,30 @@ pub(crate) struct PackAssets {
     pub warnings: Vec<String>,
     /// The rounds of the packs' `ammo.json` files, in load order ([`ammo_of_packs`]).
     pub ammo: Vec<gamecraft_world::Ammo>,
+    /// The ambience layers of the root pack ([`ambience_of_packs`]), for the session.
+    pub ambience: Vec<gamecraft_project::AmbienceLayer>,
+}
+
+/// The ambience layers of the root pack of `packs`: `sounds.ambience` of its manifest, the
+/// file the window reads its bank's samples from, so a headless host hands the session the
+/// layers the window would (`audio.ambience.state`; `design/sound.md`, *Ambience*). None
+/// when the root names none or its manifest cannot be read (an open refuses that elsewhere).
+pub(crate) fn ambience_of_packs(
+    packs: &BTreeMap<String, PackSource>,
+    root: &str,
+) -> Vec<gamecraft_project::AmbienceLayer> {
+    let Some(source) = packs.get(root) else {
+        return Vec::new();
+    };
+    source
+        .files
+        .get("pack.json")
+        .and_then(|text| {
+            Manifest::parse(text, &format!("{}/pack.json", source.location))
+                .ok()
+                .map(|manifest| manifest.sounds.ambience)
+        })
+        .unwrap_or_default()
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -906,6 +931,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
     let ammo = ammo_of_packs(&packs);
+    let ambience = ambience_of_packs(&packs, &root);
     Ok(PackAssets {
         catalog: crate::assets::catalog_of(&assets),
         root,
@@ -913,6 +939,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         controls,
         warnings,
         ammo,
+        ambience,
     })
 }
 
@@ -955,6 +982,8 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         controls,
         warnings,
         ammo,
+        // The manifest of an export's folder names no sounds: nothing to hand over.
+        ambience: Vec::new(),
     })
 }
 
@@ -1465,6 +1494,13 @@ impl Host {
         let ammo = project.ammo_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
         self.session.set_graphs(project.graphs());
+        // The root pack's ambience layers are the session's to report from now on, as the
+        // window hands them over from its bank (`Session::set_ambience`).
+        self.session.set_ambience(
+            project
+                .manifest()
+                .map_or_else(Vec::new, |m| m.sounds.ambience.clone()),
+        );
         self.session
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());

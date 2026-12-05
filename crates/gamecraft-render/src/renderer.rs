@@ -2072,6 +2072,12 @@ pub struct WorldRenderer {
     lamps: BTreeMap<EntityId, light::Lamp>,
     lamp_look: Option<(EntityId, [f64; 3])>,
     lamps_changed: Vec<EntityId>,
+    /// The surfaces the echoes of sounds found ([`WorldRenderer::set_reveals`]) as they were
+    /// last handed over, and at what tick; what the last sync made of them is `echoed`.
+    reveals: Vec<gamecraft_sim::sound::Reveal>,
+    reveal_tick: u64,
+    /// The lights the surfaces an echo found made at the last sync, empty without any.
+    echoed: Vec<light::Spot>,
     /// The environment the water surface was last planned under: with the water entities
     /// unchanged and this environment unchanged, the plan stands.
     water_env: Option<Environment>,
@@ -2694,6 +2700,9 @@ impl WorldRenderer {
             flash_quad,
             lights_set: Vec::new(),
             flash_instances: Vec::new(),
+            reveals: Vec::new(),
+            reveal_tick: 0,
+            echoed: Vec::new(),
         };
         world_renderer.apply_environment(&Environment::default(), false);
         world_renderer
@@ -2764,8 +2773,17 @@ impl WorldRenderer {
             self.spots.clone()
         };
         self.light_spots = spot_map;
-        if spots != self.spots {
-            let lights: Vec<vc::Light> = spots.iter().map(vc_light).collect();
+        // The surfaces an echo found, as lights that fade ([`WorldRenderer::set_reveals`]),
+        // over the world's lights in what the GPU draws; the exposure meters the world's only.
+        let echoed: Vec<light::Spot> = light::merge_echoes(
+            self.reveals
+                .iter()
+                .map(|r| light::echo_spot(*r, self.reveal_tick))
+                .collect(),
+        );
+        if spots != self.spots || echoed != self.echoed {
+            let mut lights: Vec<vc::Light> = spots.iter().map(vc_light).collect();
+            lights.extend(echoed.iter().map(vc_light));
             let dropped = self.renderer.set_lights(&lights);
             self.light_problem = (dropped > 0).then(|| {
                 format!(
@@ -2774,6 +2792,7 @@ impl WorldRenderer {
                 )
             });
             self.spots = spots;
+            self.echoed = echoed;
         }
         let lamps = !self.spots.is_empty();
         // The sun, the sky and the water follow the clock in steps of a minute of game time
@@ -3190,6 +3209,21 @@ impl WorldRenderer {
     /// light still shines. No rebuild.
     pub fn set_hidden_character(&mut self, id: Option<EntityId>) {
         self.hidden = id;
+    }
+
+    /// The surfaces the echoes of commanded sounds found ([`gamecraft_sim::Sim::reveals`], at
+    /// the simulation's tick): from the next [`WorldRenderer::sync`] on each is a light where
+    /// the sound met it, in the colour the sound named, fading straight out over the time the
+    /// sound asked for ([`gamecraft_sim::sound::Reveal::share`]). They are drawn, not metered:
+    /// the exposure follows the world's lamps, so an echo brightens the walls and not the
+    /// whole picture. A world that is not played hands over nothing.
+    pub fn set_reveals(
+        &mut self,
+        reveals: impl IntoIterator<Item = gamecraft_sim::sound::Reveal>,
+        tick: u64,
+    ) {
+        self.reveals = reveals.into_iter().collect();
+        self.reveal_tick = tick;
     }
 
     /// The lamps the running simulation switched on or off against the document's word, by
@@ -4411,15 +4445,35 @@ impl WorldRenderer {
     /// clocks, and the parameters it was fed, for `graph.state`. `None` when its model is not
     /// posed by a locomotion graph, or before the first frame.
     pub fn locomotion_of(&self, entity: EntityId) -> Option<LocomotionReport> {
-        self.built.characters.iter().find_map(|g| {
-            let at = g.ids.iter().position(|id| *id == entity)?;
-            let row = g.model.and_then(|i| self.built.models.get(i))?;
-            let Some(Ok(model)) = self.models.get(&row.asset) else {
-                return None;
+        self.locomotion_of_all().get(&entity).cloned()
+    }
+
+    /// What the last frame or picture played for the locomotion of every character posed by a
+    /// graph, by entity ([`Self::locomotion_of`]): what a window hands its host for `graph.state`
+    /// before a control line that runs it runs. Empty before the first frame.
+    pub fn locomotion_of_all(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        let mut out = BTreeMap::new();
+        for g in &self.built.characters {
+            let Some(row) = g.model.and_then(|i| self.built.models.get(i)) else {
+                continue;
             };
-            let set = model.rig.as_ref()?.locomotion.as_ref()?;
-            g.locomotion.get(at)?.report(set)
-        })
+            let Some(Ok(model)) = self.models.get(&row.asset) else {
+                continue;
+            };
+            let Some(set) = model.rig.as_ref().and_then(|rig| rig.locomotion.as_ref()) else {
+                continue;
+            };
+            for (at, id) in g.ids.iter().enumerate() {
+                // The first group that lists the entity says, as `locomotion_of` always did.
+                if out.contains_key(id) {
+                    continue;
+                }
+                if let Some(report) = g.locomotion.get(at).and_then(|l| l.report(set)) {
+                    out.insert(*id, report);
+                }
+            }
+        }
+        out
     }
 
     /// Poses the characters whose model is skinned on the canonical skeleton
@@ -10183,6 +10237,7 @@ mod tests {
                 armor: 0.0,
                 blood_volume_ml: None,
                 bleed_down_share: None,
+                incapacitation: None,
             }));
         let e = world.entity(id).unwrap();
         let radius = Character::default().radius_m;

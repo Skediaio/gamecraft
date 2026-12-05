@@ -461,6 +461,11 @@ fn every_listed_example_runs() {
                 json!({"screen": "inventory", "for": "Scout"}),
             );
         }
+        // The sound.emit example needs sound settings, which the example world has not
+        // (giving it some would change its hash).
+        if id == "sound.emit" {
+            ok(&mut fresh, "sound.set", json!({}));
+        }
         // Play commands other than sim.start need a running simulation.
         if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
             || id == "message.show"
@@ -469,6 +474,7 @@ fn every_listed_example_runs() {
             || id == "timer.stop"
             || id == "query.shape_cast"
             || id == "query.overlap"
+            || id == "sound.emit"
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
