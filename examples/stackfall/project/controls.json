@@ -1,16 +1,90 @@
 {
   "gamecraft_controls": 1,
   "actions": [
-    {"name": "move_left", "kind": "button", "label": "Move the piece left", "group": "stackfall",
-     "bindings": [{"input": "ArrowLeft"}]},
-    {"name": "move_right", "kind": "button", "label": "Move the piece right", "group": "stackfall",
-     "bindings": [{"input": "ArrowRight"}]},
-    {"name": "rotate", "kind": "button", "label": "Turn the piece a quarter clockwise", "group": "stackfall",
-     "bindings": [{"input": "ArrowUp"}]},
-    {"name": "soft_drop", "kind": "button", "label": "Soft drop (held)", "group": "stackfall",
-     "bindings": [{"input": "ArrowDown"}]},
-    {"name": "hard_drop", "kind": "button", "label": "Hard drop", "group": "stackfall",
-     "bindings": [{"input": "Space"}]}
+    {
+      "name": "shift_left",
+      "kind": "button",
+      "label": "Move the piece left",
+      "group": "stackfall",
+      "bindings": [
+        {
+          "input": "ArrowLeft"
+        }
+      ]
+    },
+    {
+      "name": "shift_right",
+      "kind": "button",
+      "label": "Move the piece right",
+      "group": "stackfall",
+      "bindings": [
+        {
+          "input": "ArrowRight"
+        }
+      ]
+    },
+    {
+      "name": "rotate",
+      "kind": "button",
+      "label": "Turn the piece a quarter clockwise",
+      "group": "stackfall",
+      "bindings": [
+        {
+          "input": "ArrowUp"
+        }
+      ]
+    },
+    {
+      "name": "soft_drop",
+      "kind": "button",
+      "label": "Soft drop (held)",
+      "group": "stackfall",
+      "bindings": [
+        {
+          "input": "ArrowDown"
+        }
+      ]
+    },
+    {
+      "name": "hard_drop",
+      "kind": "button",
+      "label": "Hard drop",
+      "group": "stackfall",
+      "bindings": [
+        {
+          "input": "Space"
+        }
+      ]
+    }
   ],
-  "bindings": null
+  "bindings": {
+    "move_forward": [],
+    "move_right": [],
+    "run": [],
+    "jump": [],
+    "vault": [],
+    "pace_adjust": [],
+    "fire": [],
+    "aim": [],
+    "focus": [],
+    "flashlight": [],
+    "weapon_switch": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "raise_held": [],
+    "look_x": [],
+    "look_y": [],
+    "free_look": [],
+    "toggle_view": [],
+    "interact": [],
+    "map": [],
+    "map_tool": [],
+    "map_erase": []
+  }
 }

@@ -11,8 +11,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -30,8 +30,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -49,8 +49,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -68,8 +68,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -87,8 +87,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -106,8 +106,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -125,8 +125,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -144,8 +144,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -163,8 +163,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -182,8 +182,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -201,8 +201,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -220,8 +220,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -239,8 +239,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -258,8 +258,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -277,8 +277,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -296,8 +296,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -315,8 +315,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -334,8 +334,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -353,8 +353,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -372,8 +372,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -391,8 +391,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -410,8 +410,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -429,8 +429,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -448,8 +448,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -467,8 +467,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -486,8 +486,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -505,8 +505,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -524,8 +524,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -543,8 +543,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -562,8 +562,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -581,8 +581,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -600,8 +600,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -619,8 +619,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -638,8 +638,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -657,8 +657,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -676,8 +676,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -695,8 +695,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -714,8 +714,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -733,8 +733,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -752,8 +752,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -771,8 +771,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -790,8 +790,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -809,8 +809,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -828,8 +828,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -847,8 +847,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -866,8 +866,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -885,8 +885,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -904,8 +904,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -923,8 +923,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -942,8 +942,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -961,8 +961,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -980,8 +980,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -999,8 +999,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1018,8 +1018,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1037,8 +1037,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1056,8 +1056,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1075,8 +1075,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1094,8 +1094,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1113,8 +1113,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1132,8 +1132,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1157,8 +1157,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1176,8 +1176,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1195,8 +1195,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1214,8 +1214,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1233,8 +1233,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1252,8 +1252,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1271,8 +1271,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1290,8 +1290,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1309,8 +1309,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1328,8 +1328,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1347,8 +1347,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1366,8 +1366,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1385,8 +1385,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1404,8 +1404,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1423,8 +1423,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1442,8 +1442,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1461,8 +1461,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1480,8 +1480,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1499,8 +1499,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -1518,8 +1518,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1537,8 +1537,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1556,8 +1556,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1575,8 +1575,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1594,8 +1594,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1613,8 +1613,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -1632,8 +1632,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1651,8 +1651,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1670,8 +1670,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1689,8 +1689,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1708,8 +1708,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1727,8 +1727,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1746,8 +1746,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1765,8 +1765,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1784,8 +1784,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1803,8 +1803,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1822,8 +1822,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1841,8 +1841,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -1860,8 +1860,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1879,8 +1879,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -1898,8 +1898,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1917,8 +1917,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -1936,8 +1936,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1955,8 +1955,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1974,8 +1974,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -1993,8 +1993,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2012,8 +2012,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2031,8 +2031,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2050,8 +2050,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2069,8 +2069,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -2088,8 +2088,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2113,8 +2113,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -2132,8 +2132,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2151,8 +2151,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2170,8 +2170,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2189,8 +2189,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2208,8 +2208,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2227,8 +2227,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2246,8 +2246,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2265,8 +2265,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2284,8 +2284,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2303,8 +2303,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2322,8 +2322,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2341,8 +2341,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2360,8 +2360,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2379,8 +2379,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -2398,8 +2398,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2423,8 +2423,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2442,8 +2442,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2461,8 +2461,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2480,8 +2480,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2499,8 +2499,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2518,8 +2518,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2537,8 +2537,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -2556,8 +2556,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2575,8 +2575,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2594,8 +2594,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2613,8 +2613,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2632,8 +2632,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2651,8 +2651,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2670,8 +2670,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2689,8 +2689,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2708,8 +2708,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2727,8 +2727,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2746,8 +2746,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2765,8 +2765,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2784,8 +2784,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2803,8 +2803,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -2822,8 +2822,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2841,8 +2841,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2860,8 +2860,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2879,8 +2879,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -2898,8 +2898,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2917,8 +2917,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -2936,8 +2936,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2955,8 +2955,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2974,8 +2974,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -2993,8 +2993,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -3012,8 +3012,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3031,8 +3031,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -3050,8 +3050,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3069,8 +3069,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": true,
     "soft_drop": false,
     "hard_drop": false
@@ -3088,8 +3088,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3107,8 +3107,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3126,8 +3126,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3145,8 +3145,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3164,8 +3164,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3183,8 +3183,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3202,8 +3202,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3221,8 +3221,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -3240,8 +3240,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3259,8 +3259,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3278,8 +3278,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3297,8 +3297,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3316,8 +3316,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3335,8 +3335,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -3354,8 +3354,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3373,8 +3373,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3392,8 +3392,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3411,8 +3411,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3430,8 +3430,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3449,8 +3449,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3468,8 +3468,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3487,8 +3487,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3506,8 +3506,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3525,8 +3525,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": true,
+    "shift_left": false,
+    "shift_right": true,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3544,8 +3544,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3563,8 +3563,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -3582,8 +3582,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3601,8 +3601,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3620,8 +3620,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3639,8 +3639,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3658,8 +3658,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3677,8 +3677,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": true,
-    "move_right": false,
+    "shift_left": true,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3696,8 +3696,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
@@ -3715,8 +3715,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": true
@@ -3734,8 +3734,8 @@
   {
    "entity": "Player",
    "actions": {
-    "move_left": false,
-    "move_right": false,
+    "shift_left": false,
+    "shift_right": false,
     "rotate": false,
     "soft_drop": false,
     "hard_drop": false
