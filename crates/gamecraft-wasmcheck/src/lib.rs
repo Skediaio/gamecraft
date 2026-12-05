@@ -73,7 +73,7 @@ mod physics_scene;
 mod save_resume;
 mod scenarios;
 
-pub use scenarios::Hashes;
+pub use scenarios::{Hashes, slope_limit_deg};
 
 use gamecraft_math::StateHasher;
 use serde_json::{Value, json};
@@ -207,6 +207,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "vehicle-seats",
         run: scenarios::vehicle_seats,
+    },
+    Scenario {
+        name: "vehicle-slope",
+        run: scenarios::vehicle_slope,
     },
     Scenario {
         name: "character-body-lanes",

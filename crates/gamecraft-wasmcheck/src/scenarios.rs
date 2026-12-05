@@ -2,7 +2,7 @@
 
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad};
+use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
@@ -6219,6 +6219,382 @@ pub fn behaviour_graph(hashes: &mut Hashes) -> Result<(), String> {
                     hash_text(&v.get("graph").unwrap_or(&Value::Null).to_string()),
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// The seed of the slope scenes.
+const SLOPE_SEED: u64 = 0x5be0_cd19_1f37_a6c4;
+/// The angle the car climbs, degrees: the closed-form limit of the vehicles scene's car is
+/// 18.96 degrees ([`slope_limit_deg`]), so this is 7 degrees under it.
+const SLOPE_CLIMB_DEG: f64 = 12.0;
+/// The angle it does not climb, degrees: 6 degrees over the limit.
+const SLOPE_FAIL_DEG: f64 = 25.0;
+/// The least a chosen angle is from the limit, degrees, for the scene to mean anything.
+const SLOPE_MARGIN_DEG: f64 = 3.0;
+/// How far past the top edge the car's base must come to have reached the plateau: the car
+/// is 4 m long, so its rear wheels are on the plateau too.
+const SLOPE_PAST_TOP_M: f64 = 4.0;
+/// The ramp's foot and top, in world z: it rises towards -z, the way the car faces, over
+/// 40 m of ground.
+const SLOPE_FOOT_Z_M: f64 = 20.0;
+const SLOPE_TOP_Z_M: f64 = -20.0;
+/// Where the car starts, in world z: 8 m up the ramp from its foot.
+const SLOPE_START_Z_M: f64 = 12.0;
+/// The mass, the engine's force, the drag and the rolling resistance of the oracle car, the
+/// vehicles scene's numbers (`vehicles`).
+const SLOPE_MASS_KG: f64 = 1200.0;
+const SLOPE_ENGINE_FORCE_N: f64 = 4000.0;
+const SLOPE_DRAG: f64 = 40.0;
+/// The rolling resistance of the scene's car: the component's default.
+const SLOPE_ROLLING_RESISTANCE: f64 = gamecraft_world::limits::VEHICLE_ROLLING_RESISTANCE_DEFAULT;
+/// The tyre's grip of the scene's wheels: the component's default.
+const SLOPE_FRICTION_SLIP: f64 = gamecraft_world::limits::WHEEL_FRICTION_SLIP_DEFAULT;
+/// The axle base of the car, metres, and the height of its centre of mass over the wheels'
+/// contact points when it rests: half the body (0.3 m) over the wheel's `position`, the
+/// radius (0.35 m) and the sag (`g / (wheels x stiffness)`, 0.082 m) below it.
+const SLOPE_AXLE_BASE_M: f64 = 2.6;
+const SLOPE_COM_HEIGHT_M: f64 = 0.3
+    + gamecraft_world::limits::WHEEL_RADIUS_DEFAULT_M
+    + gamecraft_sim::GRAVITY_MPS2 / (4.0 * gamecraft_world::limits::WHEEL_STIFFNESS_DEFAULT);
+/// The ticks the car is held on its brakes to settle, then the ticks it drives (twelve
+/// seconds: the car on the 12-degree ramp reaches the plateau at about nine).
+const SLOPE_SETTLE_TICKS: u64 = 60;
+const SLOPE_DRIVE_TICKS: u64 = 720;
+
+/// The steepest ramp the oracle car climbs from a standing start, in closed form, degrees.
+///
+/// Along the ramp, at a standing start, what pushes the car up is its engine force `F`, cut
+/// to what the tyres of its two driven wheels hold. The library compares a wheel's forward
+/// impulse, halved (`fwd_factor` 0.5), with its friction circle of `mu` (`friction_slip`)
+/// times its suspension impulse, so one driven wheel holds `2 mu N` newtons, `N` the load
+/// on it. On a ramp of `theta` the load of the rear axle is `m g (cos theta / 2 + sin theta
+/// h / L)`, the centre of mass `h` over the contact points and `L` the axle base, so the
+/// two hold `2 mu m g (cos theta / 2 + sin theta h / L)` together. What holds the car back
+/// is the share of its weight along the ramp, `m g sin theta`, and the rolling resistance,
+/// `c m g` (the weight, not the load on the slope, in this model); the drag is nothing at a
+/// standing start. It climbs while
+///
+/// ```text
+///     min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
+/// ```
+///
+/// Two closed forms come out, and the limit is the smaller. The engine's force meets the
+/// weight and the rolling resistance where `sin theta = F / (m g) - c`. The grip meets them
+/// where `mu cos theta + (2 mu h / L - 1) sin theta = c`: a cosine of amplitude
+/// `r = sqrt(mu^2 + (2 mu h / L - 1)^2)` and phase `phi = atan2(2 mu h / L - 1, mu)` equals
+/// `c`, whose upper root is `theta = acos(c / r) - phi`. With the default grip of 10.5 that
+/// root lies past the vertical (over 100 degrees: the tyres hold over 100 kN against the
+/// engine's 4 kN), so the engine's force is the limit: 18.96 degrees.
+pub fn slope_limit_deg() -> f64 {
+    let m = SLOPE_MASS_KG;
+    let g = gamecraft_sim::GRAVITY_MPS2;
+    let c = SLOPE_ROLLING_RESISTANCE;
+    let mu = SLOPE_FRICTION_SLIP;
+    let engine = (SLOPE_ENGINE_FORCE_N / (m * g) - c).pasin();
+    // `a cos theta + b sin theta = r cos(theta - phi)` with `a = r cos phi`, `b = r sin phi`.
+    let a = mu;
+    let b = 2.0 * mu * SLOPE_COM_HEIGHT_M / SLOPE_AXLE_BASE_M - 1.0;
+    let r = (a * a + b * b).sqrt();
+    let phi = b.patan2(a);
+    // The roots are `± acos(c / r) + phi`; the climb is between them, so the upper one is
+    // the limit. None within the quadrant: the grip is no limit.
+    let grip = (c / r).pacos() + phi;
+    let limit = if grip >= std::f64::consts::FRAC_PI_2 || engine < grip {
+        engine
+    } else {
+        grip
+    };
+    rad_to_deg(limit)
+}
+
+/// What the slope scene reads of the car.
+#[derive(Clone, Debug, PartialEq)]
+struct SlopeReadings {
+    /// The furthest up the ramp the car's base came, in world z (the ramp rises towards -z).
+    pub least_z_m: f64,
+    /// The tick the car's base passed the top edge by [`SLOPE_PAST_TOP_M`], counted from the
+    /// throttle; `None` when it never did.
+    pub past_top_tick: Option<u64>,
+    /// Where its base ended, in world z.
+    pub end_z_m: f64,
+    /// Its base's height at the end, metres.
+    pub end_height_m: f64,
+    /// Its speed along its facing at the end, metres per second.
+    pub end_speed_mps: f64,
+    /// What the simulation said was wrong.
+    pub problems: Vec<String>,
+}
+
+/// Plays the slope scene of a ramp of `deg` on its own: the vehicles scene's car on a
+/// terrain ramp of that angle, held on its brakes for a second, then at full throttle for
+/// ten. The hashes go to `hashes` with the label prefix `name`, and the readings come back.
+fn slope(name: &str, deg: f64, hashes: &mut Hashes) -> Result<SlopeReadings, String> {
+    let (world, car) = slope_world(deg)?;
+    let mut own: Hashes = Vec::new();
+    let mut play = Play::start(world, &mut own)?;
+    let speed = |play: &mut Play<'_>| -> Result<f64, String> {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        number(&answer, "speed_mps")
+    };
+    // Held on its brakes while it settles, so it starts standing on the slope.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.step(SLOPE_SETTLE_TICKS)?;
+    let standing = speed(&mut play)?;
+    // Held on its brakes it creeps a few centimetres while the springs settle (the design's
+    // *What the controller does to a car*): a standing start all the same.
+    if standing.abs() > 0.1 {
+        return Err(format!(
+            "the car did not stand on the {deg}-degree ramp under its brakes: {standing} m/s"
+        ));
+    }
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 1.0, "steer": 0.0, "brake": 0.0}),
+    )?;
+    play.mark("full throttle")?;
+    let mut least_z = f64::INFINITY;
+    let mut past_top_tick = None;
+    let mut at = [0.0; 3];
+    for second in 1..=SLOPE_DRIVE_TICKS / CHECKPOINT_TICKS {
+        play.step(CHECKPOINT_TICKS)?;
+        at = car_position(&mut play, car)?;
+        least_z = least_z.min(at[2]);
+        if past_top_tick.is_none() && least_z <= SLOPE_TOP_Z_M - SLOPE_PAST_TOP_M {
+            past_top_tick = Some(second * CHECKPOINT_TICKS);
+        }
+    }
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    let readings = SlopeReadings {
+        least_z_m: least_z,
+        past_top_tick,
+        end_z_m: at[2],
+        end_height_m: at[1],
+        end_speed_mps: speed(&mut play)?,
+        problems,
+    };
+    hashes.extend(
+        own.into_iter()
+            .map(|(label, hash)| (format!("{name}: {label}"), hash)),
+    );
+    Ok(readings)
+}
+
+/// The car's base in the world, from `sim.state`.
+fn car_position(play: &mut Play<'_>, car: EntityId) -> Result<[f64; 3], String> {
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let body = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .and_then(|bodies| {
+            bodies
+                .iter()
+                .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+        })
+        .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+    let position = body
+        .get("position")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("the car has no position: {body}"))?;
+    let mut at = [0.0; 3];
+    for (axis, value) in at.iter_mut().zip(position.iter()) {
+        *axis = value
+            .as_f64()
+            .ok_or_else(|| format!("the car's position is not numbers: {body}"))?;
+    }
+    Ok(at)
+}
+
+/// How far the ramp rises over its run at `deg`, metres.
+fn slope_rise_m(deg: f64) -> f64 {
+    (SLOPE_FOOT_Z_M - SLOPE_TOP_Z_M) * deg_to_rad(deg).ptan()
+}
+
+/// The slope world: level ground, a ramp of `deg` rising towards -z from `SLOPE_FOOT_Z_M`
+/// to `SLOPE_TOP_Z_M` and a plateau beyond it, cut on a 2 m grid so every quad of the ramp
+/// is one plane; and the oracle car on the ramp at `SLOPE_START_Z_M`, facing up it, its
+/// wheels just touching the ground.
+fn slope_world(deg: f64) -> Result<(World, EntityId), String> {
+    let size_m = 256.0;
+    let cell_m = 2.0;
+    let cells = (size_m / cell_m) as usize;
+    // One node further than cells, so every node is a corner of the built field.
+    let side = cells + 1;
+    let run_m = SLOPE_FOOT_Z_M - SLOPE_TOP_Z_M;
+    let rise_m = slope_rise_m(deg);
+    let height = |z: f64| {
+        if z <= SLOPE_TOP_Z_M {
+            rise_m
+        } else if z >= SLOPE_FOOT_Z_M {
+            0.0
+        } else {
+            rise_m * (SLOPE_FOOT_Z_M - z) / run_m
+        }
+    };
+    let mut heights = Vec::with_capacity(side * side);
+    for row in 0..side {
+        let z = -size_m / 2.0 + row as f64 * cell_m;
+        for _ in 0..side {
+            heights.push(height(z));
+        }
+    }
+    let mut world = World::new("vehicle-slope", SLOPE_SEED);
+    world.terrain = Some(Terrain {
+        size_m,
+        cell_m,
+        source: TerrainSource::Grid {
+            cols: side as u32,
+            rows: side as u32,
+            heights: heights.into(),
+        },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = SLOPE_ENGINE_FORCE_N;
+    vehicle.drag = SLOPE_DRAG;
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, height(SLOPE_START_Z_M) + 0.65, SLOPE_START_Z_M],
+            // Nose up: a positive pitch turns the facing (-z) towards +y.
+            pitch_deg: deg,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(SLOPE_MASS_KG)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the slope scene is not a valid world: {e}"))?;
+    Ok((world, car))
+}
+
+/// The slope scene (`docs/design/physics.md`, *Vehicles*, *A slope*): the vehicles scene's
+/// car twice, each on a terrain ramp of a stated angle, facing up it: on a ramp of
+/// [`SLOPE_CLIMB_DEG`] degrees it climbs from a standing start at full throttle and reaches
+/// the plateau at the top; on one of [`SLOPE_FAIL_DEG`] degrees, steeper than its engine's
+/// force and the rolling resistance allow ([`slope_limit_deg`]), it does not reach the top.
+/// Each car is held on its brakes for a second to settle, then drives for ten; the state
+/// hash is recorded every 60 ticks and when the throttle comes; the furthest the base came
+/// up the ramp, its place, height and speed at the end, and the problems are recorded in
+/// thousandths at the end of each.
+///
+/// This is the oracle that a vehicle's climb is the same bits on every target: the rays
+/// meet the ramp at the same places and the impulses are the same sums. `cargo xtask
+/// wasm-hash` and CI compare these hashes natively and in wasm; the native ones are pinned
+/// by the test of this crate.
+pub fn vehicle_slope(hashes: &mut Hashes) -> Result<(), String> {
+    let limit = slope_limit_deg();
+    if !(0.0..90.0).contains(&limit) {
+        return Err(format!(
+            "the closed-form limit of the ramp is not an angle: {limit}"
+        ));
+    }
+    let mut found = Vec::new();
+    for (name, deg) in [("climb", SLOPE_CLIMB_DEG), ("fail", SLOPE_FAIL_DEG)] {
+        if (deg - limit).abs() < SLOPE_MARGIN_DEG {
+            return Err(format!(
+                "the ramp of {deg} degrees is within {SLOPE_MARGIN_DEG} degrees of the limit \
+                 {limit}: pick two angles with a margin either side"
+            ));
+        }
+        found.push((name, deg, slope(name, deg, hashes)?));
+    }
+    for (name, _, found) in &found {
+        hashes.push((
+            format!("{name}: the furthest the base came up the ramp, thousandths of a metre in z"),
+            thousandths(found.least_z_m),
+        ));
+        hashes.push((
+            format!("{name}: the tick the base passed the top edge by 4 m, from the throttle"),
+            found
+                .past_top_tick
+                .map_or_else(|| "never".to_owned(), |tick| tick.to_string()),
+        ));
+        hashes.push((
+            format!("{name}: the base's z at the end, thousandths of a metre"),
+            thousandths(found.end_z_m),
+        ));
+        hashes.push((
+            format!("{name}: the base's height at the end, thousandths of a metre"),
+            thousandths(found.end_height_m),
+        ));
+        hashes.push((
+            format!("{name}: the speed at the end, thousandths of a metre per second"),
+            thousandths(found.end_speed_mps),
+        ));
+        hashes.push((format!("{name}: problems"), found.problems.join(" | ")));
+    }
+    // What the scene promises, or the hashes say nothing: the closed form says which ramp
+    // is climbed, and the car did that.
+    for (name, deg, found) in &found {
+        if !found.problems.is_empty() {
+            return Err(format!(
+                "the slope scene of {deg} degrees has problems: {:?}",
+                found.problems
+            ));
+        }
+        if (*deg < limit) != (*name == "climb") {
+            return Err(format!(
+                "the ramp of {deg} degrees is not on the side of the limit {limit} its name \
+                 says"
+            ));
+        }
+        let top = SLOPE_TOP_Z_M - SLOPE_PAST_TOP_M;
+        if *name == "climb" {
+            if found.past_top_tick.is_none() || found.end_z_m > top {
+                return Err(format!(
+                    "the car did not reach the plateau over the {deg}-degree ramp: it came to \
+                     z {} and ended at z {}",
+                    found.least_z_m, found.end_z_m
+                ));
+            }
+            // On the plateau: its base a wheel's reach (less the sag) over its height.
+            let plateau = found.end_height_m - slope_rise_m(*deg) - 0.65;
+            if !(-0.2..=0.0).contains(&plateau) {
+                return Err(format!(
+                    "the car is not on the plateau at the end of the {deg}-degree ramp: its base \
+                     is {plateau} m over where its wheels put it"
+                ));
+            }
+        } else if found.past_top_tick.is_some()
+            || found.least_z_m < SLOPE_TOP_Z_M + SLOPE_PAST_TOP_M
+        {
+            return Err(format!(
+                "the car came within 4 m of the top of the {deg}-degree ramp: z {}",
+                found.least_z_m
+            ));
         }
     }
     Ok(())

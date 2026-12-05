@@ -16,6 +16,7 @@
 //! are unit length.
 
 use gamecraft_world::{Character, HeightField};
+use glam::{DMat4, DVec3};
 
 /// Most cells along one side of a terrain chunk.
 pub const TERRAIN_CHUNK_CELLS: usize = 64;
@@ -91,6 +92,27 @@ impl MeshData {
         self.positions.push(position.map(|v| v as f32));
         self.normals.push(normal.map(|v| v as f32));
         index
+    }
+
+    /// Appends `other`, moved by `transform` (a turn and a move, no scale): the normals
+    /// are turned with it.
+    fn append_turned(&mut self, other: &MeshData, transform: glam::DMat4) {
+        let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
+        for (p, n) in other.positions.iter().zip(&other.normals) {
+            let p = transform.transform_point3(DVec3::new(
+                f64::from(p[0]),
+                f64::from(p[1]),
+                f64::from(p[2]),
+            ));
+            let n = transform.transform_vector3(DVec3::new(
+                f64::from(n[0]),
+                f64::from(n[1]),
+                f64::from(n[2]),
+            ));
+            self.vertex(p.to_array(), normalised(n.to_array()));
+        }
+        self.indices
+            .extend(other.indices.iter().map(|i| i.saturating_add(base)));
     }
 
     /// Adds a triangle.
@@ -758,6 +780,163 @@ fn round_cylinder(sides: usize) -> MeshData {
     mesh
 }
 
+/// A wheel for the picture: the tyre, and apart what shows its rolling ([`wheel`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WheelMeshes {
+    /// The dark ring: its tread, its sides and the well that closes it in the middle.
+    pub tyre: MeshData,
+    /// Five spokes over the well and the hub cap, a hair wider than the tyre.
+    pub spokes: MeshData,
+}
+
+/// The radius of the rim well, as a share of the wheel's.
+const RIM_SHARE: f64 = 0.6;
+/// How far the spokes and the hub cap stand proud of the tyre's side, as a share of the
+/// wheel's radius.
+const WHEEL_PROUD: f64 = 0.04;
+/// How many spokes a wheel is drawn with.
+pub const WHEEL_SPOKES: usize = 5;
+
+/// A wheel of unit radius, its axle along x and its origin at the centre, for the wheel of a
+/// vehicle whose model has no node of its own ([`crate::wheels`]): a tyre
+/// [`crate::wheels::WIDTH_SHARE`] wide, a dark ring round a well, and apart what shows its
+/// rolling: [`WHEEL_SPOKES`] spokes and the hub cap, a hair wider than the tyre so they are
+/// not hidden in it. One instance per wheel, scaled by its radius on every axis. Triangles
+/// are counter-clockwise seen from outside.
+pub fn wheel() -> WheelMeshes {
+    let width = crate::wheels::WIDTH_SHARE;
+    let half = width / 2.0;
+    // The tyre's cross-section, (x, r): up its left side, along its tread, down its right
+    // side and back along the well's wall.
+    let mut tyre = revolve(
+        &[
+            (-half, RIM_SHARE),
+            (-half, 1.0),
+            (half, 1.0),
+            (half, RIM_SHARE),
+        ],
+        ROUND_SEGMENTS,
+    );
+    // The well: a thin disc in the middle of the ring that closes it.
+    let well = revolve(
+        &[
+            (-0.02, 0.0),
+            (-0.02, RIM_SHARE),
+            (0.02, RIM_SHARE),
+            (0.02, 0.0),
+        ],
+        ROUND_SEGMENTS,
+    );
+    tyre.append_transformed(&well, [1.0; 3], [0.0; 3]);
+    // The spokes, from the hub to the rim, through the middle of the tyre and a hair proud
+    // of its sides.
+    let mut spokes = MeshData::default();
+    for k in 0..WHEEL_SPOKES {
+        let psi = std::f64::consts::TAU * k as f64 / WHEEL_SPOKES as f64;
+        let mut spoke = MeshData::default();
+        // The unit box stands on the origin and is centred on its other two axes: scaled to
+        // the spoke, it starts at the axle and runs to the rim.
+        spoke.append_transformed(
+            &unit_box(),
+            [width + 2.0 * WHEEL_PROUD, RIM_SHARE + 0.04, 0.16],
+            [0.0; 3],
+        );
+        spokes.append_turned(&spoke, DMat4::from_rotation_x(psi));
+    }
+    // The hub cap.
+    let proud = half + WHEEL_PROUD;
+    let cap = revolve(
+        &[(-proud, 0.0), (-proud, 0.18), (proud, 0.18), (proud, 0.0)],
+        ROUND_SEGMENTS,
+    );
+    spokes.append_transformed(&cap, [1.0; 3], [0.0; 3]);
+    WheelMeshes { tyre, spokes }
+}
+
+/// The surface of revolution about x of a cross-section given as `(x, r)` pairs, `sides`
+/// segments round: walked with the outside on the right of the way (along the tread towards
+/// +x, its normal points away from the axle). A profile point on the axle (`r` 0) closes the
+/// surface there.
+fn revolve(profile: &[(f64, f64)], sides: usize) -> MeshData {
+    let mut mesh = MeshData::default();
+    let around = |s: usize| {
+        let phi = std::f64::consts::TAU * s as f64 / sides as f64;
+        (phi.cos(), phi.sin())
+    };
+    for window in profile.windows(2) {
+        let [(x0, r0), (x1, r1)] = *window else {
+            continue;
+        };
+        let (dx, dr) = (x1 - x0, r1 - r0);
+        let length = (dx * dx + dr * dr).sqrt();
+        if length == 0.0 {
+            continue;
+        }
+        let (nx, nr) = (-dr / length, dx / length);
+        // The piece's two rings, from angle 0 round to it again: where each point is, and
+        // its index in the mesh.
+        let mut points: Vec<[[f64; 3]; 2]> = Vec::with_capacity(sides + 1);
+        let mut indices: Vec<[u32; 2]> = Vec::with_capacity(sides + 1);
+        for s in 0..=sides {
+            let (c, sn) = around(s % sides);
+            let at = [[x0, r0 * c, r0 * sn], [x1, r1 * c, r1 * sn]];
+            let index = [
+                mesh.vertex(at[0], [nx, nr * c, nr * sn]),
+                mesh.vertex(at[1], [nx, nr * c, nr * sn]),
+            ];
+            points.push(at);
+            indices.push(index);
+        }
+        for s in 0..sides {
+            let (Some(at), Some(next), Some(id), Some(id_next)) = (
+                points.get(s),
+                points.get(s + 1),
+                indices.get(s),
+                indices.get(s + 1),
+            ) else {
+                continue;
+            };
+            let [a0, a1] = at;
+            let [b0, b1] = next;
+            let [i0, i1] = id;
+            let [j0, j1] = id_next;
+            // Round the piece: along ring 0, across, back along ring 1, across.
+            let quad = [(*i0, *a0), (*j0, *b0), (*j1, *b1), (*i1, *a1)];
+            let (c, sn) = around(s);
+            push_ring_piece(&mut mesh, &quad, [nx, nr * c, nr * sn]);
+        }
+    }
+    mesh
+}
+
+/// The four corners of a piece of a ring surface, in order round it ([`revolve`]), drawn
+/// with the triangles among them that are not degenerate, counter-clockwise seen from the
+/// side the surface's `normal` at the piece points to.
+fn push_ring_piece(mesh: &mut MeshData, quad: &[(u32, [f64; 3]); 4], normal: [f64; 3]) {
+    let mut flat = |(i, p): (u32, [f64; 3]), (j, q): (u32, [f64; 3]), (k, r): (u32, [f64; 3])| {
+        if i == j || j == k || k == i {
+            return;
+        }
+        let (u, v) = (
+            [q[0] - p[0], q[1] - p[1], q[2] - p[2]],
+            [r[0] - p[0], r[1] - p[1], r[2] - p[2]],
+        );
+        let cross = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let facing = cross[0] * normal[0] + cross[1] * normal[1] + cross[2] * normal[2];
+        if facing < 0.0 {
+            mesh.triangle(i, k, j);
+        } else if facing > 0.0 {
+            mesh.triangle(i, j, k);
+        }
+    };
+    flat(quad[0], quad[1], quad[2]);
+    flat(quad[0], quad[2], quad[3]);
+}
+
 /// A character's meshes in its own frame: base at the origin, facing -Z (yaw 0).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CharacterMeshes {
@@ -804,4 +983,96 @@ pub fn character(c: &Character) -> CharacterMeshes {
         [0.0, c.eye_height_m - visor_h / 2.0, -front],
     );
     CharacterMeshes { body, visor }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wheel_is_a_unit_ring_round_the_origin_with_its_axle_along_x() {
+        let wheel = wheel();
+        let (low, high) = wheel.tyre.bounds().expect("the tyre has points");
+        let half = crate::wheels::WIDTH_SHARE / 2.0;
+        for (axis, want) in [(0, half), (1, 1.0), (2, 1.0)] {
+            assert!((f64::from(low[axis]) + want).abs() < 1e-5, "{low:?}");
+            assert!((f64::from(high[axis]) - want).abs() < 1e-5, "{high:?}");
+        }
+        // What shows the rolling stands a hair proud of the tyre's sides, and not beyond its
+        // tread.
+        let (low, high) = wheel.spokes.bounds().expect("the spokes have points");
+        assert!(
+            f64::from(low[0]) < -half && f64::from(high[0]) > half,
+            "{low:?} {high:?}"
+        );
+        assert!(
+            f64::from(high[1]) <= 1.0 && f64::from(low[1]) >= -1.0,
+            "{low:?} {high:?}"
+        );
+        // The spokes run from the axle to the rim all round it, on both sides of the tyre:
+        // across it they are centred, and they reach over half a radius every way (five of
+        // them do not end at the same angle, so the bounds are not symmetric).
+        assert!(
+            (f64::from(low[0]) + f64::from(high[0])).abs() < 1e-4,
+            "{low:?} {high:?}"
+        );
+        for (a, b) in [(low[1], high[1]), (low[2], high[2])] {
+            assert!(
+                f64::from(a) < -0.5 && f64::from(b) > 0.5,
+                "{low:?} {high:?}"
+            );
+        }
+        // The tyre: its tread, its two sides and its well. The spokes: five boxes and the cap.
+        assert_eq!(
+            wheel.tyre.triangle_count(),
+            3 * ROUND_SEGMENTS * 2 + 4 * ROUND_SEGMENTS
+        );
+        assert_eq!(
+            wheel.spokes.triangle_count(),
+            WHEEL_SPOKES * 12 + 4 * ROUND_SEGMENTS
+        );
+    }
+
+    #[test]
+    fn the_wheel_s_normals_are_unit_and_its_triangles_face_outwards() {
+        for (name, mesh) in [("tyre", wheel().tyre), ("spokes", wheel().spokes)] {
+            let mut out = 0;
+            let mut in_ = 0;
+            for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+                let length = (n[0].powi(2) + n[1].powi(2) + n[2].powi(2)).sqrt();
+                assert!(
+                    (length - 1.0).abs() < 1e-4,
+                    "{name}: a normal of length {length}"
+                );
+                let _ = p;
+            }
+            for [i, j, k] in mesh.triangles() {
+                let (a, b, c) = (
+                    mesh.positions[i as usize],
+                    mesh.positions[j as usize],
+                    mesh.positions[k as usize],
+                );
+                let (u, v) = (
+                    [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                    [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+                );
+                let cross = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let n = mesh.normals[i as usize];
+                let facing = cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2];
+                if facing >= 0.0 {
+                    out += 1;
+                } else {
+                    in_ += 1;
+                }
+            }
+            assert_eq!(
+                in_, 0,
+                "{name}: {in_} triangles face inwards, {out} outwards"
+            );
+        }
+    }
 }

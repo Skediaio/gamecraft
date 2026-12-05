@@ -13,7 +13,7 @@ use crate::common;
 
 use common::models::{
     embedded_image, glb, glb_json_only, glb_with_image, gltf_with_files, gltf_with_image_in_buffer,
-    skinned_plank,
+    named_nodes_glb, skinned_plank,
 };
 use common::{PNG_1X1, TempDir, err, host_in, ok};
 use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};
@@ -2161,4 +2161,70 @@ fn asset_list_says_what_a_model_s_file_leaves_out() {
             "{problem}"
         );
     }
+}
+
+#[test]
+fn an_import_for_a_vehicle_says_what_its_model_has_and_refuses_nothing() {
+    let (dir, mut h) = project("assets-vehicle");
+    // A model with two of a car's four wheels and a socket no seat has: imported all the same.
+    let nodes: Vec<(&str, [f64; 3])> =
+        ["hub_0", "wheel_0", "hub_1", "wheel_1", "socket_seat_gunner"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (*name, [i as f64, 0.0, 0.0]))
+            .collect();
+    fs::write(dir.join("downloads/car.glb"), named_nodes_glb(&nodes)).unwrap();
+    let vehicle = json!({
+        "wheels": [{"position": [-0.8, 0, -1.3], "steer": true}, {"position": [0.8, 0, -1.3], "steer": true},
+                   {"position": [-0.8, 0, 1.3], "drive": true}, {"position": [0.8, 0, 1.3], "drive": true}],
+        "seats": [{"id": "driver", "position": [-0.4, 0.5, 0], "exit": [-1.5, 0, 0]}],
+    });
+    let done = ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/car.glb", "to": "vehicles/car.glb", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "https://example.org/car", "vehicle": vehicle}),
+    );
+    assert!(dir.join("game/assets/vehicles/car.glb").is_file(), "{done}");
+    let v = &done["vehicle"];
+    assert_eq!(v["wheels"].as_array().unwrap().len(), 4, "{done}");
+    assert_eq!(v["wheels"][0]["wheel"], "wheel_0");
+    assert_eq!(v["wheels"][3]["wheel"], Value::Null, "{done}");
+    assert_eq!(v["seats"][0]["seat"], Value::Null, "{done}");
+    let problems: Vec<&str> = v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("vehicles/car.glb has no node `wheel_2`")),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("seat socket `socket_seat_gunner`")
+                && p.contains("nearest is `socket_seat_driver`")),
+        "{problems:?}"
+    );
+    // Without `vehicle`, nothing of the kind is said.
+    let done = ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/car.glb", "to": "vehicles/again.glb", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "https://example.org/car"}),
+    );
+    assert!(done.get("vehicle").is_none(), "{done}");
+    // A bad `vehicle` is refused before anything is written.
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/car.glb", "to": "vehicles/third.glb", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "https://example.org/car", "vehicle": {"wheels": []}}),
+    );
+    assert!(e.contains("`vehicle.wheels` is empty"), "{e}");
+    assert!(!dir.join("game/assets/vehicles/third.glb").exists());
 }

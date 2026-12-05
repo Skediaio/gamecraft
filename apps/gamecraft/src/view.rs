@@ -169,6 +169,24 @@ impl GameView {
                     })
                     .collect()
             }));
+        // What the simulation has of the vehicles' wheels: where each is drawn, steered and
+        // spun.
+        self.renderer
+            .set_wheels(game.session().live().map_or_else(Default::default, |sim| {
+                sim.vehicles()
+                    .filter_map(|id| sim.vehicle(id).ok())
+                    .map(|vehicle| {
+                        (
+                            vehicle.id,
+                            vehicle
+                                .wheels
+                                .iter()
+                                .map(gamecraft_render::WheelPose::of)
+                                .collect(),
+                        )
+                    })
+                    .collect()
+            }));
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);

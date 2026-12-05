@@ -24,4 +24,5 @@ mod sound_settings;
 mod sounds;
 mod terrain;
 mod textures;
+mod vehicle_check;
 mod view;

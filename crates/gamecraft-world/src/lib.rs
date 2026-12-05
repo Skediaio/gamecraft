@@ -135,6 +135,7 @@ pub mod tiles;
 mod transfer;
 pub mod treatment;
 pub mod vehicle;
+pub mod vehicle_nodes;
 mod view;
 pub mod water;
 mod world;

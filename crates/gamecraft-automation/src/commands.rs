@@ -946,6 +946,7 @@ impl Host {
             reloads: self.live_reloads(),
             downs: self.live_downs(),
             bodies,
+            wheels: self.live_wheels(),
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
             lamp_look: None,
@@ -1022,6 +1023,17 @@ impl Host {
 
     /// What the simulation has of each character's body, for a renderer to pose a model
     /// skinned on the canonical skeleton; nothing when nothing plays.
+    /// What the simulation has of each vehicle's wheels, by entity, in the order of its
+    /// `vehicle` component ([`gamecraft_sim::Sim::vehicle`]); empty when nothing plays.
+    pub(crate) fn live_wheels(&self) -> Vec<(EntityId, Vec<gamecraft_sim::WheelState>)> {
+        self.session.live().map_or_else(Vec::new, |sim| {
+            sim.vehicles()
+                .filter_map(|id| sim.vehicle(id).ok())
+                .map(|vehicle| (vehicle.id, vehicle.wheels))
+                .collect()
+        })
+    }
+
     fn live_bodies(&self) -> Vec<(EntityId, BodyState)> {
         let world = self.session.current_world();
         self.session
@@ -1449,6 +1461,7 @@ impl Host {
             downs,
             down,
             bodies,
+            wheels: self.live_wheels(),
             hands: self.live_hands(),
             lamps,
             lamp_look,
