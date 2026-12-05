@@ -1,8 +1,9 @@
 //! What the engine will do with one model file, for `model.check` (`docs/control-protocol.md`):
 //! its nodes, sockets, clips and levels of detail, its skins checked against the canonical
 //! skeleton ([`crate::rig_check`]), its materials and the textures they use, the extensions it
-//! uses that the engine reads and those it leaves out, the problems in sentences, and a
-//! verdict: what a character wearing the model is drawn as. Pure: the bytes are given, as the
+//! uses that the engine reads, those it approximates and those it leaves out
+//! ([`crate::features`]), the problems in sentences, and a verdict: what a character wearing
+//! the model is drawn as. Pure: the bytes are given, as the
 //! files beside a `.gltf` and the joint map are ([`check`]).
 //!
 //! The verdict is the rig check's ([`crate::rig_check::Verdict`]) with what the file itself
@@ -11,6 +12,7 @@
 //! problem. Every hostile file is a sentence, never a panic: the readers it calls check every
 //! accessor first ([`crate::model::inspect`], [`crate::skin::read`]).
 
+use crate::features::{self, UvTransform};
 use crate::lod;
 use crate::model::{self, ModelSummary, decode_uri, open, split_glb};
 use crate::rig_check::{self, RigCheck, Verdict};
@@ -18,9 +20,6 @@ use crate::skin;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// The extensions the engine reads (`extensionsUsed` names them): what a file may use without
-/// a problem. Everything else is left out, said by name.
-pub const READ_EXTENSIONS: [&str; 2] = ["KHR_materials_emissive_strength", "MSFT_lod"];
 /// Most nodes a report lists; the rest it counts ([`ModelReport::nodes_total`]).
 pub const MAX_LISTED_NODES: usize = 1024;
 /// Most materials a report lists.
@@ -97,16 +96,30 @@ pub struct MaterialEntry {
     pub textures: BTreeMap<&'static str, String>,
     /// Its alpha mode: `opaque`, `mask` or `blend`.
     pub alpha: &'static str,
+    /// The transform its texture coordinates are mapped with (`KHR_texture_transform`): the one
+    /// every texture of the material shares, else that of its base colour texture (the others
+    /// are said in `problems`); `None` without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture_transform: Option<UvTransform>,
+    /// Its `KHR_materials_transmission` factor; `None` without the extension. It is drawn as
+    /// thin glass (`notes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transmission: Option<f32>,
+    /// The renderer's thin glass: transmissive, or named like glass.
+    pub glass: bool,
 }
 
 /// The extensions of the file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ExtensionsEntry {
-    /// Those it uses that the engine reads.
+    /// Those it uses that the engine reads as they are.
     pub read: Vec<String>,
+    /// Those it uses that the engine reads as a stated approximation, said per material in
+    /// `problems` and `notes` (`design/projects.md`, *What a glTF file may assume*).
+    pub approximated: Vec<String>,
     /// Those it uses that the engine leaves out.
     pub left_out: Vec<String>,
-    /// Those it requires (a subset of the two above).
+    /// Those it requires (a subset of the three above).
     pub required: Vec<String>,
 }
 
@@ -375,11 +388,16 @@ fn details(
             if let Some(t) = m.emissive_texture() {
                 textures.insert("emissive", image_name(t.texture()));
             }
+            let name = m
+                .name()
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| format!("material {i}"), str::to_string);
+            let transmission = summary.features.transmission.get(i).copied().unwrap_or(0.0);
             MaterialEntry {
-                name: m
-                    .name()
-                    .filter(|n| !n.is_empty())
-                    .map_or_else(|| format!("material {i}"), str::to_string),
+                glass: transmission > 0.0 || features::is_glass(&name),
+                texture_transform: summary.features.uv_transforms.get(i).copied().flatten(),
+                transmission: (transmission > 0.0).then_some(transmission),
+                name,
                 textures,
                 alpha: match m.alpha_mode() {
                     gltf::material::AlphaMode::Opaque => "opaque",
@@ -390,22 +408,37 @@ fn details(
         })
         .collect();
 
-    // The extensions.
+    // The extensions: read, approximated or left out ([`crate::features`]); what is left out
+    // is among the file's sentences.
     let mut extensions = ExtensionsEntry {
         required: document.extensions_required().map(str::to_string).collect(),
         ..ExtensionsEntry::default()
     };
     for name in document.extensions_used() {
-        if READ_EXTENSIONS.contains(&name) {
-            extensions.read.push(name.to_string());
-        } else {
-            extensions.left_out.push(name.to_string());
-            problems.push(format!(
-                "{file} uses the extension `{name}`, which the engine does not read: what it \
-                 adds is left out of the picture; export without it"
-            ));
+        let list = match features::use_of(name) {
+            features::Use::Read => &mut extensions.read,
+            features::Use::Approximated => &mut extensions.approximated,
+            features::Use::LeftOut => &mut extensions.left_out,
+        };
+        if !list.iter().any(|n| n == name) {
+            list.push(name.to_string());
         }
     }
+    // What the file uses beyond the core: what is left out is a problem, how it is drawn a note.
+    problems.extend(
+        summary
+            .features
+            .problems
+            .iter()
+            .map(|p| format!("{file}: {p}")),
+    );
+    notes.extend(
+        summary
+            .features
+            .notes
+            .iter()
+            .map(|n| format!("{file}: {n}")),
+    );
 
     let rig = rig_check::verdict_of(&skins);
     let verdict = match rig {

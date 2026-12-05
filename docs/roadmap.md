@@ -47,11 +47,11 @@ What is left, per milestone (the details are in each section):
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive` (2026-12-05) | the rest of step 8 (a slope, the glTF conventions, wheels drawn), vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming (2026-12-05) built | doors |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming and doors that open (2026-12-05) built | doors that close behind a character, a key holder that unlocks |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
-| M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels whole at every text size (2026-12-05) done | the key lists of a bindings row cut short at 150 %, pack fonts |
+| M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05) done | pack fonts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -308,8 +308,8 @@ Worlds of real size, made of reusable parts, by anyone.
 - The first pack, "nature": terrain materials, skies and props from VisionCraft's asset library,
   and the plant species moved out of the engine. Not built yet.
 - A second example game, a small puzzle of GameCraft's own design that loads no pack: the guard
-  that the engine assumes no genre. Not built yet: *Stackfall* (*Versatile engine*) is that
-  puzzle.
+  that the engine assumes no genre: *Stackfall* (*Versatile engine*), done 2026-12-05
+  (`examples/stackfall`).
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
 a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
@@ -1111,13 +1111,20 @@ Open, in this order:
   a Blender (never in CI), and `the_mannequin_stands_where_the_base_body_stood` prints the
   joints' deviation (0 m). The base body and its script stay in the repository for now
   (`tools/characters/README.md`).
-- **Import guarantees** (first, because every later item stands on them): state and test what
+- ~~**Import guarantees**~~ (first, because every later item stands on them): state and test what
   is assumed (Y up, metres, -Z forward, no conversion); read `KHR_texture_transform`, emissive
   textures and `KHR_materials_transmission` instead of ignoring them silently; read the file's
   `TANGENT` attribute for normal maps (the exporter writes MikkTSpace tangents) and generate
   MikkTSpace tangents when it is missing; a warning that names the file, the mesh and the
   feature for anything left out (an unread extension, a `data:` URI, WebP/KTX2, Draco or
   meshopt), never a silent grey or placeholder result.
+  Done 2026-12-05, but for two pieces: the conventions stated and tested (`design/projects.md`,
+  *What a glTF file may assume*), `KHR_texture_transform` applied, `KHR_materials_transmission`
+  drawn as thin glass, and one pass over a file (`gamecraft_project::features`) that `model.check`,
+  `asset.list` and a picture's `problems` share, naming the mesh, material, texture and feature
+  left out or approximated. Open: emissive textures and the file's tangents need VisionCraft
+  first (an emissive map on a material, a tangent per vertex on a mesh); until then each is a
+  note per material, never silent.
 - ~~**A model check command**~~ done 2026-12-03: `model.check {path, picture?}` (a host
   command, native only) and `gamecraft-cli model check FILE [--picture PNG]` load a single
   model file headlessly and report what the engine will do with it: nodes, sockets, clips,
@@ -1285,7 +1292,11 @@ client, joining from a browser; several game masters and many players in one wor
 **Done when:** a headless server runs a world for two players in browsers and a game master;
 entities and components replicate, each client predicts its own character and agrees with the
 server's state hash, a player joins late and one who dropped comes back; the networked example
-plays to the end. Nothing of it is built yet: a design (`design/networking.md`) comes first.
+plays to the end. Nothing of it is built yet. The design is written (2026-12-05,
+`design/networking.md`, a proposal): an input-authoritative server whose journal every client
+simulates, prediction with rollback, a hash check every 60 ticks and a snapshot at join, on
+WebSocket; six steps from an oracle without a socket to the networked example. Its forks are
+the developer's (`decisions.md`, *Open*).
 
 ## M10: Interface
 
@@ -1653,6 +1664,7 @@ top-down arcade game, a racer on the vehicles, a short platformer).
 1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
+   **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
    thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
    (`examples/tumble`).

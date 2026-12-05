@@ -19,6 +19,7 @@ mod concealment;
 mod cover;
 mod cover_plants;
 mod determinism;
+mod doors;
 mod down_after;
 mod events;
 mod face;

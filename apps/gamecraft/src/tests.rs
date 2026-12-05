@@ -5829,7 +5829,16 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     );
     game.input(Input::KeyT, false);
     // Escape while a rebind waits calls it off and keeps the menu open; the same row again
-    // too. Another control waits; a mouse button is a key too.
+    // too. Another control waits; a mouse button is a key too. Laid out again: with one key
+    // instead of three the row of `run` is one line now, and the rows below it moved up.
+    let run = game
+        .menu_placed()
+        .unwrap()
+        .rows_of("controls")
+        .iter()
+        .find(|row| row.id == "run")
+        .unwrap()
+        .area;
     game.menu_click(at(run.centre()));
     assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
     escape(&mut game);
@@ -5923,6 +5932,186 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert!(game.menu_open(), "the window decides when it closes");
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
+}
+
+/// The key lists of the controls are whole at every text size up to 150 % (`design/ui.md`,
+/// the paragraph on a measured bindings row): every action of the engine's own controls,
+/// with the driving mode's keys as a window shows them while the player drives, in English
+/// and in Dutch, at 100, 125 and 150 % in three window sizes, whatever the scroll. A list of
+/// keys that does not fit a row wraps at a key over more lines, as a long label wraps at a
+/// word, and the row grows; only at 200 %, beyond the room of the list, is a key list cut,
+/// with an ellipsis on its last line. Checked on the placed rows, which are what the picture
+/// draws and the window hit-tests.
+#[test]
+fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent() {
+    use gamecraft_project::Palette;
+    use gamecraft_project::menu::ElementKind;
+    use gamecraft_render::menu::{EguiMeasure, Measure, place};
+    use std::collections::BTreeSet;
+    let (mut game, _, _, _) = looting_game();
+    gamecraft_engine::controls::install_driving(game.host_mut().controls_mut(), true);
+    let measure = EguiMeasure::default();
+    let mut keys_wrapped = 0;
+    let mut cut_at_200 = 0;
+    let mut rows_laid_out = 0;
+    for lang in ["en", "nl-BE"] {
+        execute(&mut game, "ui.setting", json!({"lang": lang}));
+        game.session_mut().ui_open_menu("pause", None).unwrap();
+        let view = game.host().menu_view().expect("the pause menu is open");
+        let actions = view
+            .columns
+            .iter()
+            .flat_map(|c| c.iter())
+            .find(|e| e.kind == ElementKind::Bindings)
+            .map(|e| e.rows.clone())
+            .expect("the controls");
+        assert!(actions.len() >= 66, "{} actions", actions.len());
+        let bound = actions.iter().filter(|a| !a.keys.is_empty()).count();
+        assert!(bound >= 36, "{bound} actions with keys");
+        let not_bound = view.text("menu.not_bound").to_string();
+        let keys_of = |action: &gamecraft_project::menu::ElementRow| {
+            if action.keys.is_empty() {
+                not_bound.clone()
+            } else {
+                action.keys.join(" / ")
+            }
+        };
+        for size in [[1280.0, 720.0], [640.0, 360.0], [1920.0, 1080.0]] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let theme = gamecraft_render::Theme::new(Palette::Default, scale);
+                let mut view = view.clone();
+                let mut scroll = 0usize;
+                let mut seen = BTreeSet::new();
+                loop {
+                    view.scroll = scroll as u32;
+                    let placed = place(&view, size, &theme, &measure);
+                    let controls = placed.element("controls").expect("the controls are drawn");
+                    assert!(!controls.rows.is_empty(), "{lang} {size:?} {scale}");
+                    for placed_row in &controls.rows {
+                        let action = &actions[placed_row.index];
+                        seen.insert(action.id.clone());
+                        let whole = keys_of(action);
+                        let lines = &placed_row.text.keys;
+                        assert!(!lines.is_empty(), "{}: no keys", action.id);
+                        for line in lines.iter() {
+                            assert!(
+                                measure.width(&line.text, placed.caps * line.size)
+                                    < placed_row.area.w,
+                                "{lang} {size:?} {scale} {}: {line:?} runs over the row",
+                                action.id
+                            );
+                        }
+                        let joined = lines
+                            .iter()
+                            .map(|line| line.text.trim_end_matches(" /").trim_end())
+                            .collect::<Vec<&str>>()
+                            .join(" / ");
+                        if scale <= 1.5 {
+                            assert_eq!(
+                                joined, whole,
+                                "{lang} {size:?} {scale} {}: the key list is cut",
+                                action.id
+                            );
+                            assert_eq!(
+                                placed_row.text.label, action.text,
+                                "{lang} {size:?} {scale} {}: the label is cut",
+                                action.id
+                            );
+                        } else if joined != whole {
+                            // At 200 % a cut is on the last line and ends with the ellipsis;
+                            // the lines before it are whole keys.
+                            cut_at_200 += 1;
+                            let last = &lines.last().unwrap().text;
+                            assert!(
+                                last.ends_with('\u{2026}') && !whole.ends_with('\u{2026}'),
+                                "{lang} {size:?} {scale} {}: {lines:?} for {whole:?}",
+                                action.id
+                            );
+                            assert!(
+                                lines
+                                    .iter()
+                                    .take(lines.len() - 1)
+                                    .all(|line| !line.text.contains('\u{2026}')),
+                                "{lines:?}"
+                            );
+                        }
+                        if lines.len() > 1 {
+                            keys_wrapped += 1;
+                            assert!(
+                                lines
+                                    .iter()
+                                    .take(lines.len() - 1)
+                                    .all(|line| line.text.ends_with(" /")),
+                                "{lang} {size:?} {scale} {}: {lines:?}",
+                                action.id
+                            );
+                            // The row grew: taller than a row, as tall as its lines.
+                            assert!(
+                                placed_row.area.h > placed.caps * 1.9 * 1.2,
+                                "{:?}",
+                                placed_row.area
+                            );
+                            assert_eq!(
+                                placed_row.text.lines(),
+                                placed_row.text.label_lines + lines.len()
+                            );
+                        }
+                        // Nothing of the list crosses into the foot.
+                        assert!(
+                            placed_row.area.y + placed_row.area.h <= placed.refusal.y + 0.01,
+                            "{lang} {size:?} {scale} {}: {:?}",
+                            action.id,
+                            placed_row.area
+                        );
+                        rows_laid_out += 1;
+                    }
+                    let first = placed.list.first;
+                    if first + placed.list.fits >= placed.list.total {
+                        break;
+                    }
+                    scroll = first + placed.list.fits;
+                }
+                assert_eq!(
+                    seen.len(),
+                    actions.len(),
+                    "{lang} {size:?} {scale}: the scroll reaches every action"
+                );
+            }
+        }
+        // The window's hit test is this layout: at 150 % on a 1280 x 720 picture the rows
+        // the window places are the rows the picture draws, keys wrapped and all.
+        execute(
+            &mut game,
+            "ui.setting",
+            json!({"lang": lang, "ui_scale": 1.5}),
+        );
+        let _ = game.menu_frame(1280, 720);
+        let window = game.menu_placed().expect("the menu is open");
+        let view = game.host().menu_view().expect("the menu is open");
+        let picture = place(
+            &view,
+            [1280.0, 720.0],
+            &gamecraft_render::Theme::new(Palette::Default, 1.5),
+            &EguiMeasure::default(),
+        );
+        assert_eq!(window.caps, picture.caps);
+        assert_eq!(window.row_lines, picture.row_lines);
+        let rows = |placed: &gamecraft_render::menu::Placed| {
+            placed
+                .rows_of("controls")
+                .iter()
+                .map(|row| (row.id.clone(), row.area, row.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&window), rows(&picture));
+        assert!(
+            rows(&window).iter().any(|row| row.2.keys.len() > 1),
+            "a key list wraps in the window's layout"
+        );
+    }
+    assert!(rows_laid_out > 1000, "{rows_laid_out} rows laid out");
+    assert!(keys_wrapped > 0, "no key list wrapped");
+    assert!(cut_at_200 > 0, "at 200 % no key list was cut");
 }
 
 /// A menu of a file is clicked the same way as the pause menu: every row sends the `ui.act`

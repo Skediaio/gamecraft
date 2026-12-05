@@ -638,6 +638,11 @@ measures and carries. Angles in degrees at the commands, radians in the adapter.
   the same at its fence. An entity that goes takes the joints that held on to it along, and a
   body that is lost takes its own joint and those that held other bodies to it, so the running
   world stays one a document may hold.
+- **Doors.** A door a character opens is not a body on a hinge: it is the `door` component,
+  whose panel the simulation turns by its own animation, a fixed collider that is moved
+  (`design/navigation.md`, *Doors*; `docs/decisions.md`, 2026-12-04). A joint makes a door a
+  physical thing that is pushed, swung and slammed, as the scene's door is; an entity has
+  either a `body` with a `joint` or a `door`, never both.
 - **Open.** A joint's zero pose is not in the document: a kept world's joints start again at
   zero where the bodies then stand. A document-level reference pose (or writing the derived
   frames into the document at `sim.stop {keep}`) is a decision for the orchestrator.

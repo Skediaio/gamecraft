@@ -8,11 +8,15 @@
 //! rebind is `input.bind`, and the controls are the host's, not the document's.
 //!
 //! **The session has no pause.** The simulation runs on while a menu is open; a window that
-//! has a pause of its own may use it meanwhile.
+//! has a pause of its own may use it meanwhile, and does so for a menu whose file says
+//! `pause` ([`Session::menu_pauses`]): a game's own start, pause and game-over screens.
+//! A menu whose file says `opens` shows itself while its condition over the world's variables
+//! holds ([`Session::sync_menus`]): a game-over screen a pack's script brings up.
 
 use crate::controls::{ActionMap, Binding, Listed, Owner, Source};
 use crate::session::Session;
 use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, Values};
+use gamecraft_world::Condition;
 use serde_json::{Value, json};
 
 /// Most rows a menu's list is scrolled past: one less than the longest list a host may
@@ -41,6 +45,8 @@ pub(crate) struct OpenMenu {
     pub(crate) scroll: u32,
     /// Quit was asked and not yet taken ([`Session::take_quit`]).
     pub(crate) quit: bool,
+    /// Restart was asked and not yet taken ([`Session::take_restart`]).
+    pub(crate) restart: bool,
 }
 
 impl Session {
@@ -179,6 +185,91 @@ impl Session {
             .is_some_and(|m| std::mem::take(&mut m.quit))
     }
 
+    /// Asks the game to play again from the document (`ui.act` with `restart`): a window
+    /// restarts the simulation at its next frame, as its own restart does; a host that no
+    /// window draws restarts it at once ([`Self::take_restart`]).
+    pub fn menu_ask_restart(&mut self) {
+        if let Some(menu) = self.ui.menu.as_mut() {
+            menu.restart = true;
+        }
+    }
+
+    /// Takes the request to restart the game (`ui.act` with `restart`): `true` once for each.
+    pub fn take_restart(&mut self) -> bool {
+        self.ui
+            .menu
+            .as_mut()
+            .is_some_and(|m| std::mem::take(&mut m.restart))
+    }
+
+    /// Whether the open menu makes the game wait: its file says `pause`, and a window that
+    /// steps the simulation itself holds its ticks until the menu closes. The session has no
+    /// pause of its own: a host that is asked for a tick gets one.
+    pub fn menu_pauses(&self) -> bool {
+        self.ui
+            .menu
+            .as_ref()
+            .and_then(|m| self.menus.get(&m.id))
+            .is_some_and(|e| e.menu.pause)
+    }
+
+    /// Whether `condition`, as a trigger reads it, holds for the world now (a comparison or
+    /// an objective from the document, an expression against the running world). The error is
+    /// the sentence of `what`. A menu's `opens` is read through this.
+    pub fn condition_holds(&self, what: &str, condition: &Condition) -> Result<bool, String> {
+        crate::expr::holds(
+            self,
+            self.current_world(),
+            &mut None,
+            what,
+            condition,
+            None,
+            None,
+        )
+    }
+
+    /// Brings the menus a condition opens ([`Catalog::opening`]) in line with the world: the
+    /// first whose condition holds is opened when no menu is open, and the open menu is
+    /// closed when its condition no longer holds (a start screen the game left, a game-over
+    /// screen played away from). A condition that fails to read holds nothing. Whether a
+    /// menu opened or closed: a host calls it each time the world may have changed, before
+    /// it steps or draws.
+    pub fn sync_menus(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(menu) = self.ui.menu.clone() {
+            let opens = self
+                .menus
+                .get(&menu.id)
+                .and_then(|e| e.menu.opens.as_ref())
+                .cloned();
+            if let Some(opens) = opens {
+                let what = format!("the {} menu's `opens`", menu.id);
+                if !self.condition_holds(&what, &opens).unwrap_or(false) {
+                    self.ui_close();
+                    changed = true;
+                }
+            }
+        }
+        if self.ui.menu.is_none() {
+            let open = self
+                .menus
+                .opening()
+                .find(|menu| {
+                    let what = format!("the {} menu's `opens`", menu.id);
+                    menu.opens
+                        .as_ref()
+                        .is_some_and(|opens| self.condition_holds(&what, opens).unwrap_or(false))
+                })
+                .map(|menu| menu.id.clone());
+            if let Some(id) = open
+                && self.show_menu(&id, None, false).is_ok()
+            {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// The HUD profiles a menu lists (the ones the world allows), their names in the
     /// language in use, the one in use and the default.
     pub fn menu_profiles(&self) -> (Vec<ProfileRow>, String, Option<String>) {
@@ -223,6 +314,13 @@ impl Session {
             refusal,
             scroll,
             quit: self.ui.menu.as_ref().is_some_and(|m| m.quit),
+            restart: self.ui.menu.as_ref().is_some_and(|m| m.restart),
+            vars: self
+                .current_world()
+                .vars
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_json()))
+                .collect(),
         }
     }
 
@@ -275,6 +373,7 @@ impl Session {
         let texts = self.texts();
         let mut view = entry.menu.view(screen, &values, actions, &texts);
         view.texts = values.words.clone();
+        view.pause = entry.menu.pause;
         Ok(view)
     }
 

@@ -2,7 +2,8 @@
 //! (`docs/releasing.md`, *Exporting a game*). The window's page is built here as Trunk builds
 //! it (`apps/gamecraft/README.md`): the window crate for `wasm32-unknown-unknown`, bound with
 //! the wasm-bindgen CLI the workspace pins; the page is the window's own `index.html` with
-//! Trunk's one link replaced by the module of this build. The two files are named after the
+//! Trunk's one link replaced by the module of this build and, under the game's title, the
+//! `<meta>` that names the bundle's marker ([`GAME_META`]). The two files are named after the
 //! hash of the wasm, so a new export is a new file for a browser's cache.
 //!
 //! [`page`] and [`named`] are pure; [`build`] runs cargo, wasm-bindgen and, when it is on
@@ -16,12 +17,19 @@ use std::process::Command;
 const PAGE: &str = include_str!("../../../apps/gamecraft/index.html");
 /// The one line of the page Trunk replaces by the module it builds.
 const TRUNK_LINK: &str = r#"<link data-trunk rel="rust" data-bin="gamecraft" data-wasm-opt="z" />"#;
-/// The title of the window's own page, replaced by the game's name.
+/// The title of the window's own page, replaced by the game's name and the line under it that
+/// says the page starts a bundled game.
 const TITLE: &str = "<title>GameCraft</title>";
+/// The `<meta>` of a page that starts a bundled game, the window's own page without it: its
+/// content names the marker beside the page, and the window asks for it only when the page
+/// names it (`gamecraft::bundled::page_marker`, `apps/gamecraft/src/bundled.rs`). The window's
+/// own page asks for nothing, so a plain build has no request to answer with a 404.
+pub const GAME_META: &str = "gamecraft-game";
 
 /// The page of a game named `name` that starts the window from `js`, which loads `wasm`
-/// (the names [`named`] gives): the window's page with Trunk's link replaced. The error names
-/// what changed in the page.
+/// (the names [`named`] gives): the window's page with Trunk's link replaced and, under the
+/// game's title, the `<meta>` ([`GAME_META`]) that names the bundle's marker beside the page.
+/// The error names what changed in the page.
 pub fn page(name: &str, js: &str, wasm: &str) -> Result<String, String> {
     page_of(PAGE, name, js, wasm)
 }
@@ -39,7 +47,11 @@ fn page_of(source: &str, name: &str, js: &str, wasm: &str) -> Result<String, Str
         (
             "the title",
             TITLE,
-            &format!("<title>{}</title>", escaped(name)),
+            &format!(
+                "<title>{}</title>\n  <meta name=\"{GAME_META}\" content=\"{}\">",
+                escaped(name),
+                super::bundle::MARKER
+            ),
         ),
     ] {
         match page.matches(from).count() {
@@ -294,6 +306,16 @@ mod tests {
             html.contains("<title>Skirmish &amp; co &lt;test&gt;</title>"),
             "{html}"
         );
+        // Under the title, the line that says the page starts a bundled game and names its
+        // marker: the window asks for it only when the page names it.
+        assert!(
+            html.contains(&format!(
+                "</title>\n  <meta name=\"{GAME_META}\" content=\"{}\">",
+                super::super::bundle::MARKER
+            )),
+            "{html}"
+        );
+        assert_eq!(html.matches(GAME_META).count(), 1, "one meta, {html}");
         // Everything else is the window's page.
         assert_eq!(
             html.matches("gc-status").count(),

@@ -67,6 +67,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "skirmish-playthrough",
             "hollow-bell-playthrough",
             "tumble-playthrough",
+            "stackfall-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -89,6 +90,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-seats",
             "character-body-lanes",
             "vault-wall",
+            "door-patrol",
             "hurting-fall",
             "swim-across",
             "expressions",
@@ -477,6 +479,56 @@ fn the_vault_scenario_hashes_its_presses_its_ticks_and_its_landings() {
     assert_eq!(labels(&o), expected);
 }
 
+/// The doors (`door-patrol`) hash the door at rest, each swing every ten ticks and as
+/// `door.inspect` reads it at each end, the refusal of a locked gate and the event of the try,
+/// the refusal of a closing on a character, the orders of a patrol through the locked and the
+/// unlocked gate, the patrol every ten ticks, the door it opened, where it arrived and every
+/// door at the end.
+#[test]
+fn the_door_scenario_hashes_its_swings_its_events_its_refusals_and_the_patrol() {
+    let o = outcome("door-patrol");
+    let expected: Vec<String> = ["Door at rest"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain((0..4).map(|i| format!("open {i} tick {}", 11 + i * 10)))
+        .chain(["Door open".to_owned()])
+        .chain((0..4).map(|i| format!("close {i} tick {}", 51 + i * 10)))
+        .chain([
+            "Door closed".to_owned(),
+            "refused".to_owned(),
+            "locked tried".to_owned(),
+        ])
+        .chain((0..4).map(|i| format!("gate {i} tick {}", 92 + i * 10)))
+        .chain(["Gate open".to_owned(), "blocked".to_owned()])
+        .chain((0..4).map(|i| format!("shut {i} tick {}", 133 + i * 10)))
+        .chain([
+            "Gate closed".to_owned(),
+            "locked: round through the door".to_owned(),
+            "unlocked: through the gate".to_owned(),
+        ])
+        .chain((0..30).map(|i| format!("patrol {i} tick {}", 174 + i * 10)))
+        .chain([
+            "patrol opened".to_owned(),
+            "Keeper arrived".to_owned(),
+            "doors".to_owned(),
+        ])
+        .collect();
+    assert_eq!(labels(&o), expected);
+    // The locked gate is no way on the mesh: the order goes round through the door; the
+    // unlocked gate is the way.
+    let hash_of = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_default()
+    };
+    assert_ne!(
+        hash_of("locked: round through the door"),
+        hash_of("unlocked: through the gate")
+    );
+}
+
 #[test]
 fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
     let o = outcome("hurting-fall");
@@ -674,6 +726,16 @@ fn the_hollow_bell_playthrough_is_won() {
     assert_eq!(o.hashes[48].0, "tick 2880");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective escape");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_stackfall_playthrough_is_won() {
+    let o = outcome("stackfall-playthrough");
+    assert_eq!(o.hashes.len(), 10 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[10].0, "tick 600");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective five");
     assert_eq!(won, "done");
 }
 

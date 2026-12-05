@@ -1,0 +1,16 @@
+{
+  "gamecraft_pack": 1,
+  "id": "stackfall",
+  "name": "Stackfall",
+  "version": "0.1.0",
+  "worlds": [
+    "well"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/stackfall.json"
+    ],
+    "default": "stackfall"
+  }
+}

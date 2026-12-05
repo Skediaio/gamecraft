@@ -32,6 +32,7 @@ binary_id(=gamecraft-render::held_item) |
 binary_id(=gamecraft-render::held_view) |
 binary_id(=gamecraft-render::horizon_blocks) |
 binary_id(=gamecraft-render::impact_marks) |
+binary_id(=gamecraft-render::import) |
 binary_id(=gamecraft-render::lamp_metering) |
 binary_id(=gamecraft-render::lod) |
 binary_id(=gamecraft-render::lod_twins) |
@@ -66,6 +67,7 @@ binary_id(=gamecraft-cli::gpu) |
 binary_id(=gamecraft-cli::guide) |
 binary_id(=gamecraft-cli::reimport) |
 binary_id(=gamecraft-cli::sights) |
+binary_id(=gamecraft-cli::stackfall_pictures) |
 binary_id(=gamecraft-cli::tumble_pictures) |
 binary_id(=gamecraft-cli::world_file_pack)
 '''

@@ -96,6 +96,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "held_view", 292),
     gpu("gamecraft-render", "horizon_blocks", 128),
     gpu("gamecraft-render", "impact_marks", 297),
+    gpu("gamecraft-render", "import", 110),
     gpu("gamecraft-render", "lamp_metering", 39),
     gpu("gamecraft-render", "lod", 749),
     gpu("gamecraft-render", "lod_twins", 64),
@@ -130,6 +131,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "guide", 47),
     gpu("gamecraft-cli", "reimport", 74),
     gpu("gamecraft-cli", "sights", 60),
+    gpu("gamecraft-cli", "stackfall_pictures", 20),
     gpu("gamecraft-cli", "tumble_pictures", 20),
     gpu("gamecraft-cli", "world_file_pack", 84),
 ];

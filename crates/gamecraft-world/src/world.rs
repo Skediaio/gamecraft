@@ -836,6 +836,7 @@ impl World {
         let mut doomed = gone.clone();
         doomed.extend(children.iter().copied());
         self.unjoint(&doomed);
+        self.unkey(&doomed);
         self.unlist_all(&gone);
         let removed = self.entities.remove(id)?;
         for child in children {
@@ -875,6 +876,7 @@ impl World {
         let held: Vec<EntityId> = doomed.iter().flat_map(|id| self.contents(*id)).collect();
         doomed.extend(held);
         self.unjoint(&doomed);
+        self.unkey(&doomed);
         self.unlist_all(&doomed);
         let count = doomed.len();
         for id in doomed {
@@ -893,6 +895,31 @@ impl World {
                 entity.remove_component("joint");
             }
         }
+    }
+
+    /// Takes the `key` off every door that stays and names one of `gone`: the item that
+    /// unlocked it is leaving, and a door does not keep a key to nothing. The door stays
+    /// as it is, locked or not; `door.unlock` still moves it.
+    fn unkey(&mut self, gone: &BTreeSet<EntityId>) {
+        let gone: Vec<EntityId> = gone.iter().copied().collect();
+        for id in self.keyed_to(&gone) {
+            if let Some(door) = self.entities.get_mut(id).and_then(Entity::door_mut) {
+                door.key = None;
+            }
+        }
+    }
+
+    /// The entities whose door names one of `gone` as its key, in id order: the entities a
+    /// removal can leave with a key to nothing, checked as by [`World::validate_change`].
+    pub fn keyed_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.door()
+                    .is_some_and(|door| door.key.is_some_and(|k| gone.contains(&k)))
+            })
+            .map(|e| e.id)
+            .collect()
     }
 
     /// The entities whose joint names one of `gone`, in id order: the entities a removal (of
@@ -1531,6 +1558,7 @@ impl World {
                 if !changes.removed.is_empty() {
                     keys = merged(keys, self.referring_to(&changes.removed));
                     keys = merged(keys, self.jointed_to(&changes.removed));
+                    keys = merged(keys, self.keyed_to(&changes.removed));
                 }
                 if let Some(before) = before {
                     // An entity that lost its body leaves a joint to it with nothing to hold.
@@ -1562,6 +1590,7 @@ impl World {
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
@@ -1577,6 +1606,7 @@ impl World {
                 }
                 self.check_bodies(self.entities.values())?;
                 self.check_joints(self.entities.values())?;
+                self.check_doors(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
                 self.entities.len()
             }
@@ -1797,6 +1827,40 @@ impl World {
                         "that entity has no `body` component, and a joint joins two rigid bodies; \
                          give it one first (body.add), name another, or leave `other` out to \
                          joint it to the world",
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The doors of the entities `checked`: each names, when it names a key, an entity that
+    /// is in the world and has an `item` component.
+    fn check_doors<'a>(&self, checked: impl Iterator<Item = &'a Entity>) -> Result<(), WorldError> {
+        for entity in checked {
+            let Some(door) = entity.door() else {
+                continue;
+            };
+            let Some(key) = door.key else {
+                continue;
+            };
+            let ctx = Ctx::entity(entity.id);
+            match self.entities.get(key) {
+                None => {
+                    return Err(ctx.invalid(
+                        "door.key",
+                        key,
+                        "no entity of this world has that id; name an entity that has an `item` \
+                         component, or leave the key out",
+                    ));
+                }
+                Some(named) if named.item().is_none() => {
+                    return Err(ctx.invalid(
+                        "door.key",
+                        format!("entity {key}"),
+                        "that entity has no `item` component, and a key is an item a character \
+                         holds; give it one first (item.add), name another, or leave the key out",
                     ));
                 }
                 Some(_) => {}

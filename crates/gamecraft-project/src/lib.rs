@@ -48,6 +48,7 @@ pub mod bake;
 pub mod canonical;
 pub mod cells;
 mod error;
+pub mod features;
 mod fields;
 pub mod geotiff;
 pub mod graphs;

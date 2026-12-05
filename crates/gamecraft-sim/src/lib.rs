@@ -253,6 +253,7 @@ pub mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod doors;
 pub mod drive;
 mod events;
 pub mod falls;
@@ -297,6 +298,7 @@ pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use doors::DoorState;
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
@@ -895,6 +897,9 @@ pub enum SimError {
     /// The world has no `sound` settings, so a sound a command starts would not be heard
     /// ([`Sim::emit_sound`]).
     NoSound,
+    /// A door does not move as asked ([`Sim::door_move`]): the sentence says why (no door,
+    /// out of reach, locked without the key).
+    Door(String),
 }
 
 impl fmt::Display for SimError {
@@ -957,6 +962,7 @@ impl fmt::Display for SimError {
                 "the world has no sound settings, so nothing is heard by level and a sound a \
                  command starts would reach no ear; give them with sound.set"
             ),
+            Self::Door(why) => f.write_str(why),
         }
     }
 }
@@ -1188,6 +1194,13 @@ pub struct Sim {
     /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
     /// itself is).
     climb_asks: BTreeMap<EntityId, [f64; 3]>,
+    /// The doors of the running world, by entity: where each panel is on its swing
+    /// ([`doors`]). In the state hash; the pose the ticks write into the entity is not in the
+    /// static text.
+    doors: BTreeMap<EntityId, doors::DoorMind>,
+    /// The characters whose behaviour asks for a door this tick, with the door it reached on
+    /// its route ([`doors`]). Decided every tick; not in the state hash (the swing is).
+    door_asks: BTreeMap<EntityId, EntityId>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, where it started), in order.
@@ -1512,6 +1525,8 @@ impl Sim {
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
             climb_asks: BTreeMap::new(),
+            doors: BTreeMap::new(),
+            door_asks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
             strides: BTreeMap::new(),
@@ -3669,6 +3684,7 @@ impl Sim {
                 revealed: &self.revealed,
                 inputs: &self.inputs,
                 solids: &self.solids,
+                doors: &self.doors,
                 covers: &covers,
                 tick: self.tick,
                 teams: &teams,
@@ -3687,6 +3703,7 @@ impl Sim {
         self.wanted.clear();
         self.steering.clear();
         self.climb_asks.clear();
+        self.door_asks.clear();
         for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
             for said in &decision.problems {
@@ -3709,6 +3726,12 @@ impl Sim {
                 && link.kind == LinkKind::Ladder
             {
                 self.climb_asks.insert(id, link.landing);
+            }
+            if let Some(link) = decision.link
+                && link.kind == LinkKind::Door
+                && let Some(door) = link.entity
+            {
+                self.door_asks.insert(id, door);
             }
             if let Some(steer) = steer {
                 self.steers.insert(id, steer);
@@ -4243,6 +4266,7 @@ impl Sim {
             self.count_kits();
             self.think();
             self.drive_all();
+            self.swing_doors();
             self.turn_all();
             self.adjust_stances();
             self.adjust_paces();
@@ -5309,18 +5333,31 @@ impl Sim {
                         &self.watch.interactables,
                     )
                 {
-                    // A press beside a vehicle with seats is `vehicle.enter`: the nearest free
-                    // seat in reach, or the problem says why not.
-                    let vehicle = self
-                        .world
-                        .entity(target)
-                        .is_some_and(|e| events::is_a_seat_holder(&self.world, e));
-                    if vehicle {
-                        if let Err(why) = self.enter(id, target, None) {
-                            self.problem(why.to_string());
+                    // A door is worked by the press: it swings open or closed from the next
+                    // tick, or the refusal is the event's to say (locked: `door_locked_refused`).
+                    if is_door(&self.world, target) {
+                        let _ = self.door_move(id, target, gamecraft_world::DoorWant::Toggle);
+                        if self
+                            .world
+                            .entity(target)
+                            .is_some_and(|e| e.interactable().is_some())
+                        {
+                            mine.push((target, 2, EventKind::Interact { who: id, target }));
                         }
                     } else {
-                        mine.push((target, 2, EventKind::Interact { who: id, target }));
+                        // A press beside a vehicle with seats is `vehicle.enter`: the nearest free
+                        // seat in reach, or the problem says why not.
+                        let vehicle = self
+                            .world
+                            .entity(target)
+                            .is_some_and(|e| events::is_a_seat_holder(&self.world, e));
+                        if vehicle {
+                            if let Err(why) = self.enter(id, target, None) {
+                                self.problem(why.to_string());
+                            }
+                        } else {
+                            mine.push((target, 2, EventKind::Interact { who: id, target }));
+                        }
                     }
                 }
             }
@@ -5413,6 +5450,7 @@ impl Sim {
         changes: Option<gamecraft_world::Changes>,
         keep_ground: bool,
     ) -> Result<(), SimError> {
+        let mut world = world;
         let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
         let checked = match &changes {
             // The running world is valid, so what it validated before needs no look again.
@@ -5471,6 +5509,16 @@ impl Sim {
         }
         // The world before the take-over.
         let running = self.world.clone();
+        // The doors: where each panel is on its swing is kept, and written where the panel
+        // stands into the world taken over, before anything below reads it.
+        self.sync_doors(
+            Some(&running),
+            changes
+                .as_ref()
+                .map(gamecraft_world::Changes::touched)
+                .as_deref(),
+            &mut world,
+        );
         // The weapons a character carries go with its `weapons` component: the slot in the
         // hands and a switch under way stay where a switch put them, unless the document
         // moved `active` itself (a command set it) or no longer has that slot: then the
@@ -5633,6 +5681,7 @@ impl Sim {
                 touched.len().max(checked)
             }
         };
+        self.sync_door_solids(&world);
         // The index starts from the world it is as too (the simulation's while nothing was
         // derived since).
         let index_from: &World = match &changes {
@@ -5781,6 +5830,7 @@ impl Sim {
         // fixed colliders, which exist while a body does. `running` is the world before.
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
+        self.move_door_colliders();
         // Another table of layers gives every named layer another bit: every collider takes
         // the layers its entity names now.
         if running.physics != self.world.physics {
@@ -6573,18 +6623,30 @@ impl Sim {
     /// the change touched and those that waited otherwise, which are together every solid
     /// entity without a collider, so both paths make the same colliders in the same order.
     fn sync_statics(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        // A door whose panel is the same keeps its fixed collider, wherever the panel stands
+        // on its swing: it is moved ([`Sim::move_door_colliders`]), not made again, so the
+        // order of the colliders in the library is the same after a change as after a whole
+        // take-over.
+        let same_panel = |now: &World, id: EntityId| {
+            now.entity(id).zip(before.entity(id)).is_some_and(|(a, b)| {
+                a.door().is_some()
+                    && b.door().is_some()
+                    && a.shape() == b.shape()
+                    && a.scale == b.scale
+            })
+        };
         let renewed: Vec<EntityId> = match touched {
             Some(touched) => self
                 .statics
                 .iter()
                 .copied()
-                .filter(|id| sorted_has(touched, *id))
+                .filter(|id| sorted_has(touched, *id) && !same_panel(&self.world, *id))
                 .collect(),
             None => self
                 .statics
                 .iter()
                 .copied()
-                .filter(|id| self.static_changed(before, *id))
+                .filter(|id| self.static_changed(before, *id) && !same_panel(&self.world, *id))
                 .collect(),
         };
         for id in &renewed {
@@ -6873,6 +6935,7 @@ impl Sim {
         self.hash_vault(&mut hasher);
         self.hash_climb(&mut hasher);
         self.hash_swim(&mut hasher);
+        self.hash_doors(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()
@@ -8278,6 +8341,11 @@ fn radians_per_second(dps: [f64; 3]) -> [f64; 3] {
 /// Radians per second as degrees per second, axis by axis.
 fn degrees_per_second(radians: [f64; 3]) -> [f64; 3] {
     radians.map(rad_to_deg)
+}
+
+/// Whether `target` is a door of `world`: the entity has a `door` component.
+fn is_door(world: &World, target: EntityId) -> bool {
+    world.entity(target).is_some_and(|e| e.door().is_some())
 }
 
 #[cfg(test)]

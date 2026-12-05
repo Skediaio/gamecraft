@@ -2399,6 +2399,25 @@ impl Physics {
         Ok(())
     }
 
+    /// Puts the fixed body of entity `id` (with its collider) at `pose` at once: a door's
+    /// panel where its swing has it. It stays fixed; nothing wakes. [`SimError::NoBody`]
+    /// when the entity has no fixed body.
+    pub fn move_fixed(&mut self, id: EntityId, pose: Pose) -> Result<(), SimError> {
+        let pose = check_pose(id, pose)?;
+        let Some(&handle) = self.bodies.get(&id) else {
+            return Err(SimError::NoBody(id));
+        };
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        if body.is_dynamic() {
+            return Err(SimError::NoBody(id));
+        }
+        body.set_translation(vector(pose.position), false);
+        body.set_rotation(rotation(pose.rotation), false);
+        Ok(())
+    }
+
     /// Puts the dynamic body of entity `id` at `pose` at once, waking it; its velocity stays.
     pub fn teleport(&mut self, id: EntityId, pose: Pose) -> Result<(), SimError> {
         let pose = check_pose(id, pose)?;

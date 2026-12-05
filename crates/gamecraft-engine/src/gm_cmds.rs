@@ -1103,7 +1103,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 
 /// Adds `walk` to every ordered character that walks the mesh: what became of its way. While
 /// editing nothing is planned yet (the ways are when the simulation starts).
-fn describe_walks(result: &mut Value, session: &Session) {
+fn describe_walks(result: &mut Value, session: &mut Session) {
     let Some(sim) = session.live() else {
         return;
     };

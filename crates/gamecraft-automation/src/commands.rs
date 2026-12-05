@@ -706,6 +706,9 @@ impl Host {
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
+            // A command may change a variable a menu's `opens` reads (a script's `var.set`
+            // ends the game): the menus a condition opens follow the world at once.
+            self.session.sync_menus();
             // The rows of the controls a menu lists are the host's: the engine's answer leaves
             // them out.
             if matches!(command, "ui.state" | "ui.open") && self.session.menu_open() {

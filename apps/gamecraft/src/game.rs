@@ -2239,10 +2239,13 @@ impl Game {
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
-    /// flies the game master's camera, stores a changed input, runs the ticks that are due
-    /// (none while paused or stopped) and reads what the scenario tells. Returns the ticks run.
+    /// brings the menus a condition opens in line with the world, flies the game master's
+    /// camera, stores a changed input, runs the ticks that are due (none while paused,
+    /// stopped, or waiting on a menu that makes the game wait) and reads what the scenario
+    /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
+        self.session_mut().sync_menus();
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
@@ -2262,7 +2265,7 @@ impl Game {
         self.acted();
         self.keep_controls();
         self.keep_settings();
-        if !self.session().is_playing() || self.paused {
+        if !self.session().is_playing() || self.paused || self.menu_waits() {
             self.step.reset();
             self.refresh_player();
             let ids = self.character_ids();

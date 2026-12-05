@@ -421,6 +421,14 @@ impl Mixer {
                     *meter += f64::from(added[0] * added[0] + added[1] * added[1]);
                 }
             }
+            // No bus listed, the window having set none yet: every voice is on the one sum
+            // there is, and it sounds whole, as `new` promises.
+            if buses.is_empty()
+                && let Some(sum) = self.sums.first().copied()
+            {
+                left += sum[0];
+                right += sum[1];
+            }
             let base = frame * channels;
             if let Some(first) = out.get_mut(base) {
                 *first += left.clamp(-1.0, 1.0);
@@ -500,6 +508,33 @@ mod tests {
         assert!(mixer.voices.is_empty(), "both ended");
         let (l, r) = pan_gains(0.0);
         assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3 && (r - l).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_mixer_whose_buses_the_window_did_not_set_yet_sounds_its_voices_whole() {
+        // `new` promises every bus at unity until the window says otherwise: the backend
+        // pushes into a fresh mixer before the window's first frame sets its buses.
+        let mut mixer = Mixer::new(10, 2);
+        mixer.push(
+            "effects",
+            voice(sample("a", 10, vec![0.5; 8]), 0, 1.0, -1.0),
+        );
+        let mut out = vec![9.0f32; 4];
+        mixer.render(&mut out);
+        assert_eq!(out, [0.5, 0.0, 0.5, 0.0], "whole, on the left");
+        assert!(mixer.take_levels().is_empty(), "no bus to measure yet");
+        // Set since: the first voice, pushed before there was a bus, is master's and sounds
+        // whole; one pushed on `effects` now goes through the bus's gain.
+        mixer.set_buses(&[
+            ("master".into(), 1.0, None),
+            ("effects".into(), 0.5, Some("master".into())),
+        ]);
+        mixer.push(
+            "effects",
+            voice(sample("b", 10, vec![0.5; 8]), 0, 1.0, -1.0),
+        );
+        mixer.render(&mut out);
+        assert_eq!(out, [0.75, 0.0, 0.75, 0.0], "{:?}", out);
     }
 
     #[test]

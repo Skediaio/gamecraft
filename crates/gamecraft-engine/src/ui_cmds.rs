@@ -997,7 +997,8 @@ fn state_spec() -> CommandSpec {
          value, space, rows: [{id, text, keys: [text], chosen, act}], act, max_rows, min_rows}]], \
          foot: [the same], foot_refusal, profiles: [{id, name, pack}], current, default, actions: \
          [{id, label, label_key, group, keys: [text]}] | null, mixer: [{bus, label, volume}], \
-         rebinding, refusal, scroll, quit}; the inventory screen {for, other, layout (whether a pack lays it \
+         rebinding, refusal, scroll, quit, restart, pause (the game waits while this menu is \
+         open: its file says so)}; the inventory screen {for, other, layout (whether a pack lays it \
          out), panes: {own, other: \
          {kind (container | ground), entity, title, slots: [{container, slot, depth, of, worn, \
          weapon_key, items: [{id, name, prefab, icon, count, mass_kg, feel, rounds, capacity, \
@@ -1042,7 +1043,9 @@ fn act_spec() -> CommandSpec {
          are ui.setting; `rebind` with `action` makes the menu wait for the key pressed, and \
          with `key` too (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; \
          `scroll` moves the controls list `by` rows; `volume` sets the player's own volume of a \
-         `bus` (0 to 1, as the sliders do); `quit` asks the window to close; `open` with `menu` \
+         `bus` (0 to 1, as the sliders do); `quit` asks the window to close; `restart` asks \
+         the game to play again from the document (the simulation stops and starts again; a \
+         window does so at its next frame, a host without one at once); `open` with `menu` \
          (a menu's id) and `screen` (one of its screens) opens it in place of this one, as its \
          button does; `command` with `command` and `params` sends a command as an agent would \
          (what a button of a pack's menu does); `back` returns to the menu this one was opened \
@@ -1053,8 +1056,8 @@ fn act_spec() -> CommandSpec {
                 T::String,
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
                  drop or scroll; on a menu resume, hud, language, text_size, palette, \
-                 reduce_motion, rebind, cancel_rebind, scroll, volume, quit, open, command or \
-                 back.",
+                 reduce_motion, rebind, cancel_rebind, scroll, volume, quit, restart, open, \
+                 command or back.",
             )
             .required()
             .allowed(&[
@@ -1076,6 +1079,7 @@ fn act_spec() -> CommandSpec {
                 "scroll",
                 "volume",
                 "quit",
+                "restart",
                 "open",
                 "command",
                 "back",

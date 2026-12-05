@@ -49,6 +49,14 @@ const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraf
 const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
+/// The Stackfall example, as committed.
+const STACKFALL_WORLD: &str = include_str!("../../../examples/stackfall/world.gamecraft");
+/// The playthrough that wins the Stackfall example: its scripts read the keys, pack the well
+/// into variables and name what they show by index.
+const STACKFALL_PLAYTHROUGH: &str = include_str!("../../../examples/stackfall/playthrough.json");
+/// The Stackfall example is played to 10 s, as its CLI test does (its playthrough wins at
+/// 6 s).
+const STACKFALL_END_S: u64 = 10;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -268,6 +276,18 @@ pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
         TUMBLE_PLAYTHROUGH,
         TUMBLE_END_S,
         "clear",
+    )
+}
+
+/// The Stackfall example won by its playthrough: five lines, the scripts' texts joined,
+/// variables named by index and whole numbers divided, the same natively and as wasm.
+pub fn stackfall(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        STACKFALL_WORLD,
+        STACKFALL_PLAYTHROUGH,
+        STACKFALL_END_S,
+        "five",
     )
 }
 
@@ -1905,6 +1925,235 @@ pub fn vault(hashes: &mut Hashes) -> Result<(), String> {
         })
         .collect();
     hashes.push(("landed".to_owned(), hash_text(&places.join("; "))));
+    Ok(())
+}
+
+/// Steps `swings` times ten ticks of `play`, recording the state hash of each under
+/// `label i tick N`; `tick` is the tick the play is at and counts along.
+fn swing(
+    play: &mut Session,
+    hashes: &mut Hashes,
+    label: &str,
+    swings: usize,
+    tick: &mut u64,
+) -> Result<(), String> {
+    for i in 0..swings {
+        let answer = run(play, "sim.step", &json!({"ticks": 10}))?;
+        *tick += 10;
+        if let Some(hash) = answer.get("hash").and_then(Value::as_str) {
+            hashes.push((format!("{label} {i} tick {tick}"), hash.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// Doors (`docs/design/navigation.md`, *Doors*): a door opened and closed through the
+/// commands, the state hash every ten ticks of each swing and the door as `door.inspect`
+/// reads it at each end; a locked gate a character tries without its key (the command's
+/// refusal and the `door_locked_refused` event, hashed), opened by the character once
+/// unlocked; a closing refused while a character stands in the doorway; and a patrol ordered
+/// through the gate: with the gate locked its way over the mesh is round through the door,
+/// unlocked it is through the gate, which the patrol opens and walks through, hashed every
+/// ten ticks. The panel's pose is the maths crate's own sine and cosine of the swing, so
+/// this is the oracle that a door is the same bits natively and in wasm.
+pub fn door_patrol(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("doors", 47));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Door", "at": [0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]},
+            {"type": "door", "open_s": 0.5}]}),
+    )?;
+    // A wall across the world with two doorways, the door and the gate: the only ways
+    // through it.
+    for (name, x, width) in [
+        ("WallA", -16.225, 31.55),
+        ("WallB", 4.925, 8.95),
+        ("WallC", 21.3, 21.4),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [x, 0, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [width, 3.0, 0.3], "solid": true}]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gate", "at": [10, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [1.2, 2.2, 0.05]},
+            {"type": "door", "open_s": 0.3, "swing_deg": -120, "hinge": "right", "locked": true}]}),
+    )?;
+    for (name, at) in [
+        ("Scout", json!([0, -1.5])),
+        ("Porter", json!([10, -1.5])),
+        ("Blocker", json!([14, 2])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [{"type": "character"}]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Brass key", "at": [5, 5], "components": [{"type": "item"}]}),
+    )?;
+    run(
+        &mut session,
+        "door.set",
+        &json!({"entity": "Gate", "key": "Brass key"}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    // The tick the play is at, for the labels of the swings.
+    let mut tick = 1u64;
+    let at_rest = play
+        .live()
+        .map(|sim| hex(sim.state_hash()))
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    hashes.push(("Door at rest".to_owned(), at_rest));
+    run(&mut play, "door.open", &json!({"entity": "Door"}))?;
+    swing(&mut play, hashes, "open", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door open".to_owned(), hash_text(&inspect.to_string())));
+    run(&mut play, "door.close", &json!({"entity": "Door"}))?;
+    swing(&mut play, hashes, "close", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door closed".to_owned(), hash_text(&inspect.to_string())));
+    // The locked gate: the character's try is refused and heard of.
+    let refused = match play.run("door.open", &json!({"entity": "Gate", "who": "Porter"})) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err("the locked gate opened for a character without its key".to_owned()),
+    };
+    hashes.push(("refused".to_owned(), hash_text(&refused)));
+    let answer = run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    tick += 1;
+    let heard: Vec<String> = answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e.get("event")
+                .is_some_and(|kind| kind == "door_locked_refused")
+        })
+        .map(|e| format!("{:?}", (e.get("who"), e.get("target"))))
+        .collect();
+    hashes.push(("locked tried".to_owned(), hash_text(&heard.join("; "))));
+    run(&mut play, "door.unlock", &json!({"entity": "Gate"}))?;
+    run(
+        &mut play,
+        "door.open",
+        &json!({"entity": "Gate", "who": "Porter"}),
+    )?;
+    swing(&mut play, hashes, "gate", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Gate"}))?;
+    hashes.push(("Gate open".to_owned(), hash_text(&inspect.to_string())));
+    // A character in the open gateway: the gate cannot close on it.
+    run(
+        &mut play,
+        "entity.set",
+        &json!({"id": "Blocker", "at": [10, 0]}),
+    )?;
+    run(&mut play, "sim.step", &json!({"ticks": 1}))?;
+    tick += 1;
+    let blocked = match play.run("door.close", &json!({"entity": "Gate"})) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err("the gate closed on a character in its gateway".to_owned()),
+    };
+    hashes.push(("blocked".to_owned(), hash_text(&blocked)));
+    run(
+        &mut play,
+        "entity.set",
+        &json!({"id": "Blocker", "at": [16, -8]}),
+    )?;
+    run(&mut play, "door.close", &json!({"entity": "Gate"}))?;
+    swing(&mut play, hashes, "shut", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Gate"}))?;
+    hashes.push(("Gate closed".to_owned(), hash_text(&inspect.to_string())));
+    // The patrol: a behaviour that walks the mesh, ordered beyond the gate. Locked, its way
+    // is round through the door (the order says how long); unlocked, through the gate.
+    run(&mut play, "door.lock", &json!({"entity": "Gate"}))?;
+    run(
+        &mut play,
+        "entity.add",
+        &json!({"name": "Keeper", "at": [10, 1.5], "components": [
+            {"type": "character"}, {"type": "behaviour", "path": "nav"}]}),
+    )?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    tick += 1;
+    let order = run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Keeper", "order": "move", "point": [10, -3], "path": "nav"}),
+    )?;
+    hashes.push((
+        "locked: round through the door".to_owned(),
+        hash_text(&order.to_string()),
+    ));
+    run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Keeper", "order": "hold"}),
+    )?;
+    run(&mut play, "door.unlock", &json!({"entity": "Gate"}))?;
+    let order = run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Keeper", "order": "move", "point": [10, -3], "path": "nav"}),
+    )?;
+    hashes.push((
+        "unlocked: through the gate".to_owned(),
+        hash_text(&order.to_string()),
+    ));
+    let mut opened: Vec<String> = Vec::new();
+    for i in 0..30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        tick += 10;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.get("event").is_some_and(|kind| kind == "door_opened"))
+        {
+            opened.push(format!(
+                "{} {:?}",
+                event.get("who").and_then(Value::as_u64).unwrap_or(0),
+                event.get("target").and_then(Value::as_u64),
+            ));
+        }
+        if let Some(hash) = answer.get("hash").and_then(Value::as_str) {
+            hashes.push((format!("patrol {i} tick {tick}"), hash.to_owned()));
+        }
+    }
+    hashes.push(("patrol opened".to_owned(), hash_text(&opened.join("; "))));
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    let keeper = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|all| {
+            all.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some("Keeper"))
+        })
+        .map(|c| format!("{:?}", c.get("position")));
+    hashes.push((
+        "Keeper arrived".to_owned(),
+        hash_text(&keeper.unwrap_or_default()),
+    ));
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    let doors = state.get("doors").map_or(Value::Null, Value::clone);
+    hashes.push(("doors".to_owned(), hash_text(&doors.to_string())));
     Ok(())
 }
 
