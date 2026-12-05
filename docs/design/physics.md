@@ -563,6 +563,69 @@ the physics' own colliders, `query.contacts` from the solver's manifolds after a
   and the impulse. What touched after the tick before is remembered; a resting contact is
   not a new one. The event is a `hit` as a projectile's is, told apart by its `impulse_ns`.
 
+### Joints (2026-12-04)
+
+A joint is a component, document data like the body it needs: `{"type": "joint", "kind": ...}`
+holds the entity's `body` to the `body` of `other` (an id) or, without `other`, to the world.
+The kinds are `fixed`, `revolute` (`axis`, `limits_deg`, `motor`), `prismatic` (`axis`,
+`limits_m`), `spherical` (`cone_deg`, `axis`) and `distance` (`min_m`, `max_m`: a rope has no
+`min_m`). `anchor` is the joint's point in the entity's own frame and `other_anchor` the same
+point in the other's, or in the world. `joint.add`, `joint.set` and `joint.remove` edit the
+document (and the running world, from the next tick); `joint.inspect` reads what a joint
+measures and carries. Angles in degrees at the commands, radians in the adapter.
+
+- **Made where the bodies stand.** The simulation makes a joint the first time it sees it:
+  satisfied at the poses of that moment, its second frame derived from the first
+  (`frame2 = R2^-1 R1 frame1`), so nothing snaps and a hinge's angle, a slider's offset and a
+  cone's swing are 0 there. `other_anchor` left out is the point that meets `anchor`. The
+  library counts body 2 relative to body 1, so the joint's own entity is its second body and
+  the other (or the world) its first: a door's angle and its motor's turn are the door's,
+  relative to what holds it.
+- **The world is a fixed body.** This version of the library has no joint to the world
+  (`ImpulseJointSet::insert` takes two handles), so the adapter makes one fixed body at the
+  origin, without a collider, when the first joint to the world is, and every such joint holds
+  on to it. It is one of the cap's bodies.
+- **Limits.** A hinge's and a slider's are the library's `JointLimits` on the frame's x. A cone
+  is two coupled angular axes (x and y of a frame whose z is the cone's middle): the library's
+  coupled limit is the angle between the frames' z, a true cone. A rope is the three linear
+  axes coupled with `[min, max]`: the distance between the anchors.
+- **The motor.** A hinge's motor is force-based: its damping and its maximum are the
+  document's newton-metres, whatever the mass it drives, so `max_torque_nm` means what it
+  says. The closed form (clamped at the maximum until the error is a radian per second, then an
+  exponential approach with `tau = I / max_torque_nm`) is a test to a tenth of a degree.
+- **What it measures stays.** A change to a body's entity starts the body again at rest where
+  it stands (the rule for bodies), and the library takes a body's joints with it. The
+  simulation remembers each joint's frames from one take-over to the next while its anchors,
+  axis and `other` stay the same, and hands them back when the joint is made again: a limit
+  given to a swinging door counts from where it was hinged. With another anchor, axis, kind or
+  other the joint is made again satisfied where the bodies stand. The take-over of a change is
+  the whole take-over to the bit.
+- **The hash.** A joint is text of the document: it enters the state hash as such, and through
+  the poses of the bodies it moves. A world without a joint hashes as before: every pinned
+  hash stayed. The scene `joints-hinge-rope-chain` of `gamecraft-wasmcheck` (a door on a
+  hinge pushed open, a pendulum on a rope, a chain of three boxes, a `joint.set` while it
+  plays) is the oracle that joints give the same bits natively and in wasm.
+- **What is read back.** `joint.inspect`: the angle (-180 to 180 as the library counts it), the
+  offset, the swing, the distance between the anchors, and the force and the torque the joint
+  carried in the last substep: the library runs its four solver iterations as substeps of
+  `dt / 4` and keeps a joint's impulses of the last one, so the force is that impulse over
+  `dt / 4`. A body hanging at rest from a joint to the world reads its weight.
+- **What the library does to a pin.** A body already moving when it is jointed is pinned where
+  it stands: a door spun about its own centre while hinged at its edge keeps
+  `I / (I + m r^2)` of its spin after the first step, as a real pin takes the rest. To swing a
+  hinged body, push it with `body.impulse` at a point off the hinge. A limit is not infinitely
+  stiff: a door slammed at 6 rad/s goes under a degree past 90 and comes back.
+- **Validation.** The entity needs a `body`, and so does `other`; `other` is not the entity
+  itself; an axis is a unit vector (within 1e-6; the nearest one is named); limits are -360 to
+  360 degrees with the second above the first; a motor's speed is -2700 to 2700 degrees per
+  second and its torque above 0; a cone is 0 to 180 and goes with its axis. The adapter checks
+  the same at its fence. An entity that goes takes the joints that held on to it along, and a
+  body that is lost takes its own joint and those that held other bodies to it, so the running
+  world stays one a document may hold.
+- **Open.** A joint's zero pose is not in the document: a kept world's joints start again at
+  zero where the bodies then stand. A document-level reference pose (or writing the derived
+  frames into the document at `sim.stop {keep}`) is a decision for the orchestrator.
+
 ### Never crash
 
 The library is not written under the golden rules: lookups by handle panic on a stale handle,
