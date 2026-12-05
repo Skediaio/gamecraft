@@ -1347,7 +1347,7 @@ const KINDS: &[Kind] = &[
                   ai.inspect shows what it knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware"}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware", "graph": "behaviour"}),
     },
     Kind {
         kind: "model",

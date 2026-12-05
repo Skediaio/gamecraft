@@ -384,7 +384,7 @@ fn a_graph_a_behaviour_cannot_run_is_refused_in_a_sentence_and_the_engine_s_own_
     assert_eq!(
         err,
         "a behaviour names graph `nobody`, which cannot be run: no graph of that name; the \
-         graphs are: behaviour; it runs the engine's own"
+         nearest is `behaviour`; the graphs are: behaviour; it runs the engine's own"
     );
     assert!(sim.problems().contains(&err), "{:?}", sim.problems());
     let run = sim.behaviour_graph(guard).unwrap();
