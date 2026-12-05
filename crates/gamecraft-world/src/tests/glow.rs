@@ -3,10 +3,11 @@
 //! change without one.
 
 use crate::limits::{
-    GLOW_COLOR_DEFAULT, GLOW_SIZE_DEFAULT_M, GLOW_SIZE_MAX_M, GLOW_SIZE_MIN_M,
-    GLOW_STRENGTH_DEFAULT, GLOW_STRENGTH_MAX,
+    GLOW_COLOR_DEFAULT, GLOW_INTERIOR_DEPTH_DEFAULT_M, GLOW_INTERIOR_DEPTH_MAX_M,
+    GLOW_INTERIOR_DEPTH_MIN_M, GLOW_INTERIOR_SEED_DEFAULT, GLOW_SIZE_DEFAULT_M, GLOW_SIZE_MAX_M,
+    GLOW_SIZE_MIN_M, GLOW_STRENGTH_DEFAULT, GLOW_STRENGTH_MAX,
 };
-use crate::{Component, EntityDraft, Glow, World};
+use crate::{Component, EntityDraft, Glow, Interior, World};
 use serde_json::json;
 
 fn with(glow: Glow) -> Result<World, crate::WorldError> {
@@ -49,6 +50,41 @@ fn every_field_of_a_glow_is_checked_and_named() {
         with(Glow::new([1.0, 1.0], [0.0; 3], 0.0)).is_ok(),
         "a glow that is off is allowed: nothing glows"
     );
+    // A room behind the pane: its depth is checked and named as the glow's own fields are.
+    assert!(
+        with(Glow::new([1.2, 1.5], [1.0; 3], 4.0).interior(GLOW_INTERIOR_DEPTH_DEFAULT_M, 7))
+            .is_ok()
+    );
+    assert!(
+        with(Glow::new([1.2, 1.5], [1.0; 3], 4.0).interior(GLOW_INTERIOR_DEPTH_MIN_M, u64::MAX))
+            .is_ok()
+            && with(
+                Glow::new([1.2, 1.5], [1.0; 3], 4.0)
+                    .interior(GLOW_INTERIOR_DEPTH_MAX_M, GLOW_INTERIOR_SEED_DEFAULT)
+            )
+            .is_ok(),
+        "the limits' ends are taken, and any seed"
+    );
+    let mut g = ok.clone();
+    g.interior = Some(Interior::new(0.0, 1));
+    refused(
+        g,
+        "glow.interior.depth_m",
+        &format!("from {GLOW_INTERIOR_DEPTH_MIN_M} to {GLOW_INTERIOR_DEPTH_MAX_M} metres"),
+    );
+    let mut g = ok.clone();
+    g.interior = Some(Interior::new(GLOW_INTERIOR_DEPTH_MAX_M * 2.0, 1));
+    refused(
+        g,
+        "glow.interior.depth_m",
+        &format!("to {GLOW_INTERIOR_DEPTH_MAX_M}"),
+    );
+    let mut g = ok.clone();
+    g.interior = Some(Interior::new(f64::NAN, 1));
+    refused(g, "glow.interior.depth_m", "finite");
+    let mut g = ok.clone();
+    g.interior = Some(Interior::new(f64::INFINITY, 1));
+    refused(g, "glow.interior.depth_m", "finite");
 
     let mut g = ok.clone();
     g.size_m[0] = 0.0;
@@ -117,21 +153,32 @@ fn a_glow_is_written_with_its_defaults_left_out_and_reads_back() {
         serde_json::from_str(r#"{"type":"glow","size_m":[1.0,1.0],"color":[1.0,0.85,0.6],"strength":3.0,"two_sided":false}"#)
             .unwrap();
     assert_eq!(parsed, Component::Glow(Glow::default()));
-    // Every field set.
+    // Every field set, the room behind the pane included.
     let all = Glow {
         size_m: [0.6, 0.9],
         color: [0.5, 0.25, 1.0],
         strength: 0.5,
         two_sided: true,
+        interior: None,
     };
     let json = serde_json::to_string(&Component::Glow(all.clone())).unwrap();
     assert_eq!(
         json,
         r#"{"type":"glow","size_m":[0.6,0.9],"color":[0.5,0.25,1.0],"strength":0.5,"two_sided":true}"#
     );
+    assert!(
+        !json.contains("interior"),
+        "a pane without a room does not say so"
+    );
     let parsed: Component = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, Component::Glow(all.clone()));
     assert!(Glow::new([1.0, 1.0], [1.0; 3], 1.0).two_sided().two_sided);
+    assert_eq!(
+        Glow::new([1.0, 1.0], [1.0; 3], 1.0)
+            .interior(5.0, 7)
+            .interior,
+        Some(Interior::new(5.0, 7))
+    );
     // An unknown field and a wrong type are refused.
     assert!(
         serde_json::from_str::<Component>(r#"{"type":"glow","image":"a.png"}"#).is_err(),
@@ -195,4 +242,82 @@ fn a_glow_is_one_component_of_its_entity() {
     // A world without a glow keeps its text.
     let bare = World::from_json(&world.to_json().unwrap()).unwrap();
     assert!(!bare.to_json().unwrap().contains("glow"));
+}
+
+#[test]
+fn a_room_behind_a_glow_is_written_only_when_there_is_one_and_reads_back() {
+    // The room's fields at their defaults are left out: a room of the default depth and seed
+    // is `{}`.
+    let room = Component::Glow(Glow::new([1.2, 1.5], [1.0, 0.85, 0.6], 4.0).interior(5.0, 7));
+    assert_eq!(
+        serde_json::to_string(&room).unwrap(),
+        r#"{"type":"glow","size_m":[1.2,1.5],"strength":4.0,"interior":{"depth_m":5.0,"seed":7}}"#
+    );
+    let of_defaults = Component::Glow(
+        Glow::default().interior(GLOW_INTERIOR_DEPTH_DEFAULT_M, GLOW_INTERIOR_SEED_DEFAULT),
+    );
+    assert_eq!(
+        serde_json::to_string(&of_defaults).unwrap(),
+        r#"{"type":"glow","interior":{}}"#
+    );
+    assert_eq!(
+        Interior::default(),
+        Interior::new(GLOW_INTERIOR_DEPTH_DEFAULT_M, GLOW_INTERIOR_SEED_DEFAULT)
+    );
+    // Read back with a field left out: the default. `null` is no room.
+    let parsed: Component =
+        serde_json::from_str(r#"{"type":"glow","interior":{"seed":9}}"#).unwrap();
+    assert_eq!(
+        parsed,
+        Component::Glow(Glow::default().interior(GLOW_INTERIOR_DEPTH_DEFAULT_M, 9))
+    );
+    let parsed: Component = serde_json::from_str(r#"{"type":"glow","interior":null}"#).unwrap();
+    assert_eq!(parsed, Component::Glow(Glow::default()));
+    // A value at the default written out is left out again: bit equality.
+    let parsed: Component =
+        serde_json::from_str(r#"{"type":"glow","interior":{"depth_m":4.0,"seed":0}}"#).unwrap();
+    assert_eq!(
+        serde_json::to_string(&parsed).unwrap(),
+        r#"{"type":"glow","interior":{}}"#
+    );
+    // What is not a room is refused: an unknown field in it, a wrong type, a negative seed,
+    // and a room that is not an object. (A room given as a list of its fields in order, as any
+    // struct of the file may be, is read: that is the format's serde behaviour, not ours.)
+    for text in [
+        r#"{"type":"glow","interior":{"lamp":true}}"#,
+        r#"{"type":"glow","interior":{"depth_m":"deep","seed":1}}"#,
+        r#"{"type":"glow","interior":{"depth_m":4.0,"seed":-1}}"#,
+        r#"{"type":"glow","interior":{"seed":1.5}}"#,
+        r#"{"type":"glow","interior":4.0}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Component>(text).is_err(),
+            "accepted {text}"
+        );
+    }
+    // Through the world's text: the same room, in the entity's component.
+    let mut world = World::new("w", 1);
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Window".into(),
+            components: vec![room.clone()],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let text = world.to_json().unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc["entities"][0]["components"][0],
+        json!({"type": "glow", "size_m": [1.2, 1.5], "strength": 4.0, "interior": {"depth_m": 5.0, "seed": 7}}),
+        "{text}"
+    );
+    let again = World::from_json(&text).unwrap();
+    assert_eq!(
+        again.entity(id).unwrap().glow(),
+        Some(&Glow::new([1.2, 1.5], [1.0, 0.85, 0.6], 4.0).interior(5.0, 7))
+    );
+    // A pane whose room says nothing is the same as one that says the defaults, and a world
+    // without rooms does not say the word.
+    world.entity_mut(id).unwrap().glow_mut().unwrap().interior = None;
+    assert!(!world.to_json().unwrap().contains("interior"));
 }
