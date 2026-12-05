@@ -2,7 +2,7 @@
 //! window runs between two frames (`gamecraft::control::Control::serve` on a `Game`, a
 //! `ControlSocket` underneath), with an agent at the other end of the socket. A window cannot
 //! open on a machine without a display, so this stands in for it; the GPU is not here, so the
-//! frame `view.screenshot` answers is a stand-in's too.
+//! frame `view.screenshot` answers and what it played for `graph.state` are a stand-in's too.
 //!
 //! Native and Unix only.
 
@@ -17,14 +17,18 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft::control::{Control, LatestFrame};
+use gamecraft::control::{Control, LatestFrame, Window};
 use gamecraft::game::Game;
 use gamecraft_automation::{ControlSocket, Rendered};
 use gamecraft_engine::example_world;
 use gamecraft_engine::journal::Journal;
+use gamecraft_render::locomotion::{LocomotionLayer, LocomotionReport};
 use gamecraft_sim::DT;
+use gamecraft_world::EntityId;
+use gamecraft_world::statemachine::Value as GraphValue;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -41,8 +45,6 @@ const PNG_1X1: &[u8] = &[
     0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
     0x42, 0x60, 0x82,
 ];
-
-type Picture<'a> = &'a mut dyn FnMut(&mut Game) -> Result<Rendered, String>;
 
 /// A folder of its own under the system's temporary folder.
 fn temp_dir() -> PathBuf {
@@ -86,12 +88,12 @@ fn run_window(
     game: &mut Game,
     agent: &JoinHandle<()>,
     frames: u32,
-    picture: Picture,
+    window: &mut dyn Window,
     out: &mut Vec<u8>,
 ) {
     let started = Instant::now();
     while !agent.is_finished() {
-        control.serve(game, picture, out);
+        control.serve(game, window, out);
         for _ in 0..frames {
             game.frame(DT);
         }
@@ -102,12 +104,18 @@ fn run_window(
     }
 }
 
-/// The stand-in's frame, counting in `asked` how often it is asked: refused the first time (a
-/// window that has not drawn yet), then a picture of 1 x 1 pixel.
-fn stand_in_frames(asked: Rc<Cell<usize>>) -> impl FnMut(&mut Game) -> Result<Rendered, String> {
-    move |_: &mut Game| {
-        let times = asked.get();
-        asked.set(times + 1);
+/// The stand-in's window: its frame counts in `asked` and is refused the first time (a window
+/// that has not drawn yet), then a picture of 1 x 1 pixel; what it played is nothing until it
+/// drew a frame, then the player standing in its idle.
+struct StandIn {
+    asked: Rc<Cell<usize>>,
+    scout: Option<EntityId>,
+}
+
+impl Window for StandIn {
+    fn picture(&mut self, _game: &mut Game) -> Result<Rendered, String> {
+        let times = self.asked.get();
+        self.asked.set(times + 1);
         if times == 0 {
             Err("the stand-in drew no frame yet".into())
         } else {
@@ -117,6 +125,33 @@ fn stand_in_frames(asked: Rc<Cell<usize>>) -> impl FnMut(&mut Game) -> Result<Re
             })
         }
     }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        let mut played = BTreeMap::new();
+        if self.asked.get() > 0
+            && let Some(scout) = self.scout
+        {
+            played.insert(
+                scout,
+                LocomotionReport {
+                    machine: "locomotion".to_string(),
+                    layers: vec![LocomotionLayer {
+                        id: "idle".to_string(),
+                        name: "stand idle".to_string(),
+                        clip: None,
+                        share: 1.0,
+                        time_s: 0.0,
+                        since_s: 0.25,
+                    }],
+                    parameters: vec![("speed_mps".to_string(), GraphValue::Number(0.0))],
+                    rate: 1.0,
+                    fading: None,
+                    problems: Vec::new(),
+                },
+            );
+        }
+        played
+    }
 }
 
 #[test]
@@ -124,13 +159,17 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
     let dir = temp_dir();
     let path = dir.join("control.sock");
     let mut game = Game::new(example_world());
+    let scout = game.player().unwrap();
     let frame = LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
     let socket = ControlSocket::listen(&path, || {}).unwrap();
     let mut control = Control::new(frame.clone()).with_socket(socket);
     let mut out = Vec::new();
     let asked = Rc::new(Cell::new(0usize));
-    let mut picture = stand_in_frames(asked.clone());
+    let mut window = StandIn {
+        asked: asked.clone(),
+        scout: Some(scout),
+    };
 
     let (replies, agent) = spawn_agent(
         &path,
@@ -143,18 +182,22 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
             request(2, "entity.get", json!({"id": "AgentBox"})),
             request(3, "sim.input", json!({"entity": "Scout", "forward": 1})),
             "not json at all".to_string(),
+            // Before any frame: what the window played is nothing, and the command says so.
+            request(7, "graph.state", json!({"entity": "Scout"})),
             request(5, "view.screenshot", json!({})),
             request(6, "view.screenshot", json!({})),
+            request(8, "graph.state", json!({"entity": "Scout"})),
+            request(9, "graph.state", json!({"entity": "AgentBox"})),
         ],
     );
     // Three frames (three ticks) between any two lines the agent sends.
-    run_window(&mut control, &mut game, &agent, 3, &mut picture, &mut out);
+    run_window(&mut control, &mut game, &agent, 3, &mut window, &mut out);
     agent.join().unwrap();
     let got: Vec<Value> = replies
         .iter()
         .map(|r| serde_json::from_str(r.as_str()).unwrap())
         .collect();
-    assert_eq!(got.len(), 6, "{got:#?}");
+    assert_eq!(got.len(), 9, "{got:#?}");
     let by_id = |id: u64| got.iter().find(|r| r["id"] == id).unwrap();
     let refused = got.iter().find(|r| r["id"].is_null()).unwrap();
     assert_eq!(by_id(1)["ok"], true, "{}", by_id(1));
@@ -178,6 +221,31 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
     assert_eq!(second["ok"], true, "{second}");
     assert_eq!(second["result"]["width"], 1, "{second}");
     assert_eq!(second["result"]["view"], "third_person", "{second}");
+    // `graph.state` over the socket: nothing played before a frame, then what the frame
+    // played; a box is not a character.
+    let none = by_id(7);
+    assert_eq!(none["ok"], false, "{none}");
+    assert!(
+        none["error"]
+            .as_str()
+            .unwrap()
+            .contains("the window's latest frame has not posed `Scout`"),
+        "{none}"
+    );
+    let state = by_id(8);
+    assert_eq!(state["ok"], true, "{state}");
+    assert_eq!(state["result"]["entity"], scout.0, "{state}");
+    assert_eq!(state["result"]["machine"], "locomotion", "{state}");
+    assert_eq!(state["result"]["layers"][0]["id"], "idle", "{state}");
+    let box_ = by_id(9);
+    assert_eq!(box_["ok"], false, "{box_}");
+    assert!(
+        box_["error"]
+            .as_str()
+            .unwrap()
+            .contains("must be a character"),
+        "{box_}"
+    );
     // Nothing of the socket goes to the window's stdout.
     assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     // The window shows the agent's entity in the world the person walks in.
@@ -194,15 +262,15 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
     // The state hash over the socket, with no tick in between: the window runs no frames
     // while this request is answered.
     let (replies, agent) = spawn_agent(&path, vec![request(7, "sim.state", json!({}))]);
-    run_window(&mut control, &mut game, &agent, 0, &mut picture, &mut out);
+    run_window(&mut control, &mut game, &agent, 0, &mut window, &mut out);
     agent.join().unwrap();
     let state: Value = serde_json::from_str(&replies.iter().next().unwrap()).unwrap();
     assert_eq!(state["ok"], true, "{state}");
     let hash = state["result"]["hash"].as_str().unwrap().to_string();
     let tick = state["result"]["tick"].as_u64().unwrap();
-    // Three ticks at least between each two of the six lines: fifteen at least in all.
+    // Three ticks at least between each two of the nine lines: twenty-four at least in all.
     assert!(
-        tick >= 15,
+        tick >= 24,
         "the window stepped while the agent worked: {tick}"
     );
 

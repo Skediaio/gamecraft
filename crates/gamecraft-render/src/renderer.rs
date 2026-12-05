@@ -4411,15 +4411,35 @@ impl WorldRenderer {
     /// clocks, and the parameters it was fed, for `graph.state`. `None` when its model is not
     /// posed by a locomotion graph, or before the first frame.
     pub fn locomotion_of(&self, entity: EntityId) -> Option<LocomotionReport> {
-        self.built.characters.iter().find_map(|g| {
-            let at = g.ids.iter().position(|id| *id == entity)?;
-            let row = g.model.and_then(|i| self.built.models.get(i))?;
-            let Some(Ok(model)) = self.models.get(&row.asset) else {
-                return None;
+        self.locomotion_of_all().get(&entity).cloned()
+    }
+
+    /// What the last frame or picture played for the locomotion of every character posed by a
+    /// graph, by entity ([`Self::locomotion_of`]): what a window hands its host for `graph.state`
+    /// before a control line that runs it runs. Empty before the first frame.
+    pub fn locomotion_of_all(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        let mut out = BTreeMap::new();
+        for g in &self.built.characters {
+            let Some(row) = g.model.and_then(|i| self.built.models.get(i)) else {
+                continue;
             };
-            let set = model.rig.as_ref()?.locomotion.as_ref()?;
-            g.locomotion.get(at)?.report(set)
-        })
+            let Some(Ok(model)) = self.models.get(&row.asset) else {
+                continue;
+            };
+            let Some(set) = model.rig.as_ref().and_then(|rig| rig.locomotion.as_ref()) else {
+                continue;
+            };
+            for (at, id) in g.ids.iter().enumerate() {
+                // The first group that lists the entity says, as `locomotion_of` always did.
+                if out.contains_key(id) {
+                    continue;
+                }
+                if let Some(report) = g.locomotion.get(at).and_then(|l| l.report(set)) {
+                    out.insert(*id, report);
+                }
+            }
+        }
+        out
     }
 
     /// Poses the characters whose model is skinned on the canonical skeleton

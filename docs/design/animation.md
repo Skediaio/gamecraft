@@ -359,9 +359,11 @@ finds it under where the renderer drew the ankles in the picture before
 the bodies once without drawing (`WorldRenderer::pose_picture`), cast the same rays and draw
 the picture at the same instant, so it poses them the same way. The rays are `query.raycast`'s
 (`gamecraft_sim::ray::cast_in`): through the terrain, the roads, the solids' shapes and the
-solid models' collider boxes, the character's own entity and what is not solid passed over; a
-metre under the ankle is the reach (`foot_ik::under_feet`). A ray that started inside a solid
-or a surface that faces down is no ground.
+solid models' collider boxes; what the character's collisions pass over is passed over, by the
+walk's own rule (`gamecraft_sim::collisions_pass_over`, `design/physics.md`, *Collision
+layers*): its own entity, what is no collider, a body the collision layers let it walk
+through. A metre under the ankle is the reach (`foot_ik::under_feet`). A ray that started
+inside a solid it meets, or a surface that faces down, is no ground.
 
 **The solve**, for each foot with ground:
 

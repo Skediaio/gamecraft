@@ -14,6 +14,7 @@ use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
 use gamecraft_project::menu::MenuOp;
+use gamecraft_render::locomotion::{LocomotionLayer, LocomotionReport};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -22,6 +23,7 @@ use gamecraft_world::{
     View, ViewMode, World,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -3986,14 +3988,62 @@ fn a_line_asks_for_the_frame_only_when_it_runs_the_screenshot_command() {
     assert!(!asks_for_frame(""));
 }
 
+/// A stand-in for the window the control asks ([`crate::control::Window`]): counts its frames
+/// and what it says to have played, and has the player standing in its idle from the second
+/// time it is asked on.
+struct StandIn {
+    frames: Cell<usize>,
+    plays: Cell<usize>,
+    scout: EntityId,
+}
+
+impl crate::control::Window for StandIn {
+    fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
+        self.frames.set(self.frames.get() + 1);
+        Ok(gamecraft_automation::Rendered {
+            png: PNG_1X1.to_vec(),
+            info: json!({"view": "third_person"}),
+        })
+    }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.plays.set(self.plays.get() + 1);
+        let mut played = BTreeMap::new();
+        if self.plays.get() > 1 {
+            played.insert(self.scout, idle_report());
+        }
+        played
+    }
+}
+
+/// What a frame played for a character standing in its idle: the report `graph.state` says.
+fn idle_report() -> LocomotionReport {
+    use gamecraft_world::statemachine::Value;
+    LocomotionReport {
+        machine: "locomotion".to_string(),
+        layers: vec![LocomotionLayer {
+            id: "idle".to_string(),
+            name: "stand idle".to_string(),
+            clip: None,
+            share: 1.0,
+            time_s: 0.0,
+            since_s: 0.5,
+        }],
+        parameters: vec![("speed_mps".to_string(), Value::Number(0.0))],
+        rate: 1.0,
+        fading: None,
+        problems: Vec::new(),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     use crate::control::{Control, LatestFrame};
-    use gamecraft_automation::Rendered;
     use std::sync::mpsc::channel;
-    let frame = LatestFrame::new();
     let mut game = Game::new(example_world());
+    let scout = game.player().unwrap();
+    let frame = LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
     let (send, lines) = channel();
     let mut control = Control::new(frame).with_stdin(lines);
@@ -4009,32 +4059,43 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     ))
     .unwrap();
     send.send(Ok("  ".to_string())).unwrap();
+    // What the latest frame played: asked of the window right before each line that runs it.
+    send.send(Ok(
+        r#"{"id": 3, "method": "engine.execute", "params": {"command": "graph.state", "params": {"entity": "Scout"}}}"#
+            .to_string(),
+    ))
+    .unwrap();
+    send.send(Ok(
+        r#"{"id": 4, "method": "engine.execute", "params": {"command": "graph.state", "params": {"entity": "Scout"}}}"#
+            .to_string(),
+    ))
+    .unwrap();
     drop(send);
-    let mut asked = 0;
+    let mut window = StandIn {
+        frames: Cell::new(0),
+        plays: Cell::new(0),
+        scout,
+    };
     let mut sink = Vec::new();
-    let answered = control.serve(
-        &mut game,
-        &mut |_: &mut Game| {
-            asked += 1;
-            Ok(Rendered {
-                png: PNG_1X1.to_vec(),
-                info: json!({"view": "third_person"}),
-            })
-        },
-        &mut sink,
-    );
-    // Four lines handled; the blank one gets no reply.
-    assert_eq!(answered, 4, "every line is handled, the blank one too");
+    let answered = control.serve(&mut game, &mut window, &mut sink);
+    // Six lines handled; the blank one gets no reply.
+    assert_eq!(answered, 6, "every line is handled, the blank one too");
     assert_eq!(
-        asked, 1,
+        window.frames.get(),
+        1,
         "the frame is taken for the one line that asks for it"
+    );
+    assert_eq!(
+        window.plays.get(),
+        2,
+        "what the frame played is asked for each line that runs graph.state"
     );
     let sink = String::from_utf8(sink).unwrap();
     let replies: Vec<serde_json::Value> = sink
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(replies.len(), 3, "{sink}");
+    assert_eq!(replies.len(), 5, "{sink}");
     assert_eq!(replies[0]["ok"], true, "{}", replies[0]);
     assert_eq!(replies[1]["ok"], false, "{}", replies[1]);
     assert!(
@@ -4049,15 +4110,29 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     assert_eq!(step["result"]["width"], 1, "{step}");
     assert_eq!(step["result"]["view"], "third_person", "{step}");
     assert_eq!(step["result"]["mime"], "image/png", "{step}");
-    // Nothing left to answer.
-    assert_eq!(
-        control.serve(
-            &mut game,
-            &mut |_: &mut Game| Err("no".into()),
-            &mut Vec::new()
-        ),
-        0
+    // What the frame played reaches `graph.state` the same way: nothing the first time (an
+    // error that names the character and where to look), then the report.
+    let third = &replies[3];
+    assert_eq!(third["ok"], false, "{third}");
+    assert!(
+        third["error"]
+            .as_str()
+            .unwrap()
+            .contains("the window's latest frame has not posed `Scout`"),
+        "{third}"
     );
+    let fourth = &replies[4];
+    assert_eq!(fourth["ok"], true, "{fourth}");
+    let state = &fourth["result"];
+    assert_eq!(state["entity"], scout.0, "{state}");
+    assert_eq!(state["machine"], "locomotion", "{state}");
+    assert_eq!(state["layers"][0]["id"], "idle", "{state}");
+    assert_eq!(state["layers"][0]["since_s"], 0.5, "{state}");
+    assert_eq!(state["parameters"]["speed_mps"], 0.0, "{state}");
+    assert_eq!(state["fading"], serde_json::Value::Null, "{state}");
+    // Nothing left to answer.
+    assert_eq!(control.serve(&mut game, &mut window, &mut Vec::new()), 0);
+    assert_eq!(window.plays.get(), 2, "no line, nothing asked");
 }
 
 // ---- the size of the window's surface (app.rs) ----
@@ -5925,13 +6000,15 @@ fn the_rows_of_a_menu_send_the_act_their_file_gives() {
 /// The window finds the ground under a character's foot as the engine's queries do
 /// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
 /// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground
-/// through a shape that is not solid, nothing within a metre of the ground, and nothing
-/// without a terrain.
+/// through a shape that is not solid, the ground through a body the character's collision
+/// layers let it walk through (and the body's top when they do not), nothing within a metre
+/// of the ground, and nothing without a terrain.
 #[test]
 fn the_window_finds_the_ground_under_a_foot() {
     use crate::game::ground_under;
     use gamecraft_render::foot_ik::GroundUnderFoot;
-    use gamecraft_world::{HeightField, Shape, ShapeKind};
+    use gamecraft_world::layers::LayerTable;
+    use gamecraft_world::{Body, Collision, HeightField, Layers, Shape, ShapeKind};
 
     fn under(
         world: &World,
@@ -5941,10 +6018,12 @@ fn the_window_finds_the_ground_under_a_foot() {
         y: f64,
         z: f64,
     ) -> Option<GroundUnderFoot> {
+        let layers = LayerTable::of(world);
         ground_under(
             world,
             heights,
             None,
+            &layers,
             world.entity(stander).unwrap(),
             &[[x as f32, y as f32, z as f32]],
         )
@@ -5970,11 +6049,19 @@ fn the_window_finds_the_ground_under_a_foot() {
     let flat_heights: HeightField = flat.build().unwrap();
     let mut world = World::new("feet", 1);
     world.terrain = Some(sloped);
+    world.physics = Some(Layers::of(&["ghost"]));
+    // The stander collides with the default layer only.
     let stander = world
         .add_entity(EntityDraft {
             name: "Stander".into(),
             position: [0.0; 3],
-            components: vec![Component::Character(Character::default())],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Collision(Collision {
+                    layer: None,
+                    collides_with: Some(vec!["default".to_string()]),
+                }),
+            ],
             ..EntityDraft::default()
         })
         .unwrap();
@@ -6037,6 +6124,52 @@ fn the_window_finds_the_ground_under_a_foot() {
         level(through).is_some_and(|h| h.abs() < 1e-6),
         "{through:?}"
     );
+    // A crate that is a body: its top under a foot above it where the character meets it,
+    // and the ground under a foot inside it where the collision layers let the character
+    // walk through it (what its collisions pass over, as its walk does); a character on
+    // every layer, with its foot inside the crate it meets, finds nothing: the ray started
+    // inside a solid.
+    for (name, x, layer) in [("crate", 6.0, None), ("ghost crate", 9.0, Some("ghost"))] {
+        let mut components = vec![
+            Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [1.0, 1.0, 1.0],
+                ..Shape::default()
+            }),
+            Component::Body(Body::default()),
+        ];
+        if let Some(layer) = layer {
+            components.push(Component::Collision(Collision::on(layer)));
+        }
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: [x, 0.0, 0.0],
+                components,
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let over = |h: f64| h + 1.0;
+    let crate_top = under(&world, stander, flat, 6.0, over(ankle), 0.0);
+    assert_eq!(crate_top.map(|g| g.height_m), Some(1.0), "the crate's top");
+    let walked_through = under(&world, stander, flat, 9.0, ankle, 0.0);
+    assert!(
+        level(walked_through).is_some_and(|h| h.abs() < 1e-6),
+        "through the ghost crate: {walked_through:?}"
+    );
+    let everyone = world
+        .add_entity(EntityDraft {
+            name: "Everyone".into(),
+            position: [9.0, 0.0, 0.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let inside = under(&world, everyone, flat, 9.0, ankle, 0.0);
+    assert!(inside.is_none(), "{inside:?}");
+    let on_it = under(&world, everyone, flat, 9.0, over(ankle), 0.0);
+    assert_eq!(on_it.map(|g| g.height_m), Some(1.0));
     // Far above the ground: nothing within the reach.
     let far = under(&world, stander, flat, 0.0, 2.0, 0.0);
     assert!(far.is_none(), "{far:?}");
@@ -6044,10 +6177,12 @@ fn the_window_finds_the_ground_under_a_foot() {
     let none = under(&world, stander, None, -0.208, ankle, -0.004);
     assert!(none.is_none(), "{none:?}");
     // Both feet at once: one entry per ankle, in order (the step's top, then the ground).
+    let layers = LayerTable::of(&world);
     let both = ground_under(
         &world,
         flat,
         None,
+        &layers,
         world.entity(stander).unwrap(),
         &[
             [0.208, ankle as f32, -0.004],

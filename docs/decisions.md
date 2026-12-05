@@ -106,9 +106,14 @@ Why: the state hash is the oracle (rule 3), so what never happens in a play may 
 hash, and a listener's ears are not the world (the mixer's decision); whatever the engine knows
 an agent can ask for (rule 4): arrivals, shares; a world command acts on a running world (rule
 6): `environment.set` moves the ambience at once; a mechanism is the engine's and the things
-are a pack's (rule 16): the engine gives the rule, the pack its layers. Left to the developer:
-whether a headless host (the control protocol, MCP) hands a pack's layers to the session too,
-which the window does and a headless host does not yet.
+are a pack's (rule 16): the engine gives the rule, the pack its layers. Whether a headless
+host (the control protocol, MCP) hands a pack's layers to the session too was left to the
+developer; **closed 2026-12-05: it does.** `project.open` hands the layers of the project's
+root pack and `file.open` those of the world file's pack to the session as it opens it, a
+world without a pack hands none: the pack whose `pack.json` the window reads its bank from,
+so `audio.ambience.state` answers the same headless as in the window, on the same clock. A
+dependency's layers are not read, in a window no more than here: one pack's file is the
+bank's.
 
 ### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
 
@@ -5300,8 +5305,13 @@ whole.
   a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
   them on the motion. Nothing of a graph is in the world, the state hash or the journal.
 - **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
-  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
-  for step 2 with the behaviours.
+  frames did not answer it at first, which needed the frame hook `view.screenshot` has.
+  **Done 2026-12-05:** the frame hook (`gamecraft_automation::Frame`) says what the window's
+  latest frame played for a character, and the control asks the window for it right before a
+  line that runs the command, as it takes a frame for `view.screenshot`; one method
+  (`LocomotionReport::to_json`) makes the JSON, so a picture and a frame cannot drift apart.
+  The report is a snapshot of the frame before the line, not a pose per command: a window
+  draws for itself, and `graph.state` never makes it draw.
 
 ### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
 

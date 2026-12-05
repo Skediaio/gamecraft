@@ -560,9 +560,15 @@ window plays them; the session says which sound at what share. Built 2026-12-05 
   the host hands the layers to the session as it hands the pack's samples to its bank, the
   crossfades are the session's mixer's, no state hash moves, no journal holds it, and
   `ui.state` does not report it (it has the player's volumes).
-- Out: a blend of more than one file of a layer at once, a layer per game state or screen, and
-  a headless host handing a pack's layers to the session (the window does; over the control
-  protocol the state says `why`).
+- **Every host hands them over** (2026-12-05): the window from its bank when its sound is
+  set, the control protocol and MCP from the pack they open (`project.open`: the project's
+  root pack; `file.open`: the world file's pack; a world without a pack: none), the file the
+  window reads its bank from. So `audio.ambience.state` answers the same over `gamecraft-cli
+  serve` and `mcp` as in a window, and an agent hears the weather change the same way.
+- Out: a blend of more than one file of a layer at once, and a layer per game state or
+  screen. A window that opens another project over its control channel keeps the bank it
+  started with: the session then reports the new project's layers and the window tells once
+  that it cannot play them.
 
 ## How it travels
 

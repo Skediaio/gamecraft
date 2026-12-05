@@ -178,8 +178,24 @@ fn the_pictures_are_handed_each_graph_once() {
     assert!(!got.iter().any(|(p, _)| p == "graphs/locomotion.json"));
 }
 
-/// `graph.state` says what the pictures play; without pictures, before a picture, or for what
-/// is not a character, it says why it cannot.
+/// A window's frame in tests, saying what it is told of a character's locomotion, or nothing.
+struct WindowFrame(Rc<RefCell<Option<Value>>>);
+
+impl gamecraft_automation::Frame for WindowFrame {
+    fn frame(&mut self) -> Result<Rendered, String> {
+        Err("the window has not drawn a frame yet".into())
+    }
+
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(|said| json!({"entity": entity.0, "said": said}))
+    }
+}
+
+/// `graph.state` says what the pictures play, or what a window's latest frame played; without
+/// either, before a picture or a frame, or for what is not a character, it says why it cannot.
 #[test]
 fn graph_state_says_what_the_pictures_play() {
     let (_dir, h) = demo_with_limp("graphs-state", LIMP);
@@ -187,6 +203,7 @@ fn graph_state_says_what_the_pictures_play() {
     ok(&mut bare, "project.open", json!({"path": "demo"}));
     let e = err(&mut bare, "graph.state", json!({"entity": "Walker"}));
     assert!(e.contains("no pictures"), "{e}");
+    assert!(e.contains("--bridge"), "{e}");
 
     let mut h = bare.with_pictures(Box::new(Keeper {
         given: Rc::new(RefCell::new(Vec::new())),
@@ -216,6 +233,31 @@ fn graph_state_says_what_the_pictures_play() {
         json!({"entity": "Walker", "id": "limp"}),
     );
     assert!(e.contains("`id`"), "{e}");
+}
+
+/// A window's own frames answer `graph.state` through the host's frame hook, with the JSON the
+/// pictures give and words of its own; a frame that knows nothing says so.
+#[test]
+fn graph_state_is_answered_by_a_window_s_latest_frame() {
+    let (_dir, h) = demo_with_limp("graphs-state-window", LIMP);
+    let mut window = h.with_frame(Box::new(WindowFrame(Rc::new(RefCell::new(None)))));
+    ok(&mut window, "project.open", json!({"path": "demo"}));
+    let e = err(&mut window, "graph.state", json!({"entity": "Walker"}));
+    assert!(
+        e.contains("the window's latest frame has not posed `Walker`"),
+        "{e}"
+    );
+    let said: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+    let mut window = window.with_frame(Box::new(WindowFrame(said.clone())));
+    *said.borrow_mut() =
+        Some(json!({"machine": "locomotion", "layers": [{"id": "walk", "share": 1.0}]}));
+    let out = ok(&mut window, "graph.state", json!({"entity": "Walker"}));
+    assert_eq!(out["said"]["machine"], "locomotion");
+    assert!(out["entity"].as_u64().unwrap() > 0);
+    let e = err(&mut window, "graph.state", json!({"entity": "Crate 1"}));
+    assert!(e.contains("must be a character"), "{e}");
+    let e = err(&mut window, "graph.state", json!({}));
+    assert!(e.contains("`entity`"), "{e}");
 }
 
 /// The machine the host hands over is the file's, read again: the same document.
