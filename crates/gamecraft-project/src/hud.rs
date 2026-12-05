@@ -122,6 +122,8 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("stance", BindKind::Text),
     ("health.share", BindKind::Number),
     ("health.down", BindKind::Bool),
+    ("health.dead", BindKind::Bool),
+    ("health.down_dies_in_s", BindKind::Number),
     ("health.bleeding", BindKind::Number),
     ("heading_deg", BindKind::Number),
     ("load.counted_kg", BindKind::Number),
@@ -2303,20 +2305,104 @@ mod tests {
         // The death screen by key, in English and in Dutch.
         let lookup = values([
             ("health.down", json!(true)),
+            ("health.dead", json!(true)),
             ("death.killer", json!("Scout")),
             ("death.killer_m", json!(42.0)),
         ]);
         let keys = |_: &str| None;
-        for (lang, dead, away) in [
-            ("en", "YOU ARE DEAD", "42 M AWAY"),
-            ("nl-BE", "JE BENT DOOD", "42 M VER"),
-            ("de", "YOU ARE DEAD", "42 M AWAY"),
+        for (lang, dead, away, restart) in [
+            ("en", "YOU ARE DEAD", "42 M AWAY", "PRESS ENTER TO RESTART"),
+            (
+                "nl-BE",
+                "JE BENT DOOD",
+                "42 M VER",
+                "DRUK OP ENTER OM OPNIEUW TE BEGINNEN",
+            ),
+            ("de", "YOU ARE DEAD", "42 M AWAY", "PRESS ENTER TO RESTART"),
         ] {
             let texts = (&engine, lang.to_string());
             let shown = evaluate(&profile, ViewKind::First, &lookup, &keys, &texts, &[]);
             let words: Vec<&str> = shown.iter().filter_map(|s| s.text.as_deref()).collect();
             assert!(words.contains(&dead), "{lang}: {words:?}");
             assert!(words.contains(&away), "{lang}: {words:?}");
+            // Only the dead one's words: a character down and alive is not told it is dead,
+            // nor asked to restart, and the dead one is not told it is down.
+            let drawn: Vec<&str> = shown
+                .iter()
+                .filter(|s| s.drawn)
+                .filter_map(|s| s.text.as_deref())
+                .collect();
+            assert!(drawn.contains(&restart), "{lang}: {drawn:?}");
+            assert!(
+                drawn.iter().all(|w| {
+                    !w.contains("ARE DOWN")
+                        && !w.contains("LIGT NEER")
+                        && !w.contains("STABILISED")
+                        && !w.contains("GESTABILISEERD")
+                        && !w.contains("BLEED OUT")
+                        && !w.contains("BLOEDT")
+                }),
+                "{lang}: {drawn:?}"
+            );
+        }
+        // The one down and alive: its own words with the clock, in English and in Dutch;
+        // stabilised (the clock reads null), it says so instead; the dead one's words stay away.
+        let down = |dies_in: Value| {
+            values([
+                ("health.down", json!(true)),
+                ("health.dead", json!(false)),
+                ("health.down_dies_in_s", dies_in),
+                ("death.killer", json!("Scout")),
+                ("death.killer_m", json!(12.0)),
+            ])
+        };
+        let drawn = |lookup: &dyn Fn(&str) -> Value, lang: &str| -> Vec<String> {
+            let texts = (&engine, lang.to_string());
+            evaluate(&profile, ViewKind::First, lookup, &keys, &texts)
+                .iter()
+                .filter(|s| s.drawn)
+                .filter_map(|s| s.text.clone())
+                .collect()
+        };
+        for (lang, down_word, by, away, clock, stabilised) in [
+            (
+                "en",
+                "YOU ARE DOWN",
+                "DOWNED BY Scout",
+                "12 M AWAY",
+                "YOU BLEED OUT IN 10 S",
+                "DOWN, STABILISED: SOMEONE MUST REVIVE YOU",
+            ),
+            (
+                "nl-BE",
+                "JE LIGT NEER",
+                "NEERGEHAALD DOOR Scout",
+                "12 M VER",
+                "JE BLOEDT UIT OVER 10 S",
+                "NEER, GESTABILISEERD: IEMAND MOET JE WEER OPRICHTEN",
+            ),
+        ] {
+            let words = drawn(&down(json!(10.0)), lang);
+            for word in [down_word, by, away, clock] {
+                assert!(words.iter().any(|w| w == word), "{lang} {word}: {words:?}");
+            }
+            assert!(
+                !words.iter().any(|w| {
+                    w.contains("DEAD")
+                        || w.contains("DOOD")
+                        || w.contains("STABILISED")
+                        || w.contains("GESTABILISEERD")
+                        || w.contains("RESTART")
+                        || w.contains("BEGINNEN")
+                }),
+                "{lang}: {words:?}"
+            );
+            let words = drawn(&down(Value::Null), lang);
+            assert!(
+                words.iter().any(|w| w == down_word) && words.iter().any(|w| w == stabilised),
+                "{lang}: {words:?}"
+            );
+            assert!(!words.iter().any(|w| w == clock), "{lang}: {words:?}");
         }
         // Notices are drawn by the built-in profile: the messages showing, top centre.
         assert!(

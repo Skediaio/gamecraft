@@ -33,7 +33,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -56,15 +56,21 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
-/// An agent at the window's socket, on a thread: sends each line of `lines`, and hands every
-/// reply line to the channel.
-fn spawn_agent(path: &Path, lines: Vec<String>) -> (Receiver<String>, JoinHandle<()>) {
+/// An agent at the window's socket, on a thread: sends each line of `lines` once the window
+/// lets it go (`go`: a token per line, the first at once, each next one after the frames that
+/// follow the reply before it), and hands every reply line to the channel.
+fn spawn_agent(
+    path: &Path,
+    lines: Vec<String>,
+    go: Receiver<()>,
+) -> (Receiver<String>, JoinHandle<()>) {
     let (replies, received) = channel();
     let path = path.to_path_buf();
     let thread = std::thread::spawn(move || {
         let mut stream = UnixStream::connect(&path).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         for line in lines {
+            go.recv().unwrap();
             writeln!(stream, "{line}").unwrap();
             stream.flush().unwrap();
             let mut reply = String::new();
@@ -82,7 +88,11 @@ fn request(id: u64, command: &str, params: Value) -> String {
 }
 
 /// The window's loop while `agent` is at the socket: the control lines between every two
-/// frames, `frames` of them each time round (0: no tick runs in between).
+/// frames, `frames` of them each time round (0: no tick runs in between). The first line is
+/// let go at once, the next one only after a round that answered one, and after that round's
+/// frames: so a round answers one line at most, whatever the threads' timing (the window
+/// answers every line that arrived, in one round), and `frames` frames run between any two
+/// lines.
 fn run_window(
     control: &mut Control,
     game: &mut Game,
@@ -90,12 +100,17 @@ fn run_window(
     frames: u32,
     window: &mut dyn Window,
     out: &mut Vec<u8>,
+    go: &Sender<()>,
 ) {
     let started = Instant::now();
+    let _ = go.send(());
     while !agent.is_finished() {
-        control.serve(game, window, out);
+        let answered = control.serve(game, window, out);
         for _ in 0..frames {
             game.frame(DT);
+        }
+        if answered > 0 {
+            let _ = go.send(());
         }
         assert!(
             started.elapsed() < Duration::from_secs(120),
@@ -171,6 +186,7 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
         scout: Some(scout),
     };
 
+    let (let_go, next_go) = channel();
     let (replies, agent) = spawn_agent(
         &path,
         vec![
@@ -189,9 +205,18 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
             request(8, "graph.state", json!({"entity": "Scout"})),
             request(9, "graph.state", json!({"entity": "AgentBox"})),
         ],
+        next_go,
     );
     // Three frames (three ticks) between any two lines the agent sends.
-    run_window(&mut control, &mut game, &agent, 3, &mut window, &mut out);
+    run_window(
+        &mut control,
+        &mut game,
+        &agent,
+        3,
+        &mut window,
+        &mut out,
+        &let_go,
+    );
     agent.join().unwrap();
     let got: Vec<Value> = replies
         .iter()
@@ -261,16 +286,28 @@ fn an_agent_changes_the_window_s_world_over_the_socket_and_the_journal_replays()
 
     // The state hash over the socket, with no tick in between: the window runs no frames
     // while this request is answered.
-    let (replies, agent) = spawn_agent(&path, vec![request(7, "sim.state", json!({}))]);
-    run_window(&mut control, &mut game, &agent, 0, &mut window, &mut out);
+    let (let_go, next_go) = channel();
+    let (replies, agent) = spawn_agent(&path, vec![request(7, "sim.state", json!({}))], next_go);
+    run_window(
+        &mut control,
+        &mut game,
+        &agent,
+        0,
+        &mut window,
+        &mut out,
+        &let_go,
+    );
     agent.join().unwrap();
     let state: Value = serde_json::from_str(&replies.iter().next().unwrap()).unwrap();
     assert_eq!(state["ok"], true, "{state}");
     let hash = state["result"]["hash"].as_str().unwrap().to_string();
     let tick = state["result"]["tick"].as_u64().unwrap();
-    // Three ticks at least between each two of the nine lines: twenty-four at least in all.
+    // Three ticks between each two of the nine lines, one round each: twenty-seven at least
+    // in all. (Before, the agent sent its next line as soon as it read a reply, and a loaded
+    // runner could hand the window two lines in one round: the test asked for twenty-four and
+    // failed at twenty-one.)
     assert!(
-        tick >= 24,
+        tick >= 27,
         "the window stepped while the agent worked: {tick}"
     );
 

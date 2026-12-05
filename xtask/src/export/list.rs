@@ -298,15 +298,18 @@ pub fn checked(
     }
 }
 
-/// `cargo xtask export --list`: every game of the list checked, one line each on stdout.
+/// `cargo xtask export --list`: every game of the list checked, one line each on stdout. The
+/// games are opened with the `gamecraft-cli` of a build of this workspace that the target
+/// directory holds ([`Engine::latest`]): with none at all they are checked without the
+/// engine, and one older than this tree is refused, saying so (a build folder shared between
+/// checkouts gives one).
 pub fn main() -> Result<(), String> {
     let entries = read(Path::new(LIST))?;
     let target = crate::wasm_hash::target_dir(&crate::cargo())?;
     // The CLI an export builds, else the one the tests find.
-    let engine = Engine::find(&target, "release").or_else(|_| Engine::find(&target, "debug"));
-    let engine = match &engine {
-        Ok(engine) => Some(engine),
-        Err(_) => {
+    let engine = match Engine::latest(&target, Path::new(""))? {
+        Some(engine) => Some(engine),
+        None => {
             eprintln!(
                 "export: list: no `gamecraft-cli` is built in `{}`; the games are checked without the \
 engine. Build it (`cargo build -p gamecraft-cli`, or `--release` as an export does) to \
@@ -318,7 +321,7 @@ have them opened as an export does before it copies.",
     };
     let scratch = std::env::temp_dir().join(format!("xtask-export-list-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let result = checked(&entries, Path::new(""), engine, &scratch);
+    let result = checked(&entries, Path::new(""), engine.as_ref(), &scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     let lines = result?;
     for line in lines {
@@ -388,21 +391,26 @@ mod tests {
         }
     }
 
-    /// The `gamecraft-cli` of the debug profile, when it is built there. The tests do not ask
-    /// cargo for the target directory (`cargo test` holds cargo's locks while they run): it is
-    /// `CARGO_TARGET_DIR`, else the workspace's `target/`.
-    fn engine() -> Option<Engine> {
+    /// The `gamecraft-cli` of a build of this workspace in the target directory, when one is
+    /// built there. The tests do not ask cargo for the target directory (`cargo test` holds
+    /// cargo's locks while they run): it is `CARGO_TARGET_DIR`, else the workspace's `target/`.
+    /// `None` when no CLI is built there (the engine's part of the check is skipped); an error
+    /// when the one there is older than this tree: it is refused, saying so.
+    fn engine() -> Result<Option<Engine>, String> {
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace().join("target"));
-        let engine = Engine::find(&target, "debug").ok();
-        if engine.is_none() {
-            eprintln!(
-                "no `gamecraft-cli` is built in `{}`: the engine's part of the check is skipped",
-                target.display()
-            );
+        match Engine::latest(&target, &workspace()) {
+            Ok(Some(engine)) => Ok(Some(engine)),
+            Ok(None) => {
+                eprintln!(
+                    "no `gamecraft-cli` is built in `{}`: the engine's part of the check is skipped",
+                    target.display()
+                );
+                Ok(None)
+            }
+            Err(missing) => Err(missing.to_string()),
         }
-        engine
     }
 
     /// Writes a text file, with the folders it needs.
@@ -457,7 +465,7 @@ mod tests {
             first.line()
         );
         let temp = Temp::new("repository");
-        let engine = engine();
+        let engine = engine().unwrap();
         let lines = checked(&entries, &workspace(), engine.as_ref(), temp.path()).unwrap();
         assert_eq!(lines.len(), entries.len());
         for (entry, line) in entries.iter().zip(&lines) {

@@ -467,6 +467,22 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
             );
         }
         set("health.down", json!(health.is_down()));
+        // Down and alive is the simulation's record of a character whose `health` has its
+        // `incapacitation` block on; dead is health 0 without a record that lives (a world
+        // without the block, a death while down, or the document while editing). The clock
+        // is whole seconds, rounded up, and null while the character is stabilised.
+        let downed = sim.and_then(|s| s.downed(who));
+        let dead = health.is_down() && downed.as_ref().is_none_or(gamecraft_sim::Downed::is_dead);
+        set("health.dead", json!(dead));
+        set(
+            "health.down_dies_in_s",
+            json!(
+                downed
+                    .filter(|d| !d.is_dead())
+                    .and_then(|d| d.dies_in_s(now.unwrap_or(0)))
+                    .map(f64::ceil)
+            ),
+        );
         if let Some(sim) = sim {
             let rate = sim.bleeding(who).map_or(0.0, |blood| blood.ml_per_min);
             set(

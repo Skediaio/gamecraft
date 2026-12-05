@@ -244,7 +244,7 @@ fn run(options: &Options) -> Result<(), String> {
     if options.build {
         build(&cargo, options.target)?;
     }
-    let engine = engine::Engine::find(&target, "release")?;
+    let engine = engine::Engine::find(&target, "release", Path::new(""))?;
     let scratch = crate::appimage::Scratch::new(&target, "export")?;
     let result = export(
         options,

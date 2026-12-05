@@ -16,8 +16,9 @@ use crate::common;
 
 use common::refuse;
 use gamecraft_engine::Session;
-use gamecraft_world::World;
+use gamecraft_world::{EntityId, World};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// A flat range of 512 m without wind.
 fn range() -> World {
@@ -529,4 +530,118 @@ fn a_journal_replays_the_down_the_death_and_the_revive_to_the_same_hash() {
     let replay = journal.replay(None).unwrap();
     assert_eq!(replay.divergence, None);
     assert_eq!(replay.hash, live.as_str().unwrap());
+}
+
+/// The built-in HUD's state for `for`: its health bindings by name, and the words it draws.
+fn hud(s: &mut Session, for_: &str) -> (BTreeMap<String, Value>, Vec<String>) {
+    let id = run(s, "entity.get", json!({"id": for_}))["id"]
+        .as_u64()
+        .unwrap();
+    let bound = gamecraft_engine::hud_cmds::bindings(s, EntityId(id))
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("health."))
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
+    let hud = run(s, "hud.state", json!({"for": for_}));
+    let widgets = hud["widgets"].as_array().unwrap();
+    let words = widgets
+        .iter()
+        .filter(|w| w["drawn"] == true)
+        .filter_map(|w| w["text"].as_str().map(str::to_string))
+        .collect();
+    (bound, words)
+}
+
+#[test]
+fn the_hud_and_the_overview_tell_a_character_down_and_alive_from_one_that_is_dead() {
+    // `health.down` is true for a character that is down and alive and for one that is dead;
+    // `health.dead` and `health.down_dies_in_s` (and the overview's fields, as `sim.state`
+    // lists them) tell them apart, and the built-in HUD's words follow: the one's "YOU ARE
+    // DOWN" with the clock, the other's "YOU ARE DEAD".
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s);
+    let target = add_target(&mut s, down_and_alive());
+    run(&mut s, "sim.start", json!({}));
+    // On its feet: neither, and no clock.
+    let (bound, words) = hud(&mut s, "Target");
+    assert_eq!(bound["health.down"], json!(false), "{bound:?}");
+    assert_eq!(bound["health.dead"], json!(false), "{bound:?}");
+    assert_eq!(bound["health.down_dies_in_s"], Value::Null, "{bound:?}");
+    assert!(words.is_empty(), "{words:?}");
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    // Down and alive: down, not dead, ten seconds on its clock; the down one's words.
+    let (bound, words) = hud(&mut s, "Target");
+    assert_eq!(bound["health.down"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.dead"], json!(false), "{bound:?}");
+    assert_eq!(bound["health.down_dies_in_s"], json!(10.0), "{bound:?}");
+    assert!(
+        words.iter().any(|w| w == "YOU ARE DOWN")
+            && words.iter().any(|w| w == "YOU BLEED OUT IN 10 S")
+            && words.iter().any(|w| w == "DOWNED BY Gun")
+            && words.iter().any(|w| w == "10 M AWAY"),
+        "{words:?}"
+    );
+    assert!(
+        !words
+            .iter()
+            .any(|w| w.contains("DEAD") || w.contains("RESTART") || w.contains("STABILISED")),
+        "{words:?}"
+    );
+    let overview = run(&mut s, "gm.overview", json!({}));
+    let c = character(&overview, target);
+    assert_eq!(c["down"], json!(true), "{c}");
+    assert_eq!(c["down_since_tick"], json!(1), "{c}");
+    assert_eq!(c["downed_by"], json!(gun), "{c}");
+    assert_eq!(c["down_dies_in_s"], json!(10.0), "{c}");
+    assert!(c.get("died").is_none(), "{c}");
+    // The clock runs out: dead, down still, no clock; the dead one's words.
+    run(&mut s, "sim.step", json!({"ticks": 600}));
+    let (bound, words) = hud(&mut s, "Target");
+    assert_eq!(bound["health.down"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.dead"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.down_dies_in_s"], Value::Null, "{bound:?}");
+    assert!(
+        words.iter().any(|w| w == "YOU ARE DEAD")
+            && words.iter().any(|w| w == "PRESS ENTER TO RESTART"),
+        "{words:?}"
+    );
+    assert!(
+        !words
+            .iter()
+            .any(|w| w.contains("ARE DOWN") || w.contains("BLEED") || w.contains("DOWNED")),
+        "{words:?}"
+    );
+    let overview = run(&mut s, "gm.overview", json!({}));
+    let c = character(&overview, target);
+    assert_eq!(c["down"], json!(true), "{c}");
+    assert_eq!(c["died"], json!({"tick": 601, "cause": "clock"}), "{c}");
+    assert!(c.get("down_dies_in_s").is_none(), "{c}");
+    // Without the block a character at 0 is dead at once, as ever: the HUD says dead.
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s);
+    add_target(
+        &mut s,
+        json!({"type": "health", "max": 100, "current": 100, "armor": 0}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let (bound, words) = hud(&mut s, "Target");
+    assert_eq!(bound["health.down"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.dead"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.down_dies_in_s"], Value::Null, "{bound:?}");
+    assert!(words.iter().any(|w| w == "YOU ARE DEAD"), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("ARE DOWN")), "{words:?}");
+    // The document while editing reads the same: health 0 is dead, and no clock.
+    let mut s = Session::new(range());
+    add_target(
+        &mut s,
+        json!({"type": "health", "max": 100, "current": 0, "armor": 0}),
+    );
+    let (bound, words) = hud(&mut s, "Target");
+    assert_eq!(bound["health.down"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.dead"], json!(true), "{bound:?}");
+    assert_eq!(bound["health.down_dies_in_s"], Value::Null, "{bound:?}");
+    assert!(words.iter().any(|w| w == "YOU ARE DEAD"), "{words:?}");
 }
