@@ -41,9 +41,10 @@ relations, bounds, generator, dropped}, counts: {roads, buildings, water, entiti
 other_counts, skipped, warnings, files, records}`. `skipped` counts, by tag key, the
 elements that are nothing of the three (`{"landuse": 1, "railway": 1}`); `other_counts`
 counts what else happened (`roads_outside_frame`, `roads_split`, `buildings_too_small`,
-`building_height_levels`, `building_height_default`, `building_height_tag`,
-`building_height_bad`, `building_holes_dropped`, `relations_buildings`, `ways_in_relations`,
-`ways_unusable`, `open_ways`, `nodes_unprojected`, ...); `warnings` holds the first twenty
+`buildings_outside_frame`, `building_height_height`, `building_height_levels`,
+`building_height_default`, `building_holes_dropped`, `relations_buildings`,
+`relations_water`, `ways_in_relations`, `ways_unusable`, `open_ways`, `nodes_unprojected`,
+`buildings_without_ground`, `water_without_ground`, ...); `warnings` holds the first twenty
 sentences about single elements (a relation whose ways do not close, a `height` tag that is
 not a number), the rest counted as `more_warnings`. Two runs over the same files give the
 same answer: every count is in file order and every map sorted by name.
@@ -67,7 +68,7 @@ An agent that knows a place by its coordinates (a shop, a stop) finds where it i
   the whole DEM must then fit a terrain (2 to 2049 samples a side, 2 to 16384 m).
 - **Axes**: x east, z south, y up, metres; UTM easting and northing are what the GeoTIFF's tie
   point and pixel scale say (PixelIsArea by default: a sample at the centre of its pixel;
-  `RasterTypeGeoKey` 1 says PixelIsPoint). `GeoFrame` in `gamecraft_project::geotiff` holds
+  `RasterTypeGeoKey` 2 says PixelIsPoint). `GeoFrame` in `gamecraft_project::geotiff` holds
   the frame and its conversions.
 - **The terrain** is the window's samples as a heightmap in tiles (`TerrainSource::Heightmap`),
   so the ground is the DEM at full resolution, in the project as
@@ -88,7 +89,7 @@ from the paper; `ATTRIBUTION.md` names it.
 
 - **Format**: `.osm` in XML, version 0.6, read by a streamed pull parser of our own
   (`gamecraft_project::geodata::osm`; no dependency). PBF is refused with how to convert it
-  (`osmium export in.pbf -o in.osm`).
+  (`osmium cat -f osm -o in.osm in.pbf`).
 - **Hostile input**: caps on everything (20 million nodes, 5 million ways, a million
   relations, 100 000 references in a way, 256 tags, 8 192 bytes a value, 8 deep), every
   number parsed and checked, and an error that names the file, the line and the element: a
@@ -122,13 +123,13 @@ from the paper; `ATTRIBUTION.md` names it.
 
 - **A road** is one entity with a `road` component: its centre line clipped to the frame,
   with its points at least 0.01 m apart, split where it is longer than 4096 points (the
-  pieces keep the way's id in their name), of the class's width, standing on the ground at its
+  a long way is two entities), of the class's width, standing on the ground at its
   first point. The tiers are given as `road.set` `retier_all` gives them, so overlapping roads
   are never coplanar. The surface is draped on the terrain by the renderer as for any road.
 - **A building** is an oriented box: the least rectangle around the convex hull of the
   footprint (rotating calipers over Andrew's monotone chain; `geometry::min_area_rect`), of
   the rectangle's length and width, turned by its axis, standing on the lowest ground under
-  its four corners, as high as `height` says (metres, or a number of feet with `'`), else
+  its four corners, as high as `height` says (a number of metres, `12`, `12.5` or `12 m`), else
   `building:levels` times 3 m, else the default; a footprint with a side under 0.5 m is
   skipped. **This is the gap**: no component carries a polygon footprint today, so an L-shaped
   building becomes its bounding box; the holes of a multipolygon are dropped and counted
@@ -136,10 +137,14 @@ from the paper; `ATTRIBUTION.md` names it.
 - **Water** is an entity with a `water` component: the outline thinned to 64 points
   (Douglas–Peucker), its surface at the median height of the ground under up to 256 samples
   of its shore.
+- **A name**: an element's `name` tag names its entity (at most 200 characters), so
+  `entity.find {name: "mill pond"}` finds the lake; no other tag is kept in the world.
 - **Multipolygons**: a relation tagged `type=multipolygon` with `building`, `water` or
-  `natural=water` is one feature over its outer ways joined into rings (`join_rings`); its
-  member ways are not imported again on their own (`ways_in_relations`). A relation that does
-  not close is a warning and is skipped.
+  `natural=water` is one building or one water over each outer ring its outer ways join into
+  (`join_rings`); its member ways are not imported again on their own (`ways_in_relations`).
+  A relation with no closed outer ring is a warning and is skipped (`relations_unusable`);
+  one whose some ways do not close is imported over the rings that close, with a warning that
+  says how many ways were left out. A relation with any other `type` is skipped.
 
 ## The records
 
