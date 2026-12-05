@@ -279,6 +279,70 @@ fn a_closing_door_stops_at_a_character_and_goes_on_when_the_way_is_free() {
 }
 
 #[test]
+fn a_door_that_swings_the_other_way_never_closes_on_a_character_either() {
+    // A door that swings into its front on its right hinge (a negative swing): closing, its
+    // panel stops at a character in its sweep as any door does, and is not held while it
+    // opens.
+    let mut world = flat_world(0.0);
+    let door = doorway(
+        &mut world,
+        Door {
+            open: true,
+            swing_deg: -90.0,
+            hinge: gamecraft_world::Hinge::Right,
+            ..Door::new()
+        },
+    );
+    let hero = add_character(&mut world, [0.0, 0.0, -3.0]);
+    // Standing where the panel sweeps when it closes.
+    let other = add_character(&mut world, [0.25, 0.0, -0.4]);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    assert!(near(sim.door(door).unwrap().angle_deg, -90.0));
+    assert_eq!(sim.door_blocked_by(door), Some(other));
+    // The hero comes within reach and asks it closed: it stops at `other`.
+    sim.set_input(hero, walk(180.0)).unwrap();
+    for _ in 0..120 {
+        sim.step(1);
+        if pos(&sim, hero)[2] > -1.5 {
+            break;
+        }
+    }
+    sim.set_input(hero, Input::default()).unwrap();
+    sim.step(1);
+    sim.door_move(hero, door, gamecraft_world::DoorWant::Close)
+        .unwrap();
+    for _ in 0..60 {
+        sim.step(1);
+        if sim.door(door).unwrap().held_by == Some(other) {
+            break;
+        }
+    }
+    let state = sim.door(door).unwrap();
+    assert_eq!(state.held_by, Some(other), "{state:?}");
+    assert!(state.on_the_way && state.angle_deg < 0.0, "{state:?}");
+    let held_at = state.angle_deg;
+    sim.step(30);
+    assert_eq!(sim.door(door).unwrap().angle_deg, held_at, "it waits");
+    assert!(
+        sim.take_events()
+            .iter()
+            .all(|e| !matches!(e.kind, EventKind::DoorClosed { .. }))
+    );
+    // The way free: it closes, and the event says who closed it.
+    sim.set_input(other, walk(0.0)).unwrap();
+    let mut closed = None;
+    for _ in 0..240 {
+        sim.step(1);
+        if closed.is_none() {
+            closed = door_event(&sim.take_events(), "door_closed");
+        }
+    }
+    assert_eq!(closed, Some((Some(hero), door)));
+    assert!(near(sim.door(door).unwrap().angle_deg, 0.0));
+}
+
+#[test]
 fn a_locked_door_is_refused_without_the_key_and_opened_with_it() {
     let mut world = flat_world(0.0);
     let key = world

@@ -458,7 +458,9 @@ impl Sim {
             if (step > 0.0 && next > mind.target) || (step < 0.0 && next < mind.target) {
                 next = mind.target;
             }
-            let closing = next < mind.angle;
+            // On its way to the closed pose, whichever way the swing turns: a negative swing
+            // closes while its angle rises.
+            let closing = mind.target == 0.0;
             if closing && let Some(holder) = self.sweep_meets(&door, mind, mind.angle, next) {
                 if let Some(mind) = self.doors.get_mut(&id) {
                     mind.held_by = Some(holder);
