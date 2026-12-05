@@ -66,8 +66,6 @@ pub const MAX_WHEN_DEPTH: usize = 4;
 pub const MAX_DECIMALS: usize = 6;
 /// Largest offset or size of a widget, shares of the frame's height.
 pub const MAX_SHARE: f64 = 2.0;
-/// The prefix of a binding to a world variable: `var.<name>` ([`is_var_binding`]).
-pub const VAR_PREFIX: &str = "var.";
 /// Most lines a `notices` widget draws.
 pub const MAX_NOTICE_LINES: usize = 8;
 /// Lines a `notices` widget draws when its file gives none.
@@ -103,8 +101,9 @@ impl BindKind {
     }
 }
 
-/// Every binding: the player character's state by name, read-only, with what its value is. A
-/// binding whose mechanism does not exist reads `null` and a widget bound to it is not drawn
+/// Every binding of the player character's state by name, read-only, with what its value is;
+/// a variable of the world is bound by its name besides them ([`VAR_BINDING`]). A binding
+/// whose mechanism does not exist reads `null` and a widget bound to it is not drawn
 /// (`docs/design/hud.md`, *Bindings*).
 pub const BINDINGS: &[(&str, BindKind)] = &[
     ("weapon.name", BindKind::Text),
@@ -136,12 +135,17 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("held.view", BindKind::Text),
 ];
 
+/// The prefix of a binding that reads a variable of the world: `var.<name>`, the variable
+/// `<name>` of the running world (the document's when it does not play): a number, a boolean
+/// or a text; one that is not there reads `null` (`docs/design/hud.md`, *Bindings*).
+pub const VAR_BINDING: &str = "var.";
+
 /// The variable a binding to a world variable names (`var.score` gives `score`), `None` for
 /// another binding or for a `var.` followed by no variable: the name is at most
 /// [`gamecraft_world::limits::MAX_NAME_CHARS`] characters with at least one that is not a
 /// space, as the world names its variables.
 pub fn is_var_binding(name: &str) -> Option<&str> {
-    let variable = name.strip_prefix(VAR_PREFIX)?;
+    let variable = name.strip_prefix(VAR_BINDING)?;
     (variable.chars().count() <= gamecraft_world::limits::MAX_NAME_CHARS
         && !variable.trim().is_empty())
     .then_some(variable)
@@ -156,8 +160,8 @@ pub fn binding_kind(name: &str) -> Option<BindKind> {
     is_var_binding(name).map(|_| BindKind::Any)
 }
 
-/// The names of the bindings, as an error lists them: the engine's own (those of the kinds
-/// `of`), and the form of a binding to a world variable.
+/// The names of the bindings, as an error lists them: those of the kinds `of` (every one
+/// without `of`), then `var.<name>` (a variable is of any kind, so wherever a binding is read).
 fn binding_names(of: Option<&[BindKind]>) -> String {
     let mut names: Vec<&str> = BINDINGS
         .iter()
@@ -174,7 +178,7 @@ const VAR_BINDING_FORM: &str = "var.<name> for a world variable (var.score)";
 /// Whether `name` is a binding, one of [`BINDINGS`] or a world variable's; the error names
 /// `path` and says what a binding is.
 fn check_binding(at: &Where<'_>, path: &str, name: &str) -> Result<(), ProjectError> {
-    if let Some(variable) = name.strip_prefix(VAR_PREFIX) {
+    if let Some(variable) = name.strip_prefix(VAR_BINDING) {
         if variable.chars().count() > gamecraft_world::limits::MAX_NAME_CHARS {
             return Err(at.fail(
                 path,
@@ -188,7 +192,7 @@ fn check_binding(at: &Where<'_>, path: &str, name: &str) -> Result<(), ProjectEr
             return Err(at.fail(
                 path,
                 format!(
-                    "`{VAR_PREFIX}{variable}` names no variable; it is {VAR_BINDING_FORM}, a name of \
+                    "`{VAR_BINDING}{variable}` names no variable; it is {VAR_BINDING_FORM}, a name of \
                      at least one character other than a space"
                 ),
             ));
@@ -2228,6 +2232,45 @@ mod tests {
 
     fn profile(widgets: Value) -> Value {
         json!({"gamecraft_hud": 1, "id": "test", "widgets": widgets})
+    }
+
+    /// `var.<name>` is a binding wherever a binding goes: a widget's `bind`, a `when`, an
+    /// argument of a text by key and a placeholder of a format. The name after `var.` is
+    /// anything not empty; what it reads is the engine's (a variable of the world, of any
+    /// kind, `hud.state`). `var.` alone, and a prefix that just looks like it, bind nothing,
+    /// and the error lists `var.<name>` among the bindings.
+    #[test]
+    fn a_variable_is_a_binding_wherever_a_binding_goes() {
+        assert_eq!(binding_kind("var.balls_left"), Some(BindKind::Any));
+        assert_eq!(binding_kind("var.x"), Some(BindKind::Any));
+        for (name, kind) in BINDINGS {
+            assert_eq!(binding_kind(name), Some(*kind), "{name}");
+        }
+        for not in ["var.", "vars.x", "var", "va.x"] {
+            assert_eq!(binding_kind(not), None, "{not}");
+        }
+        // A bar (a number) and a prompt (text) both take it, whatever the variable will hold.
+        let both = parse(&profile(json!([
+            {"kind": "bar", "bind": "var.share", "range": [0, 1], "length": 0.2},
+            {"kind": "prompt", "bind": "var.share", "key_action": "interact"},
+            {"kind": "text", "bind": "stance", "format": "{var.share} of {var.count}"},
+            {"kind": "text", "bind": "stance", "when": {"bind": "var.on", "op": "==", "value": 1}}
+        ])))
+        .unwrap();
+        assert_eq!(both.binds(), ["stance", "var.on", "var.share"]);
+        // A bad binding's error lists the bindings, `var.<name>` among them.
+        let e = parse(&profile(json!([
+            {"kind": "bar", "bind": "stance", "range": [0, 1], "length": 0.2}
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("var.<name>"), "{e}");
+        let e = parse(&profile(json!([
+            {"kind": "text", "bind": "stance", "format": "{vars.x}"}
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("{vars.x} is not a placeholder"), "{e}");
     }
 
     #[test]

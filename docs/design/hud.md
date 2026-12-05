@@ -96,8 +96,8 @@ of text.
 | `hit.marker_s` | seconds since a shot of this character hit something |
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
+| `var.<name>` | (since 2026-12-05) the world variable `name` of `vars` (`design/scenarios.md`): a number, a boolean or a text, as a rule counts into it (`var.set`, a script, a trigger), read from the running world while it plays and from the document otherwise; `null` until it is set and after `var.remove`, and then the widget is not drawn |
 | `weapon.chambered`, `weapon.pouch.full`, `weapon.pouch.partly`, `load.counted_kg`, `held.item`, `held.view` | **read `null` until the mechanisms exist** (chamber, pouch by feel, counted load, held item: items and containers, slice 1 and 5) |
-| `var.<name>` | the world variable `name` of `vars` (`design/scenarios.md`): a number, a boolean or a text, as `var.set`, a trigger or a script left it; `null` until it is set and after `var.remove` |
 
 **A world variable** is read as any binding is, in the document when nothing is played and in the
 running world while it is: a widget bound to `var.score` is not drawn until the variable exists,
