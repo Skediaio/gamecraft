@@ -271,6 +271,7 @@ impl Host {
             hands: Default::default(),
             lamps: Default::default(),
             lamp_look: None,
+            reveals: Vec::new(),
             parts: Default::default(),
             tracers: Vec::new(),
             marks: Vec::new(),

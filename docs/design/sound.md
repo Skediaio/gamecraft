@@ -208,6 +208,63 @@ reference round against 140) and falling as a line of sources does. The simulati
  "distance_m": 3.0, "direction_deg": 90.0, "miss_m": 3.0, "speed_mps": 899.1}
 ```
 
+## The echo of a sound
+
+A thing that is no weapon sounds because a command says so: **`sound.emit`** starts a sound at
+an entity, `height_m` over its position (1 m: the feet of a character, so a carried thing
+sounds at hand height), of `level_db` at 1 m (0 to 200: a hand bell about 95, a shouted word
+85 at arm's length), and names the pack's sound event the window plays (`event`, as a
+launcher's `sound_event` names its shot's). It is a **signal**, a kind of its own, heard by
+every ear its level reaches as any sound is: the entity's own included, for a character that
+rings a bell hears it. A behaviour searches towards it unless it is its own.
+
+With `echo_rays` (0 to 256) the surfaces around it are sought, in that many directions spread
+evenly over the sphere (the golden angle turns each from the one before), each up to
+`echo_max_m` (30 m): where a ray meets the ground, a road, a shape or a collider box first,
+not a character and not the entity itself. Each surface found **reflects** the sound: an
+**echo** comes back, 6 dB under the sound (`ECHO_LOSS_DB`: a stated figure, a wall takes some
+of what it is hit by) and by the length of its way there and back (a surface 5 m away is heard
+29 ms later, 12 dB under the sound at 1 m). The ear the sound came from hears every surface,
+along the ray that found it; another ear hears a surface only with a line to it, and the
+solids on that line count as for any sound. A surface whose echo the thing itself would not
+notice (under `threshold_db`) is none.
+
+What the echo found is data, and it fades:
+
+- **The answer** of `sound.emit` lists the surfaces: where the sound met each (`point`), the
+  normal out of it, whose it is (`entity`, null for the ground), how far from the sound, which
+  way (`direction_deg`, as a character's rotation) and the level of the echo that comes back
+  to the sound. An agent reads the space around a thing as a sonar reads it.
+- **`heard` events** of the kind `echo`, one per surface and listener, with the surface as
+  their point, the way's length as their distance, and the pack's event as `sound_event`.
+- **Shown surfaces** (`Sim::reveals`): each surface is shown until `reveal_s` after the sound
+  (3 s; 0: heard and not shown), as a light that fades straight out, in `color` (a pale blue):
+  a point light just off the surface, twice as strong for every 10 dB the echo came back over
+  the threshold (0.02 cd at 40 dB: the eye is wide open in the dark, and more reads as a lamp)
+  and at most 0.5 cd, over 5 m. The window and a picture draw them
+  (`WorldRenderer::set_reveals`); the exposure does not meter them, so an echo brightens the
+  walls and not the whole picture. Lights within a metre of each other fold into one, and never
+  more than 32 are drawn: a ring in a small room finds more surfaces than a cell of the
+  renderer holds. At most 512 surfaces are kept, the oldest go.
+
+Nothing of a sound a command started is in the state hash: it follows from the commands, which
+a journal replays (`sound.emit` is recorded). It runs while the world plays only, and needs
+sound settings. A trigger's `do` may start it (on a pack's action: a bell rung with a button),
+a script, a game master or an agent. The command is the engine's and names no thing; a bell,
+a chime and what they open are a pack's (`AGENTS.md`, rule 16).
+
+```json
+{"command": "sound.emit", "params": {"entity": "Player", "height_m": 1.2, "level_db": 95,
+ "event": "bell.ring", "echo_rays": 32, "echo_max_m": 20, "reveal_s": 3}}
+{"tick": 12, "entity": 3, "point": [0.0, 1.2, 0.0], "height_m": 1.2, "level_db": 95.0,
+ "event": "bell.ring", "shown_until_tick": 192,
+ "echoes": [{"point": [-6.0, 2.1, 0.4], "normal": [1.0, 0.0, 0.0], "entity": 7,
+             "distance_m": 6.13, "direction_deg": 90.0, "level_db": 56.7}]}
+{"tick": 16, "event": "heard", "who": 3, "target": 3, "point": [-6.0, 2.1, 0.4],
+ "kind": "echo", "level_db": 56.7, "arrive_tick": 16, "arrive_offset_s": 0.002,
+ "distance_m": 12.26, "direction_deg": 90.0, "sound_event": "bell.ring"}
+```
+
 ## Playback
 
 The window plays what its listener hears: the followed character's `heard` events, or the host's
@@ -612,7 +669,8 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
 - **Events.** Every character that hears a sound gets a `heard` event `{who, target, point,
   kind, level_db}`: `who` the listener, `target` the source (the shooter, the character that
   stepped), `point` where the sound started, `kind` one of `blast` (a shot), `crack`, `flyby`,
-  `footstep`, `impact`, and `level_db` the level at its ear; in a world with settings also when
+  `footstep`, `impact`, `signal`, `echo`, and `level_db` the level at its ear; in a world
+  with settings also when
   it arrived, from how far and from where (*When it reaches the ear*), a crack's and a flyby's
   `miss_m` (*The crack*, *The flyby*), a flyby's `speed_mps`, and a step's `surface`, the
   material under the foot. In a world without settings the

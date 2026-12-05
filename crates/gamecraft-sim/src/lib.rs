@@ -773,6 +773,9 @@ pub enum SimError {
     BadSteer(String),
     /// The entity has no rigid body in the physics world ([`physics`]).
     NoBody(EntityId),
+    /// The world has no `sound` settings, so a sound a command starts would not be heard
+    /// ([`Sim::emit_sound`]).
+    NoSound,
 }
 
 impl fmt::Display for SimError {
@@ -818,6 +821,11 @@ impl fmt::Display for SimError {
                 f,
                 "entity {id} has no rigid body in the physics world; give it a `body` \
                  component with body.add"
+            ),
+            Self::NoSound => write!(
+                f,
+                "the world has no sound settings, so nothing is heard by level and a sound a \
+                 command starts would reach no ear; give them with sound.set"
             ),
         }
     }
@@ -1041,6 +1049,11 @@ pub struct Sim {
     /// [`sound::MAX_AUDIBLE_SOUNDS`] of them. Not in the state hash: they follow from what was
     /// started, which a journal replays.
     recent: Vec<SoundSource>,
+    /// The surfaces the echoes of commanded sounds came back from ([`Sim::emit_sound`]), each
+    /// shown until its tick ([`Sim::reveals`]), in the order they were found, at most
+    /// [`sound::MAX_REVEALS`] of them. Not in the state hash: they follow from the sounds,
+    /// which a journal replays.
+    reveals: Vec<sound::Reveal>,
     /// Sounds started since the last tick began: the cap of [`sound::MAX_SOURCES_PER_TICK`].
     started: usize,
     /// Sounds on their way to an ear in a world with `sound` settings, by the tick they reach
@@ -1187,6 +1200,7 @@ fn crack_event(
             round: None,
             speed_mps: None,
             surface: None,
+            sound_event: None,
         },
     ))
 }
@@ -1236,6 +1250,7 @@ fn flyby_event(
             round: None,
             speed_mps: Some(flyby.speed_mps),
             surface: None,
+            sound_event: None,
         },
     ))
 }
@@ -1327,6 +1342,7 @@ impl Sim {
             sounds: Vec::new(),
             strides: BTreeMap::new(),
             recent: Vec::new(),
+            reveals: Vec::new(),
             started: 0,
             pending: BTreeMap::new(),
             pending_count: 0,
@@ -3012,6 +3028,8 @@ impl Sim {
             until_tick: 0,
             round: round.map(str::to_owned),
             surface: None,
+            event: None,
+            own_hears: false,
         })
     }
 
@@ -3063,6 +3081,128 @@ impl Sim {
             self.arrive(arrival, kind);
         }
         Vec::new()
+    }
+
+    /// Starts a sound of `level_db` at 1 m at the entity `source`, between two ticks or in a
+    /// command's own time: a `signal` ([`SoundKind::Signal`]) heard by every ear that its
+    /// level reaches, the entity's own included (a character that rings a bell hears it), and
+    /// named by `event` for the window, as a launcher's `sound_event` names its shot. With
+    /// `echo` the surfaces around it are found ([`sound::reflect`]) and each one's echo is
+    /// heard ([`SoundKind::Echo`]) by every ear it comes back to, arriving by the length of
+    /// its way; the surfaces are shown until `reveal_ticks` after ([`Sim::reveals`]). The
+    /// sound is kept for [`Sim::audible`]. Nothing of it is in the state hash. The answer is
+    /// what the echo found, in the order of its directions. It starts `height_m` over the
+    /// entity's position (a bell is rung at hand height, not at the feet).
+    ///
+    /// `NoEntity` for an entity the running world has not, `NoSound` for a world without
+    /// `sound` settings, `BadInput` for a level that is not 0 to 200, a height that is not 0
+    /// to 100, an echo whose reach is not above 0 or whose count of rays is above
+    /// [`sound::MAX_ECHO_RAYS`], or a position that is not a finite point.
+    pub fn emit_sound(
+        &mut self,
+        source: EntityId,
+        height_m: f64,
+        level_db: f64,
+        event: Option<&str>,
+        echo: Option<sound::Echo>,
+    ) -> Result<Vec<sound::Reflected>, SimError> {
+        let Some(entity) = self.world.entity(source) else {
+            return Err(SimError::NoEntity(source));
+        };
+        if !(height_m.is_finite() && (0.0..=100.0).contains(&height_m)) {
+            return Err(SimError::BadInput(format!(
+                "the sound starts {height_m} over the entity; it must be a number of metres \
+                 from 0 to 100"
+            )));
+        }
+        let at = entity.position;
+        let point = [at[0], at[1] + height_m, at[2]];
+        if !point.iter().all(|c| c.is_finite()) {
+            return Err(SimError::BadInput(format!(
+                "the position of entity {source} is not a finite point"
+            )));
+        }
+        if !(level_db.is_finite() && (0.0..=200.0).contains(&level_db)) {
+            return Err(SimError::BadInput(format!(
+                "the level of the sound is {level_db}; it must be a number of decibels from 0 \
+                 to 200"
+            )));
+        }
+        if let Some(echo) = &echo
+            && (!(echo.max_m.is_finite() && echo.max_m > 0.0) || echo.rays > sound::MAX_ECHO_RAYS)
+        {
+            return Err(SimError::BadInput(format!(
+                "the echo reaches nothing: echo_max_m must be above 0 and echo_rays at most {}",
+                sound::MAX_ECHO_RAYS
+            )));
+        }
+        let Some(settings) = self.world.sound.clone() else {
+            return Err(SimError::NoSound);
+        };
+        let mut started = sound::SoundSource {
+            kind: SoundKind::Signal,
+            source,
+            point,
+            level_db,
+            // Heard from the start of the tick the command runs in, as a shot is.
+            tick: self.tick,
+            start_tick: self.tick,
+            until_tick: 0,
+            round: None,
+            surface: None,
+            event: event.map(str::to_owned),
+            own_hears: true,
+        };
+        started.until_tick = sound::audible_until(level_db, &settings, self.tick);
+        self.recent.push(started.clone());
+        if self.recent.len() > sound::MAX_AUDIBLE_SOUNDS {
+            let oldest = self.recent.len() - sound::MAX_AUDIBLE_SOUNDS;
+            self.recent.drain(..oldest);
+        }
+        let ear = self.ear;
+        for (arrival, kind) in sound::heard(&self.field(), &started, &settings, self.tick, ear) {
+            self.arrive(arrival, kind);
+        }
+        let Some(echo) = echo else {
+            return Ok(Vec::new());
+        };
+        let surfaces = sound::reflect(&self.field(), &started, &settings, &echo);
+        for (arrival, kind) in sound::echo_heard(
+            &self.field(),
+            &started,
+            &settings,
+            &surfaces,
+            self.tick,
+            ear,
+        ) {
+            self.arrive(arrival, kind);
+        }
+        let tick = self.tick;
+        self.reveals
+            .extend(surfaces.iter().map(|found| sound::Reveal {
+                point: found.point,
+                normal: found.normal,
+                entity: found.entity,
+                born_tick: tick,
+                until_tick: tick.saturating_add(echo.reveal_ticks),
+                level_db: found.level_db,
+                color: echo.color,
+            }));
+        let over = self.reveals.len().saturating_sub(sound::MAX_REVEALS);
+        if over > 0 {
+            self.reveals.drain(..over);
+        }
+        Ok(surfaces)
+    }
+
+    /// The surfaces the echoes of sounds showed that are still shown at the current tick, in
+    /// the order they were found ([`Sim::emit_sound`]): what a picture lights as lights that
+    /// fade, each by [`sound::Reveal::share`]. Not in the state hash.
+    pub fn reveals(&self) -> impl Iterator<Item = sound::Reveal> + '_ {
+        self.reveals
+            .iter()
+            .filter(|r| r.until_tick > self.tick)
+            .copied()
     }
 
     /// Puts a `heard` event on its way to the ear that hears it, to be given out in the tick
@@ -3146,10 +3286,14 @@ impl Sim {
             && self.brains.contains_key(who)
             && self.sounds.len() < MAX_PENDING_EVENTS
             && match kind {
-                // An impact, a crack and a flyby are the shot's consequence: the blast was
-                // heard or was not.
-                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby) => false,
+                // An impact, a crack, a flyby and an echo are a sound's consequence: what
+                // started it was heard or was not. A sound a command started is a thing's
+                // own: the character it came from does not go looking for it.
+                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby | SoundKind::Echo) => {
+                    false
+                }
                 Some(SoundKind::Footstep) => !self.same_team(*who, *target),
+                Some(SoundKind::Signal) => *who != *target,
                 _ => true,
             }
         {
@@ -4147,6 +4291,14 @@ impl Sim {
             self.flush_arrivals();
             // What reached every ear that could hear it, and a second passed, is not listed.
             self.recent.retain(|s| s.until_tick > self.tick);
+            // A surface an echo showed is shown no longer once its tick passed.
+            if self
+                .reveals
+                .first()
+                .is_some_and(|r| r.until_tick <= self.tick)
+            {
+                self.reveals.retain(|r| r.until_tick > self.tick);
+            }
         }
     }
 
@@ -4211,6 +4363,8 @@ impl Sim {
                 until_tick: 0,
                 round: None,
                 surface,
+                event: None,
+                own_hears: false,
             });
         }
         out
@@ -4247,6 +4401,8 @@ impl Sim {
                     until_tick: 0,
                     round: None,
                     surface: None,
+                    event: None,
+                    own_hears: false,
                 }),
                 _ => None,
             };

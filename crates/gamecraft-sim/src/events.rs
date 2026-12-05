@@ -475,6 +475,11 @@ pub enum EventKind {
         /// only, while it names one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         surface: Option<String>,
+        /// The pack's sound event a command named for the sound (`sound.emit {event}`), as a
+        /// launcher's `sound_event` names its shot's: what the window plays where the sound and
+        /// its echoes are heard. A `signal` and an `echo` only, while one was named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound_event: Option<String>,
     },
     /// The character `who` started a vault over or onto the solid `target`: the entity the
     /// obstacle it found is on. The move ends when the character lands.

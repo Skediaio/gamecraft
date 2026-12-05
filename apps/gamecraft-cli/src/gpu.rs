@@ -508,6 +508,12 @@ impl Pictures for GpuPictures {
             gpu.renderer.set_lamps(&request.lamps);
             gpu.renderer.set_lamp_look(request.lamp_look);
         }
+        // The surfaces the echoes of sounds showed, aged at the picture's tick. Their lights
+        // are part of the scene from the next `sync`: every step grows the view revision, and
+        // an echo is found, fades and goes with steps, so a picture never reuses a scene of
+        // another tick.
+        gpu.renderer
+            .set_reveals(request.reveals.iter().copied(), request.tick);
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();

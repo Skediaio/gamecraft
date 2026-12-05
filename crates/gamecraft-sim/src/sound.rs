@@ -156,6 +156,13 @@ pub enum SoundKind {
     /// The hiss of a round passing near the ear, sub- or supersonic: a `heard` event only
     /// (`docs/design/sound.md`, *The flyby*), once per round and listener.
     Flyby,
+    /// A sound a command started at a thing that is no weapon (`Sim::emit_sound`): a bell, a
+    /// chime, a door. Heard by every ear, the thing's own included, as a `signal`.
+    Signal,
+    /// What a commanded sound's echo gives back from a surface around it (`Sim::emit_sound`
+    /// with echoes): a `heard` event only (`docs/design/sound.md`, *The echo of a sound*),
+    /// one per surface found and listener, arriving by the length of its way.
+    Echo,
 }
 
 impl SoundKind {
@@ -168,6 +175,8 @@ impl SoundKind {
             SoundKind::Blast => "blast",
             SoundKind::Crack => "crack",
             SoundKind::Flyby => "flyby",
+            SoundKind::Signal => "signal",
+            SoundKind::Echo => "echo",
         }
     }
 }
@@ -519,6 +528,13 @@ pub struct SoundSource {
     pub round: Option<String>,
     /// The material of the surface under the foot, when it names one: a step only.
     pub surface: Option<String>,
+    /// The pack's sound event a command named for the sound (`Sim::emit_sound`), carried to
+    /// its `heard` events for the window: a signal and its echoes only.
+    pub event: Option<String>,
+    /// Whether the entity the sound comes from hears it itself: so for a sound a command
+    /// started (a character that rings a bell hears it), never for a shot, a step or an
+    /// impact (the shooter and the stepper do not hear their own).
+    pub own_hears: bool,
 }
 
 /// The last tick a sound of `level_db` at 1 m that starts at the end of tick `start_tick`
@@ -586,6 +602,8 @@ pub struct Audible {
     pub arrive_offset_s: f64,
     /// The material of the surface under the foot, when it names one: a step only.
     pub surface: Option<String>,
+    /// The pack's sound event a command named for the sound, while it is a signal.
+    pub event: Option<String>,
 }
 
 /// The sound pressure level at 1 m of a shot of `launcher` on `entity`: the launcher's
@@ -796,7 +814,9 @@ pub(crate) fn heard(
         let Some(c) = e.character() else {
             continue;
         };
-        if e.id == source.source || e.is_down() {
+        // The shooter, the stepper and the one an impact came from do not hear their own; a
+        // sound a command started is heard by the thing it came from too.
+        if (e.id == source.source && !source.own_hears) || e.is_down() {
             continue;
         }
         let [x, _, z] = e.position;
@@ -855,8 +875,272 @@ fn reaches(
             round: source.round.clone(),
             speed_mps: None,
             surface: source.surface.clone(),
+            sound_event: source.event.clone(),
         },
     ))
+}
+
+/// Most directions the echo of a sound is sought in ([`Echo::rays`]).
+pub const MAX_ECHO_RAYS: usize = 256;
+/// What one reflection takes off a sound, decibels: a stated figure, as the rest of the
+/// rule is (a stone wall takes some of what it is hit by).
+pub const ECHO_LOSS_DB: f64 = 6.0;
+/// Most surfaces shown at once by the echoes of sounds ([`Sim::reveals`]): the oldest go.
+pub const MAX_REVEALS: usize = 512;
+/// The angle each direction of the echo lattice is turned from the one before: the golden
+/// angle, which spreads points evenly over a sphere.
+const GOLDEN_ANGLE_RAD: f64 = 2.399_963_229_728_653;
+/// How far off the surface it found an echo starts its way to an ear, metres: the surface it
+/// came off is not a solid in its way, as for an impact.
+const ECHO_OFF_SURFACE_M: f64 = 0.01;
+
+/// How the echo of a sound a command started is sought ([`Sim::emit_sound`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Echo {
+    /// How many directions the surfaces around the sound are sought in, 1 to
+    /// [`MAX_ECHO_RAYS`].
+    pub rays: usize,
+    /// How far from the sound a surface is still found, metres.
+    pub max_m: f64,
+    /// How long the surfaces found are shown, ticks.
+    pub reveal_ticks: u64,
+    /// The colour the surfaces found are lit with while they are shown, linear RGB.
+    pub color: [f32; 3],
+}
+
+/// A surface the echo of a sound came back from ([`reflect`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reflected {
+    /// Where the sound met the surface, world metres.
+    pub point: [f64; 3],
+    /// The surface's normal where it met it, out of the surface.
+    pub normal: [f64; 3],
+    /// The entity whose surface it is; `None` for the ground.
+    pub entity: Option<EntityId>,
+    /// How far the surface is from the sound, metres.
+    pub distance_m: f64,
+    /// The level at the sound of the echo that comes back from it: the sound's less what a
+    /// reflection takes and the way there and back costs.
+    pub level_db: f64,
+}
+
+/// A surface an echo came back from, shown until `until_tick` ([`Sim::reveals`]): what
+/// whoever draws the running world lights as a light that fades. Not in the state hash: it
+/// follows from the sounds a journal replays.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Reveal {
+    /// Where the sound met the surface, world metres.
+    pub point: [f64; 3],
+    /// The surface's normal there, out of the surface.
+    pub normal: [f64; 3],
+    /// The entity whose surface it is; `None` for the ground.
+    pub entity: Option<EntityId>,
+    /// The tick the sound started.
+    pub born_tick: u64,
+    /// The last tick the surface is shown in.
+    pub until_tick: u64,
+    /// The level at the sound of the echo that came back, decibels.
+    pub level_db: f64,
+    /// The colour it is lit with, linear RGB.
+    pub color: [f32; 3],
+}
+
+impl Reveal {
+    /// How much of it is left at `tick`: 1 when it was found, falling straight to 0 at the
+    /// tick it goes; 0 from then on, and before it was found.
+    pub fn share(self, tick: u64) -> f64 {
+        if tick >= self.until_tick || tick < self.born_tick {
+            return 0.0;
+        }
+        let whole = self.until_tick.saturating_sub(self.born_tick).max(1);
+        (self.until_tick - tick) as f64 / whole as f64
+    }
+}
+
+/// The `rays` directions the echo of a sound is sought in: points spread evenly over the
+/// sphere (each the golden angle from the one before, on a lattice from one pole to the
+/// other), the same for a count on every platform. Fewer than 1 is none; more than
+/// [`MAX_ECHO_RAYS`] is that many.
+pub fn echo_directions(rays: usize) -> Vec<[f64; 3]> {
+    let n = rays.min(MAX_ECHO_RAYS);
+    (0..n)
+        .map(|i| {
+            // The lattice: y from near one pole to near the other, the angle turning by the
+            // golden angle each step.
+            let y = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+            let radius = (1.0 - y * y).max(0.0).sqrt();
+            let (sin, cos) = (i as f64 * GOLDEN_ANGLE_RAD).psin_cos();
+            [radius * cos, y, radius * sin]
+        })
+        .collect()
+}
+
+/// The surfaces the echo of `source` comes back from, within `echo.max_m` and in the
+/// directions of [`echo_directions`]: where a ray from the sound meets the terrain, a road,
+/// a shape or a collider box first (not the entity the sound comes from, nor a character),
+/// with the level of the echo that returns to the sound itself: the sound's less
+/// [`ECHO_LOSS_DB`] and what the way there and back costs ([`level_db_at`]). A surface
+/// whose echo the sound's own point would not notice is not one. In the order of the
+/// directions.
+pub(crate) fn reflect(
+    field: &Field,
+    source: &SoundSource,
+    sound: &Sound,
+    echo: &Echo,
+) -> Vec<Reflected> {
+    if !(echo.max_m.is_finite() && echo.max_m > 0.0) || !source.point.iter().all(|c| c.is_finite())
+    {
+        return Vec::new();
+    }
+    let at_1m = source.level_db - ECHO_LOSS_DB;
+    echo_directions(echo.rays)
+        .into_iter()
+        .filter_map(|dir| {
+            let found = ray::cast_in(
+                field.world,
+                field.heights,
+                Some(field.index),
+                source.point,
+                dir,
+                echo.max_m,
+                |id| id == source.source,
+            )?;
+            let distance_m = found.hit.distance_m;
+            if !(distance_m.is_finite() && distance_m > 0.0) {
+                return None;
+            }
+            let level_db = level_db_at(at_1m, 2.0 * distance_m, 0, sound);
+            (level_db > sound.threshold_db).then_some(Reflected {
+                point: ray::along(source.point, dir, distance_m),
+                normal: found.hit.normal,
+                entity: found.entity,
+                distance_m,
+                level_db,
+            })
+        })
+        .collect()
+}
+
+/// The `heard` events of the echoes of `source` off `surfaces` ([`reflect`]), for the ears of
+/// [`heard`]: each surface once per ear that its echo reaches, above the threshold, arriving
+/// when the sound's way there and back has travelled at [`SOUND_SPEED_MPS`] from the start of
+/// `start_tick`. The ear the sound came from hears every surface: its echo comes back along
+/// the ray that found it. Another ear hears a surface only with a line to it (the solids on
+/// the way count as for any sound; the surface itself is not one). The echo is
+/// [`ECHO_LOSS_DB`] under the sound, by the length of its way.
+pub(crate) fn echo_heard(
+    field: &Field,
+    source: &SoundSource,
+    sound: &Sound,
+    surfaces: &[Reflected],
+    start_tick: u64,
+    ear: Option<[f64; 3]>,
+) -> Vec<(Arrival, EventKind)> {
+    let at_1m = source.level_db - ECHO_LOSS_DB;
+    let mut out = Vec::new();
+    for &id in field.characters {
+        let Some(e) = field.world.entity(id) else {
+            continue;
+        };
+        let Some(c) = e.character() else {
+            continue;
+        };
+        if e.is_down() {
+            continue;
+        }
+        let [x, _, z] = e.position;
+        let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
+        echo_at(
+            field,
+            source,
+            sound,
+            surfaces,
+            ([x, eye_y, z], Some(id)),
+            (at_1m, start_tick),
+            &mut out,
+        );
+    }
+    if let Some(at) = ear {
+        echo_at(
+            field,
+            source,
+            sound,
+            surfaces,
+            (at, None),
+            (at_1m, start_tick),
+            &mut out,
+        );
+    }
+    out
+}
+
+/// The echoes of `surfaces` that reach the ear `at` (`who`: the character that hears it, or
+/// `None` for the host's ear), pushed on `out`.
+fn echo_at(
+    field: &Field,
+    source: &SoundSource,
+    sound: &Sound,
+    surfaces: &[Reflected],
+    ear: ([f64; 3], Option<EntityId>),
+    way: (f64, u64),
+    out: &mut Vec<(Arrival, EventKind)>,
+) {
+    let (at, who) = ear;
+    let (at_1m, start_tick) = way;
+    if !at.iter().all(|c| c.is_finite()) {
+        return;
+    }
+    let own = who == Some(source.source);
+    for surface in surfaces {
+        let (dx, dy, dz) = (
+            at[0] - surface.point[0],
+            at[1] - surface.point[1],
+            at[2] - surface.point[2],
+        );
+        let back = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !back.is_finite() {
+            continue;
+        }
+        let path_m = surface.distance_m + back;
+        // The sound's own ear hears the echo come back along the ray: nothing is in the way.
+        let solids = if own {
+            0
+        } else {
+            let from = ray::along(surface.point, surface.normal, ECHO_OFF_SURFACE_M);
+            let solids = solids_between(field, from, at, |other| Some(other) == who);
+            if solids == SOLIDS_UNMEASURED {
+                continue;
+            }
+            solids
+        };
+        let level_db = level_db_at(at_1m, path_m, solids, sound);
+        if level_db <= sound.threshold_db {
+            continue;
+        }
+        let Some(arrival) = Arrival::travelling(start_tick, path_m) else {
+            continue;
+        };
+        out.push((
+            arrival,
+            EventKind::Heard {
+                who,
+                target: source.source,
+                point: surface.point,
+                kind: Some(SoundKind::Echo),
+                level_db: Some(level_db),
+                arrive_tick: Some(arrival.tick),
+                arrive_offset_s: Some(arrival.offset_s),
+                distance_m: Some(path_m),
+                direction_deg: yaw_of(surface.point[0] - at[0], surface.point[2] - at[2]),
+                distance_band: None,
+                miss_m: None,
+                round: None,
+                speed_mps: None,
+                surface: None,
+                sound_event: source.event.clone(),
+            },
+        ));
+    }
 }
 
 /// The level of the crack `crack` of a round of `calibre_mm` at the ear `ear` in a world with
@@ -1034,6 +1318,7 @@ pub(crate) fn audible_at(
                 arrive_tick: arrival.tick,
                 arrive_offset_s: arrival.offset_s,
                 surface: source.surface.clone(),
+                event: source.event.clone(),
             })
         })
         .collect();
@@ -1053,6 +1338,71 @@ mod tests {
 
     fn sound() -> Sound {
         Sound::default()
+    }
+
+    #[test]
+    fn the_echo_lattice_is_even_unit_vectors_the_same_every_time() {
+        assert!(echo_directions(0).is_empty());
+        let many = echo_directions(10_000);
+        assert_eq!(many.len(), MAX_ECHO_RAYS, "capped");
+        for rays in [1, 2, 7, 64, MAX_ECHO_RAYS] {
+            let dirs = echo_directions(rays);
+            assert_eq!(dirs.len(), rays);
+            for d in &dirs {
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                assert!((length - 1.0).abs() < 1e-9, "{d:?}");
+            }
+            // Spread over the sphere: the mean of the directions is near the centre, and
+            // every octant has its share within a third.
+            if rays >= 8 {
+                let n = rays as f64;
+                let mean = [0, 1, 2].map(|i| dirs.iter().map(|d| d[i]).sum::<f64>() / n);
+                for m in mean {
+                    assert!(m.abs() < 0.35, "{mean:?} for {rays} rays");
+                }
+            }
+            if rays >= 64 {
+                let mut octants = [0usize; 8];
+                for d in &dirs {
+                    let key = u8::from(d[0] > 0.0)
+                        | (u8::from(d[1] > 0.0) << 1)
+                        | (u8::from(d[2] > 0.0) << 2);
+                    octants[usize::from(key)] += 1;
+                }
+                let share = rays as f64 / 8.0;
+                for o in octants {
+                    assert!((o as f64 - share).abs() < share * 0.5, "{octants:?}");
+                }
+            }
+            assert_eq!(dirs, echo_directions(rays), "the same again");
+        }
+        // No direction is straight up or down (the lattice's points sit between the poles),
+        // so a sound over flat ground is echoed by the ground around it, not by one point.
+        assert!(many.iter().all(|d| d[1].abs() < 0.9999));
+    }
+
+    #[test]
+    fn a_revealed_surface_fades_straight_out_over_its_ticks() {
+        let reveal = Reveal {
+            point: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            entity: None,
+            born_tick: 10,
+            until_tick: 70,
+            level_db: 70.0,
+            color: [1.0; 3],
+        };
+        assert_eq!(reveal.share(9), 0.0, "not yet");
+        assert_eq!(reveal.share(10), 1.0, "whole when found");
+        assert!((reveal.share(40) - 0.5).abs() < 1e-12);
+        assert_eq!(reveal.share(69), 1.0 / 60.0);
+        assert_eq!(reveal.share(70), 0.0, "gone");
+        let brief = Reveal {
+            until_tick: 11,
+            ..reveal
+        };
+        assert_eq!(brief.share(10), 1.0);
+        assert_eq!(brief.share(11), 0.0);
     }
 
     #[test]

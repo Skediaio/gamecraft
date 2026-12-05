@@ -77,6 +77,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "colliders", 187),
     gpu("gamecraft-render", "decals", 668),
     gpu("gamecraft-render", "depth", 516),
+    gpu("gamecraft-render", "echo", 40),
     gpu("gamecraft-render", "emissive", 26),
     gpu("gamecraft-render", "far_cache", 263),
     gpu("gamecraft-render", "far_cells", 118),

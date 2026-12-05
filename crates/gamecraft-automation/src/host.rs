@@ -329,6 +329,11 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_lamps` and `set_lamp_look`.
     pub lamps: BTreeMap<EntityId, bool>,
     pub lamp_look: Option<(EntityId, [f64; 3])>,
+    /// The surfaces the echoes of commanded sounds showed, still shown at `tick`
+    /// (`gamecraft_sim::Sim::reveals`), while the world plays; empty when nothing plays or
+    /// nothing was echoed. A renderer applies them as
+    /// `gamecraft_render::WorldRenderer::set_reveals`.
+    pub reveals: Vec<gamecraft_sim::sound::Reveal>,
     /// What the simulation has of the launchers' separable parts
     /// (`gamecraft_engine::PartsState`): held by state, loose in the world, and the nodes of
     /// a weapon's model that are out. A renderer applies it as

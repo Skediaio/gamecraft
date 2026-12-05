@@ -170,6 +170,12 @@ impl GameView {
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);
+        // The surfaces the echoes of commanded sounds showed, as lights that fade.
+        let (reveals, tick) = game.session().live().map_or_else(
+            || (Vec::new(), 0),
+            |sim| (sim.reveals().collect(), sim.tick()),
+        );
+        self.renderer.set_reveals(reveals, tick);
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
