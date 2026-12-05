@@ -59,12 +59,12 @@ pub mod locale;
 pub mod lod;
 mod manifest;
 pub mod map;
+pub mod menu;
 pub mod model;
 pub mod model_check;
 mod pack;
 pub mod palette;
 mod paths;
-pub mod pause_ui;
 mod project;
 mod resolve;
 pub mod reticle;
@@ -119,6 +119,7 @@ pub use map::{
     MapImage, MapImageLayout, MapNotes, MapSheet, MapTile, Marker, NOTES_FORMAT, Stroke,
     WorldToGrid, WorldToImage, bearing, distance_m,
 };
+pub use menu::SettingsView;
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
     ModelSummary, inspect, is_collider_name,
@@ -129,7 +130,6 @@ pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
 };
-pub use pause_ui::SettingsView;
 pub use project::{
     DEFAULT_LAYER, EntitySource, PackInfo, Project, ProjectAsset, Provenance, SavePlan, Saving,
     manifests, pack_assets,

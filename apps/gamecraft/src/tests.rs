@@ -13,7 +13,7 @@ use crate::rig;
 use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
-use gamecraft_project::pause_ui::PauseOp;
+use gamecraft_project::menu::MenuOp;
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -5384,7 +5384,7 @@ fn the_wheel_scrolls_the_list_of_the_pane_under_the_pointer_and_no_further_than_
     assert_eq!(acted["sent"], json!([]), "{acted}");
 }
 
-// ---- the pause menu (`game/pause.rs`) ---------------------------------------------------------------
+// ---- a menu over the window (`game/menu.rs`) ---------------------------------------------------------------
 
 /// Two HUD profiles over the engine's own, on the game's session: `one` (the default) and `two`.
 fn with_two_profiles(game: &mut Game) {
@@ -5426,24 +5426,21 @@ fn click(game: &mut Game, at: [f32; 2]) -> Option<Action> {
 fn a_slider_of_the_menu_sets_the_player_s_own_volume_and_the_window_keeps_it() {
     let (mut game, _, _, _) = looting_game();
     escape(&mut game);
-    let _ = game.pause_frame(1280, 720);
-    let placed = game.pause_placed().unwrap();
-    let volume = placed
-        .settings_block(gamecraft_render::pause::Setting::Volume)
-        .unwrap();
-    let listed: Vec<&str> = volume.rows.iter().map(|(b, _)| b.as_str()).collect();
-    assert_eq!(listed, ["master", "music", "effects", "ui"]);
-    let (_, music) = volume
-        .rows
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let listed: Vec<&str> = placed
+        .elements
         .iter()
-        .find(|(b, _)| b == "music")
-        .cloned()
-        .unwrap();
-    let (left, right) = gamecraft_render::pause::slider_track(&music, placed.caps);
+        .filter(|e| e.kind == gamecraft_project::menu::ElementKind::Slider)
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(listed, ["master", "music", "effects", "ui"]);
+    let music = placed.row("music").unwrap().area;
+    let (left, right) = gamecraft_render::menu::slider_track(&music, placed.caps);
     let y = f64::from(music.centre()[1]);
     // A quarter of the way along the track: 0.25, as `ui.act` sends `audio.player.set`.
     let quarter = f64::from(left + (right - left) * 0.25);
-    let answer = answered(game.pause_click(at([quarter as f32, music.centre()[1]])));
+    let answer = answered(game.menu_click(at([quarter as f32, music.centre()[1]])));
     assert_eq!(answer["sent"][0]["command"], json!("audio.player.set"));
     assert_eq!(answer["sent"][0]["params"]["volume"], json!(0.25));
     assert_eq!(answer["mixer"][1]["volume"], json!(0.25));
@@ -5510,16 +5507,16 @@ fn escape(game: &mut Game) {
 fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     let (mut game, marine, _, _) = looting_game();
     assert_eq!(game.player(), Some(marine));
-    assert!(!game.pause_open());
-    assert!(game.pause_frame(1280, 720).is_none());
+    assert!(!game.menu_open());
+    assert!(game.menu_frame(1280, 720).is_none());
     escape(&mut game);
-    assert!(game.pause_open());
+    assert!(game.menu_open());
     assert!(game.pointer_is_free());
-    let frame = game.pause_frame(1280, 720).unwrap();
+    let frame = game.menu_frame(1280, 720).unwrap();
     assert_eq!(frame.view.screen, "pause");
     assert_eq!(frame.view.current, "builtin");
     assert!(
-        frame.view.actions.iter().any(|a| a.id == "run"),
+        frame.view.actions.iter().flatten().any(|a| a.id == "run"),
         "the controls"
     );
     assert!(
@@ -5537,7 +5534,7 @@ fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     game.input(Input::KeyW, false);
     // Escape closes it; W walks again.
     escape(&mut game);
-    assert!(!game.pause_open());
+    assert!(!game.menu_open());
     game.frame(DT);
     game.input(Input::KeyW, true);
     game.frame(DT);
@@ -5550,31 +5547,30 @@ fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     assert!(game.inventory_open());
     escape(&mut game);
     assert!(!game.inventory_open());
-    assert!(!game.pause_open(), "one thing at a time");
+    assert!(!game.menu_open(), "one thing at a time");
     escape(&mut game);
-    assert!(game.pause_open());
+    assert!(game.menu_open());
     // The inventory key closes the menu too: a screen replaces the other.
     game.input(Input::KeyI, true);
     game.input(Input::KeyI, false);
     assert!(game.inventory_open());
-    assert!(!game.pause_open());
+    assert!(!game.menu_open());
     escape(&mut game);
     // The pointer lights the row it is on, for the renderer.
     escape(&mut game);
-    let _ = game.pause_frame(1280, 720);
-    let placed = game.pause_placed().unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let resume = placed.row("resume").unwrap().area;
     game.cursor(
-        f64::from(placed.resume.centre()[0]) / 2.0,
-        f64::from(placed.resume.centre()[1]) / 2.0,
+        f64::from(resume.centre()[0]) / 2.0,
+        f64::from(resume.centre()[1]) / 2.0,
         640.0,
         360.0,
     );
-    let frame = game.pause_frame(1280, 720).unwrap();
-    assert!(placed.resume.contains(frame.pointer.unwrap()));
-    assert_eq!(
-        placed.hit(frame.pointer.unwrap()),
-        Some(gamecraft_render::pause::Target::Resume)
-    );
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert!(resume.contains(frame.pointer.unwrap()));
+    let hit = placed.hit(frame.pointer.unwrap()).unwrap();
+    assert_eq!(placed.elements[hit.element].id, "resume");
     assert_eq!(placed.hit([2.0, 2.0]), None, "outside the panel");
 }
 
@@ -5583,18 +5579,18 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     let (mut game, _, _, _) = looting_game();
     with_two_profiles(&mut game);
     escape(&mut game);
-    let _ = game.pause_frame(1280, 720);
-    let placed = game.pause_placed().unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
     assert_eq!(current_profile(&mut game), "one");
     // A profile's row: hud.set, as an agent sends it.
-    let (_, two) = placed
-        .profiles
+    let two = placed
+        .rows_of("hud_profile")
         .iter()
-        .find(|(id, _)| id == "two")
-        .cloned()
-        .unwrap();
-    let answer = answered(game.pause_click(at(two.centre())));
-    assert!(game.pause_open(), "the menu stays open");
+        .find(|row| row.id == "two")
+        .unwrap()
+        .area;
+    let answer = answered(game.menu_click(at(two.centre())));
+    assert!(game.menu_open(), "the menu stays open");
     assert_eq!(answer["sent"][0]["command"], json!("hud.set"), "{answer}");
     assert_eq!(answer["sent"][0]["params"], json!({"profile": "two"}));
     assert_eq!(answer["sent"][0]["ok"], json!(true));
@@ -5603,16 +5599,16 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert_eq!(listed["current"], json!("two"));
     assert_eq!(answer["current"], json!("two"));
     // A control's row: the menu waits for its key; the key pressed is input.bind, replace on.
-    let (_, run) = placed
-        .actions
+    let run = placed
+        .rows_of("controls")
         .iter()
-        .find(|(id, _)| id == "run")
-        .cloned()
-        .unwrap();
-    let _ = game.pause_click(at(run.centre()));
-    assert_eq!(game.pause_rebinding().as_deref(), Some("run"));
+        .find(|row| row.id == "run")
+        .unwrap()
+        .area;
+    let _ = game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
     let pressed = game
-        .pause_press(Input::KeyT)
+        .menu_press(Input::KeyT)
         .expect("the key was the rebind's");
     assert_eq!(pressed["command"], json!("input.bind"), "{pressed}");
     assert_eq!(pressed["ok"], json!(true), "{pressed}");
@@ -5620,7 +5616,7 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         pressed["params"],
         json!({"action": "run", "binding": "KeyT", "replace": true})
     );
-    assert_eq!(game.pause_rebinding(), None);
+    assert_eq!(game.menu_rebinding(), None);
     let listed = execute(&mut game, "input.actions", json!({}));
     let row = listed["actions"]
         .as_array()
@@ -5638,16 +5634,16 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     game.input(Input::KeyT, false);
     // Escape while a rebind waits calls it off and keeps the menu open; the same row again
     // too. Another control waits; a mouse button is a key too.
-    game.pause_click(at(run.centre()));
-    assert_eq!(game.pause_rebinding().as_deref(), Some("run"));
+    game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
     escape(&mut game);
-    assert!(game.pause_open(), "Escape was the rebind's, not the menu's");
-    assert_eq!(game.pause_rebinding(), None);
-    game.pause_click(at(run.centre()));
-    game.pause_click(at(run.centre()));
-    assert_eq!(game.pause_rebinding(), None);
+    assert!(game.menu_open(), "Escape was the rebind's, not the menu's");
+    assert_eq!(game.menu_rebinding(), None);
+    game.menu_click(at(run.centre()));
+    game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding(), None);
     // The list shows what fits: a control below the rows that fit is scrolled into view.
-    let state = game.pause_state();
+    let state = game.menu_state();
     let jump_row = state["actions"]
         .as_array()
         .unwrap()
@@ -5656,34 +5652,58 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .unwrap();
     let mut placed = placed;
     if jump_row >= placed.list.fits {
-        game.pause_op(&PauseOp::Scroll {
+        game.menu_op(&MenuOp::Scroll {
             by: (jump_row + 1 - placed.list.fits) as i64,
         })
         .expect("scroll");
-        let _ = game.pause_frame(1280, 720);
-        placed = game.pause_placed().unwrap();
+        let _ = game.menu_frame(1280, 720);
+        placed = game.menu_placed().unwrap();
     }
-    let (_, jump) = placed
-        .actions
+    let jump = placed
+        .rows_of("controls")
         .iter()
-        .find(|(id, _)| id == "jump")
-        .cloned()
-        .unwrap();
-    game.pause_click(at(jump.centre()));
-    assert_eq!(game.pause_rebinding().as_deref(), Some("jump"));
+        .find(|row| row.id == "jump")
+        .unwrap()
+        .area;
+    game.menu_click(at(jump.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("jump"));
+    // A mouse button is a key too. One another action has is refused with a sentence, shown
+    // on the menu, and the wait goes on; a free key is bound.
     let pressed = game
-        .pause_press(Input::MouseRight)
+        .menu_press(Input::MouseRight)
         .expect("the button was the rebind's");
-    assert_eq!(
-        pressed["params"]["binding"],
-        json!("MouseRight"),
+    assert_eq!(pressed["ok"], json!(false), "{pressed}");
+    assert!(
+        pressed["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("`MouseRight` is bound to `"),
         "{pressed}"
     );
-    assert_eq!(game.pause_rebinding(), None);
+    assert_eq!(
+        game.menu_rebinding().as_deref(),
+        Some("jump"),
+        "still waiting"
+    );
+    assert!(
+        game.menu_state()["refusal"]
+            .as_str()
+            .unwrap()
+            .starts_with("`MouseRight` is bound to `"),
+        "the menu shows why"
+    );
+    game.input(Input::MouseRight, false);
+    let pressed = game
+        .menu_press(Input::KeyJ)
+        .expect("the key was the rebind's");
+    assert_eq!(pressed["ok"], json!(true), "{pressed}");
+    assert_eq!(pressed["params"]["binding"], json!("KeyJ"), "{pressed}");
+    assert_eq!(game.menu_rebinding(), None);
+    game.input(Input::KeyJ, false);
     // The wheel scrolls the controls list, three rows a notch, and no further than its end.
-    let before = game.pause_state()["scroll"].as_u64().unwrap();
+    let before = game.menu_state()["scroll"].as_u64().unwrap();
     assert_eq!(game.wheel(false), None);
-    let state = game.pause_state();
+    let state = game.menu_state();
     assert_eq!(
         state["scroll"],
         json!(
@@ -5695,16 +5715,90 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         "{state}"
     );
     // Resume closes the menu, through ui.act.
-    let answer = answered(game.pause_click(at(placed.resume.centre())));
-    assert!(!game.pause_open());
+    let answer = answered(game.menu_click(at(placed.row("resume").unwrap().area.centre())));
+    assert!(!game.menu_open());
     assert_eq!(answer["open"], json!(false), "{answer}");
     // Quit asks the window to close, once.
     escape(&mut game);
     assert!(!game.take_quit());
-    click(&mut game, placed.quit.centre());
-    assert!(game.pause_open(), "the window decides when it closes");
+    click(&mut game, placed.row("quit").unwrap().area.centre());
+    assert!(game.menu_open(), "the window decides when it closes");
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
+}
+
+/// A menu of a file is clicked the same way as the pause menu: every row sends the `ui.act`
+/// its file gives it. The engine's `start` menu: Play closes it; Settings opens the settings
+/// menu in its place, whose Back returns to the start menu, and Back again closes it; a line
+/// of words takes the click and does nothing.
+#[test]
+fn the_rows_of_a_menu_send_the_act_their_file_gives() {
+    let (mut game, _, _, _) = looting_game();
+    game.session_mut().ui_open_menu("start", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.menu, "start");
+    assert_eq!(frame.view.screen, "start", "the screen's own id");
+    assert_eq!(frame.view.screens, vec!["start".to_string()]);
+    let placed = game.menu_placed().unwrap();
+    let ids: Vec<&str> = placed.elements.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["play", "settings", "quit"],
+        "the file's items, the foot's last"
+    );
+    let play = placed.row("play").unwrap().area;
+    let answer = answered(game.menu_click(at(play.centre())));
+    assert!(!game.menu_open(), "Play closed it: {answer}");
+    assert_eq!(answer["open"], json!(false), "{answer}");
+    assert_eq!(
+        answer["sent"],
+        json!([]),
+        "nothing is sent: the menu is the window's"
+    );
+    // Settings opens the settings menu in its place; Back returns to the start menu, and Back
+    // again closes it.
+    game.session_mut().ui_open_menu("start", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let settings = placed.row("settings").unwrap().area;
+    let answer = answered(game.menu_click(at(settings.centre())));
+    assert_eq!(answer["menu"], json!("settings"), "{answer}");
+    assert_eq!(answer["screen"], json!("settings"));
+    assert_eq!(
+        answer["sent"],
+        json!([]),
+        "nothing is sent: the menu is the window's"
+    );
+    assert_eq!(game.session().open_menu(), Some(("settings", "settings")));
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let back = placed.row("back").unwrap().area;
+    let answer = answered(game.menu_click(at(back.centre())));
+    assert_eq!(
+        answer["menu"],
+        json!("start"),
+        "where it came from: {answer}"
+    );
+    let placed = game.menu_placed().unwrap();
+    assert!(placed.element("play").is_some());
+    let answer = answered(game.menu_click(at(placed.row("play").unwrap().area.centre())));
+    assert_eq!(answer["open"], json!(false));
+    assert!(!game.menu_open());
+    // Escape opens the pause menu, a file like any other, at its screen `pause`.
+    escape(&mut game);
+    assert_eq!(
+        game.session().open_menu(),
+        Some(("pause", "pause")),
+        "the built-in pause menu, as data"
+    );
+    let state = game.menu_state();
+    assert_eq!(state["menu"], json!("pause"));
+    assert_eq!(state["screen"], json!("pause"));
+    // A click off every row is nobody's: the menu stays as it is.
+    let answer = game.menu_click([2.0, 2.0]);
+    assert_eq!(answer, Some(Ok(Value::Null)));
+    assert!(game.menu_open());
 }
 
 /// The window finds the ground under a character's foot as the engine's queries do

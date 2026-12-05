@@ -216,13 +216,14 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "A screen of the window to draw over the picture: \"inventory\", the \
                      inventory screen of the character `for` with the container `other` (or the \
                      ground within reach) as ui.state reports it, drawn in the window's way with \
-                     the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
-                     host's controls as ui.state reports it. The answer's `ui` says {screen, \
-                     drawn}: the inventory screen's items, the pause menu's rows (Resume, the \
-                     profiles, the languages, the settings, the controls, the refusal, Quit; \
-                     what fits the picture is the renderer's). Left out: no screen.",
-                )
-                .allowed(&["inventory", "pause"]),
+                     the pack's layout (design/ui.md); or a menu's id as ui.state's `menu` and \
+                     menu.list give them (the engine's `pause`, `settings`, `start`, a pack's \
+                     own), its first screen with the host's controls as ui.state reports it, \
+                     open or not. The answer's `ui` says {screen, menu, drawn}: the inventory \
+                     screen's items, a menu's rows (its buttons, lists, sliders, the controls, \
+                     the refusal; what fits the picture is the renderer's). Left out: no \
+                     screen.",
+                ),
                 param(
                     "for",
                     T::Entity,
@@ -432,7 +433,7 @@ fn file_specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn find_host_spec(id: &str) -> Option<CommandSpec> {
+pub(crate) fn find_host_spec(id: &str) -> Option<CommandSpec> {
     host_specs().into_iter().find(|s| s.name == id)
 }
 
@@ -615,30 +616,25 @@ impl Host {
             if command.starts_with("hud.") {
                 self.sync_hud_keys();
             }
-            // The pause menu's operations need the host's controls: a rebind is `input.bind`.
-            if command == "ui.act" && self.session.pause_open() {
+            // A menu's operations need the host's controls: a rebind is `input.bind`.
+            if command == "ui.act" && self.session.menu_open() {
                 let checked = self.session.spec(command).map(|spec| spec.check(params));
                 let params = match checked {
                     Some(Ok(map)) => map.cloned().map_or_else(|| json!({}), Value::Object),
                     Some(Err(why)) => return Err(format!("{command}: bad parameters: {why}")),
                     None => json!({}),
                 };
-                return crate::pause::act(self, &params).map_err(|why| format!("{command}: {why}"));
+                return crate::menu::act(self, &params).map_err(|why| format!("{command}: {why}"));
             }
             let mut out = self
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
-            // The menu's rows of the controls are the host's: the engine's answer leaves them
-            // null.
-            if command == "ui.state"
-                && out.get("screen").and_then(Value::as_str) == Some("pause")
-                && let Some(map) = out.as_object_mut()
-            {
-                map.insert(
-                    "actions".into(),
-                    json!(gamecraft_engine::pause::action_rows(self.controls())),
-                );
+            // The rows of the controls a menu lists are the host's: the engine's answer leaves
+            // them out.
+            if matches!(command, "ui.state" | "ui.open") && self.session.menu_open() {
+                let rows = self.session().menu_rows(self.controls());
+                out = self.session().ui_state_json(Some(&rows));
             }
             return Ok(out);
         }
@@ -852,7 +848,7 @@ impl Host {
             hud: None,
             debug_shapes: self.session.debug_shapes(),
             ui: None,
-            pause: None,
+            menu: None,
             // Nothing of the interface is drawn here.
             look: None,
         };
@@ -1180,10 +1176,10 @@ impl Host {
             None => None,
         };
         // The inventory screen over the picture: what the engine says it shows, with the
-        // pack's layout; or the pause menu, with this host's controls.
+        // pack's layout; or a menu, with this host's controls.
         let screen = p.str("ui").map_err(strip_owner)?;
-        let pause = match screen {
-            Some("pause") => {
+        let menu = match screen {
+            Some(id) if id != "inventory" => {
                 if p.get("for").is_some() || p.get("other").is_some() {
                     return Err("`for` and `other` go with `ui`: \"inventory\"".into());
                 }
@@ -1192,14 +1188,15 @@ impl Host {
                         "`hud` and `ui` are each drawn over the picture: one of them".into(),
                     );
                 }
-                Some(crate::host::PauseRequest {
-                    view: self.pause_view(),
-                })
+                let view = self
+                    .menu_view_of(id, None)
+                    .map_err(|why| format!("`ui` {}", why.replacen("`menu` is", "is", 1)))?;
+                Some(crate::host::MenuRequest { view })
             }
             _ => None,
         };
         let ui = match screen {
-            Some("pause") => None,
+            Some(id) if id != "inventory" => None,
             Some("inventory") => {
                 let world = self.session.current_world();
                 let entity = |key: &str| -> Result<Option<EntityId>, String> {
@@ -1240,10 +1237,11 @@ impl Host {
                     layout: self.session.inventory_layout(),
                 })
             }
-            Some(other) => {
-                return Err(format!(
-                    "`ui` is {other:?}; the screens are inventory and pause"
-                ));
+            Some(_) => {
+                if p.get("for").is_some() || p.get("other").is_some() {
+                    return Err("`for` and `other` go with `ui`: \"inventory\"".into());
+                }
+                None
             }
             None => {
                 if p.get("for").is_some() || p.get("other").is_some() {
@@ -1264,9 +1262,10 @@ impl Host {
                 })
             })
             .or_else(|| {
-                pause.as_ref().map(|m| {
+                menu.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
+                        "menu": m.view.menu,
                         "drawn": m.view.rows(),
                     })
                 })
@@ -1277,11 +1276,10 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
-        let look =
-            (hud.is_some() || ui.is_some() || pause.is_some()).then(|| crate::host::UiLook {
-                settings: self.session().settings().clone(),
-                texts: std::sync::Arc::new(self.session().catalog_texts()),
-            });
+        let look = (hud.is_some() || ui.is_some() || menu.is_some()).then(|| crate::host::UiLook {
+            settings: self.session().settings().clone(),
+            texts: std::sync::Arc::new(self.session().catalog_texts()),
+        });
         let request = RenderRequest {
             width,
             height,
@@ -1293,7 +1291,7 @@ impl Host {
             focus,
             held_view,
             map,
-            pause,
+            menu,
             shadow_filter,
             shadow_radius_m,
             exposure,

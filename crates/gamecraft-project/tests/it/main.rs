@@ -11,6 +11,7 @@ mod lod;
 mod lod_twins;
 mod manifest;
 mod map;
+mod menus;
 mod nodes;
 mod project;
 mod reticle;

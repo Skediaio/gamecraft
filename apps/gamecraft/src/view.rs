@@ -276,8 +276,8 @@ impl GameView {
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
         self.renderer
             .set_inventory(game.inventory_frame(width, height));
-        // The pause menu, in the HUD's place while it is open (`game/pause.rs`).
-        self.renderer.set_pause(game.pause_frame(width, height));
+        // The menu, in the HUD's place while one is open (`game/menu.rs`).
+        self.renderer.set_menu(game.menu_frame(width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));

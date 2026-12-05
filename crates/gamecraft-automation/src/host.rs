@@ -359,10 +359,10 @@ pub struct RenderRequest {
     /// `None` for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_inventory`.
     pub ui: Option<UiRequest>,
-    /// `view.render`'s `ui: "pause"`: the pause menu over the picture (what it shows with the
-    /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
-    /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
-    pub pause: Option<PauseRequest>,
+    /// `view.render`'s `ui: "<menu>"`: a menu over the picture (what it shows with the host's
+    /// controls, [`crate::Host::menu_view_of`]); `None` for a picture without one. A renderer
+    /// applies it as `gamecraft_render::WorldRenderer::set_menu`.
+    pub menu: Option<MenuRequest>,
     /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
     /// is drawn: the player's settings (the palette, the text size) and the engine's own words
     /// in the language in use (`docs/design/locale.md`); `None` for a picture without
@@ -379,11 +379,11 @@ pub struct UiLook {
     pub texts: std::sync::Arc<gamecraft_project::locale::CatalogTexts>,
 }
 
-/// The pause menu over a picture.
+/// A menu over a picture.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PauseRequest {
+pub struct MenuRequest {
     /// What the menu shows.
-    pub view: gamecraft_project::pause_ui::PauseView,
+    pub view: gamecraft_project::menu::MenuView,
 }
 
 /// The inventory screen over a picture.

@@ -45,9 +45,9 @@ mod lines;
 #[cfg(not(target_arch = "wasm32"))]
 mod map;
 pub mod mcp;
+mod menu;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_check;
-mod pause;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
 #[cfg(not(target_arch = "wasm32"))]

@@ -1220,6 +1220,32 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
         ) > 100_000,
         "the menu in Dutch, high contrast, at 150 %"
     );
+    // The engine's other menus are drawn from their files the same way: `ui` names any menu,
+    // open or not, over the picture (the words and the size back to the defaults first). The
+    // start menu has Play, Settings and Quit; the settings menu its three settings, the
+    // languages, the four sliders and Back.
+    s.ok("ui.act", json!({"op": "language", "lang": "en"}));
+    s.ok("ui.act", json!({"op": "palette", "palette": "default"}));
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.0}));
+    for (menu, least) in [("start", 3), ("settings", 11)] {
+        let with = s.reply(
+            "view.render",
+            json!({"width": 1280, "height": 720, "path": format!("{menu}.png"), "ui": menu}),
+        );
+        assert_eq!(with["ok"], true, "{with}");
+        assert_eq!(with["result"]["ui"]["screen"], menu, "{with}");
+        let drawn = with["result"]["ui"]["drawn"].as_u64().unwrap_or(0);
+        assert!(drawn >= least, "{menu}: {drawn} rows drawn, {with}");
+        assert_eq!(with["result"]["problems"], json!([]), "{with}");
+        assert!(
+            differing(
+                &pic("plain.png"),
+                &pic(&format!("{menu}.png")),
+                (200, 80, 1100, 660)
+            ) > 900 * 580 * 9 / 10,
+            "the {menu} menu's panel over the world"
+        );
+    }
     // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
     s.ok("ui.act", json!({"op": "resume"}));
     assert_eq!(s.ok("ui.state", json!({}))["open"], json!(false));
@@ -1240,6 +1266,8 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
         );
         let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
         let _ = std::fs::copy(dir.path("dutch.png"), out.join("pause-menu-dutch.png"));
+        let _ = std::fs::copy(dir.path("start.png"), out.join("start-menu.png"));
+        let _ = std::fs::copy(dir.path("settings.png"), out.join("settings-menu.png"));
         // The evidence the localisation item names (`design/locale.md`): the menu in Dutch,
         // high contrast, at 150 %.
         let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/locale-evidence");
