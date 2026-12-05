@@ -476,6 +476,82 @@ fn triggers_hear_the_door_events_with_who_and_target() {
 }
 
 #[test]
+fn a_path_goes_through_an_unlocked_door_and_round_a_locked_one() {
+    let mut s = doorway(json!({}));
+    // Through the door, 3 m; round the 6 m walls of the doorway would be 14. Both places are
+    // asked for east of the doorway: the tile border lies at x = 0, and a way over a border is
+    // costed to the middle of what the search may cross there, 30 m off on a 32 m tile.
+    let (from, to) = (json!([0.5, 1.5]), json!([0.5, -1.5]));
+    let path = s.run("nav.path", &json!({"from": from, "to": to})).unwrap();
+    assert_eq!(path["ok"], json!(true), "{path}");
+    let kinds: Vec<&str> = path["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["door"], "{path}");
+    assert_eq!(path["links"][0]["entity"], json!(1));
+    assert!(path["length_m"].as_f64().unwrap() < 4.0, "{path}");
+    // Locked: the door is no way, and the path goes round.
+    s.run("door.lock", &json!({"entity": "Door"})).unwrap();
+    let path = s.run("nav.path", &json!({"from": from, "to": to})).unwrap();
+    assert_eq!(path["ok"], json!(true), "{path}");
+    assert!(
+        path["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["kind"] != "door"),
+        "{path}"
+    );
+    assert!(path["length_m"].as_f64().unwrap() > 10.0, "{path}");
+    // Unlocked again.
+    s.run("door.unlock", &json!({"entity": "Door"})).unwrap();
+    let path = s.run("nav.path", &json!({"from": from, "to": to})).unwrap();
+    assert_eq!(path["links"][0]["kind"], json!("door"));
+    // And the way back, from behind the door.
+    let back = s.run("nav.path", &json!({"from": to, "to": from})).unwrap();
+    assert_eq!(back["links"][0]["kind"], json!("door"), "{back}");
+    assert!(back["length_m"].as_f64().unwrap() < 4.0, "{back}");
+    // The mesh counts the door's two links, and a world without doors counts as before.
+    let info = s.run("nav.info", &json!({})).unwrap();
+    assert_eq!(info["links"]["door"], json!(2), "{info}");
+    let info = example().run("nav.info", &json!({})).unwrap();
+    assert!(info["links"].get("door").is_none(), "{info}");
+    // A patrol is planned the same way.
+    s.run(
+        "entity.add",
+        &json!({"name": "Walker", "at": [0.5, 1.5], "components": [
+            {"type": "character"}, {"type": "behaviour", "path": "nav"}]}),
+    )
+    .unwrap();
+    s.run("door.lock", &json!({"entity": "Door"})).unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let order = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Walker", "order": "move", "point": [0.5, -1.5], "path": "nav"}),
+        )
+        .unwrap();
+    assert!(
+        order["ordered"][0]["walk"]["length_m"].as_f64().unwrap() > 10.0,
+        "{order}"
+    );
+    s.run("door.unlock", &json!({"entity": "Door"})).unwrap();
+    let order = s
+        .run(
+            "gm.order",
+            &json!({"entity": "Walker", "order": "move", "point": [0.5, -1.5], "path": "nav"}),
+        )
+        .unwrap();
+    assert!(
+        order["ordered"][0]["walk"]["length_m"].as_f64().unwrap() < 4.0,
+        "{order}"
+    );
+}
+
+#[test]
 fn component_list_documents_the_door() {
     let mut s = example();
     let r = s.run("component.list", &json!({})).unwrap();

@@ -782,7 +782,9 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
         "up"
     );
     // One lap: off the ledge, to the point, back to the ladder, up it (climbing, with a wait
-    // at the top), and home on the platform.
+    // at the top), and home on the platform. Looked at four times a second: the half second
+    // at the top of the ladder falls between two looks a second apart, whichever tick the
+    // climb starts on.
     let mut fell = false;
     let mut climbed = false;
     let mut waited = false;
@@ -794,8 +796,8 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
             orders.push(what);
         }
     };
-    for _ in 0..240 {
-        step(&mut s, 1);
+    for _ in 0..960 {
+        s.run("sim.step", &json!({"ticks": 15})).unwrap();
         let p = position(&s, "Scout");
         let body = s.live().unwrap().body(id(&s, "Scout")).unwrap();
         if p[1] > 0.05 && p[1] < 1.45 && body.climbing.is_none() {
@@ -809,7 +811,7 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
             }
             push(&mut orders, 'L');
         }
-        // The patrol turns at the route point within a metre of it, sampled every second.
+        // The patrol turns at the route point within a metre of it.
         if far(p, [0.0, -4.0]) <= 1.4 {
             point = true;
             push(&mut orders, 'P');

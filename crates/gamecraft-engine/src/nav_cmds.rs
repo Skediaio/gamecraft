@@ -663,6 +663,16 @@ impl Tiles for Source<'_> {
 }
 
 /// The `agent` parameter as an agent.
+/// Whether a path may go through door `door` of `world`: when it is not locked. Whether a
+/// character holds its key is not the planner's to know yet (`design/navigation.md`,
+/// *Doors*).
+pub(crate) fn opens(world: &World, door: EntityId) -> bool {
+    world
+        .entity(door)
+        .and_then(|e| e.door())
+        .is_none_or(|d| !d.locked)
+}
+
 fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
     let mut agent = Agent::new();
     match p.value("agent") {
@@ -1072,7 +1082,9 @@ fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let debug = p.bool("debug")?.unwrap_or(false);
     s.with_nav(|src| {
         src.key = Some(key);
-        let result = path::find_path(src, key, from, to, snap_m);
+        let world = src.world;
+        let result =
+            path::find_path_opening(src, key, from, to, snap_m, &|door| opens(world, door));
         let ms = Session::elapsed_ms(src.clock, src.started);
         let agent = agent_json(agent);
         Ok(match result {
@@ -1197,8 +1209,15 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let mut links = [0usize; 4];
         let mut rejected = 0usize;
         let mut list = Vec::new();
+        // `door` is counted when there are door links: a world without counts as it did.
         let kinds = |counts: [usize; 4]| {
-            json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2], "door": counts[3]})
+            let mut out = json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2]});
+            if let Some(doors @ 1..) = counts.get(3).copied()
+                && let Some(fields) = out.as_object_mut()
+            {
+                fields.insert("door".to_owned(), json!(doors));
+            }
+            out
         };
         for (tile, meshes) in cache.tiles().take(MAX_LISTED_TILES) {
             let Some(mesh) = meshes.get(&key) else {
@@ -1314,7 +1333,12 @@ fn links(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                             .then_some((tile, rect))
                     }),
                 };
-                out.push(link_json(link, mesh, landing, key.can().has(link.kind)));
+                // A door is crossed when it is not locked, whatever the agent `can`.
+                let can_cross = match (link.kind, link.entity) {
+                    (LinkKind::Door, Some(door)) => opens(world, door),
+                    _ => key.can().has(link.kind),
+                };
+                out.push(link_json(link, mesh, landing, can_cross));
             }
             for rejected_link in &mesh.rejected {
                 rejected.push(json!({

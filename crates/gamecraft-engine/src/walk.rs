@@ -239,7 +239,10 @@ fn stretch(
             "a point of the route is beyond a million metres from the origin",
         );
     };
-    match path::find_path(src, key, from, to_place, DEFAULT_SNAP_M) {
+    let world = src.world;
+    match path::find_path_opening(src, key, from, to_place, DEFAULT_SNAP_M, &|door| {
+        crate::nav_cmds::opens(world, door)
+    }) {
         PathResult::Found(found) => Stretch::linked(index, corners(&found), link_starts(&found)),
         PathResult::NotFound(miss) => blocked(index, &miss.reason),
     }
