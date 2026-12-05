@@ -1653,17 +1653,24 @@ understandable first 30 seconds. It is done only when it is exported, its export
 its own world, and at least three stills of actual play (start, mid-game, win or lose) were
 rendered from that bundle and looked at by a reviewer; a passing bundle check is not enough.
 Besides the list below, two or three more small original games in other genres are wanted (a
-top-down arcade game, a racer on the vehicles, a short platformer).
+top-down arcade game, a racer on the vehicles, a short platformer). The platformer is
+**Skyllop**, done 2026-12-05 (`examples/skyllop`): a side-on hop over floating slabs to a
+beacon, with a platformer's jump (`design/falls.md`) and menus that pause and open by a
+condition.
 
 1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
    **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
-   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
-   (`examples/tumble`).
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). Built 2026-12-05
+   (`examples/tumble`), but not done: a person cannot throw in the window (only `body.impulse`
+   throws), and it has no menus. In progress: picking up and throwing a body as an engine
+   capability, with aim and power, and Tumble's menus.
 3. **Courier**, a top-down game: carry parcels across a small town past patrols that
    search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
+   **Done 2026-12-05** (`examples/courier`); open: a won and a lost screen, the controls list
+   without the mouse look.
 4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests
    vehicles, seats and the vehicle's camera (M4 step 8).
 5. **Relay**, a networked game: two players in browsers and a game master in one world,

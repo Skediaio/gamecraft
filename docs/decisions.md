@@ -5753,6 +5753,24 @@ posture: a hash change for every run with loose parts fired from a crouched or l
 (their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
 call. `design/clips.md`, *Open*.
 
+### 2026-12-05: Fonts committed here stay CC0 or CC-BY
+
+The developer decided that the rule for assets (AGENTS.md rule 15) holds for fonts too: no
+exception for the SIL Open Font Licence in this repository. A pack may name a font of its own
+for its interface; a pack outside this repository records whatever licence its font has. The
+examples keep the engine's font until a font with a clear CC0 or CC-BY licence is found. Why: one
+rule for every committed asset, and the licence records stay simple.
+
+### 2026-12-05: A release is made faster without being made less strict
+
+The developer chose three changes to the release workflow: the release binaries and the
+exported games are built beside the gate (nothing is published before the gate passed), the
+GPU picture shards are balanced by measured times and raised in number, and a push to a branch
+cancels the ci run of the push before it (never a release's gate). Not chosen: skipping the
+gate when main already passed the same commit (a release is checked from a clean checkout), and
+a runner with a real GPU in the workflow. Why: a release took about three hours, most of it
+waiting on two slow shards and on jobs that could run side by side.
+
 ### 2026-12-05: Every reader is on the one format framework; a typed reader refuses by version first
 
 M11's open item, "a version key for the other readers". The audit of every file the engine
