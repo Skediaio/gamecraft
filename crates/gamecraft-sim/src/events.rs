@@ -14,6 +14,7 @@ use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape};
 use serde::Serialize;
 
+use crate::incapacity::DeathCause;
 use crate::sound::{DistanceBand, SoundKind};
 use crate::treat::{DropReason, InterruptReason, TreatKind};
 use crate::{Posture, VaultKind};
@@ -611,6 +612,36 @@ pub enum EventKind {
         /// The refusal as a sentence.
         message: String,
     },
+    /// A character that was down and alive died ([`crate::incapacitation`]): the clock of its
+    /// `incapacitation` ran out (`cause: clock`), or a hit on it while down hurt more than its
+    /// `die_above_damage` (`cause: damage`). `who` fired the round that finished it, or the
+    /// one that downed it (the character itself for a fall), `target` the character that died,
+    /// `zone` the zone of the hit that downed it (as its `down` said), left out when it had
+    /// none. A trigger waits for it with `{"event": "died", "who"?, "target"?}`.
+    Died {
+        /// Who caused it (`$who`).
+        who: EntityId,
+        /// The character that died (`$target`).
+        target: EntityId,
+        /// The zone of the body the hit that downed it was in; left out when it had none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// What killed it.
+        cause: DeathCause,
+    },
+    /// A character that was down and alive was brought back by a `revive` treatment
+    /// ([`crate::incapacitation`]): from this tick it is up, with `health` (a share of its
+    /// `max`), and takes input again. `who` is the character that revived it, `target` the
+    /// character that is up again. It comes after the `treated` of the revive. A trigger
+    /// waits for it with `{"event": "revived", "who"?, "target"?}`.
+    Revived {
+        /// The character that revived it (`$who`).
+        who: EntityId,
+        /// The character that is up again (`$target`).
+        target: EntityId,
+        /// The health it came back with.
+        health: f64,
+    },
 }
 
 /// A slot of a container, as an event names where an item came from.
@@ -668,6 +699,8 @@ impl EventKind {
             EventKind::ItemPicked { .. } => "item_picked",
             EventKind::ItemDropped { .. } => "item_dropped",
             EventKind::InventoryFailed { .. } => "inventory_failed",
+            EventKind::Died { .. } => "died",
+            EventKind::Revived { .. } => "revived",
         }
     }
 
@@ -695,7 +728,9 @@ impl EventKind {
             | EventKind::ItemMoved { who, .. }
             | EventKind::ItemPicked { who, .. }
             | EventKind::ItemDropped { who, .. }
-            | EventKind::InventoryFailed { who, .. } => Some(*who),
+            | EventKind::InventoryFailed { who, .. }
+            | EventKind::Died { who, .. }
+            | EventKind::Revived { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
@@ -736,6 +771,7 @@ impl EventKind {
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }
             | EventKind::InventoryFailed { item, .. } => Some(*item),
+            EventKind::Died { target, .. } | EventKind::Revived { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }

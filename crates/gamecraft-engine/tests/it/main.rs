@@ -64,6 +64,7 @@ mod prefab_children;
 mod prefab_cmds;
 mod queries;
 mod raycast_plants;
+mod revive;
 mod road_cmds;
 mod road_flatten;
 mod scale;

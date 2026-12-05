@@ -38,10 +38,24 @@
 //! - **Dropped** when the treater or the target goes down, or either leaves the running
 //!   world (`treatment_dropped`, `down` / `removed`), and one application per treater at a
 //!   time: a new `treat` of the same treater replaces it (`replaced`).
+//! - **A character that is down and alive** ([`crate::incapacitation`]) takes every treatment
+//!   a standing one takes, and a **revive** besides: the whole body, done by another
+//!   character within reach, it stands the character up with a share of its `max` health (the
+//!   item's `revive_health`, left out the one its own block names), with a `treated` and a
+//!   `revived` event. A revive on a character that is not down, or on one that died (no block,
+//!   its clock run out, a hit that finished it), is refused, naming the character; every other
+//!   treatment on one that died is refused as it was on any character at health 0. What a
+//!   treatment done on a character down and alive does to its clock is
+//!   [`crate::incapacitation`] docs: a heal, a dressing and a tourniquet buy it time again,
+//!   and nothing bleeding any more stabilises it. A heal on it gives blood back, never health.
+//!   An application is dropped when the treater goes down or dies, or the treated character
+//!   dies (`dead`), not when it merely goes down.
 //! - **Nothing is hidden**: `sim.state` lists a character's wounds (what each zone bleeds,
 //!   what it lost, whether a tourniquet or a dressing is on it), the splints on its limbs,
 //!   and the application in progress on it and the one it applies itself, each with its
-//!   progress ([`crate::Sim::treating`], [`crate::Sim::applying`], [`crate::Sim::wounds`]).
+//!   progress ([`crate::Sim::treating`], [`crate::Sim::applying`], [`crate::Sim::wounds`]),
+//!   and while it is down and alive, when it went down, how long it has and who revives it
+//!   ([`crate::Sim::downed`]).
 
 use gamecraft_world::limits::MAX_ZONES;
 use gamecraft_world::treatment::TREATMENT_MAX_S;
@@ -152,12 +166,15 @@ impl Treat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DropReason {
-    /// The treater or the target went down.
+    /// The treater went down (the target did not: a character down and alive takes a
+    /// treatment still).
     Down,
     /// The treater or the target left the running world.
     Removed,
     /// The treater started another treatment: one application per character at a time.
     Replaced,
+    /// The treater or the treated character died ([`crate::incapacitation`]).
+    Dead,
 }
 
 /// Why an application was interrupted before it was done
@@ -346,8 +363,10 @@ impl Sim {
     /// is down or is no character, a target without health, a zone the target does not have
     /// or that the treatment does not go on, a zone with nothing to dress or to splint, a
     /// tourniquet to take off where none is on or to put on where one is on already, a zone
-    /// being treated by another character, a target out of the treater's reach, and a treater
-    /// whose input asks it to move, jump, vault or fire, or that is in the air.
+    /// being treated by another character, a target out of the treater's reach, a treater
+    /// whose input asks it to move, jump, vault or fire, or that is in the air, a target that
+    /// died for every treatment, and a revive for a target that is not down
+    /// ([`crate::incapacitation`]).
     pub fn treat(&mut self, treater: EntityId, treat: Treat) -> Result<(), SimError> {
         let stored = self.inputs.get(&treater);
         let treatment = self.resolve_treat(treater, &treat, stored)?;
@@ -524,6 +543,7 @@ impl Sim {
             health_per_s: None,
             blood_ml_per_s: None,
             up_to: None,
+            revive_health: None,
         })
     }
 
@@ -619,11 +639,35 @@ impl Sim {
                 treat.target
             )));
         }
-        if target.is_down() {
+        if kind == TreatKind::Revive {
+            if !target.is_down() {
+                return Err(bad(format!(
+                    "`treat.target` names entity {}, which is not down (its health is {}): a \
+                     revive brings back a character that is down and alive; a heal restores the \
+                     health of one that is up",
+                    treat.target,
+                    target.health().map_or(0.0, |h| h.current)
+                )));
+            }
+            if self.is_dead(treat.target) {
+                return Err(bad(format!(
+                    "`treat.target` names entity {}, which is down (its health is 0) and dead{}: \
+                     nothing brings it back",
+                    treat.target,
+                    self.death_note(treat.target, true)
+                )));
+            }
+        } else if target.is_down() && self.is_dead(treat.target) {
+            let note = self.death_note(treat.target, false);
             return Err(bad(format!(
-                "`treat.target` names entity {}, which is down (its health is 0): nothing can \
+                "`treat.target` names entity {}, which is down (its health is 0){}: nothing can \
                  be applied to it any more",
-                treat.target
+                treat.target,
+                if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" and dead{note}")
+                }
             )));
         }
         if target.health().is_none() {
@@ -832,7 +876,8 @@ impl Sim {
                     )));
                 }
             }
-            TreatKind::Heal => {}
+            // Never reached: a heal and a revive are for the whole body.
+            TreatKind::Heal | TreatKind::Revive => {}
         }
         if let Some((other, done_at_tick)) = self
             .treatments
@@ -915,10 +960,12 @@ impl Sim {
     }
 
     /// The applications that cannot be finished any more, dropped with a `treatment_dropped`
-    /// event each, in id order of the treater: the treater or the target went down (`down`),
-    /// or left the running world (`removed`; a target that lost its health too). Run at the
-    /// end of a take-over and of every tick, and before a tick's applications are finished,
-    /// so nothing is applied by or to a character that is down. Nothing while nobody treats.
+    /// event each, in id order of the treater: the treater went down (`down`), either of them
+    /// left the running world (`removed`; a target that lost its health too), or either died
+    /// (`dead`; [`crate::incapacitation`]). A treated character that goes down and stays
+    /// alive keeps what is being applied to it. Run at the end of a take-over and of every
+    /// tick, and before a tick's applications are finished, so nothing is applied by or to a
+    /// character that cannot. Nothing while nobody treats.
     pub(crate) fn drop_broken_treatments(&mut self, next_tick: u64) -> Vec<EventKind> {
         let mut events = Vec::new();
         if self.treatments.is_empty() {
@@ -950,8 +997,9 @@ impl Sim {
     }
 
     /// Why the character `id` can no longer give a treatment (or, with `as_target`, take
-    /// one): it is no character of the running world any more, it is down, or a target that
-    /// has no health any more; `None` while it can.
+    /// one): it is no character of the running world any more, it is down (a treater; a
+    /// target that is down and alive takes one still, [`crate::incapacitation`]), it died, or
+    /// it is a target that has no health any more; `None` while it can.
     fn ended(&self, id: &EntityId, as_target: bool) -> Option<DropReason> {
         let Some(entity) = self
             .world
@@ -960,7 +1008,17 @@ impl Sim {
         else {
             return Some(DropReason::Removed);
         };
-        if entity.is_down() {
+        // One that was down and alive and died (its death is kept): it died while it was
+        // down. A world without the block is as it always was: a character that is down is
+        // dropped as `down`, treater or target.
+        if self
+            .downs
+            .get(id)
+            .is_some_and(crate::incapacity::Downed::is_dead)
+        {
+            return Some(DropReason::Dead);
+        }
+        if entity.is_down() && !(as_target && self.down_alive(*id)) {
             return Some(DropReason::Down);
         }
         if as_target && entity.health().is_none() {
@@ -999,7 +1057,9 @@ impl Sim {
                 continue;
             };
             let target = treatment.target;
-            let down_at_tick = match treatment.data.kind {
+            let kind = treatment.data.kind;
+            let mut revived: Option<EventKind> = None;
+            let down_at_tick = match kind {
                 TreatKind::Tourniquet if treatment.remove => {
                     self.untourniquet(target, &treatment.zone, tick)
                 }
@@ -1010,9 +1070,19 @@ impl Sim {
                 TreatKind::Splint => self.splint(target, &treatment.zone, &treatment.data),
                 TreatKind::Heal => {
                     self.end_heal(&treatment, tick);
-                    self.recheck_bleed_slot(target)
+                    self.recheck_bleed_slot_from(target, tick.saturating_add(1))
+                }
+                TreatKind::Revive => {
+                    // Up again from this tick; its bleeding counts again from what was lost,
+                    // and can down it again from the next tick.
+                    revived = self.revive(target, treater, &treatment.data);
+                    self.recheck_bleed_slot_from(target, tick.saturating_add(1))
                 }
             };
+            if kind != TreatKind::Revive {
+                // What it does to the clock of a character down and alive.
+                self.treated_downed(target, kind, treatment.remove, tick);
+            }
             if let Some(item) = treatment.item {
                 self.use_up(item);
             }
@@ -1020,10 +1090,11 @@ impl Sim {
                 who: treater,
                 target,
                 zone: treatment.zone,
-                kind: treatment.data.kind,
+                kind,
                 down_at_tick,
                 remove: treatment.remove,
             });
+            events.extend(revived);
         }
         events
     }
@@ -1043,8 +1114,11 @@ impl Sim {
         }
         let target = treatment.target;
         let up_to = treatment.data.up_to();
+        // A character that is down and alive is given blood, not health: it stays down until
+        // it is revived ([`crate::incapacitation`]).
         if let Some(per_s) = treatment.data.health_per_s
             && per_s > 0.0
+            && !self.down_alive(target)
             && let Some(entity) = self.world.entity_mut(target)
             && let Some(health) = entity.health_mut()
             && health.max.is_finite()
@@ -1089,7 +1163,8 @@ impl Sim {
         if treatment.data.kind != TreatKind::Heal {
             return false;
         }
-        let health_done = treatment.data.health_per_s.is_none_or(|per_s| per_s <= 0.0)
+        let health_done = self.down_alive(treatment.target)
+            || treatment.data.health_per_s.is_none_or(|per_s| per_s <= 0.0)
             || self
                 .world
                 .entity(treatment.target)
@@ -1116,7 +1191,7 @@ impl Sim {
             .entry(target)
             .or_insert_with(|| Bleeding::of(&health));
         bleeding.tourniquet(zone, tick);
-        self.recheck_bleed_slot(target)
+        self.recheck_bleed_slot_from(target, tick.saturating_add(1))
     }
 
     /// A tourniquet comes off `zone` of `target` in the tick `tick`
@@ -1126,7 +1201,7 @@ impl Sim {
         if let Some(bleeding) = self.bleeds.get_mut(&target) {
             bleeding.untourniquet(zone, tick);
         }
-        self.recheck_bleed_slot(target)
+        self.recheck_bleed_slot_from(target, tick.saturating_add(1))
     }
 
     /// A dressing goes on `zone` of `target` in the tick `tick` ([`Bleeding::dress`]): it
@@ -1141,7 +1216,7 @@ impl Sim {
         if let Some(bleeding) = self.bleeds.get_mut(&target) {
             bleeding.dress(zone, data.stop_share.unwrap_or(0.0), tick);
         }
-        self.recheck_bleed_slot(target)
+        self.recheck_bleed_slot_from(target, tick.saturating_add(1))
     }
 
     /// A splint goes on the limb of `zone` of `target` ([`crate::zones::Limbs::splint`]): its
@@ -1181,7 +1256,27 @@ impl Sim {
     /// goes when nothing grows any more; a slot a zone's clock holds is not touched. What the
     /// slot says after: the tick the character will go down in, `None` when no clock counts
     /// any more.
-    fn recheck_bleed_slot(&mut self, target: EntityId) -> Option<u64> {
+    pub(crate) fn recheck_bleed_slot(&mut self, target: EntityId) -> Option<u64> {
+        let not_before = self.tick.saturating_add(1);
+        self.recheck_bleed_slot_from(target, not_before)
+    }
+
+    /// As [`Sim::recheck_bleed_slot`], with the slot never before the tick `not_before`: the
+    /// next a clock can fire in (a loss that is at the share already downs at the next tick,
+    /// also when the line that reaches it ran in the past: a character revived after losing
+    /// more than its share).
+    fn recheck_bleed_slot_from(&mut self, target: EntityId, not_before: u64) -> Option<u64> {
+        // A character that is down has no clock to down it: it is down (one down and alive
+        // is revived, or dies, by its own clock; a revived one gets its slot back here).
+        if self
+            .world
+            .entity(target)
+            .and_then(Entity::health)
+            .is_some_and(|h| h.is_down())
+        {
+            self.pending_downs.remove(&target);
+            return None;
+        }
         let before = self.pending_downs.get(&target).cloned();
         if let Some(slot) = &before
             && slot.cause != Cause::Bleed
@@ -1207,7 +1302,7 @@ impl Sim {
             self.pending_downs.insert(
                 target,
                 PendingDown {
-                    at_tick: bleeding.down_tick(),
+                    at_tick: bleeding.down_tick().max(not_before),
                     zone: top.map_or_else(String::new, |z| z.name.clone()),
                     shooter,
                     cause: Cause::Bleed,

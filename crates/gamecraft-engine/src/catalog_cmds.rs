@@ -1036,6 +1036,20 @@ const HEALTH_FIELDS: &[Field] = &[
         None,
         "Damage every hit loses before it counts, 0 to 1e9.",
     ),
+    field(
+        "incapacitation",
+        "{enabled, bleed_out_s, revive_health, die_above_damage?}",
+        None,
+        "Written only when set: whether a character that goes down is down and alive on a clock \
+         instead of dead at once. `enabled`, a boolean; off, the block does nothing. With it on, \
+         a character whose health reaches 0 is down and alive for `bleed_out_s` seconds (above 0 \
+         and at most 3600): another character brings it back with a revive, with `revive_health` \
+         (above 0 and at most 1) of its `max` health; a hit on it while it is down that hurts \
+         more than `die_above_damage` health points (left out: any hit that hurts) finishes it \
+         at once, and so does the clock when it runs out. A `down` event says it went down, a \
+         `died` event of what it died, a `revived` event when it is up again; sim.state lists its \
+         clock (design/ballistics.md, Down, revive and die).",
+    ),
 ];
 
 const BEHAVIOUR_FIELDS: &[Field] = &[
@@ -1382,10 +1396,11 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "health",
         summary: "What hits take away; at 0 the entity is down (`down` event) and a character \
-                  stops.",
+                  stops, dead at once unless its `incapacitation` block is on: then it is down and \
+                  alive on a clock, to be revived.",
         fields: HEALTH_FIELDS,
         minimal: || json!({"type": "health"}),
-        example: || json!({"type": "health", "max": 100, "current": 100, "armor": 5}),
+        example: || json!({"type": "health", "max": 100, "current": 100, "armor": 5, "incapacitation": {"enabled": true, "bleed_out_s": 300, "revive_health": 0.4}}),
     },
     Kind {
         kind: "behaviour",
@@ -1586,8 +1601,8 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         kind: "treatment",
-        summary: "What treating with an item does: its kind (a tourniquet, a dressing, a splint \
-                  or a heal), the zones of a body it goes on, how long the application takes and \
+        summary: "What treating with an item does: its kind (a tourniquet, a dressing, a splint, \
+                  a heal or a revive), the zones of a body it goes on, how long the application takes and \
                   its effect. On an item a pack declares; a character treats with it through the \
                   `treat` of sim.input, naming the item, and one unit is used up when the \
                   application is done. A tourniquet can also be applied by kind alone, in seconds \
@@ -1636,6 +1651,7 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             || json!({"type": "treatment", "kind": "splint", "applies_to": ["limb"], "duration_s": 8, "function_share": 0.5}),
             || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5, "blood_ml_per_s": 20, "up_to": 0.75}),
             || json!({"type": "treatment", "kind": "tourniquet", "applies_to": ["limb", "junctional"], "duration_s": 5}),
+            || json!({"type": "treatment", "kind": "revive", "duration_s": 6, "revive_health": 0.5}),
         ],
     ),
     (
@@ -1867,11 +1883,12 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
 const TREATMENT_FIELDS: &[Field] = &[
     field(
         "kind",
-        "\"tourniquet\"|\"dressing\"|\"splint\"|\"heal\"",
+        "\"tourniquet\"|\"dressing\"|\"splint\"|\"heal\"|\"revive\"",
         None,
         "What it does. A tourniquet stops its zone's bleeding whole and can be taken off; a \
          dressing stops a share of it; a splint raises a limb's function; a heal restores health \
-         and blood (design/ballistics.md, Treatment and healing).",
+         and blood; a revive stands a character that is down and alive up with a share of its \
+         `max` health (design/ballistics.md, Treatment and healing; Down, revive and die).",
     ),
     field(
         "applies_to",
@@ -1879,7 +1896,7 @@ const TREATMENT_FIELDS: &[Field] = &[
         None,
         "The zones it goes on, each site once: `limb`, a zone with a `limb`; `junctional`, a zone \
          marked `junctional`; `truncal`, a zone without a `limb` that is not junctional. Left out \
-         only for a heal (the whole body). A tourniquet cannot name `truncal`, a splint names \
+         only for a heal or a revive (the whole body). A tourniquet cannot name `truncal`, a splint names \
          `limb` only. Written only when set.",
     ),
     field(
@@ -1922,6 +1939,14 @@ const TREATMENT_FIELDS: &[Field] = &[
         None,
         "A heal: the share of its `max` health it restores up to, above 0 and at most 1. Left \
          out: 1. Written only when set.",
+    ),
+    field(
+        "revive_health",
+        "number",
+        None,
+        "A revive: the share of the character's `max` health it comes back with, above 0 and at \
+         most 1. Left out: the `revive_health` of the character's own `incapacitation` block. \
+         Refused on any other kind. Written only when set.",
     ),
 ];
 

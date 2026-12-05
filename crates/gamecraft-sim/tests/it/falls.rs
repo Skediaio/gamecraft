@@ -275,6 +275,7 @@ fn tough() -> Health {
         armor: 0.0,
         blood_volume_ml: None,
         bleed_down_share: None,
+        incapacitation: None,
     }
 }
 
@@ -286,6 +287,7 @@ fn armor_does_not_count_for_a_fall() {
         armor: 90.0,
         blood_volume_ml: None,
         bleed_down_share: None,
+        incapacitation: None,
     };
     let (mut plain, plain_id) = dropped(4.0, 0.0, Health::default());
     let (mut vested, vested_id) = dropped(4.0, 0.0, armored);

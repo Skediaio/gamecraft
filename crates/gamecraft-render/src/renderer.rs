@@ -10203,6 +10203,7 @@ mod tests {
                 armor: 0.0,
                 blood_volume_ml: None,
                 bleed_down_share: None,
+                incapacitation: None,
             }));
         let e = world.entity(id).unwrap();
         let radius = Character::default().radius_m;

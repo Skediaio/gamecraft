@@ -24,6 +24,34 @@ fn labels(outcome: &Outcome) -> Vec<&str> {
     outcome.hashes.iter().map(|(l, _)| l.as_str()).collect()
 }
 
+/// `tick N` for the checkpoints of a play, by N / 60.
+const TICK_LABELS: [&str; 24] = [
+    "tick 0",
+    "tick 60",
+    "tick 120",
+    "tick 180",
+    "tick 240",
+    "tick 300",
+    "tick 360",
+    "tick 420",
+    "tick 480",
+    "tick 540",
+    "tick 600",
+    "tick 660",
+    "tick 720",
+    "tick 780",
+    "tick 840",
+    "tick 900",
+    "tick 960",
+    "tick 1020",
+    "tick 1080",
+    "tick 1140",
+    "tick 1200",
+    "tick 1260",
+    "tick 1320",
+    "tick 1380",
+];
+
 #[test]
 fn the_scenarios_are_the_ones_the_brief_names() {
     let names: Vec<&str> = SCENARIOS.iter().map(|s| s.name).collect();
@@ -65,6 +93,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-skill",
             "treat-wounds",
             "ai-teams",
+            "revive-downed",
         ]
     );
 }
@@ -885,6 +914,54 @@ fn the_treat_wounds_scenario_hashes_as_pinned() {
         ("interrupted", "6e04a223c32b97bd"),
         ("12 events", "7da8ceea4fd95df5"),
         ("wounds", "2fd0161a57fd1bb4"),
+    ];
+    assert_eq!(got, pinned, "{got:?}");
+}
+
+/// Down, revive and die (`revive-downed`) tell their story in order: down and alive at once,
+/// a hash after each treatment and after the second died, with the checkpoints of the last
+/// ten seconds, then the events and the state of the revived and the dead.
+#[test]
+fn the_revive_downed_scenario_stabilises_unstabilises_heals_revives_and_lets_one_die() {
+    let o = outcome("revive-downed");
+    let labels = labels(&o);
+    let mut told: Vec<&str> = [
+        "tick 0",
+        "down and alive",
+        "tourniquet on",
+        "tourniquet off",
+        "healed",
+        "revived",
+    ]
+    .to_vec();
+    told.extend((14..=23).map(|i| TICK_LABELS[i]));
+    told.extend(["the second died", "17 events", "the revived and the dead"]);
+    assert_eq!(labels, told, "{o:?}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16), "{o:?}");
+}
+
+/// The hashes of the incapacitation are pinned: what a tourniquet, its removal, a heal and
+/// a revive do to a character down and alive, and what is hashed of them, moves them on
+/// purpose, natively and in wasm alike.
+#[test]
+fn the_revive_downed_scenario_hashes_as_pinned() {
+    let o = outcome("revive-downed");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .filter(|(l, _)| !l.starts_with("tick ") || l == "tick 1380")
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    let pinned: [(&str, &str); 9] = [
+        ("down and alive", "27ec38eb008d5806"),
+        ("tourniquet on", "19041003eb297950"),
+        ("tourniquet off", "fc562e06e3baebf6"),
+        ("healed", "2cfd332a74ff7d06"),
+        ("revived", "4b1274763012d7e2"),
+        ("tick 1380", "bdcd8d3ba61c1a77"),
+        ("the second died", "d5dee39a2ace67d2"),
+        ("17 events", "21aec0c2c6f7e363"),
+        ("the revived and the dead", "ffd95b45fe735079"),
     ];
     assert_eq!(got, pinned, "{got:?}");
 }

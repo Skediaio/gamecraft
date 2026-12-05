@@ -248,6 +248,7 @@ fn a_hit_takes_health_by_the_energy_rule_and_downs_at_zero() {
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         })],
     );
     let mut sim = Sim::new(w).unwrap();
@@ -337,6 +338,7 @@ fn armor_takes_its_share_and_a_shape_stops_the_shot() {
                     armor: 1e6,
                     blood_volume_ml: None,
                     bleed_down_share: None,
+                    incapacitation: None,
                 }),
             ],
             ..EntityDraft::default()

@@ -53,6 +53,13 @@
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
 //!
+//! The treatments (`treat-wounds`) dress, splint, heal, tie and untie through the commands.
+//!
+//! Down, revive and die (`revive-downed`): two soldiers with the `incapacitation` block of
+//! their `health` on are shot down and alive on a clock; a medic stabilises one with a
+//! tourniquet, unstabilises it, heals it and revives it through the commands, while the other
+//! dies of its clock: a hash after each, every event and the state of the revived and the dead.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -225,6 +232,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ai-teams",
         run: scenarios::ai_teams,
+    },
+    Scenario {
+        name: "revive-downed",
+        run: scenarios::revive_downed,
     },
 ];
 

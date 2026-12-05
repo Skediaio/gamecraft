@@ -120,6 +120,7 @@ fn add(w: &mut World, name: &str, at: [f64; 2], launcher: Option<Launcher>) -> E
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         }),
     ];
     components.extend(launcher.map(Component::Launcher));

@@ -468,7 +468,8 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
             "function_share",
             "health_per_s",
             "blood_ml_per_s",
-            "up_to"
+            "up_to",
+            "revive_health"
         ]
     );
     assert_eq!(treatment["example"]["kind"], json!("dressing"));
@@ -501,7 +502,11 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
     // example is an item a pack can declare: each goes on as one.
     let more = treatment["examples"].as_array().expect("the other kinds");
     let kinds: Vec<&str> = more.iter().map(|e| e["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["splint", "heal", "tourniquet"], "{treatment}");
+    assert_eq!(
+        kinds,
+        ["splint", "heal", "tourniquet", "revive"],
+        "{treatment}"
+    );
     for component in list["components"].as_array().unwrap() {
         assert_eq!(
             component.get("examples").is_some(),

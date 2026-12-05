@@ -10,10 +10,11 @@ use crate::limits::{
     BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML, BODY_MASS_MAX_KG,
     BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD,
     EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG, FRAGMENTS_MAX, HEALTH_MAX,
-    LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
-    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
-    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB,
+    LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S,
+    MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX,
+    PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M,
+    SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use crate::{AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -1285,11 +1286,13 @@ pub fn is_event_name(name: &str) -> bool {
 }
 
 /// What hits take away. A hit takes `energy_j * damage_per_joule - armor` (at least 0) from
-/// `current`; at 0 a character is down: it takes no input and stops. A character with hit zones
-/// also bleeds ([`blood_volume_ml`](Self::blood_volume_ml)): a hit in a zone with
-/// `bleed_ml_per_min` opens a wound, and when the character has lost
-/// [`bleed_down_share`](Self::bleed_down_share) of its blood it goes down as a hit that used
-/// up its health leaves it (`docs/design/ballistics.md`, *Bleeding*).
+/// `current`; at 0 a character is down: it takes no input and stops, and dies at once unless
+/// its health says it is [`incapacitated`](Self::incapacitation) instead (`docs/design/
+/// ballistics.md`, *Down, revive and die*). A character with hit zones also bleeds
+/// ([`blood_volume_ml`](Self::blood_volume_ml)): a hit in a zone with `bleed_ml_per_min` opens
+/// a wound, and when the character has lost [`bleed_down_share`](Self::bleed_down_share) of its
+/// blood it goes down as a hit that used up its health leaves it (`docs/design/ballistics.md`,
+/// *Bleeding*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Health {
@@ -1309,6 +1312,37 @@ pub struct Health {
     /// [`DEFAULT_BLEED_DOWN_SHARE`]. Written only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bleed_down_share: Option<f64>,
+    /// What becomes of the character at 0 ([`Incapacitation`]): down and alive on a clock, to
+    /// be revived, or dead at once as it always was. Left out: dead at once. Written only when
+    /// set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incapacitation: Option<Incapacitation>,
+}
+
+/// What becomes of a character whose health reaches 0: the `incapacitation` block of `health`
+/// (`docs/design/ballistics.md`, *Down, revive and die*). Off (and left out, as in every world
+/// before it) a character at 0 is dead at once, as it always was. On, it is **down and alive**:
+/// it lies, takes no input, dies when [`bleed_out_s`](Self::bleed_out_s) has passed untreated
+/// or a hit on it hurts more than [`die_above_damage`](Self::die_above_damage), and another
+/// character brings it back with a `revive` treatment. A pack decides which its characters do;
+/// the engine has both.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Incapacitation {
+    /// Whether a character at 0 is down and alive. Default false: dead at once, as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enabled: bool,
+    /// How long a character that is down lives untreated, seconds, above 0 and at most
+    /// [`INCAPACITATION_BLEED_OUT_MAX_S`]: whole ticks, rounded up, from the tick it went down
+    /// in (and from the tick a treatment on it is done in).
+    pub bleed_out_s: f64,
+    /// The share of its `max` health a character comes back with when it is revived, above 0
+    /// and at most 1. A `revive` treatment of its own `revive_health` says another share.
+    pub revive_health: f64,
+    /// A hit on it while it is down whose damage, in health points, is above this finishes it
+    /// at once; 0 to [`INCAPACITATION_DAMAGE_MAX`]. Left out: 0, so any hit that hurts does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub die_above_damage: Option<f64>,
 }
 
 /// The blood of a character whose `health` gives no `blood_volume_ml`: an adult's, millilitres.
@@ -1325,6 +1359,7 @@ impl Default for Health {
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         }
     }
 }
@@ -1361,7 +1396,17 @@ impl Health {
                 "",
             )?;
         }
+        if let Some(block) = &self.incapacitation {
+            block.validate(ctx)?;
+        }
         Ok(())
+    }
+
+    /// The rule that applies when the health reaches 0, when a character at 0 is down and
+    /// alive: the `incapacitation` block while it is `enabled`. `None` when a character at 0
+    /// is dead at once (no block, or one that is switched off).
+    pub fn incapacitation(&self) -> Option<&Incapacitation> {
+        self.incapacitation.as_ref().filter(|block| block.enabled)
     }
 
     /// How much blood the character has, millilitres: the one given, or
@@ -1379,6 +1424,42 @@ impl Health {
     /// Whether this health is used up (a character with it is down).
     pub fn is_down(&self) -> bool {
         self.current <= 0.0
+    }
+}
+
+impl Incapacitation {
+    /// The damage a hit on a downed character must be above to finish it, health points: the
+    /// one given, or 0 (any hit that hurts).
+    pub fn die_above_damage(&self) -> f64 {
+        self.die_above_damage.unwrap_or(0.0)
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        above_zero(
+            ctx,
+            "health.incapacitation.bleed_out_s",
+            self.bleed_out_s,
+            INCAPACITATION_BLEED_OUT_MAX_S,
+            " seconds",
+        )?;
+        let revive = self.revive_health;
+        if revive.is_finite() && revive > 0.0 && revive <= 1.0 {
+        } else {
+            return Err(ctx.invalid(
+                "health.incapacitation.revive_health",
+                revive,
+                "it must be above 0 and at most 1 (the share of its `max` health a revived \
+                 character comes back with)",
+            ));
+        }
+        ctx.range(
+            "health.incapacitation.die_above_damage",
+            self.die_above_damage.unwrap_or(0.0),
+            0.0,
+            INCAPACITATION_DAMAGE_MAX,
+            "",
+        )?;
+        Ok(())
     }
 }
 

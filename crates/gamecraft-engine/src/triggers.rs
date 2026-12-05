@@ -275,6 +275,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
+            | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
+            | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
@@ -833,6 +835,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Hit { who, target }
         | When::Down { who, target }
+        | When::Died { who, target }
+        | When::Revived { who, target }
         | When::Heard { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }

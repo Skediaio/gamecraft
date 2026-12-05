@@ -448,6 +448,7 @@ fn armed_world() -> World {
                 armor: 5.0,
                 blood_volume_ml: None,
                 bleed_down_share: None,
+                incapacitation: None,
             }),
             Component::Behaviour(Behaviour {
                 mode: BehaviourMode::Patrol,
@@ -511,6 +512,7 @@ fn defaults_of_the_new_parts() {
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         })
     );
     let c: Component = serde_json::from_str(r#"{"type": "behaviour"}"#).unwrap();
@@ -916,6 +918,7 @@ fn bad_values_name_the_field() {
         armor: 0.0,
         blood_volume_ml: None,
         bleed_down_share: None,
+        incapacitation: None,
     });
     assert!(
         msg.contains("health.current") && msg.contains("100"),
@@ -927,6 +930,7 @@ fn bad_values_name_the_field() {
         armor: 0.0,
         blood_volume_ml: None,
         bleed_down_share: None,
+        incapacitation: None,
     });
     assert!(msg.contains("health.max"), "{msg}");
     // The blood of a character: written only when set; 5000 mL and 0.35 left out.
