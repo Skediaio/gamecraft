@@ -365,6 +365,10 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   max_depth_m}` or the id or name of a character (its radius, height and slope). Left out, it is
   the default character: stairs of 0.35 m are climbed, ground up to 45 degrees is walked, water
   up to 1.5 m is waded, the top of a wall or a table is walked on when it is wide enough.
+- A character whose `character` has `"swim": {"enabled": true}` swims: `nav.path {agent: "its
+  name"}` or `agent {swim: true}` crosses water deeper than 1.5 m, the surface is walkable to it
+  where it floats, the answer's `swim_m` says how many metres of the way are swum, and a patrol
+  walks into the water and out again by itself (`sim.state` says `swimming: true` meanwhile).
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
   touches that tile. `nav.build {cells, cell_size_m}` does the work ahead of time for cells of
   the project (`{tiles, built, kept, ms}`), `nav.info` says what is kept and each tile's hash.

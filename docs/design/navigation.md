@@ -3,9 +3,10 @@
 Where a character can walk, how that is worked out from the world, and how a path is found and
 answered, and who walks it. Status: built 2026-11-28 (roadmap M3 open item 4); characters
 walk it since the same day, steer towards what moves on it and give way to each other since
-2026-11-29, and jump down ledges, climb ladders and vault fences on it since 2026-12-04 (M7).
-Decisions in `decisions.md` (*A navigation mesh of integer voxels, built in the engine*,
-*Steering towards what moves* and *Off-mesh links*).
+2026-11-29, and jump down ledges, climb ladders and vault fences on it since 2026-12-04, and
+swim across deep water on it since 2026-12-05 (M7). Decisions in `decisions.md` (*A navigation
+mesh of integer voxels, built in the engine*, *Steering towards what moves*, *Off-mesh links*
+and *A `swim` block on the character, and deep water as ground to it*).
 
 ## The shape of it
 
@@ -45,8 +46,8 @@ for the agent after the erosion.
 
 ## The agent
 
-An agent is six numbers and a list, given with each command (`agent`), and nothing is
-compiled in:
+An agent is six numbers, a swim block and a list, given with each command (`agent`), and
+nothing is compiled in:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -57,11 +58,13 @@ compiled in:
 | `max_depth_m` | 1.5 | deepest water waded (`gamecraft_sim::WADE_MAX_DEPTH_M`) |
 | `max_drop_m` | 2 | deepest ledge jumped down (*Off-mesh links*), from 0.01 to 10 m |
 | `can` | `["drop"]` | the kinds of off-mesh link crossed: any of `drop`, `ladder`, `vault`; `[]` walks only |
+| `swim` | absent | swimming (*Swimming*): `{float_depth_m? = 1.5, cost? = 1.6}`, or `true` for both defaults |
 
 `agent` is an entity with a `character` component (its `radius_m`, `height_m`, `max_slope_deg`,
 `max_drop_m` and `can`, with the other defaults), or an object with any of the fields, or
-left out (the defaults, which are the default character's). The mesh is cached per tile **and
-per agent**: two agents differ only when a field differs. The links of a tile are found and
+left out (the defaults, which are the default character's). A `character` with its `swim` block
+on (*Swimming*) swims with `float_depth_m` as it says and `cost` 1.6. The mesh is cached per
+tile **and per agent**: two agents differ only when a field differs. The links of a tile are found and
 placed for every agent (a jump down is found from `max_drop_m`); whether the agent `can`
 cross a ladder or a vault is decided by the search, so the tiles of two agents that differ
 only in `can` are the same.
@@ -107,7 +110,8 @@ Per voxel column, in the order of height:
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
   plans round it (*What is not here yet*).
 - **Water** (`water` components): the highest surface over the column; its depth over a surface
-  decides whether that surface is walkable.
+  decides whether that surface is walkable. For an agent that swims, water deeper than
+  `max_depth_m` is itself a surface to swim on (*Swimming*).
 - **Characters** never block (they move; the simulation pushes them).
 
 A surface is walkable when the lowest span not buried under it starts at least `height_m` higher
@@ -282,9 +286,10 @@ while playing. `ms` fields are `null` until a host hands the session a clock
   grid), or every tile over the terrain; a tile that is current is not built again. Another
   `tile_m` than the mesh has drops every tile first.
 - `nav.path {from, to, agent?, snap_m? = 2}`: `from` and `to` are `[x, z]`, `[x, y, z]` or an
-  entity. `{points: [[x, y, z], ...], length_m, corners, tiles, polygons, links, ms}`: `points`
-  starts at `from` and ends at `to`, snapped to the nearest walkable point within `snap_m`; with
-  several layers there, the one nearest the given `y` (the ground without a `y`). `links` is
+  entity. `{points: [[x, y, z], ...], length_m, swim_m, corners, tiles, polygons, links, ms}`:
+  `points` starts at `from` and ends at `to`, snapped to the nearest walkable point within
+  `snap_m`; with several layers there, the one nearest the given `y` (the ground without a
+  `y`). `swim_m` is how many metres of the way are swum (0 for anyone else). `links` is
   the off-mesh links on the way (*Off-mesh links*): `[{kind, at, from, to, entity}]`, `at` the
   index of the corner where it starts in `points`, `entity` the `nav_link` (null for a jump
   down a ledge). When there is no path: `{ok: false, reason, nearest?, tiles, polygons, ms}`,
@@ -370,9 +375,48 @@ The tile's bytes and hash cover its links (`GCNAV02`). `gamecraft-wasmcheck`'s `
 scenario pins the paths, the listing and a patrol over a ledge and up a ladder, natively and
 in the browser.
 
+## Swimming
+
+Built 2026-12-05 (M7). An agent that swims (`agent.swim`: a `character` whose `swim` block is
+on, or `{float_depth_m?, cost?}`) crosses water deeper than it wades; anyone else is held by it
+as before.
+
+- **The surface is a surface.** In a column with water deeper than `max_depth_m`, the raster
+  adds the level the body floats at: the surface minus `float_depth_m` (0.1 m to the agent's
+  `height_m`, 5 m at most; `raster::float_level`), as a swum polygon with room to float in
+  (nothing solid crosses that level, and the ground under the water is at least that far down;
+  otherwise it wades, or steps onto what is there). The ground under deep water stays
+  unwalkable, as it was.
+- **Getting in and out is a step** (`steppable`): between a swum polygon and the ground, the
+  ground may lie at most `max_climb_m` above the float level, either way. So a character swims
+  ashore where the bank is at most 0.35 m above the water it floats in, onto the shallows it
+  wades in, and into the water from such a bank. A bank higher than a step is a wall both
+  ways: the way goes along it to a low place, or round the water. A jump down *into* deep
+  water from a ledge above it is found as any jump down is.
+- **The cost of a stretch of water is data**, for a pack: `cost` 1.6 by default
+  (`gamecraft_nav::SWIM_COST_DEFAULT`, walk 1.6 m/s and swim 1 m/s: about the time), at least
+  1 and at most 100. The search multiplies the length of every stretch left from a swum
+  polygon by it, so a swimmer crosses a pond at 1.6 and goes round it when its water costs 5.
+  Whether a character *can* swim does not depend on the cost: the block is, the cost only
+  weighs.
+- **The walk knows.** A patrol planned over the water is walked as any way is: the character
+  walks into the pond, floats, swims at its `speed_mps` and climbs out; `sim.state` says
+  `swimming` while it does (`water.md`, *Swimming*).
+- **Tiles.** A swum rectangle carries a flag and never merges with ground; a tile with a swum
+  polygon is written in `GCNAV03` (the flag per rectangle, `float_depth_m` and the cost at
+  the end). Every other tile keeps the `GCNAV02` bytes and the hash it had: a world without
+  swimming, or with water nobody was asked to swim in, is cached as it was.
+- `swim_m` in a path's answer is measured along the way: half a voxel at a time, the share of
+  the samples over swum polygons among those the way crosses.
+
+`gamecraft-wasmcheck`'s `swim-across` scenario pins the ways over a pond and a crossing,
+natively and in the browser.
+
 ## What is not here yet
 
-- Swimming, doors that open, climbing over a wall without a link, a jump up: a surface is
+- The pose of a swimming character on the mesh's ways (M6), and a stroke under water: diving,
+  and water that carries a body along (`design/water.md`, *Open*).
+- Doors that open, climbing over a wall without a link, a jump up: a surface is
   reached by walking, by a jump down, a ladder and a vault.
 - A squad that jumps a fence together: the landing is not checked for characters, which
   avoidance does not foresee; they land on each other and are pushed apart afterwards.
