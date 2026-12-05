@@ -31,6 +31,15 @@ used, for different reasons:
   them, and a "not bound" row is where a player binds one from the menu.
 - The labels of the look axes lost their "(pixels right)": the units are the binding's, not
   the player's (`action.look_x`, `action.look_y` in the engine's languages).
+- **Found on the way, and why the list lied in two games:** a controls file with one wrong
+  entry is refused as a whole (a warning of `project.open`, the defaults play). Skyllop's named
+  `move_back` and Stackfall's declared `move_right`, an engine action: in the window A and D
+  moved the hopper the wrong way and the mouse looked, Stackfall's arrow keys and Space did
+  nothing, while every test (which sends `sim.input`) stayed green. The packs are fixed, and
+  `apps/gamecraft-cli/tests/projects.rs` opens every example and fails when its controls file is
+  not used or a key its start screen names is not bound. The refusal stays whole (a half-used
+  file would bind the player's keys by accident); a game's keys are proven from its pack, not
+  from its scripts.
 
 The trade-off: with `bound_only` an action the game leaves unbound cannot be bound from that
 menu. That is the pack's choice to make: a player who wants a key the game does not use is
