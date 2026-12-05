@@ -1656,36 +1656,31 @@ pub fn next_name(names: &[String], current: &str) -> String {
         .unwrap_or_else(|| current.to_string())
 }
 
-/// The rows of a list a picture draws when it has room for `n` of the `rows` there are: the
-/// first `n`; the one in use, when it would fall off, takes the place of the last of them.
-/// What a window and a headless picture draw of a `choice` list.
 /// The columns' shares of the panel's width from the widths a screen gives: the given ones
-/// as they are, a column without one the average of the others' (an equal share when none
-/// does), normalised to add up to 1.
+/// as they are, and what they leave split equally between the columns without one. Columns
+/// that all have one are scaled to fill the panel; when the given ones leave nothing, or
+/// none is given, every column has the same share. The shares add up to 1.
 pub fn column_widths(given: &[Option<f64>]) -> Vec<f64> {
     let n = given.len();
     if n == 0 {
         return Vec::new();
     }
-    let fallback =
-        given.iter().flatten().copied().sum::<f64>() / given.iter().flatten().count().max(1) as f64;
-    let weights: Vec<f64> = given
-        .iter()
-        .map(|w| {
-            w.unwrap_or(if fallback.is_finite() && fallback > 0.0 {
-                fallback
-            } else {
-                1.0
-            })
-        })
-        .collect();
-    let total = weights.iter().sum::<f64>();
-    if !total.is_finite() || total <= 0.0 {
-        return vec![1.0 / n as f64; n];
+    let width = |w: &Option<f64>| w.filter(|x| x.is_finite() && *x > 0.0);
+    let fixed: f64 = given.iter().filter_map(width).sum();
+    let free = given.iter().filter(|w| width(w).is_none()).count();
+    if fixed.is_finite() && fixed > 0.0 && (free == 0 || fixed < 1.0) {
+        let share = (1.0 - fixed) / free.max(1) as f64;
+        return given
+            .iter()
+            .map(|w| width(w).map_or(share, |x| x / fixed.max(1.0)))
+            .collect();
     }
-    weights.iter().map(|w| w / total).collect()
+    vec![1.0 / n as f64; n]
 }
 
+/// The rows of a list a picture draws when it has room for `n` of the `rows` there are: the
+/// first `n`; the one in use, when it would fall off, takes the place of the last of them.
+/// What a window and a headless picture draw of a `choice` list.
 pub fn rows_shown(rows: &[ElementRow], n: usize) -> Vec<usize> {
     let n = n.min(rows.len());
     let mut out: Vec<usize> = (0..n).collect();
@@ -2517,8 +2512,9 @@ mod tests {
         assert_eq!(view.foot.len(), 1);
         assert_eq!(view.foot[0].id, "quit");
         assert!(view.foot_refusal);
-        // The rows the menu has: every element's, the refusal and the foot's.
-        assert_eq!(view.rows(), 13);
+        // The rows the menu has: every element's (1 + 1 + 3 + 3 + 4), the refusal's and the
+        // foot's.
+        assert_eq!(view.rows(), 14);
         assert_eq!(
             view.text("menu.quit"),
             "menu.quit",
