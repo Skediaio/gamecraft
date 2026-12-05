@@ -5,17 +5,30 @@ use gamecraft_automation::{
     CameraRequest, MapRequest, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered,
     SocketFrame,
 };
+use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png,
     headless_gpu,
 };
+use gamecraft_sim::ray;
 use gamecraft_world::{EntityId, HeightField, World};
 use glam::Mat4;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
+/// solid `shape`, or a `model` that is solid (its collider boxes), on an entity that is not a
+/// character. As the window's `solid` (apps/gamecraft/src/game.rs) has it; a ray from a
+/// character's feet passes over what its collisions pass over.
+fn solid_to_a_character(world: &World, id: EntityId) -> bool {
+    world.entity(id).is_some_and(|e| {
+        e.character().is_none()
+            && (e.shape().is_some_and(|s| s.solid) || e.model().is_some_and(|m| m.solid))
+    })
+}
 
 /// Over how long a time between two pictures a character's facing is taken to have turned:
 /// the net turn over it is its turn rate; a longer time (a pause between pictures) turns
@@ -459,6 +472,55 @@ impl Pictures for GpuPictures {
             gpu.renderer.sync(world, heights);
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);
+        }
+        // The ground under the characters' feet (`docs/design/animation.md`, *Feet on uneven
+        // ground*): the bodies are posed once without drawing, which says where their feet
+        // stood; the ground found under them, as `query.raycast` finds it, is handed over for
+        // the picture itself, drawn at the same instant: it poses them the same way, with the
+        // feet on that ground. A world without a character to pose takes the one pass.
+        let posed = world
+            .entities()
+            .any(|e| e.character().is_some() && e.model().is_some());
+        if posed {
+            gpu.renderer
+                .pose_picture(&PictureRequest {
+                    width: request.width,
+                    height: request.height,
+                    camera,
+                    time_s: request.time_s,
+                    shadow_filter: None,
+                    exposure: None,
+                })
+                .map_err(|e| e.to_string())?;
+            let mut feet: BTreeMap<EntityId, FootGround> = BTreeMap::new();
+            for e in world.entities().filter(|e| e.character().is_some()) {
+                let id = e.id;
+                let Some(ankles) = gpu.renderer.character_feet(id) else {
+                    continue;
+                };
+                let ankles: Vec<[f32; 3]> = ankles.iter().map(|at| at.to_array()).collect();
+                feet.insert(
+                    id,
+                    under_feet(
+                        &ankles,
+                        gamecraft_sim::STEP_HEIGHT_M,
+                        e.position[1],
+                        |origin, max_m| {
+                            let found = ray::cast_in(
+                                world,
+                                heights,
+                                None,
+                                origin,
+                                [0.0, -1.0, 0.0],
+                                max_m,
+                                |hit| hit == id || !solid_to_a_character(world, hit),
+                            )?;
+                            Some((found.hit.distance_m, found.hit.normal))
+                        },
+                    ),
+                );
+            }
+            gpu.renderer.set_feet_ground(feet);
         }
         // The picture's own sun shadow filter, over the highest quality's.
         let shadow_filter = request

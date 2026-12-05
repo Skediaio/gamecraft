@@ -1211,3 +1211,158 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
         println!("wrote {}", out.join("pause-menu.png").display());
     }
 }
+
+/// The rows a picture of a body differs from the same world without it: the topmost and the
+/// lowest row where the two pictures differ, and how many pixels do.
+fn body_rows(
+    with: &(u32, u32, Vec<u8>),
+    without: &(u32, u32, Vec<u8>),
+) -> Option<(usize, usize, usize)> {
+    let (w, h) = (with.0 as usize, with.1 as usize);
+    let mut rows: Vec<usize> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            if (0..4).any(|k| with.2[i + k].abs_diff(without.2[i + k]) > 8) {
+                rows.push(y);
+                break;
+            }
+        }
+    }
+    let pixels = (0..w * h)
+        .filter(|p| (0..4).any(|k| with.2[p * 4 + k].abs_diff(without.2[p * 4 + k]) > 8))
+        .count();
+    Some((*rows.first()?, *rows.last()?, pixels))
+}
+
+/// A picture of `view.render` puts a character's feet on the ground under them
+/// (`docs/design/animation.md`, *Feet on uneven ground*): the mannequin standing across a 20
+/// degree slope is drawn lower than on flat ground, by the pelvis drop that keeps its
+/// downhill leg long, with both shoes on the slope, where a body drawn from its clip alone
+/// would stand at one height with one shoe floating and one sunk. Nothing of the picture
+/// else changes: the slope is the same slope with and without the body. The pictures are
+/// kept under `out/foot-ik-picture/` to look at.
+///
+/// Without an adapter the test prints one line and passes, unless `GAMECRAFT_REQUIRE_GPU=1`.
+#[test]
+fn a_picture_puts_a_character_s_feet_on_the_ground_under_them() {
+    let dir = Temp::new("foot-ik-picture");
+    let root = dir.0.display().to_string();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    s.ok("file.new", json!({"name": "Range"}));
+    s.ok(
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    std::fs::create_dir_all(dir.path("downloads")).unwrap();
+    std::fs::copy(
+        repo.join("examples/characters/mannequin.glb"),
+        dir.path("downloads/mannequin.glb"),
+    )
+    .unwrap();
+    s.ok(
+        "asset.import",
+        json!({"file": "downloads/mannequin.glb", "to": "mannequin.glb", "license": "CC0-1.0",
+               "author": "GameCraft", "source_url": "https://example.org/", "title": "mannequin.glb"}),
+    );
+    let camera = json!({"position": [2.6, 1.2, -2.4], "target": [0.0, 0.75, 0.0], "fov_y_deg": 50});
+    let shot = |s: &mut Server, name: &str| {
+        s.reply(
+            "view.render",
+            json!({"width": 640, "height": 360, "path": name, "camera": camera}),
+        )
+    };
+    let stander = json!({"name": "Stander", "at": [0, 0], "components": [
+        {"type": "character"}, {"type": "model", "asset": "mannequin.glb"}]});
+    // The tangent of 20 degrees, written out (the standard library's tangent is not to be
+    // called): a 64 m slope rising towards +X through the origin.
+    const TAN_20: f64 = 0.363_970_234_266_202_36;
+    let slope = json!({"kind": "grid", "size_m": 64, "cell_m": 1, "cols": 2, "rows": 2,
+                       "heights": [-32.0 * TAN_20, 32.0 * TAN_20, -32.0 * TAN_20, 32.0 * TAN_20]});
+
+    // Flat ground, with the body and without it.
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    let warm = shot(&mut s, "warm.png");
+    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+        assert!(s.finish());
+        return;
+    }
+    assert_eq!(warm["ok"], true, "{warm}");
+    let flat_empty = shot(&mut s, "flat-empty.png");
+    assert_eq!(flat_empty["ok"], true, "{flat_empty}");
+    s.ok("entity.add", stander.clone());
+    let flat = shot(&mut s, "flat.png");
+    assert_eq!(flat["ok"], true, "{flat}");
+    assert_eq!(
+        flat["result"]["problems"],
+        json!([]),
+        "{}",
+        flat["result"]["problems"]
+    );
+    // The slope, rising towards the body's right, through the origin it stands on.
+    s.ok("terrain.set", slope);
+    let slope = shot(&mut s, "slope.png");
+    assert_eq!(slope["ok"], true, "{slope}");
+    assert_eq!(
+        slope["result"]["problems"],
+        json!([]),
+        "{}",
+        slope["result"]["problems"]
+    );
+    s.ok("entity.remove", json!({"id": "Stander"}));
+    let slope_empty = shot(&mut s, "slope-empty.png");
+    assert_eq!(slope_empty["ok"], true, "{slope_empty}");
+
+    let read = |name: &str| decode_rgba(&std::fs::read(dir.path(name)).unwrap());
+    let (flat, flat_empty, slope, slope_empty) = (
+        read("flat.png"),
+        read("flat-empty.png"),
+        read("slope.png"),
+        read("slope-empty.png"),
+    );
+    let (top_flat, bottom_flat, pixels_flat) =
+        body_rows(&flat, &flat_empty).expect("a body on flat ground");
+    let (top_slope, bottom_slope, pixels_slope) =
+        body_rows(&slope, &slope_empty).expect("a body on the slope");
+    println!(
+        "flat: rows {top_flat} to {bottom_flat}, {pixels_flat} pixels; slope: rows {top_slope} to \
+         {bottom_slope}, {pixels_slope} pixels"
+    );
+    // The pictures, to look at, before anything is claimed of them.
+    let out = repo.join("out/foot-ik-picture");
+    std::fs::create_dir_all(&out).unwrap();
+    for name in ["flat.png", "slope.png"] {
+        std::fs::copy(dir.path(name), out.join(name)).unwrap();
+    }
+    assert!(s.finish());
+    assert!(
+        pixels_flat > 2000 && pixels_slope > 2000,
+        "{pixels_flat} {pixels_slope}"
+    );
+    // The pelvis comes down by about 3.5 cm on the slope: the head is lower by a few rows.
+    // (The lowest rows are the shadow's, which the slope changes too.)
+    let drop_rows = top_slope as i64 - top_flat as i64;
+    assert!(
+        (2..=12).contains(&drop_rows),
+        "the head on the slope is {drop_rows} rows from where it is on flat ground"
+    );
+    let _ = (bottom_flat, bottom_slope);
+}
