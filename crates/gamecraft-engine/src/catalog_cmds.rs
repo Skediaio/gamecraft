@@ -1184,6 +1184,15 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          an enemy, is stressed or heard a shot) or `combat` (it reacts to an enemy). Left \
          out: safe. Written only when set (`design/ai.md`).",
     ),
+    field(
+        "graph",
+        "string",
+        None,
+        "The id of the state machine it decides with: a graph of graph.list with `behaviour: \
+         true` (every state names what it does: idle, patrol, guard, alert, engage, search or \
+         return), or `behaviour` for the engine's own. Left out: the engine's own. Written \
+         only when set (`design/state-machines.md`).",
+    ),
 ];
 
 const MATERIAL_FIELDS: &[Field] = &[field(
@@ -1405,7 +1414,8 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "behaviour",
         summary: "A small state machine for a character: patrol, guard or idle; on seeing an \
-                  enemy it reacts and fires, on hearing a shot it searches, then returns. It \
+                  enemy it reacts and fires, on hearing a shot it searches, then returns (the \
+                  engine's own graph, or the one `graph` names, as data). It \
                   writes the same inputs a player does; sim.input takes it over until \
                   sim.release. With the AI numbers (skill, precision, spot_time_s, courage, \
                   cover_search_m, ...) it knows its enemies gradually, settles its aim, feels \
@@ -1413,7 +1423,7 @@ const KINDS: &[Kind] = &[
                   ai.inspect shows what it knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware"}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware", "graph": "behaviour"}),
     },
     Kind {
         kind: "model",

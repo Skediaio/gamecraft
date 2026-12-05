@@ -224,6 +224,7 @@ use gamecraft_math::{
 };
 use gamecraft_world::layers::{LayerMasks, LayerTable};
 use gamecraft_world::limits::MAX_COORDINATE_M;
+use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
     PartRole, PartStates, WalkStyle, World,
@@ -279,7 +280,10 @@ pub mod wear;
 pub mod zones;
 
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
-pub use behaviour::{Brain, BrainState};
+pub use behaviour::{
+    Brain, BrainState, DOINGS, Doing, GRAPH_ID as BEHAVIOUR_GRAPH_ID, GraphRun, Graphs,
+    HASH_MARK_GRAPHS,
+};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
@@ -1077,6 +1081,16 @@ pub struct Sim {
     loose: parts::LooseWorld,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
+    /// The behaviour machines a pack gave, by id, beside the engine's own
+    /// ([`Sim::set_behaviour_graphs`]): what a behaviour's `graph` may name.
+    graphs: behaviour::Graphs,
+    /// Whether the graphs were handed over ([`Sim::set_behaviour_graphs`]): until then a
+    /// behaviour that names one that is not there is not said (the engine hands them over
+    /// before the first step).
+    graphs_handed: bool,
+    /// Whether what a behaviour names and cannot run was said for a simulation nobody handed
+    /// graphs ([`Sim::step`], once).
+    refusals_said: bool,
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
@@ -1404,6 +1418,9 @@ impl Sim {
             kit_events: Vec::new(),
             slotted: Vec::new(),
             brains: BTreeMap::new(),
+            graphs: behaviour::Graphs::default(),
+            graphs_handed: false,
+            refusals_said: false,
             teams: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
@@ -2821,6 +2838,55 @@ impl Sim {
         self.index = SpatialIndex::build_with_plants(&self.world, Arc::clone(&self.plants));
     }
 
+    /// Hands over the state machines a project's packs gave, by id (`graph.list`), that a
+    /// behaviour's `graph` may name, and puts every behaviour on the one it names: on the
+    /// state that does what it was doing. A behaviour that names a graph that is not there,
+    /// or that a behaviour cannot decide with (a state naming a doing the engine has not, a
+    /// cycle without conditions), keeps the engine's own; each is said in [`Sim::problems`],
+    /// and all of them together are the error here, for a host that refuses them (the engine
+    /// does not: it says them and the world plays; `docs/design/state-machines.md`, *A
+    /// behaviour's graph*). From then on a behaviour that names one it cannot run is said
+    /// when the running world changes too.
+    pub fn set_behaviour_graphs(
+        &mut self,
+        packs: Vec<(String, Arc<Machine>)>,
+    ) -> Result<(), String> {
+        self.graphs.set(packs);
+        let mut said = Vec::new();
+        for (id, brain) in &mut self.brains {
+            let Some(behaviour) = self.world.entity(*id).and_then(Entity::behaviour) else {
+                continue;
+            };
+            brain.adapt(behaviour, &self.graphs);
+            if let Some(why) = &brain.graph.refused
+                && !said.contains(why)
+            {
+                said.push(why.clone());
+            }
+        }
+        self.graphs_handed = true;
+        self.refusals_said = true;
+        self.say_graphs_refused(&said);
+        if said.is_empty() {
+            Ok(())
+        } else {
+            Err(said.join("; "))
+        }
+    }
+
+    /// Keeps each refusal of a graph as a problem sentence, once each.
+    fn say_graphs_refused(&mut self, said: &[String]) {
+        for why in said {
+            self.problem(why.clone());
+        }
+    }
+
+    /// The machine the behaviour of `id` decides with and where it is in it, `None` for a
+    /// character without a behaviour (`graph.state {graph: "behaviour"}`).
+    pub fn behaviour_graph(&self, id: EntityId) -> Option<&behaviour::GraphRun> {
+        self.brains.get(&id).map(|b| &b.graph)
+    }
+
     /// How many solids the steps have tested so far: a count of the work of character
     /// collision (AGENTS.md rule 18).
     pub fn solid_tests(&self) -> u64 {
@@ -3492,6 +3558,10 @@ impl Sim {
                     .acting_slot(id)
                     .and_then(|keeping| self.magazine_kept(id, keeping))
                     .map_or(0, |m| m.shots),
+                rounds_left: self
+                    .acting_slot(id)
+                    .and_then(|keeping| self.magazine_kept(id, keeping))
+                    .map_or(0, |m| m.left),
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,
@@ -3518,6 +3588,9 @@ impl Sim {
         self.climb_asks.clear();
         for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
+            for said in &decision.problems {
+                self.problem(format!("the behaviour of entity {id} found {said}"));
+            }
             let input = decision.input;
             let finite = [input.forward, input.right, input.yaw_deg, input.pitch_deg]
                 .iter()
@@ -4025,6 +4098,17 @@ impl Sim {
     /// Advances `ticks` fixed steps (at most [`MAX_STEP_TICKS`]). Never fails and never writes
     /// a non-finite number into the world.
     pub fn step(&mut self, ticks: u32) {
+        if !self.refusals_said {
+            // A simulation nobody handed graphs (the engine does, before the first step): a
+            // behaviour naming a graph that is not there is said once, here.
+            self.refusals_said = true;
+            let refused: Vec<String> = self
+                .brains
+                .values()
+                .filter_map(|b| b.graph.refused.clone())
+                .collect();
+            self.say_graphs_refused(&refused);
+        }
         let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
             // The tick being stepped. A clock that counts to it downs its character first,
@@ -5310,6 +5394,7 @@ impl Sim {
                         &self.world,
                         entity,
                         kept,
+                        &self.graphs,
                     );
                 }
                 self.solids.renew(&world, &ids);
@@ -5374,6 +5459,7 @@ impl Sim {
                             &self.world,
                             entity,
                             kept,
+                            &self.graphs,
                         );
                     }
                 }
@@ -5389,6 +5475,17 @@ impl Sim {
             None => &running,
         };
         self.taken_over.retain(|id| self.brains.contains_key(id));
+        // A behaviour that names a graph that is not there or cannot be run keeps the engine's
+        // own, and says so once: with the graphs as they were handed over (before that, the
+        // engine still has to say which there are).
+        if self.graphs_handed {
+            let refused: Vec<String> = self
+                .brains
+                .values()
+                .filter_map(|b| b.graph.refused.clone())
+                .collect();
+            self.say_graphs_refused(&refused);
+        }
         self.sounds.retain(|(id, _)| self.brains.contains_key(id));
         // How far characters have gone towards their next step is for a world that hears
         // steps, and for the characters it still has.
@@ -7413,6 +7510,22 @@ impl Sim {
                 mind.write_hash(hasher, &self.brains);
             }
         }
+        // Where the behaviours on a pack's graph are in it, under their own mark and only
+        // where any is: the state of one on the engine's own is the doing, which the brain's
+        // state already says above, so a world without a pack's graph hashes as it did.
+        let packed: Vec<(EntityId, &behaviour::GraphRun)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, b)| (!b.graph.own).then_some((*id, &b.graph)))
+            .collect();
+        if !packed.is_empty() {
+            hasher.write_u64(behaviour::HASH_MARK_GRAPHS);
+            hasher.write_u64(packed.len() as u64);
+            for (id, run) in packed {
+                hasher.write_u64(id.0);
+                run.instance.write_hash(hasher);
+            }
+        }
     }
 }
 
@@ -7437,6 +7550,7 @@ fn gather(
     old: &World,
     entity: &Entity,
     kept: (Option<Body>, Option<Input>, Option<Magazine>, Option<Brain>),
+    graphs: &behaviour::Graphs,
 ) {
     let (body, input, magazine, brain) = kept;
     if entity.character().is_some() {
@@ -7471,7 +7585,7 @@ fn gather(
         magazines.insert(entity.id, magazine);
     }
     if let (Some(behaviour), Some(_)) = (entity.behaviour(), entity.character()) {
-        let mut brain = brain.unwrap_or_else(|| Brain::new(entity, behaviour));
+        let mut brain = brain.unwrap_or_else(|| Brain::new(entity, behaviour, graphs));
         let old_route = old
             .entity(entity.id)
             .and_then(Entity::behaviour)
@@ -7480,7 +7594,7 @@ fn gather(
             // A new route starts at its first point.
             brain.waypoint = 0;
         }
-        brain.adapt(behaviour);
+        brain.adapt(behaviour, graphs);
         brains.insert(entity.id, brain);
     }
 }

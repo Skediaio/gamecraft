@@ -10,9 +10,12 @@ with other engines*, step 1); decision in `decisions.md` (*State machines are da
 the evaluator and the locomotion graph in it*). `animation.md`, *Clips by name and the
 locomotion graph*, has the clips and the blending; this page has the machine.
 
-**Step 2** (behaviours, M7) moves a character's behaviour onto the same format: the same
-evaluator, parameters fed from the simulation's facts, states that name behaviours instead of
-clips. Nothing of it is built; the format has no animation word in it, on purpose.
+**Step 2** (behaviours, M7, built 2026-12-04) moves a character's behaviour onto the same
+format: the same evaluator, parameters fed from the simulation's facts, states that name what
+the character **does** instead of a clip. The engine's own behaviour graph is a file beside the
+simulation's module, written to the bit as the code always decided (888 hashes of the wasmcheck
+scenarios unchanged); a pack replaces it or adds others, and a behaviour's `graph` names the one
+it runs. *A behaviour's graph* below. The format has no animation word in it, on purpose.
 
 ## Where things live
 
@@ -20,8 +23,9 @@ clips. Nothing of it is built; the format has no animation word in it, on purpos
 |---|---|
 | L1 | `gamecraft-world::statemachine` | the format ([`Machine`], serde, text in a stable order), the validation, and the evaluator ([`Instance::step`]): pure, no clock, no threads, `f64` time. Nothing of VisionCraft, nothing of the renderer |
 | L2 | `gamecraft-project::graphs` | a pack's `graphs/<id>.json` files, layered by id; the engine's own `locomotion` as a file beside the module (`locomotion.graph.json`), included in the binary |
-| L3 | `gamecraft-engine::graph_cmds` | `graph.list`, `graph.get`, `graph.check`: the graphs a host handed over, beside the engine's own |
-| L4 | `gamecraft-render::locomotion` | what each state plays with the file's clips (a `Clips` for the evaluator), the pose and the picture; `gamecraft-automation` reads a pack's graphs and hands them to the pictures; `graph.state` |
+| L2 | `gamecraft-sim::behaviour` | the engine's own behaviour graph (`behaviour.graph.json` beside the module, id `behaviour`), what each state does, and what the simulation feeds it each tick; `Sim::set_behaviour_graphs` takes a project's graphs |
+| L3 | `gamecraft-engine::graph_cmds` | `graph.list`, `graph.get`, `graph.check`: the graphs a host handed over, beside the engine's own; `sim.start` hands the packs' graphs to the simulation and so does every change of the running world; `ai.set {graph}` names one, `ai.inspect` shows the one a behaviour runs |
+| L4 | `gamecraft-render::locomotion` | what each state plays with the file's clips (a `Clips` for the evaluator), the pose and the picture; `gamecraft-automation` reads a pack's graphs and hands them to the pictures; `graph.state`, which with `graph: "behaviour"` asks the simulation instead |
 | L5 | `gamecraft-cli`, the window | the pictures answer `graph.state` from the renderer; the window from its own latest frame, over the host's frame hook (`view.screenshot`'s) |
 
 The evaluator sits in L1 and not in a new crate, because both the renderer (a picture) and the
@@ -217,18 +221,87 @@ first clip of its chain the file holds, with the directional variants; the stanc
 `last_resort` is `stance`; nothing entered when it is `none`. A state the built-in graph does
 not have is said by its id (`limp`), and a built-in one as it always was (`stand walk`).
 
+## A behaviour's graph
+
+A character with a `behaviour` component decides what it does each tick on a state machine in
+the same format: the engine's own, or the one the behaviour's `graph` names (built 2026-12-04,
+M7; decision in `decisions.md`, *A behaviour's transitions are its graph*). The difference with
+a locomotion graph is what a state names: **a doing**, not a clip. The format needed no new
+word for it: a state's `clip` is the doing (`idle`, `patrol`, `guard`, `alert`, `engage`,
+`search`, `return`: `gamecraft_sim::DOINGS`), `band`, `rate` and `play` mean nothing to a
+behaviour, and a state that names no doing the engine has is refused with the nearest name
+(`check_graph`). The machine chooses the doing; **the simulation does it**: the code of
+`behaviour.rs` still walks, aims, fires, searches and returns as it always did, and still owns
+what is not a choice between these seven (fighting from cover, a team's file and overwatch, the
+stance of a tag). The graph is the choice, written to the bit as the code made it.
+
+- **The file.** `gamecraft-sim/src/behaviour.graph.json`, id `behaviour`, included in the
+  binary and parsed once (`behaviour::builtin_graph`; a test keeps it valid, fed completely,
+  and the file's). `graph.get {id: "behaviour"}` gives it to copy into a pack's
+  `graphs/<id>.json` and change; a pack replaces the engine's own by giving
+  `graphs/behaviour.json`, as for `locomotion`. A behaviour that names no graph (the default)
+  runs it.
+- **What it is fed**, each tick, before the step, in the code's own numbers
+  (`behaviour::FED_FLAGS`, `FED_NUMBERS`; `ai.inspect` and `graph.state` show them):
+  `enemy` (it notices an enemy this tick), `spotted` (it fires at it), `same_target` (the one
+  its state is about), `alert_left_s` and `search_left_s (**the code's own clocks, a tick less**:
+  the wait of an alert and what is left of a search, exactly as the code kept them, so the
+  graph compares them with 0 and the result is the code's to the bit; an accumulator of its own
+  in the evaluator was not), `reaction_s`, `heard` (a shot since the last tick), `at_home`
+  (within a metre of its post), `mode` (0 idle, 1 patrol, 2 guard), `follows` and `overwatch`
+  (a follower of a team keeping its place in the file, a member in contact under the team's
+  overwatch: then the code does that and the graph's doing is what it was), and for a pack's
+  graph to read: `enemy_distance_m`, `health` (0 to 1), `rounds_left`, `stress`, `knows` (the
+  best it knows any enemy). A pack's graph reads the ones it names and may lack the rest; one
+  it has in the other kind is said once.
+- **The states** are the seven doings, the start `idle`; a behaviour starts in the state that
+  does its mode's doing. The transitions are the code's, with their priorities: an enemy
+  noticed alerts (0); an enemy with no reaction time to wait, spotted, engages at once (1); the
+  alert engages when its wait is over (3), holds otherwise (2); the engage goes back on the
+  alert when the enemy is no longer spotted, and to the search when it is lost; a shot heard
+  while no enemy is noticed searches (1); the search is over when nothing is left of it, and
+  returns; the return, home, is the mode's doing. **`search` has `min_time_s: "tick"`**, the one
+  least time in the file: a search is never given up on the tick it begins, whatever its
+  parameters say then, as the code had it. A state a behaviour enters and may leave in one
+  step (a return that is already home) ends where the chain ends.
+- **What is kept and hashed.** The state with its data (`BrainState`: the enemy, the wait, the
+  point and the time of a search) is kept and hashed as it always was, so a world whose
+  behaviours run the engine's own graph hashes to the bit as it did, and every pin and scenario
+  of the wasmcheck (888 hashes) is unchanged. A behaviour on a pack's graph keeps, besides,
+  where it is in that machine (`GraphRun`: the instance and what it was fed), hashed under its
+  own mark `HASH_MARK_GRAPHS` only while it is not the engine's own: a pack's copy of the
+  engine's own graph, to the bit and under its name, is the engine's own. The instance of the
+  engine's own graph is not hashed: its state is the doing, which the brain's state already
+  says.
+- **A behaviour put on a graph** (its `graph` set while it plays, or the graphs handed over
+  later) keeps doing what it did: it enters the new graph's state that does it, or the start.
+  The graphs reach the simulation at `sim.start`, when a host hands them over
+  (`Session::set_graphs`) and after every change of the running world
+  (`graph_cmds::sync_behaviour_graphs`).
+- **Refused.** A behaviour that names a graph that is not there, or that a behaviour cannot
+  decide with, runs the engine's own and that is said once: in `problems` of `sim.start` and
+  `sim.state`, and in `ai.inspect` (`graph.refused`) and `graph.state`; while editing,
+  `ai.inspect` already says which graph it would run and why not the one it names. The
+  simulation itself says it for a host that hands no graphs over at its first step.
+
+A pack's graph that is the built-in one with one condition changed is how a game changes a
+behaviour: a guard that searches longer, never takes cover (`cover_search_m` stays the code's:
+a graph reads `stress` and `knows`, not the cover), or holds its post whatever it sees.
+
 ## Commands
 
 Rule 1 and rule 4: a graph is asked for as JSON, checked, and a character's running states are
-read. Nothing of a graph is in the world, the state hash or the journal: it is what a host
-runs a picture on.
+read. Nothing of a graph is in the world or the journal; the run of a behaviour on a pack's
+graph is in the state hash (under its own mark), a picture never is.
 
 | Command | Where | What |
 |---|---|---|
-| `graph.list` | engine | the graphs there are: the packs' in load order and the engine's own, with their pack, a summary and counts |
-| `graph.get {id = "locomotion"}` | engine | a graph as its document, in a stable order: what a pack writes |
-| `graph.check {id? = "locomotion", machine?}` | engine | a document checked: `errors` as sentences (a document that cannot be read, or every problem of a machine that is not valid), `warnings` for one that is valid. `machine` checks one of one's own before it is written |
-| `graph.state {entity}` | host | what the pictures play for a character at their last picture or frame: the machine, the states still playing with their shares and clocks (the last is the one now), the parameters it was fed, the rate, the crossfade and the step's problems. Needs pictures that pose the character by a graph: the command line's renderer has them, and a window answers from its own latest frame, the same JSON |
+| `graph.list` | engine | the graphs there are: the packs' in load order and the engine's own `locomotion` and `behaviour`, with their pack, a summary, counts, and `behaviour`: whether a behaviour's `graph` may name it |
+| `graph.get {id = "locomotion"}` | engine | a graph as its document, in a stable order: what a pack writes; `behaviour` is there to be copied |
+| `graph.check {id? = "locomotion", machine?}` | engine | a document checked: `errors` as sentences (a document that cannot be read, or every problem of a machine that is not valid), `warnings` for one that is valid. `machine` checks one of one's own before it is written. For a behaviour's graph what is only a warning here (a state nothing reaches, a cycle without conditions, a parameter nothing compares) is refused when a behaviour names it: a behaviour would be stuck, or spin |
+| `graph.state {entity, graph?}` | host | what the pictures play for a character at their last picture or frame: the machine, the states still playing with their shares and clocks (the last is the one now), the parameters it was fed, the rate, the crossfade and the step's problems. Needs pictures that pose the character by a graph; the command line's renderer has them, a window's own frames do not answer yet. With `graph: "behaviour"` the simulation answers instead, without pictures: the machine a behaviour decides with (the engine's own or the one it names; `refused` says why not), the one state it is in, what it was fed and what it found odd |
+| `ai.set {graph}` | engine | names the graph a behaviour decides with (`behaviour`: the engine's own) |
+| `ai.inspect {entity}` | engine | `graph`: the graph the behaviour names, the one it runs or would run, and while playing its state, what it was fed and what it found odd |
 
 The lines are in `control-protocol.md`.
 
@@ -244,6 +317,18 @@ that was not handed over or is not valid.
 
 ## Tests
 
+- `gamecraft-sim` (`tests/it/behaviour_graph.rs`): the built-in file parses and is the one
+  that runs, valid and fed completely; **parity**: every hash of the wasmcheck scenarios
+  (888) is what the code gave before the graph, checked by `cargo xtask wasm-hash` natively and
+  in the browser, and a scenario of a behaviour on a pack's graph beside them; a pack's graph
+  decides the behaviour that names it and its run is in the state hash; a graph that is not
+  there or cannot be run is refused in a sentence and the engine's own runs; a behaviour put on
+  another graph keeps doing what it did; a fed parameter of the wrong kind is said once; a
+  search is never given up on the tick it begins. `gamecraft-engine`
+  (`tests/it/behaviour_graph.rs`, `graph_cmds.rs`): `sim.start` hands the graphs over, graphs
+  handed over while playing are taken at once, `ai.set {graph}`, `ai.inspect` and the engine's
+  own graph in `graph.list` and `graph.get`. `gamecraft-automation` (`tests/it/graphs.rs`):
+  `graph.state {graph: "behaviour"}`.
 - `gamecraft-world`: the evaluator by numbers. A transition fires on its condition; `min_time_s`
   holds it and fires on the step the threshold is reached; priority then file order; a self
   transition holds; the fade shares at 0, half and full, summing to one; the four-layer cap and

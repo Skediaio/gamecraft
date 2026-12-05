@@ -241,6 +241,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "revive-downed",
         run: scenarios::revive_downed,
     },
+    Scenario {
+        name: "behaviour-graph",
+        run: scenarios::behaviour_graph,
+    },
 ];
 
 /// Plays one scenario.

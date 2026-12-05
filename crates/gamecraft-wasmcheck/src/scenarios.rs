@@ -3,14 +3,18 @@
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
 use gamecraft_math::{Rng, StateHasher};
-use gamecraft_sim::TICK_HZ;
+use gamecraft_project::graphs::GraphOf;
+use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
 use gamecraft_world::joint::{Distance, Fixed, Revolute};
+use gamecraft_sim::{BrainState, TICK_HZ};
+use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Body, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Shape, ShapeKind,
     Terrain, TerrainSource, World,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// A play is hashed every this many ticks (one second).
 const CHECKPOINT_TICKS: u64 = TICK_HZ as u64;
@@ -4920,6 +4924,154 @@ pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!("the joints scene has problems: {problems:?}"));
+/// A sentry that holds its post whatever it sees: one state, held while an enemy is noticed.
+const SENTRY_GRAPH: &str = r#"{
+    "gamecraft_graph": 1, "id": "sentry", "name": "Sentry",
+    "summary": "A guard that never leaves its post.",
+    "start": "guard",
+    "parameters": [{"name": "enemy", "kind": "bool"}],
+    "states": [{"id": "guard", "clip": "guard"}],
+    "transitions": [
+        {"from": "guard", "to": "guard", "when": [{"param": "enemy", "op": "==", "value": true}]}
+    ]
+}"#;
+
+/// A behaviour on a graph that is data (`design/state-machines.md`, *A behaviour's graph*):
+/// four red guards face a blue character 60 m to the north, two of them symmetric about it.
+/// `Own` runs the engine's own graph and `Twin` the same graph under another name, handed
+/// over as a pack's: they decide the same, tick by tick, and a checkpoint where they do not
+/// stops the scenario. `Sentry` runs a pack's one-state graph and holds its post; `Nobody`
+/// names a graph that is not there, said in the problems, and runs the engine's own. Every
+/// ten ticks for six seconds the hash; at tick 30 what `ai.inspect` says of each one's graph;
+/// and the problems of the start.
+pub fn behaviour_graph(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("behaviour-graph", 23));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let guard = |graph: &str| {
+        json!({"type": "behaviour", "mode": "guard", "team": "red", "view_range_m": 150,
+               "reaction_s": 0.5, "spot_time_s": 0.5, "graph": graph})
+    };
+    let who = [
+        ("Own", -30.0, ""),
+        ("Twin", 30.0, "twin"),
+        ("Sentry", 90.0, "sentry"),
+        ("Nobody", 150.0, "nobody"),
+    ];
+    for (name, x, graph) in who {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, 0], "components": [
+                {"type": "character"}, {"type": "health", "max": 5000, "current": 5000},
+                rifle.clone(), guard(graph)]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Blue", "at": [0, -60], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health", "max": 5000, "current": 5000},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    let id = |name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let [own, twin_id, sentry_id, nobody_id] =
+        [id("Own")?, id("Twin")?, id("Sentry")?, id("Nobody")?];
+    let ids = [own, twin_id, sentry_id, nobody_id];
+    let mut play = Session::new(session.document().clone());
+    let mut twin: Value = serde_json::from_str(builtin_graph_text())
+        .map_err(|e| format!("the engine's own behaviour graph is not JSON: {e}"))?;
+    if let Some(fields) = twin.as_object_mut() {
+        fields.insert("id".into(), json!("twin"));
+    }
+    let machine = |value: &Value, file: &str| {
+        Machine::from_value(value, file)
+            .map(Arc::new)
+            .map_err(|e| e.to_string())
+    };
+    let sentry: Value = serde_json::from_str(SENTRY_GRAPH)
+        .map_err(|e| format!("the sentry graph is not JSON: {e}"))?;
+    play.set_graphs(vec![
+        GraphOf {
+            id: "sentry".to_string(),
+            pack: Some("game".to_string()),
+            machine: machine(&sentry, "graphs/sentry.json")?,
+        },
+        GraphOf {
+            id: "twin".to_string(),
+            pack: Some("game".to_string()),
+            machine: machine(&twin, "graphs/twin.json")?,
+        },
+    ]);
+    let started = run(&mut play, "sim.start", &json!({}))?;
+    let problems = started.get("problems").unwrap_or(&Value::Null).to_string();
+    if !problems.contains("a behaviour names graph `nobody`") || problems.len() > 300 {
+        return Err(format!(
+            "the start was to say the graph that is not there, once: {problems}"
+        ));
+    }
+    hashes.push(("problems at start".to_string(), hash_text(&problems)));
+    checkpoint(&play, hashes)?;
+    let same = |play: &Session, tick: u64| -> Result<(), String> {
+        let sim = play
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+        let state = |id: EntityId| sim.brain(id).map(|b| b.state);
+        if state(own) != state(twin_id) || state(own).is_none() {
+            return Err(format!(
+                "tick {tick}: the engine's own graph under another name decided {:?} where \
+                 the engine's own decided {:?}",
+                state(twin_id),
+                state(own)
+            ));
+        }
+        if state(sentry_id) != Some(BrainState::Guard) {
+            return Err(format!(
+                "tick {tick}: the sentry left its post: {:?}",
+                state(sentry_id)
+            ));
+        }
+        if sim.behaviour_graph(twin_id).is_some_and(|run| run.own)
+            || sim.behaviour_graph(own).is_none_or(|run| !run.own)
+        {
+            return Err("the twin was to be another graph and the own the engine's".to_owned());
+        }
+        Ok(())
+    };
+    for step in 1..=6_u64 {
+        run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        let tick = play
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?
+            .tick();
+        same(&play, tick)?;
+        checkpoint(&play, hashes)?;
+        if step == 3 {
+            for (label, id) in ["own", "twin", "sentry", "nobody"].iter().zip(ids) {
+                let v = run(&mut play, "ai.inspect", &json!({"entity": id.0}))?;
+                hashes.push((
+                    format!("{label}'s graph"),
+                    hash_text(&v.get("graph").unwrap_or(&Value::Null).to_string()),
+                ));
+            }
+        }
     }
     Ok(())
 }

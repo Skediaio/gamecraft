@@ -1525,7 +1525,9 @@ impl WalkStyle {
 /// on seeing a character of another team it turns, waits its reaction time and fires at it
 /// with its aim error; on hearing a shot it searches towards it; and it returns when it has
 /// seen nothing for `search_s`. It decides through the same input records a player uses, so
-/// `sim.input` takes it over (until `sim.release`).
+/// `sim.input` takes it over (until `sim.release`). The machine that decides which state it
+/// is in is a graph of the state-machine format (`docs/design/state-machines.md`): the
+/// engine's own, or the one `graph` names among a project's `graphs/<id>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Behaviour {
@@ -1594,10 +1596,24 @@ pub struct Behaviour {
     /// `safe`.
     #[serde(skip_serializing_if = "Alertness::is_safe")]
     pub alertness: Alertness,
+    /// The id of the state machine it decides with: a graph of the project's `graphs/<id>.json`
+    /// whose every state names a doing the engine has (`idle`, `patrol`, `guard`, `alert`,
+    /// `engage`, `search`, `return`), or `behaviour` for the engine's own. Default empty: the
+    /// engine's own. Written only when set (`docs/design/state-machines.md`, *A behaviour's
+    /// graph*).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub graph: String,
 }
 
 /// The default of [`Behaviour::calm_s`], seconds.
 pub const DEFAULT_CALM_S: f64 = 30.0;
+
+/// The id of the engine's own behaviour graph, which [`Behaviour::graph`] may name: the one a
+/// behaviour that names none runs (`docs/design/state-machines.md`).
+pub const OWN_BEHAVIOUR_GRAPH: &str = "behaviour";
+/// Most characters in the id of a behaviour's graph ([`Behaviour::graph`]), as a graph's file
+/// is named.
+pub const MAX_GRAPH_ID_CHARS: usize = 64;
 
 /// Bit equality: only the exact default is left out.
 fn is_default_calm(v: &f64) -> bool {
@@ -1671,6 +1687,7 @@ impl Default for Behaviour {
             cover_search_m: 0.0,
             calm_s: DEFAULT_CALM_S,
             alertness: Alertness::Safe,
+            graph: String::new(),
         }
     }
 }
@@ -1766,7 +1783,28 @@ impl Behaviour {
             0.0,
             COVER_SEARCH_MAX_M,
             " metres",
-        )
+        )?;
+        // An id, as a graph's file is named; empty for the engine's own.
+        let plain = self
+            .graph
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if self.graph.len() > MAX_GRAPH_ID_CHARS || (!self.graph.is_empty() && !plain) {
+            return Err(ctx.invalid(
+                "behaviour.graph",
+                self.graph.clone(),
+                format!(
+                    "it must be the id of a graph of the project (1 to {MAX_GRAPH_ID_CHARS} ASCII \
+                     letters, digits, `-` and `_`), or left out for the engine's own"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether [`Behaviour::graph`] names the engine's own machine (empty, or its id).
+    pub fn runs_own_graph(&self) -> bool {
+        self.graph.is_empty() || self.graph == OWN_BEHAVIOUR_GRAPH
     }
 
     /// Whether any of skill, precision, detection, settling, courage, cover, calm and

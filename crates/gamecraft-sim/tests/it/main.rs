@@ -4,6 +4,7 @@ mod aiming;
 mod at_scale;
 mod ballistics;
 mod ballistics_rounds;
+mod behaviour_graph;
 mod bleed_out;
 mod bleed_walk;
 mod bodies;

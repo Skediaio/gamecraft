@@ -3,7 +3,9 @@
 //! `graph.list`, `graph.get` and `graph.check` (`docs/design/state-machines.md`).
 //!
 //! Nothing here is in the world, the state hash or the journal: a graph is what a host runs a
-//! picture on (the locomotion of a character's model), and one day a behaviour. A pack's graph
+//! picture on (the locomotion of a character's model) or what a behaviour decides with (the
+//! engine's own `behaviour`, or a pack's graph a behaviour's `graph` names; handed to the
+//! simulation by [`sync_behaviour_graphs`]). A pack's graph
 //! is checked when the project is opened (a broken one refuses the open, naming the file);
 //! `graph.check` checks a document again, or one of the packs', and says what is wrong with it
 //! in sentences that name the machine, the state and the field. A character's running states
@@ -14,8 +16,10 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::graphs::{GraphOf, LOCOMOTION_ID, builtin_locomotion};
+use gamecraft_sim::{BEHAVIOUR_GRAPH_ID, Doing, Graphs, behaviour};
 use gamecraft_world::statemachine::{Finding, Machine};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// The commands of this module.
 pub(crate) const SPECS: &[Registration] = &[
@@ -42,22 +46,29 @@ pub(crate) struct Setup {
 
 impl Session {
     /// Hands over the state machines of the open project
-    /// ([`gamecraft_project::Project::graphs`]); the engine's own `locomotion` is always there
-    /// beside them, unless a pack replaced it.
+    /// ([`gamecraft_project::Project::graphs`]); the engine's own `locomotion` and `behaviour`
+    /// are always there beside them, unless a pack replaced them. While playing, the
+    /// simulation gets them at once.
     pub fn set_graphs(&mut self, graphs: Vec<GraphOf>) {
         self.graphs.graphs = graphs;
+        sync_behaviour_graphs(self);
     }
 
-    /// Every graph there is: the packs' in load order, then the engine's own `locomotion`
-    /// when no pack gave or replaced it.
+    /// Every graph there is: the packs' in load order, then the engine's own `locomotion` and
+    /// `behaviour` when no pack gave or replaced them.
     pub fn graph_all(&self) -> Vec<GraphOf> {
         let mut all = self.graphs.graphs.clone();
-        if !all.iter().any(|g| g.id == LOCOMOTION_ID) {
-            all.push(GraphOf {
-                id: LOCOMOTION_ID.to_string(),
-                pack: None,
-                machine: builtin_locomotion(),
-            });
+        for (id, machine) in [
+            (LOCOMOTION_ID, builtin_locomotion()),
+            (BEHAVIOUR_GRAPH_ID, behaviour::builtin_graph()),
+        ] {
+            if !all.iter().any(|g| g.id == id) {
+                all.push(GraphOf {
+                    id: id.to_string(),
+                    pack: None,
+                    machine,
+                });
+            }
         }
         all
     }
@@ -69,6 +80,44 @@ impl Session {
             .find(|g| g.id == id)
             .ok_or_else(|| format!("the graphs are {}", graph_ids(self)))
     }
+}
+
+impl Setup {
+    /// The graph a behaviour naming `graph` would decide with: its id, whether it is the
+    /// engine's own, and why the one it names is refused when it is (it then runs the
+    /// engine's own) ([`gamecraft_sim::Graphs::run`]). What is said of a behaviour while
+    /// nobody plays.
+    pub(crate) fn resolves(&self, graph: &str) -> (String, bool, Option<String>) {
+        let mut graphs = Graphs::default();
+        graphs.set(self.behaviour_graphs());
+        let run = graphs.run(graph, Doing::Idle);
+        (run.machine.id.clone(), run.own, run.refused)
+    }
+
+    /// The packs' graphs by id, as a simulation takes them
+    /// ([`gamecraft_sim::Sim::set_behaviour_graphs`]).
+    pub(crate) fn behaviour_graphs(&self) -> Vec<(String, Arc<Machine>)> {
+        self.graphs
+            .iter()
+            .map(|g| (g.id.clone(), Arc::clone(&g.machine)))
+            .collect()
+    }
+}
+
+/// Hands the simulation the packs' graphs, by id, and puts every behaviour of the running
+/// world on the one it names ([`gamecraft_sim::Sim::set_behaviour_graphs`]): when a host
+/// hands graphs over ([`Session::set_graphs`]) and after the running world changed
+/// ([`crate::walk::sync_walks`]); `sim.start` does the same before the first tick. A
+/// behaviour that names a graph it cannot run keeps the engine's own, and that is said in
+/// the simulation's problems. Nothing while editing.
+pub(crate) fn sync_behaviour_graphs(session: &mut Session) {
+    let packs = session.graphs.behaviour_graphs();
+    let Some(sim) = session.live_mut() else {
+        return;
+    };
+    // Said in the simulation's problems (`sim.state` answers them); the world plays on the
+    // engine's own graph.
+    let _ = sim.set_behaviour_graphs(packs);
 }
 
 /// The ids of every graph, comma-separated.
@@ -94,6 +143,7 @@ fn list(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
                 "states": g.machine.states.len(),
                 "transitions": g.machine.transitions.len(),
                 "parameters": g.machine.parameters.len(),
+                "behaviour": behaviour::check_graph(&g.machine).is_ok(),
             })
         })
         .collect();
@@ -164,13 +214,15 @@ fn list_spec() -> CommandSpec {
         "List Graphs",
         "Lists the state machines there are: the packs' `graphs/<id>.json` files, layered by id \
          (a later pack's graph of the same id replaces an earlier one's), and the engine's own \
-         `locomotion` unless a pack replaced it. A graph is data, outside the world, the state \
-         hash and the journal: a character's model names one in \
-         `asset.extras.gamecraft.locomotion_graph`, and the renderer runs its locomotion on it \
+         `locomotion` and `behaviour` unless a pack replaced them. A graph is data, outside the \
+         world, the state hash and the journal: a character's model names one in \
+         `asset.extras.gamecraft.locomotion_graph` and the renderer runs its locomotion on it; \
+         a behaviour's `graph` names one whose every state names a doing the engine has \
+         (`behaviour: true`; the engine's own `behaviour` is the one it runs otherwise) \
          (design/state-machines.md).",
         vec![],
         "{graphs: [{id, name, pack (null for the engine's own), summary, states, transitions, \
-         parameters}]}",
+         parameters, behaviour}]}",
         json!({}),
     )
 }

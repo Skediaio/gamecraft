@@ -95,6 +95,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "treat-wounds",
             "ai-teams",
             "revive-downed",
+            "behaviour-graph",
         ]
     );
 }
@@ -1024,4 +1025,21 @@ fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
     let swing: i64 = o.hashes[13].1.parse().unwrap();
     assert!(swing >= 30, "{swing}");
     assert_eq!(o.hashes[15].1, "", "{:?}", o.hashes[15]);
+/// The guards on their graphs (`behaviour-graph`) hash the problems of the start, every ten
+/// ticks for six seconds, and at tick 30 what `ai.inspect` says of each one's graph.
+#[test]
+fn the_behaviour_graph_scenario_hashes_the_start_the_ticks_and_the_graphs() {
+    let mut expected = vec!["problems at start".to_owned(), "tick 0".to_owned()];
+    expected.extend((1..=6).map(|i| format!("tick {}", i * 10)));
+    // What `ai.inspect` says comes after the checkpoint of tick 30.
+    expected.splice(
+        5..5,
+        [
+            "own's graph".to_owned(),
+            "twin's graph".to_owned(),
+            "sentry's graph".to_owned(),
+            "nobody's graph".to_owned(),
+        ],
+    );
+    assert_eq!(labels(&outcome("behaviour-graph")), expected);
 }

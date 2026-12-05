@@ -111,16 +111,29 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         ),
         host_spec(
             "graph.state",
-            "Locomotion State",
+            "Graph State",
             "Says what the pictures play for the locomotion of a character at their last \
              picture or frame, as the renderer has it: the state machine (the engine's own or \
              the one the character's model names), the states still playing with their shares \
              and clocks (the last is the one now), and the parameters it was fed. Needs \
-             pictures (the command line's renderer) or a window's own frames; the document \
-             does not change.",
-            vec![param("entity", T::Entity, "The character: its id or name.").required()],
+             pictures (the command line's renderer) or a window's own frames. With `graph: \"behaviour\"` it says, from \
+             the simulation and without pictures, what the character's behaviour decides with: \
+             the machine (the engine's own or the one the behaviour names), the state it is in \
+             (its `clip` is what it does), what the last step was fed and what it found odd; \
+             while not playing there is no state. The document does not change.",
+            vec![
+                param("entity", T::Entity, "The character: its id or name.").required(),
+                param(
+                    "graph",
+                    T::String,
+                    "`behaviour`: the character's behaviour machine, from the simulation. Left \
+                     out: the locomotion the pictures play.",
+                )
+                .allowed(&["behaviour"]),
+            ],
             "{entity, machine, layers: [{id, name, clip, share, time_s, since_s}], parameters: \
-             {name: value}, rate, fading, problems}",
+             {name: value}, rate, fading, problems; with graph \"behaviour\": graph, own, \
+             refused}",
             json!({"entity": "Scout"}),
         ),
         host_spec(
@@ -1464,7 +1477,8 @@ impl Host {
 
     /// `graph.state`: what the pictures played for a character's locomotion
     /// ([`Pictures::locomotion_state`]), or what a window's latest frame played
-    /// ([`Frame::locomotion_state`]).
+    /// ([`Frame::locomotion_state`]); with `graph: "behaviour"` what the simulation
+    /// runs the character's behaviour on, without pictures ([`Self::behaviour_graph_state`]).
     fn graph_state(&mut self, p: &Fields) -> Result<Value, String> {
         let world = self.session.current_world();
         let Some(value) = p.get("entity") else {
@@ -1476,6 +1490,10 @@ impl Host {
                 "`entity` must be a character; {entity} is not one (entity.add with a \
                  `character` component makes one)"
             ));
+        }
+        // `graph: "behaviour"` (the only other value the spec allows): the simulation says.
+        if matches!(p.get("graph"), Some(Value::String(g)) if g == "behaviour") {
+            return self.behaviour_graph_state(entity);
         }
         // A picture's renderer says, or a window's own frames ([`Frame::locomotion_state`]).
         let (said, by, have) = match (self.pictures.as_mut(), self.frame.as_mut()) {
@@ -1506,6 +1524,51 @@ impl Host {
                  model's file holds, and why a clip is not played)"
             )
         })
+    }
+
+    /// `graph.state {graph: "behaviour"}`: the state machine the character's behaviour
+    /// decides with, from the simulation ([`gamecraft_engine::Session::run`] of
+    /// `ai.inspect`), in the shape of the pictures' answer: the machine (the engine's own
+    /// or the one the behaviour names; `refused` says why it is not that one), the one
+    /// state a behaviour is in, what the last step was fed and what it found odd. While not
+    /// playing there is no state.
+    fn behaviour_graph_state(&mut self, entity: EntityId) -> Result<Value, String> {
+        let v = self
+            .session
+            .run("ai.inspect", &json!({ "entity": entity.0 }))
+            .map_err(|e| e.to_string())?;
+        let Some(g) = v.get("graph").filter(|g| g.is_object()) else {
+            return Err(format!(
+                "`entity` must be a character with a behaviour; {entity} has none (entity.add \
+                 or ai.set gives it one)"
+            ));
+        };
+        let playing = g["state"].is_object();
+        let layers: Vec<Value> = g["state"]
+            .as_object()
+            .map(|s| {
+                vec![json!({
+                    "id": s["id"],
+                    "name": s["id"],
+                    "clip": s["doing"],
+                    "share": 1.0,
+                    "time_s": s["time_s"],
+                    "since_s": s["since_s"],
+                })]
+            })
+            .unwrap_or_default();
+        Ok(json!({
+            "entity": entity.0,
+            "graph": "behaviour",
+            "machine": g["id"],
+            "own": g["own"],
+            "refused": g["refused"],
+            "layers": layers,
+            "parameters": if playing { g["fed"].clone() } else { Value::Null },
+            "rate": if playing { json!(1.0) } else { Value::Null },
+            "fading": Value::Null,
+            "problems": if playing { g["problems"].clone() } else { Value::Null },
+        }))
     }
 
     /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a

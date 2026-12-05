@@ -4,7 +4,8 @@
 use super::EXAMPLE_PRETTY;
 use crate::{
     Ammo, Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityRef, Environment,
-    Health, Launcher, Trigger, WalkStyle, WeaponSlot, When, World, round_at, validate_ammo_refs,
+    Health, Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Trigger, WalkStyle, WeaponSlot,
+    When, World, round_at, validate_ammo_refs,
 };
 
 fn ammo(id: &str) -> Ammo {
@@ -1263,4 +1264,59 @@ fn skill_numbers_round_trip_and_the_defaults_are_not_written() {
         ..d
     });
     edges.validate().unwrap();
+}
+
+/// A behaviour names the graph it decides with: written only when set, read back, and refused
+/// naming the field when it is not a graph's id.
+#[test]
+fn a_behaviour_names_its_graph_only_when_set() {
+    let w = armed_world();
+    let id = w.entities().next().unwrap().id;
+    let own = w.entity(id).unwrap().behaviour().unwrap();
+    assert!(own.graph.is_empty() && own.runs_own_graph());
+    assert!(serde_json::to_value(own).unwrap().get("graph").is_none());
+    let named = with_behaviour(Behaviour {
+        graph: "cautious-2".to_string(),
+        ..own.clone()
+    });
+    named.validate().unwrap();
+    let text = named.to_json().unwrap();
+    assert!(text.contains("\"graph\": \"cautious-2\""), "{text}");
+    let read = named.entity(id).unwrap().behaviour().unwrap();
+    assert_eq!(read.graph, "cautious-2");
+    assert!(!read.runs_own_graph());
+    let c: Component =
+        serde_json::from_value(serde_json::json!({"type": "behaviour", "graph": "behaviour"}))
+            .unwrap();
+    assert_eq!(
+        c,
+        Component::Behaviour(Behaviour {
+            graph: OWN_BEHAVIOUR_GRAPH.to_string(),
+            ..Behaviour::default()
+        })
+    );
+    assert!(
+        named
+            .entity(id)
+            .unwrap()
+            .behaviour()
+            .is_some_and(|b| !b.runs_own_graph())
+    );
+    for (bad, shown) in [("a/b", "a/b"), ("x y", "x y"), ("", "")] {
+        let mut b = own.clone();
+        b.graph = bad.to_string();
+        if bad.is_empty() {
+            with_behaviour(b).validate().unwrap();
+            continue;
+        }
+        let msg = invalid(&with_behaviour(b));
+        assert!(
+            msg.contains("behaviour.graph") && msg.contains(shown),
+            "{msg}"
+        );
+    }
+    let mut long = own.clone();
+    long.graph = "g".repeat(MAX_GRAPH_ID_CHARS + 1);
+    let msg = invalid(&with_behaviour(long));
+    assert!(msg.contains("behaviour.graph"), "{msg}");
 }
