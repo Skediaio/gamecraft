@@ -7,6 +7,8 @@ mod gpu_tests;
 mod layers;
 mod release_check;
 mod wasm_hash;
+#[cfg(test)]
+mod workflows;
 
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode, Stdio};

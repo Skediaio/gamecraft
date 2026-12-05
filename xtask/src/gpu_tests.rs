@@ -60,85 +60,97 @@ const fn gpu(package: &'static str, file: &'static str, weight: u32) -> Gpu {
     }
 }
 
+/// The number of `gpu-tests` jobs of `ci.yml`, and the `M` of its `--shard N/M` (a test keeps the
+/// two equal). Three binaries fill a shard each ([`GPU`]: `skinned` takes over an hour and a half,
+/// `pose_gear` and `first_person_arms` over three quarters of an hour), so they are the floor of
+/// the longest shard whatever the count; 12 brings every other shard under about 25 minutes by
+/// weight and still lets one release run start all of its jobs at once on the twenty hosted jobs
+/// a free plan gives: five gate jobs, twelve shards, `build` and `export-games`. Split those three
+/// files and the same shards come near half an hour; more shards shorten nothing until then.
+pub const SHARD_COUNT: usize = 12;
+
 /// The GPU-heavy test files with their weight: the seconds the binary's tests take on a typical
-/// hosted runner with the GPU job's two test threads. The weights are the `finished in Ns`
-/// times from the v0.1.0-showcase.25 release gate (GitHub run 47282058141, 2026-12-04),
-/// rounded to the nearest second. Hosted runners differ in speed, so a weight balances rather
-/// than precisely predicting a job: before its first binary a shard
+/// hosted runner with the GPU job's two test threads. The weights are the medians of the
+/// `finished in Ns` times of three runs of 2026-12-05: the release gate of v0.1.0-showcase.29
+/// (GitHub run 47528990378) and the ci runs 47545251549 and 47551723057 of main, each rounded
+/// to the nearest second; a binary in one of them only has that time, and `wheels`,
+/// `courier_pictures` and `skyllop_pictures` were in none and keep an estimate. Hosted runners
+/// differ in speed (the slowest of the three runs took nine tenths longer), so a weight balances
+/// rather than precisely predicting a job: before its first binary a shard that is not prebuilt
 /// builds its packages' test binaries, 4 to 10 minutes per package on a clean checkout. A new
 /// file that draws goes here with the seconds its first gate reports, until then those of a
 /// comparable file.
 const GPU: &[Gpu] = &[
-    gpu("gamecraft-render", "animation", 309),
-    gpu("gamecraft-render", "attachment_lod", 164),
-    gpu("gamecraft-render", "attachments", 476),
-    gpu("gamecraft-render", "cables", 81),
-    gpu("gamecraft-render", "cameras", 50),
-    gpu("gamecraft-render", "clips", 123),
-    gpu("gamecraft-render", "colliders", 187),
-    gpu("gamecraft-render", "decals", 668),
-    gpu("gamecraft-render", "depth", 516),
-    gpu("gamecraft-render", "echo", 40),
-    gpu("gamecraft-render", "emissive", 55),
-    gpu("gamecraft-render", "far_cache", 263),
-    gpu("gamecraft-render", "far_cells", 118),
+    gpu("gamecraft-render", "animation", 341),
+    gpu("gamecraft-render", "attachment_lod", 206),
+    gpu("gamecraft-render", "attachments", 529),
+    gpu("gamecraft-render", "cables", 74),
+    gpu("gamecraft-render", "cameras", 58),
+    gpu("gamecraft-render", "clips", 84),
+    gpu("gamecraft-render", "colliders", 135),
+    gpu("gamecraft-render", "decals", 774),
+    gpu("gamecraft-render", "depth", 489),
+    gpu("gamecraft-render", "echo", 47),
+    gpu("gamecraft-render", "emissive", 27),
+    gpu("gamecraft-render", "far_cache", 217),
+    gpu("gamecraft-render", "far_cells", 117),
     gpu("gamecraft-render", "far_cells_bench", 0),
-    gpu("gamecraft-render", "far_items", 29),
-    gpu("gamecraft-render", "far_shadows", 46),
-    gpu("gamecraft-render", "flashlight", 38),
-    gpu("gamecraft-render", "first_person_arms", 60),
-    gpu("gamecraft-render", "fp_loose", 259),
-    gpu("gamecraft-render", "foot_ik", 310),
+    gpu("gamecraft-render", "far_items", 40),
+    gpu("gamecraft-render", "far_shadows", 34),
+    gpu("gamecraft-render", "flashlight", 37),
+    gpu("gamecraft-render", "first_person_arms", 2709),
+    gpu("gamecraft-render", "fp_loose", 359),
+    gpu("gamecraft-render", "foot_ik", 140),
     gpu("gamecraft-render", "glow", 40),
-    gpu("gamecraft-render", "gpu", 609),
-    gpu("gamecraft-render", "ground_bounce", 155),
-    gpu("gamecraft-render", "held", 488),
-    gpu("gamecraft-render", "held_item", 94),
-    gpu("gamecraft-render", "held_view", 292),
-    gpu("gamecraft-render", "horizon_blocks", 128),
-    gpu("gamecraft-render", "impact_marks", 297),
-    gpu("gamecraft-render", "import", 110),
+    gpu("gamecraft-render", "gpu", 735),
+    gpu("gamecraft-render", "ground_bounce", 149),
+    gpu("gamecraft-render", "held", 840),
+    gpu("gamecraft-render", "held_item", 104),
+    gpu("gamecraft-render", "held_view", 203),
+    gpu("gamecraft-render", "horizon_blocks", 133),
+    gpu("gamecraft-render", "impact_marks", 302),
+    gpu("gamecraft-render", "import", 45),
     gpu("gamecraft-render", "lamp_metering", 39),
-    gpu("gamecraft-render", "lod", 749),
-    gpu("gamecraft-render", "lod_twins", 64),
-    gpu("gamecraft-render", "map", 312),
-    gpu("gamecraft-render", "map_tiles", 86),
-    gpu("gamecraft-render", "map_vector", 105),
-    gpu("gamecraft-render", "models", 242),
-    gpu("gamecraft-render", "night", 71),
-    gpu("gamecraft-render", "orientation", 98),
-    gpu("gamecraft-render", "parts", 226),
-    gpu("gamecraft-render", "pose_gear", 2026),
-    gpu("gamecraft-render", "reticle", 59),
-    gpu("gamecraft-render", "rig_check", 10),
-    gpu("gamecraft-render", "shadow_in_the_air", 47),
-    gpu("gamecraft-render", "skinned", 1403),
-    gpu("gamecraft-render", "skinned_lod", 499),
-    gpu("gamecraft-render", "slots", 345),
+    gpu("gamecraft-render", "lod", 528),
+    gpu("gamecraft-render", "lod_twins", 50),
+    gpu("gamecraft-render", "map", 313),
+    gpu("gamecraft-render", "map_tiles", 78),
+    gpu("gamecraft-render", "map_vector", 76),
+    gpu("gamecraft-render", "models", 240),
+    gpu("gamecraft-render", "night", 85),
+    gpu("gamecraft-render", "orientation", 50),
+    gpu("gamecraft-render", "parts", 224),
+    gpu("gamecraft-render", "pose_gear", 2838),
+    gpu("gamecraft-render", "reticle", 69),
+    gpu("gamecraft-render", "rig_check", 12),
+    gpu("gamecraft-render", "shadow_in_the_air", 44),
+    gpu("gamecraft-render", "skinned", 5791),
+    gpu("gamecraft-render", "skinned_lod", 494),
+    gpu("gamecraft-render", "slots", 665),
     gpu("gamecraft-render", "stowed_items", 48),
     gpu("gamecraft-render", "sync_cost", 25),
-    gpu("gamecraft-render", "top_round", 40),
-    gpu("gamecraft-render", "tracers", 213),
-    gpu("gamecraft-render", "vault_picture", 30),
-    gpu("gamecraft-render", "water", 44),
-    gpu("gamecraft-render", "weapon_states", 120),
+    gpu("gamecraft-render", "top_round", 43),
+    gpu("gamecraft-render", "tracers", 125),
+    gpu("gamecraft-render", "vault_picture", 32),
+    gpu("gamecraft-render", "water", 49),
+    gpu("gamecraft-render", "weapon_states", 616),
     gpu("gamecraft-render", "wheels", 250),
-    gpu("gamecraft", "far_levels", 55),
+    gpu("gamecraft", "far_levels", 36),
     gpu("gamecraft", "frame_bench", 0),
-    gpu("gamecraft", "gm_pictures", 39),
-    gpu("gamecraft", "offscreen", 250),
-    gpu("gamecraft-cli", "attachment_textures", 63),
+    gpu("gamecraft", "gm_pictures", 31),
+    gpu("gamecraft", "offscreen", 285),
+    gpu("gamecraft-cli", "attachment_textures", 74),
     gpu("gamecraft-cli", "courier_pictures", 120),
-    gpu("gamecraft-cli", "debug_draw", 25),
-    gpu("gamecraft-cli", "gpu", 310),
+    gpu("gamecraft-cli", "debug_draw", 40),
     gpu("gamecraft-cli", "geodata_picture", 20),
-    gpu("gamecraft-cli", "guide", 47),
-    gpu("gamecraft-cli", "reimport", 74),
+    gpu("gamecraft-cli", "gpu", 596),
+    gpu("gamecraft-cli", "guide", 40),
+    gpu("gamecraft-cli", "reimport", 120),
     gpu("gamecraft-cli", "skyllop_pictures", 25),
-    gpu("gamecraft-cli", "sights", 60),
-    gpu("gamecraft-cli", "stackfall_pictures", 20),
-    gpu("gamecraft-cli", "tumble_pictures", 20),
-    gpu("gamecraft-cli", "world_file_pack", 84),
+    gpu("gamecraft-cli", "sights", 98),
+    gpu("gamecraft-cli", "stackfall_pictures", 56),
+    gpu("gamecraft-cli", "tumble_pictures", 30),
+    gpu("gamecraft-cli", "world_file_pack", 69),
 ];
 
 pub fn nextest_filter() -> String {
@@ -261,7 +273,9 @@ fn shards(count: usize) -> Vec<Vec<&'static Gpu>> {
 
 /// `N/M` with 1 <= N <= M.
 fn parse_shard(text: &str) -> Result<(usize, usize), String> {
-    let usage = format!("`--shard {text}` is not N/M with 1 <= N <= M (for example 2/4).");
+    let usage = format!(
+        "`--shard {text}` is not N/M with 1 <= N <= M (for example 2/{SHARD_COUNT}; ci.yml runs {SHARD_COUNT})."
+    );
     let (n, m) = text.split_once('/').ok_or_else(|| usage.clone())?;
     let n: usize = n.parse().map_err(|_| usage.clone())?;
     let m: usize = m.parse().map_err(|_| usage.clone())?;
@@ -363,6 +377,11 @@ fn shard_plan(all: &[Vec<&Gpu>], n: usize, m: usize, dry_run: bool) -> String {
             "gpu-tests: the plan for {m} shards: {}\n",
             plan.join(", ")
         ));
+        if m != SHARD_COUNT {
+            output.push_str(&format!(
+                "gpu-tests: ci.yml runs {SHARD_COUNT} shards, not {m}; the plan above is not what CI runs\n"
+            ));
+        }
     }
     output
 }
@@ -747,7 +766,7 @@ mod tests {
 
     #[test]
     fn shards_hold_every_gpu_file_once_and_are_balanced() {
-        for count in 1..=6 {
+        for count in 1..=SHARD_COUNT {
             let all = shards(count);
             assert_eq!(all.len(), count);
             let total: usize = all.iter().map(Vec::len).sum();
@@ -763,6 +782,25 @@ mod tests {
             let max_item = GPU.iter().map(|g| g.weight).max().unwrap();
             let spread = weights.iter().max().unwrap() - weights.iter().min().unwrap();
             assert!(spread <= max_item, "{count} shards: weights {weights:?}");
+        }
+    }
+
+    /// The shards CI runs: none over 1.5 times the mean by weight, unless one binary of it is
+    /// over that on its own (a binary is the smallest unit a shard can hold).
+    #[test]
+    fn the_shards_of_ci_are_balanced() {
+        let all = shards(SHARD_COUNT);
+        let total: u64 = GPU.iter().map(|g| u64::from(g.weight)).sum();
+        let mean = total / SHARD_COUNT as u64;
+        for (index, shard) in all.iter().enumerate() {
+            let weight: u64 = shard.iter().map(|g| u64::from(g.weight)).sum();
+            let heaviest = shard.iter().map(|g| u64::from(g.weight)).max().unwrap_or(0);
+            assert!(
+                weight * 2 <= mean * 3 || heaviest * 2 > mean * 3,
+                "shard {} of {SHARD_COUNT} weighs {weight} s with a heaviest binary of {heaviest} s: \
+                 over 1.5 times the mean ({mean} s) while its binaries could be spread",
+                index + 1
+            );
         }
     }
 
@@ -784,7 +822,7 @@ mod tests {
         let (Some(first), Some(second)) = (heaviest.first(), heaviest.get(1)) else {
             return;
         };
-        for count in 2..=6 {
+        for count in 2..=SHARD_COUNT {
             let all = shards(count);
             let shard_of = |g: &Gpu| {
                 all.iter().position(|shard| {
