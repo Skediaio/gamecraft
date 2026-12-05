@@ -206,6 +206,7 @@ fn the_list_prints_the_games_of_the_repository_one_line_each() {
             "skirmish",
             "skirmish-night-mod",
             "hollow-bell",
+            "stackfall",
             "assets-demo",
             "hud-demo",
             "inventory-demo",
