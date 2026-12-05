@@ -26,6 +26,15 @@ const CRATE: &str = "Crate";
 /// A flat world 256 m square with a car: a box of 1.8 x 0.6 x 4 m, 1200 kg, its steering wheels
 /// before its middle and its driven wheels behind, standing on its wheels at (0, 0.65, 100).
 fn world_with_car(name: &str) -> World {
+    world_with_car_at(name, 0.65, |_| {})
+}
+
+/// The car of `world_with_car`, its base `y` metres up, its vehicle as `tune` leaves it.
+fn world_with_car_at(
+    name: &str,
+    y: f64,
+    tune: impl FnOnce(&mut gamecraft_world::Vehicle),
+) -> World {
     let mut world = World::new("cars", 7);
     world.terrain = Some(Terrain {
         size_m: 256.0,
@@ -36,10 +45,11 @@ fn world_with_car(name: &str) -> World {
     let mut vehicle = gamecraft_world::Vehicle::on(car_wheels());
     vehicle.engine_force_n = 4000.0;
     vehicle.drag = 40.0;
+    tune(&mut vehicle);
     world
         .add_entity(gamecraft_world::EntityDraft {
             name: name.into(),
-            position: [0.0, 0.65, 100.0],
+            position: [0.0, y, 100.0],
             components: vec![
                 Component::Shape(Shape {
                     kind: ShapeKind::Box,
@@ -153,7 +163,9 @@ fn vehicle_add_set_and_remove_are_edits_of_the_document() {
                 "drag": 40.0,
                 "seats": [],
                 "enter_reach_m": 3.0,
-                "enter_prompt": "Get in"
+                "enter_prompt": "Get in",
+                "wheel_substeps": 8.0,
+                "anti_roll": []
             })
         ),
         "{}",
@@ -247,7 +259,9 @@ fn the_catalog_documents_the_vehicle() {
             "drag",
             "seats",
             "enter_reach_m",
-            "enter_prompt"
+            "enter_prompt",
+            "wheel_substeps",
+            "anti_roll"
         ]
     );
     assert!(
@@ -256,6 +270,23 @@ fn the_catalog_documents_the_vehicle() {
             .unwrap()
             .contains("vehicle.inspect")
     );
+    // The wheels' entry documents the tyre and the strut's own numbers, with their ranges.
+    let wheels = vehicle["fields"].as_array().unwrap()[0]["doc"]
+        .as_str()
+        .unwrap();
+    for name in [
+        "tyre_pressure_kpa",
+        "tyre_sidewall_m",
+        "wheel_mass_kg",
+        "spring_n_per_m",
+        "rebound_n_s_per_m",
+        "travel_m",
+        "bump_stop_m",
+        "10000",
+        "0.123",
+    ] {
+        assert!(wheels.contains(name), "{name}: {wheels}");
+    }
     assert!(vehicle["summary"].as_str().unwrap().contains("sim.input"));
     // The example is a component entity.add accepts on an entity with a shape and a body.
     let mut s = Session::new(gamecraft_engine::example_world());
@@ -378,6 +409,105 @@ fn a_vehicle_is_refused_by_name_with_the_nearest_valid_value() {
         "vehicle.add",
         json!({"entity": CRATE, "wheels": [{"position": [0, 0, -1]}], "drag": -0.5}),
         &["vehicle.drag"],
+    );
+    // The tyre's and the strut's numbers, and the bars.
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, 0], "tyre_pressue_kpa": 200}]}),
+        &[
+            "`wheels[0].tyre_pressue_kpa` is not a field of a wheel",
+            "\"tyre_pressure_kpa\"",
+        ],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, 0], "tyre_pressure_kpa": 5000}]}),
+        &["vehicle.wheels[0].tyre_pressure_kpa", "1500"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, 0], "tyre_sidewall_m": 0.5}]}),
+        &["vehicle.wheels[0].tyre_sidewall_m"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, 0], "bump_n_s_per_m": 2.0e6}]}),
+        &["vehicle.wheels[0].bump_n_s_per_m"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, 0], "tyre_pressure_kpa": "high"}]}),
+        &[
+            "`wheels[0].tyre_pressure_kpa` must be a finite number",
+            "a string",
+        ],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, -1]}], "wheel_substeps": 0}),
+        &["vehicle.wheel_substeps", "1 to 32"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": [{"position": [0, 0, -1]}], "wheel_substeps": 7.5}),
+        &["`wheel_substeps` must be integer", "7.5"],
+    );
+    let barred = json!({"wheels": [{"position": [-0.8, 0, 0]}, {"position": [0.8, 0, 0]}]});
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": "front"}),
+        &["`anti_roll` must be array", "the string"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [{"wheels": [0, 0], "n_per_m": 1000}]}),
+        &["vehicle.anti_roll[0].wheels", "must be different"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [{"wheels": [0, 5], "n_per_m": 1000}]}),
+        &["vehicle.anti_roll[0].wheels[1]", "give 0 to 1"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [
+            {"wheels": [0, 1], "n_per_m": 1000}, {"wheels": [1, 0], "n_per_m": 1000}]}),
+        &["vehicle.anti_roll[1].wheels[0]", "already on anti_roll[0]"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [{"wheels": [0, 1], "n_per_m": -1}]}),
+        &["vehicle.anti_roll[0].n_per_m"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [{"wheels": [0, 1], "stiffness": 1000}]}),
+        &["`anti_roll[0].stiffness` is not a field of an anti-roll bar"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [{"wheels": [0, 1]}]}),
+        &["missing `anti_roll[0].n_per_m`"],
+    );
+    refuse(
+        &mut s,
+        "vehicle.add",
+        json!({"entity": CRATE, "wheels": barred["wheels"], "anti_roll": [{"wheels": 1, "n_per_m": 1000}]}),
+        &["`anti_roll[0].wheels` must be [i, j]"],
     );
     // Set needs a vehicle; inspect a simulation.
     refuse(
@@ -619,4 +749,267 @@ fn a_vehicles_input_is_not_a_characters_and_the_other_way_round() {
     // Nothing of the above was stored.
     let state = s.run("sim.state", &json!({})).unwrap();
     assert!(state["vehicles"][0]["input"].is_null(), "{state}");
+}
+
+/// The wheels of a car on tyres, as the commands take them: at `pressure` kilopascals.
+fn tyred_wheels_json(pressure: f64) -> Value {
+    json!([
+        {"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": pressure},
+        {"position": [0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": pressure},
+        {"position": [-0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": pressure},
+        {"position": [0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": pressure}
+    ])
+}
+
+#[test]
+fn a_tyre_and_its_struts_numbers_round_trip_through_the_commands() {
+    let mut s = Session::new(world_with_body());
+    let answer = s
+        .run(
+            "vehicle.add",
+            &json!({"entity": CRATE, "wheels": [
+                {"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 200,
+                 "wheel_mass_kg": 30, "spring_n_per_m": 40000, "bump_n_s_per_m": 2500,
+                 "rebound_n_s_per_m": 3000, "travel_m": 0.25, "bump_stop_m": 0.04,
+                 "tyre_width_m": 0.225, "tyre_sidewall_m": 0.11, "tyre_damping_n_s_per_m": 150},
+                {"position": [0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 200,
+                 "wheel_mass_kg": 30, "spring_n_per_m": 40000, "bump_n_s_per_m": 2500,
+                 "rebound_n_s_per_m": 3000, "travel_m": 0.25, "bump_stop_m": 0.04,
+                 "tyre_width_m": 0.225, "tyre_sidewall_m": 0.11, "tyre_damping_n_s_per_m": 150},
+                {"position": [-0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": 200,
+                 "wheel_mass_kg": 30, "spring_n_per_m": 40000, "bump_n_s_per_m": 2500,
+                 "rebound_n_s_per_m": 3000, "travel_m": 0.25, "bump_stop_m": 0.04,
+                 "tyre_width_m": 0.225, "tyre_sidewall_m": 0.11, "tyre_damping_n_s_per_m": 150},
+                {"position": [0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": 200,
+                 "wheel_mass_kg": 30, "spring_n_per_m": 40000, "bump_n_s_per_m": 2500,
+                 "rebound_n_s_per_m": 3000, "travel_m": 0.25, "bump_stop_m": 0.04,
+                 "tyre_width_m": 0.225, "tyre_sidewall_m": 0.11, "tyre_damping_n_s_per_m": 150}
+            ], "wheel_substeps": 16, "anti_roll": [
+                {"wheels": [0, 1], "n_per_m": 60000}, {"wheels": [2, 3], "n_per_m": 40000}
+            ]}),
+        )
+        .unwrap();
+    let wheel = &answer["vehicle"]["wheels"][0];
+    for (name, value) in [
+        ("tyre_pressure_kpa", json!(200.0)),
+        ("wheel_mass_kg", json!(30.0)),
+        ("spring_n_per_m", json!(40000.0)),
+        ("bump_n_s_per_m", json!(2500.0)),
+        ("rebound_n_s_per_m", json!(3000.0)),
+        ("travel_m", json!(0.25)),
+        ("bump_stop_m", json!(0.04)),
+        ("tyre_width_m", json!(0.225)),
+        ("tyre_sidewall_m", json!(0.11)),
+        ("tyre_damping_n_s_per_m", json!(150.0)),
+        ("stiffness", json!(30.0)),
+        ("damping", json!(5.0)),
+    ] {
+        assert!(same(&wheel[name], &value), "{name}: {wheel}");
+    }
+    assert_eq!(answer["vehicle"]["wheel_substeps"], 16.0);
+    assert_eq!(
+        answer["vehicle"]["anti_roll"],
+        json!([{"wheels": [0, 1], "n_per_m": 60000.0}, {"wheels": [2, 3], "n_per_m": 40000.0}])
+    );
+    // The document keeps what is not the default, and shows it again.
+    let kept = crate_vehicle(&mut s).unwrap();
+    assert_eq!(kept["wheel_substeps"], 16.0, "{kept}");
+    assert_eq!(kept["anti_roll"][0]["wheels"], json!([0, 1]), "{kept}");
+    assert_eq!(kept["wheels"][0]["tyre_pressure_kpa"], 200.0, "{kept}");
+    assert_eq!(kept["wheels"][0]["tyre_width_m"], 0.225, "{kept}");
+    // Set: the substeps left out keep their value; an empty list takes the bars off.
+    let answer = s
+        .run("vehicle.set", &json!({"entity": CRATE, "anti_roll": []}))
+        .unwrap();
+    assert_eq!(answer["vehicle"]["wheel_substeps"], 16.0);
+    assert_eq!(answer["vehicle"]["anti_roll"], json!([]));
+    assert_eq!(answer["vehicle"]["wheels"][0]["tyre_pressure_kpa"], 200.0);
+    assert!(crate_vehicle(&mut s).unwrap().get("anti_roll").is_none());
+    assert_eq!(undo_depth(&s), 2);
+}
+
+#[test]
+fn a_tyres_pressure_changes_while_the_car_is_driven() {
+    let mut s = Session::new(world_with_car_at("Car", 0.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(220.0);
+        }
+    }));
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 240})).unwrap();
+    let resting = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert_eq!(resting["substeps"], 8.0, "{resting}");
+    assert!(resting["problem"].is_null(), "{resting}");
+    for wheel in resting["wheels"].as_array().unwrap() {
+        assert_eq!(wheel["cast"], "cylinder", "{wheel}");
+        assert_eq!(wheel["tyre_pressure_kpa"], 220.0, "{wheel}");
+        // `2.75 p sqrt(W D) + 33.8e3`, in millimetres, for a 205/60R15 tyre at 220 kPa.
+        assert!(
+            (wheel["tyre_stiffness_n_per_m"].as_f64().unwrap() - 237_501.8).abs() < 1.0,
+            "{wheel}"
+        );
+        assert!(
+            (wheel["compression_m"].as_f64().unwrap() - 9.81 / (4.0 * 30.0)).abs() < 0.001,
+            "{wheel}"
+        );
+        assert!(
+            (wheel["tyre_deflection_m"].as_f64().unwrap() - 0.0138).abs() < 0.001,
+            "{wheel}"
+        );
+        assert_eq!(wheel["rim_strikes"], 0, "{wheel}");
+        assert_eq!(wheel["skid"], 1.0, "{wheel}");
+        assert!(
+            (wheel["spring_force_n"].as_f64().unwrap() - 1200.0 * 9.81 / 4.0).abs() < 20.0,
+            "{wheel}"
+        );
+        assert_eq!(wheel["stop_force_n"], 0.0, "{wheel}");
+        assert_eq!(wheel["bar_force_n"], 0.0, "{wheel}");
+    }
+    let rode = resting["wheels"][0]["compression_m"].as_f64().unwrap();
+    let before = s.run("sim.state", &json!({})).unwrap()["bodies"][0]["position"][1]
+        .as_f64()
+        .unwrap();
+    // Half the pressure while it stands on its tyres: the wheels keep their travel (no jolt),
+    // and the tyre takes up the difference by squashing further.
+    s.run(
+        "vehicle.set",
+        &json!({"entity": "Car", "wheels": tyred_wheels_json(110.0)}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let changed = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(changed["problem"].is_null(), "{changed}");
+    for wheel in changed["wheels"].as_array().unwrap() {
+        assert_eq!(wheel["tyre_pressure_kpa"], 110.0, "{wheel}");
+        // The spring still carries the body: it eases a couple of millimetres as the softer
+        // tyre gives (a reset travel would slam it 60 millimetres, at 1.6 m/s).
+        assert!(
+            (wheel["compression_m"].as_f64().unwrap() - rode).abs() < 0.004,
+            "the spring's travel is kept: {wheel}"
+        );
+        assert!(wheel["rate_mps"].as_f64().unwrap().abs() < 0.3, "{wheel}");
+    }
+    s.run("sim.step", &json!({"ticks": 240})).unwrap();
+    let lower = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    for wheel in lower["wheels"].as_array().unwrap() {
+        assert!(
+            (wheel["compression_m"].as_f64().unwrap() - rode).abs() < 0.001,
+            "{wheel}"
+        );
+        // The same load on a tyre half as stiff: twice the squash, near enough.
+        let ratio = wheel["tyre_deflection_m"].as_f64().unwrap()
+            / resting["wheels"][0]["tyre_deflection_m"].as_f64().unwrap();
+        assert!((ratio - 1.75).abs() < 0.1, "{wheel}");
+        assert!(
+            (wheel["tyre_stiffness_n_per_m"].as_f64().unwrap() - 135_651.0).abs() < 1.0,
+            "{wheel}"
+        );
+    }
+    let after = s.run("sim.state", &json!({})).unwrap()["bodies"][0]["position"][1]
+        .as_f64()
+        .unwrap();
+    // It rides lower by the extra squash.
+    let extra = lower["wheels"][0]["tyre_deflection_m"].as_f64().unwrap()
+        - resting["wheels"][0]["tyre_deflection_m"].as_f64().unwrap();
+    assert!(
+        ((before - after) - extra).abs() < 0.002,
+        "{before} {after} {extra}"
+    );
+    // The journal has the command, and the document has the new pressure.
+    let id = crate_car_id(&s);
+    let kept = crate_vehicle_document(&mut s, id);
+    assert_eq!(kept["wheels"][0]["tyre_pressure_kpa"], 110.0, "{kept}");
+}
+
+/// The car's vehicle as the document shows it after a world command while playing.
+fn crate_vehicle_document(s: &mut Session, id: u64) -> Value {
+    let kept = s.run("entity.get", &json!({"id": id})).unwrap()["components"]
+        .as_array()
+        .unwrap()
+        .clone();
+    kept.into_iter().find(|c| c["type"] == "vehicle").unwrap()
+}
+
+#[test]
+fn a_drop_onto_the_rims_is_counted_in_the_readings() {
+    // A car on tyres at a quarter of the default pressure, a metre in the air: it lands on
+    // its rims, and every wheel says how often.
+    let mut s = Session::new(world_with_car_at("Car", 1.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(55.0);
+        }
+    }));
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
+    let landed = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(landed["problem"].is_null(), "{landed}");
+    assert!(
+        landed["speed_mps"].as_f64().unwrap().abs() < 0.05,
+        "{landed}"
+    );
+    for wheel in landed["wheels"].as_array().unwrap() {
+        assert_eq!(wheel["contact"], true, "{wheel}");
+        assert_eq!(wheel["on_rim"], false, "at rest it is on its tyre: {wheel}");
+        assert!(
+            wheel["rim_strikes"].as_u64().unwrap() >= 1,
+            "it struck its rim landing: {wheel}"
+        );
+        assert_eq!(wheel["tyre_pressure_kpa"], 55.0, "{wheel}");
+    }
+    // A drop from a metre at the full pressure strikes nothing.
+    let mut s = Session::new(world_with_car_at("Car", 1.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(220.0);
+        }
+    }));
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"seconds": 3})).unwrap();
+    let landed = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    for wheel in landed["wheels"].as_array().unwrap() {
+        assert_eq!(wheel["rim_strikes"], 0, "{wheel}");
+    }
+}
+
+#[test]
+fn a_spring_too_stiff_for_its_steps_is_refused_by_name_while_playing() {
+    let mut s = Session::new(world_with_car_at("Car", 0.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(220.0);
+        }
+    }));
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    // The most stiffness the document takes, three hundred times the default, on the default
+    // wheel at eight substeps: the wheel is too light for the spring, and the way out is named.
+    let mut wheels = tyred_wheels_json(220.0);
+    for wheel in wheels.as_array_mut().unwrap() {
+        wheel["stiffness"] = json!(10000.0);
+    }
+    s.run("vehicle.set", &json!({"entity": "Car", "wheels": wheels}))
+        .unwrap();
+    let state = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let problems = state["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{state}");
+    let problem = problems[0].as_str().unwrap();
+    for part in [
+        "entity",
+        "'s vehicle was not made",
+        "wheels[0].wheel_mass_kg",
+        "give at least",
+        "or wheel_substeps 16 or more",
+    ] {
+        assert!(problem.contains(part), "{part}: {problem}");
+    }
+    // Until then the body has no vehicle: there is nothing to inspect.
+    assert!(s.run("vehicle.inspect", &json!({"entity": "Car"})).is_err());
+    // Sixteen substeps make it.
+    s.run(
+        "vehicle.set",
+        &json!({"entity": "Car", "wheel_substeps": 16}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let made = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert_eq!(made["substeps"], 16.0, "{made}");
+    assert!(made["problem"].is_null(), "{made}");
 }

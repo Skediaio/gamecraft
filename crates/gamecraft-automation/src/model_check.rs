@@ -18,8 +18,10 @@ use gamecraft_world::limits::{VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX};
 use serde_json::{Value, json};
 
 /// The fields of the `vehicle` parameter, as the component has them (`vehicle.add`): only
-/// `wheels` and the seats' `id`s are read for a check; the rest are the component's own.
-const VEHICLE_FIELDS: [&str; 10] = [
+/// `wheels` and the seats' `id`s are read for a check; the rest are the component's own,
+/// `wheel_substeps` and `anti_roll` (vehicle dynamics step 1) among them. Every parameter of
+/// `vehicle.add` but its `entity` is among them, and a test keeps it so.
+const VEHICLE_FIELDS: [&str; 12] = [
     "type",
     "wheels",
     "max_steer_deg",
@@ -30,6 +32,8 @@ const VEHICLE_FIELDS: [&str; 10] = [
     "seats",
     "enter_reach_m",
     "enter_prompt",
+    "wheel_substeps",
+    "anti_roll",
 ];
 const SEAT_FIELDS: [&str; 6] = ["id", "role", "position", "exit", "yaw_deg", "camera"];
 
@@ -499,4 +503,28 @@ fn side(p: &Fields, key: &str, default: u32) -> Result<u32, String> {
         ));
     }
     Ok(value as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VEHICLE_FIELDS;
+
+    #[test]
+    fn every_parameter_of_vehicle_add_is_a_field_of_the_vehicle_parameter() {
+        let session = gamecraft_engine::Session::new(gamecraft_engine::example_world());
+        let spec = session
+            .spec("vehicle.add")
+            .expect("`vehicle.add` is a command of the registry");
+        let missing: Vec<&str> = spec
+            .params
+            .iter()
+            .filter(|param| param.name != "entity")
+            .map(|param| param.name.as_str())
+            .filter(|name| !VEHICLE_FIELDS.contains(name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "`vehicle.add` takes {missing:?}, and `model.check`'s and `asset.import`'s              `vehicle` would refuse them as unknown: add them to `VEHICLE_FIELDS`"
+        );
+    }
 }

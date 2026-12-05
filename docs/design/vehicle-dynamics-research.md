@@ -342,6 +342,16 @@ about 5 %: 30 and 250 kN/m give 26.8 kN/m, and 300 kg bounces at 1.50 Hz instead
 A test that expects `sqrt(k_w / m_s)` is 5 % out. One damper gives two damping ratios; the hop
 usually comes out a little less damped than the body.
 
+**Correction (2026-12-04, measured in the built model).** The damping ratios above treat the
+damper as standing between the mass and the ground. In the quarter car it stands between the
+body and the wheel, and the body's decay is the slowest root of the quartic, not `exp(-ζ ω t)`.
+For the engine's default car (300 kg on 36 kN/m, a tyre of 237.8 kN/m under 35 kg, 6000 N·s/m
+at each way) the quartic's slowest root is -12.8 per second: the body's swing shrinks by 3.7e-4
+a period, and in the landed loop by 4.2e-4. The one-mass estimate with `ζ_body = 0.98` says
+0.0021: six times too slow. With 1500 N·s/m (`ζ_body = 0.25` by the one-mass formula, which
+says 0.21 a period) the swing shrinks by 0.305 a period at 1.61 Hz. The oracle takes the quartic's root, or a robust fact (the
+swing keeps or calms), never the one-mass ratio.
+
 At rest, on level ground, per corner of a symmetric vehicle:
 
 ```
@@ -730,9 +740,10 @@ to the plane, zero when negative.
   wheel.
 - A file that sets none of the tyre fields has no tyre spring and no wheel mass: the wheel
   follows the ground and the strut is the only spring. Then today's closed forms (the sag of
-  `g / (wheels × stiffness)`) hold unchanged, and the file's text is kept. This is a proposal;
-  the alternative, a default tyre under every old vehicle, adds about a centimetre of sag and
-  moves those oracles.
+  `g / (wheels × stiffness)`) hold unchanged, and the file's text is kept. Decided and built so
+  (2026-12-04); the alternative, a default tyre under every old vehicle, adds about a
+  centimetre of sag and moves those oracles. The anti-roll bar is a list on the vehicle, not a
+  number on a wheel: `anti_roll: [{wheels: [i, j], n_per_m}]`.
 
 ### Never crash
 
@@ -769,6 +780,24 @@ On a symmetric vehicle on level ground unless said:
 Symplectic Euler does not conserve energy exactly: it oscillates within a period by a relative
 `ω h / 2` (1 % for the body's bounce) without drifting, which is why the energy oracle is a
 mean over a period.
+
+**As built (2026-12-04).** Three rows came out other than first asked, and the table says so:
+
+- *Decay of the body's bounce*: the quartic's root (§3.1, the correction), 3.7e-4 a period for
+  the default car; the one-mass `ζ_body` is six times off.
+- *Rest*: stronger than the 1e-9 m asked. What the wheels give never cancels gravity to the
+  last bit, so a stepped body creeps at under a nanometre a second however long it waits. The
+  physics holds a vehicle still that stands on all its wheels under a micrometre a second: the
+  physics' state hash of a settled car is equal 600 ticks on, to the bit.
+- *Single bump at speed*: 12.6 m/s^2 upward on tyres at 220 kPa and 16.7 at 440 for a strip
+  5 cm high at 8 m/s; the rebound is the damper's (6.1 against 6.4).
+- The rest as asked: the sag 81.75 mm (closed form 81.75), the tyre 13.8 mm (13.8), the bounce
+  1.62 Hz and the hop 14.1 Hz, the squash 1.78 times at half the pressure (1.75), 2.8 times at
+  a quarter, the metre's drop onto the rim at a quarter of the pressure and not at the default,
+  at rest within two seconds; the casts per tick are the wheels, reported as `casts`.
+- Known: today's side forces, sized at the contact and applied towards the centre of mass with
+  a roll influence of 0.1, feed the body's roll when a vehicle has no damping (1.6 to 20 degrees
+  in 120 periods). Step 2 applies them at one point.
 
 ## Uncertain
 

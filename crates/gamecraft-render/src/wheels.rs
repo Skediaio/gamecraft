@@ -1,8 +1,10 @@
 //! What the picture needs of a vehicle's wheels (`docs/design/physics.md`, *Vehicles*, *Wheels
 //! drawn*): for every wheel of every vehicle in the world, the frame its node (`wheel_<i>`,
 //! `hub_<i>`) or its plain cylinder is drawn with, from the document and from what the
-//! simulation says of the wheel ([`WheelPose`]). The simulation's own wheel model is not
-//! touched here: this module reads it and places what it says. It is the GPU-free half: the
+//! simulation says of the wheel ([`WheelPose`]): the state of the wheel model of vehicle
+//! dynamics step 1 (`gamecraft_sim::WheelState`: the strut's compression, the steer, the
+//! rolling). The simulation's own wheel model is not touched here: this module reads it and
+//! places what it says. It is the GPU-free half: the
 //! frames are worked out here and in unit tests, and `renderer.rs` hands them to the
 //! renderer.
 
@@ -39,7 +41,11 @@ impl WheelPose {
         }
     }
 
-    /// What the simulation says of the wheel ([`WheelState`]).
+    /// What the simulation says of the wheel ([`WheelState`]), as the wheel model of vehicle
+    /// dynamics step 1 left it: the strut's length (`suspension_m`, its rest length less the
+    /// compression the model keeps), the steer the input gave it and how far it rolled. The
+    /// tyre's squash is not drawn: the wheel dips into the ground by its deflection, which
+    /// reads as the tyre's contact patch.
     pub fn of(state: &WheelState) -> WheelPose {
         WheelPose {
             suspension_m: state.suspension_m,

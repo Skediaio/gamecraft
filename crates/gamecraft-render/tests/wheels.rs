@@ -22,6 +22,7 @@ use gamecraft_render::{
 mod common;
 
 use gamecraft_world::{Component, EntityDraft, EntityId, Model, Terrain, TerrainSource, World};
+use glam::DVec3;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -173,6 +174,11 @@ fn is_metal(px: [u8; 4]) -> bool {
 
 fn is_dark(px: [u8; 4]) -> bool {
     px[0].max(px[1]).max(px[2]) < 70
+}
+
+/// Whether a pixel within `r` of `at` is the metal of a hub or a spoke.
+fn metal_near(p: &Picture, at: (i64, i64), r: i64) -> bool {
+    (-r..=r).any(|dy| (-r..=r).any(|dx| is_metal(pixel(p, (at.0 + dx, at.1 + dy)))))
 }
 
 /// How many pixels differ by more than 12 on a channel between two pictures, within a
@@ -538,5 +544,258 @@ fn a_vehicle_s_model_draws_its_wheel_nodes_where_the_wheels_are() {
     assert!(
         (red_turned as f64 / red_nodes as f64 - 1.0).abs() < 0.15,
         "the wheel nodes are drawn once: {red_turned} vs {red_nodes}"
+    );
+}
+
+// ------------------------------------------------------------------ the wheel model's wheels
+
+/// The oracle car of the suspension scene of `gamecraft-wasmcheck` (`vehicle-suspension-drop`):
+/// a red box 1.8 x 0.6 x 4 m of 1200 kg on four tyres of 220 kPa and 35 kg, its front wheels
+/// steering and its rear wheels driven, a metre above flat ground. Without `vehicle` it is
+/// the box that falls and rests: the same picture, without wheels.
+fn tyred_car(vehicle: bool) -> (World, gamecraft_world::HeightField) {
+    let mut world = World::new("drop", 1);
+    let terrain = Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    };
+    let hf = terrain.build().unwrap();
+    world.terrain = Some(terrain);
+    world.environment.time_of_day_h = 15.0;
+    world.environment.cloud_cover = 0.2;
+    let mut components: Vec<Component> = vec![
+        serde_json::from_value(serde_json::json!({
+            "type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0], "color": [0.75, 0.12, 0.1]
+        }))
+        .unwrap(),
+    ];
+    if vehicle {
+        components.push(
+            serde_json::from_value(serde_json::json!({"type": "body", "mass_kg": 1200.0})).unwrap(),
+        );
+        let wheel = |x: f64, z: f64| {
+            serde_json::json!({
+                "position": [x, 0.0, z], "steer": z < 0.0, "drive": z > 0.0,
+                "tyre_pressure_kpa": 220.0, "wheel_mass_kg": 35.0
+            })
+        };
+        components.push(
+            serde_json::from_value(serde_json::json!({
+                "type": "vehicle",
+                "wheels": [wheel(-0.8, -1.3), wheel(0.8, -1.3), wheel(-0.8, 1.3), wheel(0.8, 1.3)],
+                "engine_force_n": 4000.0, "drag": 40.0
+            }))
+            .unwrap(),
+        );
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 1.65, 0.0],
+            components,
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.validate().unwrap();
+    (world, hf)
+}
+
+/// The world of the car with its entity where the simulation has its body, as a host writes
+/// it before every frame.
+fn placed(mut world: World, sim: &gamecraft_sim::Sim) -> World {
+    let rigid = sim.rigid_body(EntityId(1)).expect("the car is a body");
+    let e = world.entity_mut(EntityId(1)).unwrap();
+    e.position = rigid.position;
+    e.rotation_y_deg = rigid.orientation.yaw_deg;
+    e.pitch_deg = rigid.orientation.pitch_deg;
+    e.roll_deg = rigid.orientation.roll_deg;
+    world
+}
+
+/// What the simulation says of the car's wheels, as the hosts hand it to the renderer.
+fn poses_of(sim: &gamecraft_sim::Sim) -> Vec<WheelPose> {
+    sim.vehicle(EntityId(1))
+        .unwrap()
+        .wheels
+        .iter()
+        .map(WheelPose::of)
+        .collect()
+}
+
+/// The world centre of wheel `index` as the document hangs it and the pose says it is.
+fn centre_of(world: &World, index: usize, pose: &WheelPose) -> [f64; 3] {
+    let e = world.entity(EntityId(1)).unwrap();
+    let wheel = e.vehicle().unwrap().wheels[index];
+    let own = DVec3::from_array(wheel.position) - DVec3::Y * pose.suspension_m;
+    (e.orientation().quaternion() * own + DVec3::from_array(e.position)).to_array()
+}
+
+/// From the car's left, far enough that both left wheels are seen whole.
+const SIDE: Camera = Camera {
+    position: [7.0, 0.9, 0.0],
+    target: [0.0, 0.45, 0.0],
+    fov_y_deg: 45.0,
+};
+
+#[test]
+fn a_car_on_tyres_is_drawn_where_the_wheel_model_has_its_wheels() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = tyred_car(true);
+    let (bare, _) = tyred_car(false);
+    let mut sim = gamecraft_sim::Sim::new(world.clone()).unwrap();
+    let drawn = |r: &mut WorldRenderer, world: &World, poses: Vec<WheelPose>| -> Picture {
+        assert_eq!(r.sync(world, Some(&hf)), Vec::<String>::new());
+        r.set_wheels(BTreeMap::from([(EntityId(1), poses)]));
+        picture(r, SIDE)
+    };
+    let wheels = || {
+        world
+            .entity(EntityId(1))
+            .unwrap()
+            .vehicle()
+            .unwrap()
+            .wheels
+            .clone()
+    };
+    let rest_poses = || wheels().iter().map(WheelPose::at_rest).collect::<Vec<_>>();
+
+    // Mid-landing: the car fell a metre and its springs are deep in their travel.
+    sim.step(33);
+    let landing = poses_of(&sim);
+    assert!(
+        landing[1].suspension_m < SUSPENSION - 0.1 && landing[3].suspension_m < SUSPENSION - 0.1,
+        "the springs are compressed mid-landing: {:?}",
+        landing
+    );
+    let mid = placed(world.clone(), &sim);
+    let mid_landing = drawn(&mut r, &mid, landing.clone());
+    save("render-wheels-tyres-landing.png", &mid_landing);
+    // In the body's shadow, low over the ground, the wheels are dark: a spoke's metal
+    // somewhere round the centre, and the picture unlike the same body without wheels.
+    let no_wheels = drawn(&mut r, &placed(bare.clone(), &sim), Vec::new());
+    let as_document = drawn(&mut r, &mid, rest_poses());
+    for index in [1, 3] {
+        let at = pixel_of(&mid_landing, &SIDE, centre_of(&mid, index, &landing[index]));
+        assert!(
+            metal_near(&mid_landing, at, 5),
+            "the hub of wheel {index} where the wheel model has it: {:?}",
+            pixel(&mid_landing, at)
+        );
+        assert!(
+            changed_near(&mid_landing, &no_wheels, at, 20) > 200,
+            "wheel {index} is drawn mid-landing: {}",
+            changed_near(&mid_landing, &no_wheels, at, 20)
+        );
+        assert!(
+            changed_near(&mid_landing, &as_document, at, 30) > 100,
+            "wheel {index} is not at its rest length mid-landing"
+        );
+    }
+
+    // At rest, five seconds on: the springs carry the body, the tyres their squash.
+    sim.step(300);
+    let settled = poses_of(&sim);
+    for pose in &settled {
+        assert!(
+            (0.06..0.10).contains(&(SUSPENSION - pose.suspension_m)),
+            "the static sag of the strut: {settled:?}"
+        );
+        assert_eq!(pose.steer_deg, 0.0);
+        assert!(
+            pose.spin_deg < 1.0 || pose.spin_deg > 359.0,
+            "nothing rolled: {settled:?}"
+        );
+    }
+    let still = placed(world.clone(), &sim);
+    let rest = drawn(&mut r, &still, settled.clone());
+    save("render-wheels-tyres-rest.png", &rest);
+    let no_wheels = drawn(&mut r, &placed(bare, &sim), Vec::new());
+    let as_document = drawn(&mut r, &still, rest_poses());
+    for index in [1, 3] {
+        let centre = centre_of(&still, index, &settled[index]);
+        let at = pixel_of(&rest, &SIDE, centre);
+        assert!(
+            metal_near(&rest, at, 4),
+            "the hub of wheel {index}: {:?}",
+            pixel(&rest, at)
+        );
+        for (dx, dy, dz) in [(0.0, 0.85, 0.0), (0.0, 0.0, 0.85), (0.0, 0.0, -0.85)] {
+            let on_ring = [
+                centre[0] + dx * RADIUS,
+                centre[1] + dy * RADIUS,
+                centre[2] + dz * RADIUS,
+            ];
+            let ring = pixel_of(&rest, &SIDE, on_ring);
+            assert!(
+                is_dark(pixel(&rest, ring)),
+                "the tyre at {on_ring:?}: {:?}",
+                pixel(&rest, ring)
+            );
+        }
+        // Drawn, where the wheel is, and not where the document hangs it.
+        assert!(
+            changed_near(&rest, &no_wheels, at, 30) > 300,
+            "wheel {index} is drawn: {}",
+            changed_near(&rest, &no_wheels, at, 30)
+        );
+        assert!(
+            changed_near(&rest, &as_document, at, 30) > 100,
+            "wheel {index} sits on its sag, not at its rest length"
+        );
+    }
+
+    // Driven: the steering wheels turn with the input and every wheel rolls.
+    sim.set_vehicle_input(
+        EntityId(1),
+        gamecraft_sim::VehicleInput {
+            throttle: 0.4,
+            steer: 0.5,
+            brake: 0.0,
+        },
+    )
+    .unwrap();
+    sim.step(60);
+    let driven = poses_of(&sim);
+    assert!((driven[0].steer_deg - 22.5).abs() < 1.0, "{driven:?}");
+    assert!((driven[1].steer_deg - 22.5).abs() < 1.0, "{driven:?}");
+    assert_eq!(driven[2].steer_deg, 0.0);
+    assert_eq!(driven[3].steer_deg, 0.0);
+    assert!(
+        driven
+            .iter()
+            .all(|p| p.spin_deg > 0.0 && p.spin_deg < 360.0),
+        "{driven:?}"
+    );
+    let going = placed(world.clone(), &sim);
+    let drive = drawn(&mut r, &going, driven.clone());
+    save("render-wheels-tyres-driven.png", &drive);
+    // The same body with the wheels straight: round the front left wheel the steering shows.
+    let straight = |pose: &WheelPose| WheelPose {
+        steer_deg: 0.0,
+        ..*pose
+    };
+    let unsteered = drawn(&mut r, &going, driven.iter().map(straight).collect());
+    let fl = pixel_of(&drive, &SIDE, centre_of(&going, 1, &driven[1]));
+    assert!(
+        changed_near(&drive, &unsteered, fl, 40) > 100,
+        "the front wheel steers: {}",
+        changed_near(&drive, &unsteered, fl, 40)
+    );
+    // And with every wheel turned back half a spoke's share: round the rear left wheel, which
+    // only rolls, the spokes are between those of the picture.
+    let unrolled = |pose: &WheelPose| WheelPose {
+        spin_deg: pose.spin_deg - 36.0,
+        ..*pose
+    };
+    let halted = drawn(&mut r, &going, driven.iter().map(unrolled).collect());
+    let rl = pixel_of(&drive, &SIDE, centre_of(&going, 3, &driven[3]));
+    assert!(
+        changed_near(&drive, &halted, rl, 30) > 150,
+        "the rear wheel rolls: {}",
+        changed_near(&drive, &halted, rl, 30)
     );
 }

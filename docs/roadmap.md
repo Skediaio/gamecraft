@@ -108,6 +108,12 @@ found these gaps, now part of the milestones named:
   angle with grip per surface; an engine, a clutch, gears, differentials that lock and four-wheel
   drive; soft ground in which a wheel sinks, leaves ruts and gets stuck. Five steps, the last an
   example game: `design/vehicle-dynamics.md`. Bodies that deform are a later question there.
+  **Step 1, suspension and tyres that hold air, is done (2026-12-04)**: our own wheel model stepped eight times in a tick, springs and dampers
+  with real numbers behind a fence that refuses by name, bump stops, anti-roll bars, the wheel's
+  mass, tyres as springs of air that squash by their pressure and strike the rim when soft, a
+  body that holds still at rest to the bit, the library's ray-cast controller retired, and the
+  oracles of `design/vehicle-dynamics.md` (*As built*) in tests, in the engine's commands and in
+  the `vehicle-suspension-drop` scene, equal natively and in wasm. Steps 2 to 5 are open.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 

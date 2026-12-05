@@ -1361,16 +1361,27 @@ const BODY_FIELDS: &[Field] = &[
 const VEHICLE_FIELDS: &[Field] = &[
     field(
         "wheels",
-        "[{position, radius_m, suspension_m, stiffness, damping, friction_slip, drive, steer}]",
+        "[{position, radius_m, suspension_m, stiffness, damping, friction_slip, drive, steer, \
+        spring_n_per_m, bump_n_s_per_m, rebound_n_s_per_m, travel_m, bump_stop_m, \
+        wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, \
+        tyre_damping_n_s_per_m}]",
         None,
         "Required, 1 to 32. The wheels in the entity's own frame: `position` [x, y, z] from \
          its base (required); `radius_m` 0.01 to 50 (left out 0.35); `suspension_m` the \
-         spring's rest length, 0.01 to 50 (0.3): the wheel hangs a ray of that length and its \
-         radius below its position, and the spring travels as far each way; `stiffness` above \
-         0 to 2000, newtons per kilogram of body per metre of compression (30); `damping` 0 \
-         to 100 per metre per second (5); `friction_slip` above 0 to 100, how hard the tyre \
-         grips for its load (10.5); `drive` the engine turns it (false); `steer` it steers \
-         (false). A wheel rolls towards the entity's -z, its facing.",
+         spring's rest length, 0.01 to 50 (0.3): the wheel hangs that far and its radius below \
+         its position, and the spring travels as far each way; `stiffness` above 0 to 10000, \
+         newtons per kilogram of body per metre of compression (30); `damping` 0 to 500 per \
+         metre per second (5); `friction_slip` above 0 to 100, how hard the tyre grips for its \
+         load (10.5); `drive` the engine turns it (false); `steer` it steers (false). A wheel \
+         is a ray and a spring until it is given a tyre: `wheel_mass_kg` 1 to 2000 (35), \
+         `tyre_pressure_kpa` 0 to 1500 (220), `tyre_width_m` 0.05 to 2 (0.205), \
+         `tyre_sidewall_m` 0.02 to 1, below the radius (0.123) and `tyre_damping_n_s_per_m` 0 \
+         to 5000 (200); any of them gives it one, and its strut then takes `spring_n_per_m` \
+         above 0 to 1e8 (the stiffness for each kilogram of the body), `bump_n_s_per_m` and \
+         `rebound_n_s_per_m` 0 to 1e6 (the damping for each kilogram), `travel_m` above 0 to \
+         50 (the rest length) and `bump_stop_m` above 0 and below the travel (0.05): over that \
+         distance before full compression the spring stiffens up to twenty times. A wheel \
+         rolls towards the entity's -z, its facing.",
     ),
     field(
         "max_steer_deg",
@@ -1430,6 +1441,24 @@ const VEHICLE_FIELDS: &[Field] = &[
         None,
         "What a player beside the vehicle is shown for `interact`, at most 2000 characters. \
          Left out: \"Get in\". Only written when set.",
+    ),
+    field(
+        "wheel_substeps",
+        "number",
+        None,
+        "How many steps the wheels take in each tick of the simulation, 1 to 32: the springs, \
+         the dampers and the tyres are stepped this many times between two steps of the body, \
+         so a stiffer spring or a heavier wheel can be stable. Left out: 8. Written only when \
+         not the default.",
+    ),
+    field(
+        "anti_roll",
+        "[{wheels, n_per_m}]",
+        None,
+        "The anti-roll bars, 0 to 16: `wheels` the places [i, j] of the two wheels of an axle \
+         in `wheels`, a wheel on at most one bar; `n_per_m` 0 to 1e8, the force the bar adds to \
+         each of its two wheels, in newtons per metre their springs are compressed \
+         differently. Left out: none. Not written while empty.",
     ),
 ];
 
@@ -1895,8 +1924,9 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "vehicle",
         summary: "A vehicle carries the entity's `body` on wheels that are data, while a \
-                  simulation runs: each wheel a ray below its position, a spring and a damper \
-                  pushing the body, a tyre that grips for its load. The entity needs a `body`, \
+                  simulation runs: each wheel below its position on a spring and a damper that \
+                  push the body, a ray without a tyre, or a wheel of its own mass on a pneumatic \
+                  tyre that squashes under its load and grips for it. The entity needs a `body`, \
                   and its shape or model is the chassis. sim.input drives it by its own id with \
                   `throttle`, `steer` and `brake`, or a character seated in a driver's seat \
                   (vehicle.enter, vehicle.exit); vehicle.add, vehicle.set, vehicle.remove and \
@@ -1905,12 +1935,27 @@ const KINDS: &[Kind] = &[
         fields: VEHICLE_FIELDS,
         minimal: || json!({"type": "vehicle", "wheels": [{"position": [0.0, 0.0, -1.0]}]}),
         example: || {
+            let tyre = json!({"tyre_pressure_kpa": 240.0, "wheel_mass_kg": 30.0, "tyre_width_m": 0.225,
+                "tyre_sidewall_m": 0.11, "tyre_damping_n_s_per_m": 200.0, "spring_n_per_m": 36000.0,
+                "bump_n_s_per_m": 4000.0, "rebound_n_s_per_m": 5000.0, "travel_m": 0.25,
+                "bump_stop_m": 0.05});
+            let wheel = |position: [f64; 3], steer: bool, drive: bool| {
+                let mut wheel = tyre.clone();
+                if let Some(object) = wheel.as_object_mut() {
+                    object.insert("position".to_string(), json!(position));
+                    object.insert("steer".to_string(), json!(steer));
+                    object.insert("drive".to_string(), json!(drive));
+                }
+                wheel
+            };
             json!({"type": "vehicle", "wheels": [
-            {"position": [-0.8, 0.0, -1.3], "steer": true},
-            {"position": [0.8, 0.0, -1.3], "steer": true},
-            {"position": [-0.8, 0.0, 1.3], "drive": true},
-            {"position": [0.8, 0.0, 1.3], "drive": true}
-        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "seats": [
+            wheel([-0.8, 0.0, -1.3], true, false),
+            wheel([0.8, 0.0, -1.3], true, false),
+            wheel([-0.8, 0.0, 1.3], false, true),
+            wheel([0.8, 0.0, 1.3], false, true)
+        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "wheel_substeps": 12, "anti_roll": [
+            {"wheels": [0, 1], "n_per_m": 60000.0}
+        ], "seats": [
             {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
             {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
         ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck"})
