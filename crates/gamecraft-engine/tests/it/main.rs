@@ -49,6 +49,7 @@ mod panic_hunt;
 mod parts_cmds;
 mod pause_menu;
 mod penetration;
+mod physics_queries;
 mod plate_wear;
 mod play_cmds;
 mod prefab_children;

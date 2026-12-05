@@ -417,13 +417,15 @@ fn every_listed_example_runs() {
             || id == "hud.check"
             || id == "timer.start"
             || id == "timer.stop"
+            || id == "query.shape_cast"
+            || id == "query.overlap"
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
         // The body commands' examples need a body on the example world's crate (the
         // example world has none: giving it one would change its hash), and the play
-        // ones a running simulation.
-        if id.starts_with("body.") {
+        // ones a running simulation; so does `query.contacts`.
+        if id.starts_with("body.") || id == "query.contacts" {
             let mut world = fresh.session().document().clone();
             world
                 .entity_mut(gamecraft_world::EntityId(1))
@@ -432,7 +434,10 @@ fn every_listed_example_runs() {
                     gamecraft_world::Body::default(),
                 ));
             fresh.session_mut().replace_document(world);
-            if matches!(id, "body.set_velocity" | "body.impulse" | "body.teleport") {
+            if matches!(
+                id,
+                "body.set_velocity" | "body.impulse" | "body.teleport" | "query.contacts"
+            ) {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }

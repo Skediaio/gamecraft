@@ -220,6 +220,7 @@ use std::sync::Arc;
 use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
+use gamecraft_world::layers::LayerTable;
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
     Entity, EntityId, FireMode, Ground, HeightField, Launcher, LoadFactors, Part, PartRole,
@@ -254,6 +255,7 @@ mod parts;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
+mod queries;
 pub mod ray;
 mod solid;
 pub mod sound;
@@ -282,7 +284,11 @@ pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MP
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
-pub use physics::{Dynamic, Impulse, Kind, Material, Pose, Shape, Velocity};
+pub use physics::{
+    Dynamic, Groups, Impulse, Kind, Material, Pose, Probe, Shape, Strike, Touch, Velocity, meet,
+    on_layers,
+};
+pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -298,6 +304,13 @@ pub use zones::Spot;
 
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
+
+/// Whether `entity` is a solid the physics gives a fixed collider: a `shape` with `solid`, or
+/// a `model` with collider boxes (once the host handed its parts over). Not a character, and
+/// not a body (its collider moves with it: [`Sim::is_body`]).
+pub fn is_solid(world: &World, entity: &Entity) -> bool {
+    colliders::fixed(world, entity).is_some()
+}
 
 /// Simulation ticks per second.
 pub const TICK_HZ: u32 = 60;
@@ -1032,6 +1045,14 @@ pub struct Sim {
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
     rigids: Vec<EntityId>,
+    /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
+    /// made at every take-over.
+    layers: LayerTable,
+    /// The pairs (lower id, higher id) that touched after the tick before, among which a
+    /// body asked for events: what the `contact` events of a tick are read against. `None`
+    /// when nothing is known (the tick after bodies began asking for events): pairs are
+    /// remembered then, and no event is raised.
+    touching_before: Option<BTreeSet<(EntityId, Option<EntityId>)>>,
     /// The entities with a fixed collider in the physics world, in id order: the solid
     /// shapes and models, from the moment the world has a dynamic body.
     statics: Vec<EntityId>,
@@ -1042,6 +1063,9 @@ pub struct Sim {
     waiting: Vec<Waiting>,
     /// The height field the terrain collider was made from.
     terrain_of: Option<Arc<HeightField>>,
+    /// The terrain kept for the queries in a world the physics holds no collider for, with
+    /// the field it was made from.
+    spare_terrain: Option<(Arc<HeightField>, physics::Standing)>,
     /// The pose of each rigid body as it was last written into its entity.
     written: BTreeMap<EntityId, physics::Pose>,
     /// What could not be done, as sentences an agent can act on.
@@ -1214,10 +1238,13 @@ impl Sim {
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
+            layers: LayerTable::default(),
+            touching_before: None,
             statics: Vec::new(),
             statics_made: false,
             waiting: Vec::new(),
             terrain_of: None,
+            spare_terrain: None,
             written: BTreeMap::new(),
             problems: Vec::new(),
             problems_dropped: 0,
@@ -3636,13 +3663,6 @@ impl Sim {
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
             let tests = Cell::new(0u64);
-            let around = Surroundings {
-                heights: self.heights.as_deref(),
-                solids: &self.solids,
-                index: &self.index,
-                tests: &tests,
-                water: &self.water,
-            };
             let mut vaults: Vec<EventKind> = Vec::new();
             // The lamps the `flashlight` action switched in this tick.
             let mut lamps: Vec<EventKind> = Vec::new();
@@ -3664,6 +3684,20 @@ impl Sim {
                 };
                 let Some(character) = entity.character() else {
                     continue;
+                };
+                // The bodies the layers keep from this character are no obstacles for its
+                // walk: out of the solids until it stepped.
+                let through =
+                    walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
+                for body in &through {
+                    self.solids.remove_body(*body);
+                }
+                let around = Surroundings {
+                    heights: self.heights.as_deref(),
+                    solids: &self.solids,
+                    index: &self.index,
+                    tests: &tests,
+                    water: &self.water,
                 };
                 let mut state = State {
                     position: entity.position,
@@ -3825,6 +3859,9 @@ impl Sim {
                 self.bodies.insert(id, next.body);
                 landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
                 pushes.extend(push);
+                for body in &through {
+                    self.solids.update_body(&self.world, *body);
+                }
             }
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
@@ -3876,6 +3913,7 @@ impl Sim {
                 self.physics.push_from_character(id, wanted);
             }
             self.step_rigids();
+            self.contact_hits();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
             for (id, speed_mps) in landings {
@@ -4917,10 +4955,23 @@ impl Sim {
         }
         self.index = index;
         self.sync_kits();
+        // The collision layers of the world just taken over, by bit.
+        self.layers = LayerTable::of(&self.world);
+        // Whether a body asks for contact events went from none to some: what touches then
+        // is not known to have begun, so nothing is raised for it.
+        let asks = |world: &World| world.entities().any(queries::asks_contacts);
+        if !asks(&running) && asks(&self.world) {
+            self.touching_before = None;
+        }
         // The physics world last: the rigid bodies from the world just taken over, then the
         // fixed colliders, which exist while a body does. `running` is the world before.
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
+        // Another table of layers gives every named layer another bit: every collider takes
+        // the layers its entity names now.
+        if running.physics != self.world.physics {
+            self.re_layer();
+        }
         self.takeover_reads = read;
         // What the change did to who treats or is treated (a character removed, one shown
         // down) is said now, between the ticks, as the tick that just ended.
@@ -5092,13 +5143,6 @@ impl Sim {
                 .is_some_and(|entity| entity.character().is_some())
         });
         let tests = Cell::new(0);
-        let around = Surroundings {
-            heights: self.heights.as_deref(),
-            solids: &self.solids,
-            index: &self.index,
-            tests: &tests,
-            water: &self.water,
-        };
         let mut riders = BTreeMap::new();
         for (&id, body) in &self.bodies {
             let Some(entity) = self.world.entity(id) else {
@@ -5107,19 +5151,37 @@ impl Sim {
             let Some(character) = entity.character() else {
                 continue;
             };
+            let groups = self.groups_of(entity);
             self.physics.place_character(
                 id,
                 entity.position,
                 character.radius_m,
                 body.posture.collider_height(character),
+                groups,
             );
+            // A body the layers keep from this character cannot be what it stands on.
+            let through = walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
+            for body in &through {
+                self.solids.remove_body(*body);
+            }
+            let around = Surroundings {
+                heights: self.heights.as_deref(),
+                solids: &self.solids,
+                index: &self.index,
+                tests: &tests,
+                water: &self.water,
+            };
             if body.grounded
                 && let Some(support) = around.riding(entity.position, character.radius_m)
                 && let Ok(pose) = self.physics.pose(support)
             {
                 riders.insert(id, (support, pose.position));
             }
+            for body in &through {
+                self.solids.update_body(&self.world, *body);
+            }
         }
+        self.solid_tests = self.solid_tests.saturating_add(tests.get());
         riders
     }
 
@@ -5127,21 +5189,27 @@ impl Sim {
     /// solid that moved into anyone's movement footprint during the rigid-body step.
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
         let tests = Cell::new(0);
-        let around = Surroundings {
-            heights: self.heights.as_deref(),
-            solids: &self.solids,
-            index: &self.index,
-            tests: &tests,
-            water: &self.water,
-        };
         for (&id, body) in &mut self.bodies {
-            let Some(entity) = self.world.entity_mut(id) else {
+            let Some((character, position)) = self.world.entity(id).and_then(|entity| {
+                entity
+                    .character()
+                    .map(|character| (character, entity.position))
+            }) else {
                 continue;
             };
-            let Some(character) = entity.character() else {
-                continue;
+            // The bodies the layers keep from this character do not make room for it: out of
+            // the solids until it was carried.
+            let through = walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
+            for body in &through {
+                self.solids.remove_body(*body);
+            }
+            let around = Surroundings {
+                heights: self.heights.as_deref(),
+                solids: &self.solids,
+                index: &self.index,
+                tests: &tests,
+                water: &self.water,
             };
-            let position = entity.position;
             let support = riders.get(&id).and_then(|&(support, previous)| {
                 let pose = self.physics.pose(support).ok()?;
                 Some((support, previous, pose.position))
@@ -5159,10 +5227,15 @@ impl Sim {
                 &body.posture,
                 support.map(|(id, _, _)| id),
             );
-            entity.position = position;
+            if let Some(entity) = self.world.entity_mut(id) {
+                entity.position = position;
+            }
             if landed && body.velocity[1] <= 0.0 {
                 body.grounded = true;
                 body.velocity[1] = 0.0;
+            }
+            for body in &through {
+                self.solids.update_body(&self.world, *body);
             }
         }
         self.solid_tests = self.solid_tests.saturating_add(tests.get());
@@ -5197,9 +5270,33 @@ impl Sim {
         }
     }
 
+    /// The terrain for the queries in a world the physics holds no collider for: the shape the
+    /// terrain's collider is made from, kept apart from the physics world so that nothing is
+    /// inserted in it behind the simulation's back. Made again when the ground is another
+    /// field than the one it was made from.
+    fn keep_spare_terrain(&mut self) {
+        let Some(field) = self.heights.clone() else {
+            self.spare_terrain = None;
+            return;
+        };
+        if self
+            .spare_terrain
+            .as_ref()
+            .is_some_and(|(from, _)| Arc::ptr_eq(from, &field))
+        {
+            return;
+        }
+        // A ground the library refuses is not kept: the sentence is said by the terrain the
+        // physics gets once a body is there.
+        self.spare_terrain = physics::Physics::spare_terrain(&field)
+            .ok()
+            .map(|standing| (Arc::clone(&field), standing));
+    }
+
     /// Takes the fixed colliders out of the physics world: what a world without a dynamic
     /// body keeps of its solids.
     fn drop_statics(&mut self) {
+        self.keep_spare_terrain();
         self.physics.retain_characters(|_| false);
         if self.statics_made {
             self.physics.remove_statics();
@@ -5271,10 +5368,13 @@ impl Sim {
             self.solids.update_body(&self.world, id);
         }
         if !self.physics.has_dynamic() {
-            // Nothing steps and nothing collides: the fixed colliders are not kept.
+            // Nothing steps and nothing collides: the fixed colliders are not kept. The
+            // queries still answer for the ground, off a terrain kept apart
+            // ([`Sim::keep_spare_terrain`]).
             self.drop_statics();
             return;
         }
+        self.spare_terrain = None;
         self.sync_terrain();
         self.sync_statics(before, touched);
     }
@@ -5315,6 +5415,8 @@ impl Sim {
             let again = !built && unchanged;
             self.physics.remove(id);
             self.written.remove(&id);
+            // What it meets: its collision layers, given as soon as it exists.
+            let groups = self.groups_of(entity);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
                 self.physics
                     .add_dynamic(
@@ -5328,6 +5430,7 @@ impl Sim {
                         },
                         spec.material,
                     )
+                    .and_then(|()| self.physics.set_groups(id, groups))
                     .map(|()| spec.pose)
             });
             match made {
@@ -5540,12 +5643,15 @@ impl Sim {
             friction: colliders::FIXED_FRICTION,
             restitution: 0.0,
         };
+        // What it meets: the entity's collision layers.
+        let groups = self.groups_of(entity);
         let made = match fixed {
             colliders::Fixed::Shape { pose, shape, at } => {
                 self.physics.add_fixed(id, pose, shape, at, material)
             }
             colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
-        };
+        }
+        .and_then(|()| self.physics.set_groups(id, groups));
         match made {
             Ok(()) => insert_sorted(&mut self.statics, id),
             Err(why) => self.problem(why.to_string()),
@@ -6643,6 +6749,44 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
 }
 
 /// Whether the sorted list of ids holds `id`.
+/// The bodies a character's walk takes no notice of, by the collision layers: those whose
+/// `collision` component and the character's do not let each other through. They are no
+/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
+/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+fn walked_through(
+    world: &World,
+    layers: &LayerTable,
+    rigids: &[EntityId],
+    solids: &solid::Solids,
+    character: EntityId,
+) -> Vec<EntityId> {
+    let Some(entity) = world.entity(character) else {
+        return Vec::new();
+    };
+    let mine = layers.masks(entity.collision());
+    let mine = Groups {
+        on: mine.on,
+        with: mine.with,
+    };
+    rigids
+        .iter()
+        .copied()
+        .filter(|id| {
+            solids.moving(*id).is_some()
+                && world.entity(*id).is_some_and(|body| {
+                    let its = layers.masks(body.collision());
+                    !physics::meet(
+                        mine,
+                        Groups {
+                            on: its.on,
+                            with: its.with,
+                        },
+                    )
+                })
+        })
+        .collect()
+}
+
 fn sorted_has(list: &[EntityId], id: EntityId) -> bool {
     list.binary_search(&id).is_ok()
 }

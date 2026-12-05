@@ -176,7 +176,7 @@ fn session_for(name: &str, scope: Scope) -> Session {
         s
     } else if name.starts_with(NEEDS_PARTS) {
         session_with_parts(scope == Scope::Play)
-    } else if name.starts_with(NEEDS_BODY) {
+    } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
