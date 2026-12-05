@@ -416,7 +416,7 @@ fn a_prefab_file_without_its_version_is_version_1_and_is_saved_with_it() {
     let text = &saving.plan.writes["prefabs/crate.json"];
     assert!(
         text.starts_with(
-            "{\n  \"gamecraft_prefab\": 1,\n  \"id\": \"crate\",\n  \"name\": \"Box\"\n}\n"
+            "{\n  \"gamecraft_prefab\": 1,\n  \"id\": \"crate\",\n  \"name\": \"Box\",\n"
         ),
         "{text}"
     );
@@ -460,6 +460,25 @@ fn a_removal_marker_says_the_prefab_files_version() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("a removal is"), "{e}");
+    // Written too: a prefab of a pack below that the world loses is removed by a marker that
+    // says the version first, and the marker reads back as the removal it is.
+    let both = |above: PackSource| packs(vec![("tiny", base.clone()), ("above", above)]);
+    let (project, mut world) = Project::load("above", &both(above.clone()), None).unwrap();
+    assert!(world.prefab("crate").is_some());
+    world.remove_prefab("crate").unwrap();
+    let saving = project.plan_save(&world).unwrap();
+    let marker = &saving.plan.writes["prefabs/crate.json"];
+    assert!(
+        marker.starts_with("{\n  \"gamecraft_prefab\": 1,\n"),
+        "{marker}"
+    );
+    assert!(marker.contains("\"removed\": true"), "{marker}");
+    let mut saved = above;
+    saved
+        .files
+        .insert("prefabs/crate.json".into(), marker.clone());
+    let (_, world) = Project::load("above", &both(saved), None).unwrap();
+    assert!(world.prefab("crate").is_none());
 }
 
 #[test]
@@ -582,7 +601,7 @@ fn a_vector_file_of_a_newer_version_is_refused_naming_both_versions_and_the_engi
 #[test]
 fn a_joint_map_without_its_version_is_version_1() {
     // The engine never writes the file. The key sits beside the entries, which are the map.
-    const SAID: &str = r#"{"gamecraft_joint_map": 1, "hips": "pelvis", "spine_01": "spine"}"#;
+    const SAID: &str = r#"{"gamecraft_joint_map": 1, "hips": "pelvis", "spine_02": "spine_01"}"#;
     let read = |text: &str| {
         let mut problems = Vec::new();
         let map = rig_check::read_joint_map(text.as_bytes(), &mut problems).unwrap();

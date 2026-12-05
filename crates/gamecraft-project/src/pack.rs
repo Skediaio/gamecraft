@@ -8,9 +8,27 @@ use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
 use crate::{AMMO_FILE, AmmoCatalog, ProjectError};
+use gamecraft_world::format::Format;
 use gamecraft_world::{Component, Prefab, TerrainEdit, validate_ammo_refs};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The key that holds the format version of a prefab file.
+pub const PREFAB_KEY: &str = "gamecraft_prefab";
+/// The version of the prefab file format this engine reads and writes (`gamecraft_prefab`).
+pub const PREFAB_VERSION: u32 = 1;
+
+/// The prefab file format: its version key, the version this engine writes
+/// ([`PREFAB_VERSION`]) and the steps from older versions. Every file ever written is version
+/// 1, so there are no steps; a file without the key is version 1 too (`docs/design/formats.md`).
+/// The version is the file's, not the prefab's: a prefab is the same, without a key of its
+/// own, in the world document, which has its version.
+pub const PREFAB_FILE_FORMAT: Format = Format {
+    kind: "a prefab file",
+    key: PREFAB_KEY,
+    current: PREFAB_VERSION,
+    steps: &[],
+};
 
 /// Most layer files in one world of one pack.
 pub const MAX_LAYERS: usize = 1024;
@@ -245,17 +263,28 @@ pub(crate) fn parse_pack(
     Ok(pack)
 }
 
-/// A prefab file whose name says `id`.
+/// A prefab file whose name says `id`: its format version first ([`PREFAB_FILE_FORMAT`]: a
+/// file without the key is version 1, a newer one is refused whole), then a marker that removes
+/// the prefab, or the prefab itself as the world document holds it, without the key.
 fn prefab_entry(text: &str, file: &str, id: &str) -> Result<PrefabEntry, ProjectError> {
-    let value: Value = serde_json::from_str(text)
+    let mut value: Value = serde_json::from_str(text)
         .map_err(|e| ProjectError::in_file(file, format!("not valid JSON: {e}")))?;
+    if let Value::Object(map) = &mut value {
+        PREFAB_FILE_FORMAT
+            .read(map)
+            .map_err(|e| ProjectError::in_file(file, e))?;
+        map.remove(PREFAB_KEY);
+    }
     if let Some(removed) = value.get("removed") {
         let only_id = value.as_object().is_some_and(|m| m.len() == 2)
             && value.get("id").and_then(Value::as_str) == Some(id);
         if removed != &Value::Bool(true) || !only_id {
             return Err(ProjectError::in_file(
                 file,
-                format!("a removal is exactly {{\"id\": \"{id}\", \"removed\": true}}"),
+                format!(
+                    "a removal is exactly {{\"id\": \"{id}\", \"removed\": true}}, besides \
+                     the format key `{PREFAB_KEY}`"
+                ),
             ));
         }
         return Ok(PrefabEntry::Removed);

@@ -33,6 +33,7 @@
 
 use crate::spec::nearest;
 use gamecraft_sim::actions::{is_action_name, is_group_name};
+use gamecraft_world::format::Format;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,8 +42,17 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const CONTROLS_FILE: &str = "controls.json";
 /// What a controls file says it is: `{"gamecraft_controls": 1, "bindings": {...}}`.
 pub const FILE_KEY: &str = "gamecraft_controls";
-/// The version of the controls file this reads and writes.
-pub const FILE_VERSION: u64 = 1;
+/// The version of the controls file this reads and writes (`gamecraft_controls`).
+pub const FILE_VERSION: u32 = 1;
+/// The controls file format: its version key ([`FILE_KEY`]), the version this engine writes
+/// ([`FILE_VERSION`]) and the steps from older versions. Every file ever written is version 1,
+/// so there are no steps; a file without the key is version 1 too (`docs/design/formats.md`).
+pub const FILE_FORMAT: Format = Format {
+    kind: "a controls file",
+    key: FILE_KEY,
+    current: FILE_VERSION,
+    steps: &[],
+};
 /// The key of the bindings in a controls file.
 pub const BINDINGS_KEY: &str = "bindings";
 /// The key of the actions a controls file declares.
@@ -1831,6 +1841,11 @@ impl Layer {
                 value_kind(value)
             ));
         };
+        // The format version comes first ([`FILE_FORMAT`]), so a file of another version is
+        // refused as such, whatever keys it has, never as an unknown key; a file without the
+        // key is version 1.
+        let mut object = object.clone();
+        FILE_FORMAT.read(&mut object).map_err(|e| e.to_string())?;
         for key in object.keys() {
             if !matches!(
                 key.as_str(),
@@ -1845,15 +1860,6 @@ impl Layer {
                         ),
                     },
                 );
-            }
-        }
-        match object.get(FILE_KEY).and_then(Value::as_u64) {
-            Some(FILE_VERSION) => {}
-            _ => {
-                return Err(format!(
-                    "`{FILE_KEY}` must be {FILE_VERSION} (the version of the controls file \
-                     this reads)"
-                ));
             }
         }
         let mut layer = Layer::new();
@@ -4242,7 +4248,7 @@ mod tests {
         );
         assert!(
             bad(r#"{"gamecraft_controls": 2, "bindings": {}}"#)
-                .contains("`gamecraft_controls` must be 1")
+                .contains("gamecraft_controls (the format version of a controls file) is 2")
         );
         assert!(
             bad(r#"{"gamecraft_controls": 1, "binding": {}}"#)

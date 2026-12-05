@@ -5154,3 +5154,50 @@ the drawn weapon, in the third person too, and the first person hands nothing ov
 posture: a hash change for every run with loose parts fired from a crouched or lying body
 (their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
 call. `design/clips.md`, *Open*.
+
+### 2026-12-05: Every reader is on the one format framework; a typed reader refuses by version first
+
+M11's open item, "a version key for the other readers". The audit of every file the engine
+opens (`design/formats.md`, the table) found five readers already on the framework and absent
+from the table (HUD profiles, inventory layouts, map notes, the bundled-game marker, beside the
+three documents), five with a check of their own (layer files, terrain edits, the bake record,
+the journal, controls) and five without a key (prefab files, licence records, `ammo.json`, a
+sheet's vector file, a model's joint map). Localisation is not on the integration branch of the
+day, so there is no locale file; graphs and music are fields of `world.json`.
+
+- **All of them are on `gamecraft_world::format::Format`.** A file without the key is version 1,
+  a newer one is refused with the framework's sentence, and the writers write the current
+  version. No state hash moved: the key of a prefab file is the file's, written by a wrapper
+  around the prefab and never by `Prefab`, which the hashed world document holds.
+- **A typed reader refuses by its version first.** A layer file, the journal and the ammunition
+  catalog are read typed and in one pass, which each needs (serde's line and column in a layer
+  file's refusals, a round's `meta` as its own text, a million journal entries), so they are not
+  parsed as a value first. A file the typed reader cannot read is looked at for its version
+  before anything else: when that is what is wrong with it (newer, or not a version), the
+  framework's sentence is the error and nothing else of the file is reported; when the file is
+  older, it goes through the value path and the steps; else the reader's own sentence, as it
+  always was. A well-formed file pays nothing.
+- **An explicit `null` is not an absent key** (`gamecraft_world::format::present`): a typed
+  reader's probe reads it as a value, which the framework refuses as not a version. The world
+  document's own probe still reads it as an absent key; it is left as it was, to keep this
+  change out of the hashed document's reader. Open.
+- **The bake record keeps its two formats and gains the step it never had.** Format 1 held the
+  layers and the terrain edits; format 2 adds the `prefabs` the bake makes. A record of format 1
+  cannot say which prefabs the bake made, and no step can put it in: the step changes no key and
+  only refuses a record of format 1 that has `prefabs`. The reader keeps what the format does
+  not say (such a record has no prefabs, and the next bake takes every prefab its script makes
+  again as the last bake's), and since format 2 must say which prefabs the bake made, a
+  first-format record is written as one again. It is the one writer that does not write the
+  current version: format 2 cannot say "not tracked" except by a text the engine of the day
+  before refuses.
+- **A joint map's key sits beside its entries.** The file is a bare object of names, and a file
+  without the key is version 1. An engine of before this change reads the key as an entry, says
+  so in its problems and leaves it out.
+- **A prefab file gets version 1 with no step**: no prefab layout change was pending, so there
+  is nothing to bring up.
+- **Readers without a writer** (`ammo.json`, a vector file, a joint map: the engine never writes
+  them, a pack brings them) have no round trip; they know the key so that the day their layout
+  changes the version moves and a step is written, as for any other file.
+- **The unknown-key hint is not added** to the refusals of the journal, a layer file and a
+  controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
+  are. Open.

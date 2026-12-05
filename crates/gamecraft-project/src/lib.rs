@@ -68,12 +68,14 @@ mod terrain;
 mod text;
 pub mod textures;
 
-pub use ammo::{AMMO_FILE, AmmoCatalog, MAX_AMMO_ENTRIES, NamedLoadout};
-pub use assets::{
-    ASSETS_DIR, AssetRecord, License, MAX_LICENSE_ID_CHARS, PROPRIETARY, PackAsset, RECORD_SUFFIX,
-    check_assets, credits, record_path,
+pub use ammo::{
+    AMMO_FILE, AMMO_FORMAT, AMMO_KEY, AMMO_VERSION, AmmoCatalog, MAX_AMMO_ENTRIES, NamedLoadout,
 };
-pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BakeRecord};
+pub use assets::{
+    ASSETS_DIR, AssetRecord, License, MAX_LICENSE_ID_CHARS, PROPRIETARY, PackAsset, RECORD_FORMAT,
+    RECORD_KEY, RECORD_SUFFIX, RECORD_VERSION, check_assets, credits, record_path,
+};
+pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BAKE_RECORD_FORMAT, BakeRecord};
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
@@ -82,7 +84,7 @@ pub use heightmap::{
     TILE_HEADER_BYTES, TILES_DIR, Tile, decode_tile, encode_tile, encode_tiles, read_elevation,
     read_tiles, tile_file_name, tile_path, tile_problem,
 };
-pub use layer::LAYER_FORMAT;
+pub use layer::{LAYER_FILE_FORMAT, LAYER_FORMAT};
 pub use lod::{
     DRAW_COVERAGE, Levels, LodDistances, LodOverride, LodSource, MIN_MODEL_SIZE_M,
     REFERENCE_FOV_Y_DEG, REFERENCE_HEIGHT_PX, SWITCH_COVERAGE, check_coverage, coarser_check,
@@ -102,7 +104,7 @@ pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
     ModelSummary, inspect, is_collider_name,
 };
-pub use pack::{MAX_LAYERS, PackSource};
+pub use pack::{MAX_LAYERS, PREFAB_FILE_FORMAT, PREFAB_KEY, PREFAB_VERSION, PackSource};
 pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
@@ -119,5 +121,5 @@ pub use sound_events::{
     MAX_LAYER_ENVIRONMENTS, MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent,
     SoundLayer,
 };
-pub use terrain::TERRAIN_EDITS_FORMAT;
+pub use terrain::{TERRAIN_EDITS_FILE_FORMAT, TERRAIN_EDITS_FORMAT};
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};
