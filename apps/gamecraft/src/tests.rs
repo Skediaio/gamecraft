@@ -4400,14 +4400,25 @@ fn the_window_plays_the_crack_of_a_round_and_then_its_blast() {
         game.frame(DT);
     }
     let names = played(&game);
-    assert!(names.len() >= 2, "{names:?}");
+    assert!(names.len() >= 3, "{names:?}");
     assert_eq!(names[0], "synth:crack", "the round passes first");
-    assert_eq!(names[1], "synth:blast", "then its report");
+    assert_eq!(
+        names[1], "synth:flyby",
+        "its going by, a breath after the crack"
+    );
+    assert_eq!(names[2], "synth:blast", "then its report");
     let cues = game.audio().played();
-    assert!(cues[0].when_s < cues[1].when_s, "{cues:?}");
     assert!(
-        cues[0].pan < -0.8 && cues[1].pan.abs() < 0.1,
+        cues[0].when_s < cues[1].when_s && cues[1].when_s < cues[2].when_s,
+        "{cues:?}"
+    );
+    assert!(
+        cues[0].pan < -0.8 && cues[2].pan.abs() < 0.1,
         "the crack from the left and above, the blast from behind: {cues:?}"
+    );
+    assert!(
+        cues[1].pan < -0.99 && cues[1].gain < cues[0].gain,
+        "the flyby hard to the left, where the round is nearest, and softer than the crack: {cues:?}"
     );
     assert!(cues.iter().all(|c| c.gain > 0.0 && c.gain <= 1.0));
     // Nobody is the host's ear while a character is followed: the ear is away.

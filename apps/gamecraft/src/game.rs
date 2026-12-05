@@ -1381,8 +1381,11 @@ impl Game {
     /// (`music.state`), which the window follows with its voices
     /// (`design/sound.md`, *Music and the mixer*). Nothing of it is in any state hash.
     pub fn mix_from_session(&mut self) {
-        // Where the listener is comes first: it asks the session, which is borrowed after.
+        // Where the listener is, and in what environment (the window's zones, on their grid:
+        // a frame never walks the world's entities), come first: they ask the session, which
+        // is borrowed after.
         let at = self.listener().map(|l| l.position);
+        let environment = at.map(|p| self.zones().environment_at(p).to_owned());
         let (buses, music, player): (Value, Value, Vec<(String, f32)>) = {
             let session = self.host.session();
             let player = session
@@ -1400,7 +1403,7 @@ impl Game {
                 .unwrap_or_default();
             (session.buses(), session.music(), player)
         };
-        let ambience = self.host.session_mut().ambience(at);
+        let ambience = self.host.session_mut().ambience(at, environment.as_deref());
         self.audio.set_buses(&buses);
         self.audio
             .music_follow(&music, self.host.session().current_world());

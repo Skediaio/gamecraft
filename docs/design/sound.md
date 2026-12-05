@@ -554,6 +554,8 @@ window plays them; the session says which sound at what share. Built 2026-12-05 
 - **The window plays** each layer whose share is above 0 or on its way up as a bed: a voice
   looping its files on its bus, its gain the layer's volume times its share, following the state
   every frame; at 0 and going nowhere the voice stops. A file that cannot be read is told once.
+  The window hands the listener's environment over with the point (from its own grid of zones,
+  *The lookup*): a frame never walks the world's entities for it, as a command's ask does.
 - **Not simulation state.** The layers are the pack's and what sounds is the listener's ears':
   the host hands the layers to the session as it hands the pack's samples to its bank, the
   crossfades are the session's mixer's, no state hash moves, no journal holds it, and

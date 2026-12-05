@@ -281,16 +281,29 @@ impl Mixer {
     }
 
     /// `audio.ambience.state`: each layer's share now and where it goes, by the weather of
-    /// `world` and the environment at `at` (outside every zone when `None`). A share that
+    /// `world` and the environment of the listener: `environment` when the host knows it (a
+    /// window keeps the zones on a grid), else the one at `at` (outside every zone when the
+    /// point is not known), which walks the zones of `world`: a command's ask, never a frame's.
+    /// A share that
     /// changed since this was last asked starts a crossfade from where it was: the window
     /// asks every frame, so a fade starts the frame the weather or the zone changes. What is
     /// remembered is the listener's ears' (a crossfade under way), never the world's.
-    pub(crate) fn ambience_json(&mut self, world: &World, at: Option<[f64; 3]>) -> Value {
+    pub(crate) fn ambience_json(
+        &mut self,
+        world: &World,
+        at: Option<[f64; 3]>,
+        environment: Option<&str>,
+    ) -> Value {
         let now = self.now();
         let at = at.filter(|p| p.iter().all(|c| c.is_finite()));
-        let environment = at.map_or_else(
-            || environment_outside_zones(world).to_owned(),
-            |p| environment_at(world, p).to_owned(),
+        let environment = environment.map_or_else(
+            || {
+                at.map_or_else(
+                    || environment_outside_zones(world).to_owned(),
+                    |p| environment_at(world, p).to_owned(),
+                )
+            },
+            str::to_owned,
         );
         let weather = &world.environment;
         let mut layers = Vec::with_capacity(self.ambience.len());

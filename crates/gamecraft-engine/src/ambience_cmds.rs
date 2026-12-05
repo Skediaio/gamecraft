@@ -54,7 +54,7 @@ fn state(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         Some(at) => Some(at),
         None => session.live().and_then(|sim| sim.ear()),
     };
-    let mut out = session.ambience(at);
+    let mut out = session.ambience(at, None);
     let none = out
         .get("layers")
         .and_then(Value::as_array)
