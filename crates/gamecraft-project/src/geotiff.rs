@@ -1176,22 +1176,17 @@ impl GeoFrame {
         Ok(self.to_world(easting, northing))
     }
 
-    /// The window's extent in world coordinates, to the outer edge of its outer samples (half
-    /// a spacing beyond them): `[x_min, x_max, z_min, z_max]`.
+    /// The window's extent in world coordinates: the square from its first to its last
+    /// sample in both directions, where the terrain gives ground: `[x_min, x_max, z_min,
+    /// z_max]`.
     pub fn extent(&self) -> [f64; 4] {
-        let half = self.spacing_m / 2.0;
         let [x0, z0] = self.to_world(self.first[0], self.first[1]);
         // The last sample lies east and south of the first, so at a larger x and z.
         let [x1, z1] = self.to_world(
             self.first[0] + f64::from(self.cols.saturating_sub(1)) * self.spacing_m,
             self.first[1] - f64::from(self.rows.saturating_sub(1)) * self.spacing_m,
         );
-        [
-            x0.min(x1) - half,
-            x0.max(x1) + half,
-            z0.min(z1) - half,
-            z0.max(z1) + half,
-        ]
+        [x0.min(x1), x0.max(x1), z0.min(z1), z0.max(z1)]
     }
 
     /// Whether a world position `[x, z]` lies over the window.

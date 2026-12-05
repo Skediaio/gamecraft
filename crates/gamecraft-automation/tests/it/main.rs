@@ -15,7 +15,16 @@ mod decals;
 mod docs;
 mod far_levels;
 mod files;
+#[path = "../geotiff/fixtures.rs"]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod fixtures;
 mod fuzz;
+mod geodata;
 mod geotiff;
 mod graphs;
 mod guide_examples;

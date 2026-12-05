@@ -11,6 +11,7 @@ use crate::assets::{HostAsset, read_pack_file, write_new};
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
 use crate::files::{Direction, mb, resolve};
+use crate::host::Access;
 use crate::host::Host;
 use crate::projects::{cell_size_param, resolve_dir, writable};
 use gamecraft_engine::{CommandSpec, ParamType as T, Session, param};
@@ -144,7 +145,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 param(
                     "dem_license",
                     T::Object,
-                    "The licence record of the DEM, written as assets/geodata/dem.license.json: \
+                    "The licence record of the DEM, written as assets/geodata/dem.json.license.json: \
                      {license, author, source_url, title?, changes?, copyright?} as \
                      asset.import's; the licence is any SPDX id, a `LicenseRef-<id>` or \
                      `proprietary`.",
@@ -154,7 +155,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                     "osm_license",
                     T::Object,
                     "The licence record of the extract, written as \
-                     assets/geodata/osm.license.json, in the same form (OpenStreetMap's is \
+                     assets/geodata/osm.json.license.json, in the same form (OpenStreetMap's is \
                      ODbL-1.0, credited to OpenStreetMap contributors). Required with `osm`.",
                 ),
             ],
@@ -206,6 +207,29 @@ const LICENCE_KEYS: &[&str] = &[
     "changes",
     "copyright",
 ];
+
+/// The DEM's file: a GeoTIFF, so `.tif` or `.tiff`; a name without the extension gets the
+/// one that exists, `.tif` first.
+fn dem_file(access: &Access, given: &str) -> Result<PathBuf, String> {
+    let extension = Path::new(given)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if matches!(extension, "tif" | "tiff") {
+        return resolve(access, given, Direction::Read, extension);
+    }
+    if !extension.is_empty() {
+        return Err(format!(
+            "`{given}`: a DEM is a GeoTIFF, a .tif or .tiff file"
+        ));
+    }
+    let tif = resolve(access, &format!("{given}.tif"), Direction::Read, "tif");
+    tif.or_else(|first| {
+        resolve(access, &format!("{given}.tiff"), Direction::Read, "tiff").map_err(|_| {
+            format!("`{given}`: neither {given}.tif nor {given}.tiff can be read: {first}")
+        })
+    })
+}
 
 /// The licence record of a `dem_license` or `osm_license` parameter.
 fn licence(p: &Fields, key: &str) -> Result<AssetRecord, String> {
@@ -287,8 +311,9 @@ impl Host {
                 None
             }
         };
-        let rules = rules_of(p)?;
-        let layers = layers_of(p, &rules)?;
+        let mut rules = rules_of(p)?;
+        rules.layers = layers_of(p, &rules)?;
+        let layers = rules.layers.clone();
         let cell_size = cell_size_param(p)?.flatten().unwrap_or(DEFAULT_CELL_SIZE_M);
 
         // The target must be new, and writable, before anything heavy is read.
@@ -312,12 +337,12 @@ impl Host {
         }
 
         // The DEM: the raster, its zone, the window that becomes the terrain.
-        let dem_path = resolve(&self.access, dem_given, Direction::Read, "tif")
-            .or_else(|_| resolve(&self.access, dem_given, Direction::Read, "tiff"))
-            .map_err(strip_owner)?;
+        let dem_path = dem_file(&self.access, dem_given)?;
         let dem_bytes = read_capped(&dem_path, dem_given, self.access.max_world_bytes())?;
-        let read = geotiff::read_geotiff(&dem_bytes, None, None)
-            .map_err(|e| format!("`dem`: {}", strip_owner(e)))?;
+        // The readers' errors are sentences (a CRS, a tag, a file); only `Fields` names its
+        // owner, and that prefix `strip_owner` removes.
+        let read =
+            geotiff::read_geotiff(&dem_bytes, None, None).map_err(|e| format!("`dem`: {e}"))?;
         let geotiff: GeoTiff = read.geotiff;
         let zone = geotiff.utm_zone().map_err(|e| format!("`dem`: {e}"))?;
         let whole = geotiff.frame().map_err(|e| format!("`dem`: {e}"))?;
@@ -555,7 +580,7 @@ impl Host {
 
     /// Reads an extract: streamed; the reader hashes and counts what it reads.
     fn read_extract(&self, given: &str) -> Result<Extract, String> {
-        let path = resolve(&self.access, given, Direction::Read, "osm").map_err(strip_owner)?;
+        let path = resolve(&self.access, given, Direction::Read, "osm")?;
         let meta =
             fs::symlink_metadata(&path).map_err(|e| format!("cannot read `{given}`: {e}"))?;
         if !meta.file_type().is_file() {
@@ -572,7 +597,7 @@ impl Host {
         }
         let file = fs::File::open(&path).map_err(|e| format!("cannot read `{given}`: {e}"))?;
         let mut reader = BufReader::with_capacity(1 << 20, file);
-        let data = osm::read_osm(&mut reader, given, &Default::default()).map_err(strip_owner)?;
+        let data = osm::read_osm(&mut reader, given, &Default::default())?;
         Ok(Extract {
             bytes: data.bytes,
             content: data.content,
@@ -607,7 +632,7 @@ impl Host {
             )
         })?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{relative} is not UTF-8"))?;
-        let source = GeoSource::parse(&text, &relative).map_err(strip_owner)?;
+        let source = GeoSource::parse(&text, &relative)?;
         let frame: GeoFrame = source
             .frame
             .and_then(|record| record.frame())
@@ -752,7 +777,10 @@ fn side_of(p: &Fields, geotiff: &GeoTiff, whole: &GeoFrame) -> Result<u32, Strin
         return Ok(side);
     };
     let intervals = (metres / whole.spacing_m).round();
-    if !(intervals.is_finite() && intervals >= 1.0) {
+    // An even number of intervals, at least two, so that the centre is a sample with room
+    // around it.
+    let even = intervals - intervals.rem_euclid(2.0);
+    if !even.is_finite() || even < 2.0 {
         return Err(format!(
             "`window_m` is {metres}: at {} m between samples that is no window; give at \
              least {}",
@@ -760,12 +788,6 @@ fn side_of(p: &Fields, geotiff: &GeoTiff, whole: &GeoFrame) -> Result<u32, Strin
             2.0 * whole.spacing_m
         ));
     }
-    // An even number of intervals, so that the centre is a sample.
-    let even = if intervals.rem_euclid(2.0) == 0.0 {
-        intervals
-    } else {
-        intervals - 1.0
-    };
     let side = even as u32 + 1;
     if side > HEIGHTMAP_SIDE_MAX {
         return Err(format!(

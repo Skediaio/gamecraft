@@ -428,12 +428,13 @@ impl<'a> Planner<'a> {
         Some(out)
     }
 
-    /// The ground under a world position, the position held inside the frame: 0 m where the
-    /// terrain gives none.
-    fn ground_at(&self, x: f64, z: f64) -> f64 {
+    /// The ground under a world position held inside the frame's samples (a corner or a
+    /// shore node a little past the edge takes the ground of the edge): `None` only where the
+    /// terrain gives none there (a hole in the raster).
+    fn ground_at(&self, x: f64, z: f64) -> Option<f64> {
         let [x0, x1, z0, z1] = self.extent;
         let (x, z) = (x.clamp(x0, x1), z.clamp(z0, z1));
-        (self.ground)(x, z).filter(|h| h.is_finite()).unwrap_or(0.0)
+        (self.ground)(x, z).filter(|h| h.is_finite())
     }
 
     /// Whether a world position lies over the frame.
@@ -629,11 +630,16 @@ impl<'a> Planner<'a> {
                 "building {id}: {problem}; the default height is used"
             ));
         }
-        let ground_y = rect
+        // A corner over a hole in the raster has no ground: the others decide.
+        let Some(ground_y) = rect
             .corners()
             .iter()
-            .map(|c| self.ground_at(c[0], c[1]))
-            .fold(f64::INFINITY, f64::min);
+            .filter_map(|c| self.ground_at(c[0], c[1]))
+            .reduce(f64::min)
+        else {
+            self.plan.count("buildings_without_ground");
+            return;
+        };
         // The box's x runs along the rectangle's axis: the yaw whose local +X is `axis`.
         let yaw = yaw_of(rect.axis[1], -rect.axis[0]).unwrap_or(0.0);
         self.plan.buildings.push(PlannedBuilding {
@@ -670,13 +676,18 @@ impl<'a> Planner<'a> {
             self.plan.count("water_too_small");
             return;
         }
-        // The surface: the median of the ground under the shore, sampled evenly.
+        // The surface: the median of the ground under the shore, sampled evenly; a sample
+        // over a hole in the raster has none and is left out.
         let stride = (open.len() / MAX_SHORE_SAMPLES).max(1);
         let mut shore: Vec<f64> = open
             .iter()
             .step_by(stride)
-            .map(|p| self.ground_at(p[0], p[1]))
+            .filter_map(|p| self.ground_at(p[0], p[1]))
             .collect();
+        if shore.len() < 3 {
+            self.plan.count("water_without_ground");
+            return;
+        }
         shore.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let middle = shore.len() / 2;
         let level = match (shore.get(middle), shore.get(middle.wrapping_sub(1))) {
@@ -725,7 +736,11 @@ impl<'a> Planner<'a> {
                 };
                 self.plan.roads.push(PlannedRoad {
                     id: way.id,
-                    position: [first[0], self.ground_at(first[0], first[1]), first[1]],
+                    position: [
+                        first[0],
+                        self.ground_at(first[0], first[1]).unwrap_or(0.0),
+                        first[1],
+                    ],
                     points: part
                         .iter()
                         .map(|p| [p[0] - first[0], p[1] - first[1]])

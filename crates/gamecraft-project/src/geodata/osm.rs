@@ -971,7 +971,7 @@ mod tests {
         read_osm(text.as_bytes(), "extract.osm", limits)
     }
 
-    fn way<'a>(data: &'a OsmData, id: i64) -> &'a OsmWay {
+    fn way(data: &OsmData, id: i64) -> &OsmWay {
         data.ways.iter().find(|w| w.id == id).unwrap()
     }
 
