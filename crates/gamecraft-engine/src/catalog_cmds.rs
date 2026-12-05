@@ -1710,7 +1710,7 @@ const KINDS: &[Kind] = &[
             {"position": [0.8, 0.0, -1.3], "steer": true},
             {"position": [-0.8, 0.0, 1.3], "drive": true},
             {"position": [0.8, 0.0, 1.3], "drive": true}
-        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "drag": 40.0})
+        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0})
         },
     },
 ];
