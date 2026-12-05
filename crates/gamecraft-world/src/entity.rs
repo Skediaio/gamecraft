@@ -6,8 +6,7 @@ use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Health,
     HitZone, HitZones, Interactable, Launcher, Light, MadeOf, Model, NavLink, Plant, Plates, Road,
-    Scale,
-    Shape, ShapeCollider, Water, Weapons, WorldError, Zone,
+    Scale, Shape, ShapeCollider, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};

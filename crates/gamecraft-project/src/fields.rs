@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 17] = [
+pub(crate) const WORLD_KEYS: [&str; 18] = [
     "gamecraft_world",
     "name",
     "seed",
