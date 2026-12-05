@@ -65,6 +65,10 @@ pub struct TileInput<'a> {
     /// fine), in id order: their ladders and vaults are placed on the tile
     /// ([`crate::tile::TileMesh::build`]).
     pub links: &'a [EntityId],
+    /// The entities with a `door` component that may lie in the tile (a superset is fine),
+    /// in id order: the way through each is placed on the tile of its panel
+    /// ([`crate::tile::TileMesh::build`]).
+    pub doors: &'a [EntityId],
 }
 
 /// A walkable column of the tile, as the polygons are cut from: the column, the height of its
@@ -752,6 +756,7 @@ mod tests {
             candidates: ids,
             water: &[],
             links: &[],
+            doors: &[],
         }
     }
 

@@ -196,16 +196,19 @@ impl Can {
         vault: true,
     };
 
-    /// Whether the agent crosses links of `kind`.
+    /// Whether the agent crosses links of `kind`. Never a door: a door is not a capability
+    /// but a state of the world, and a search takes the doors it may open apart
+    /// ([`find_path_opening`]).
     pub fn has(self, kind: LinkKind) -> bool {
         match kind {
             LinkKind::Drop => self.drop,
             LinkKind::Ladder => self.ladder,
             LinkKind::Vault => self.vault,
+            LinkKind::Door => false,
         }
     }
 
-    /// With `kind` crossed or not.
+    /// With `kind` crossed or not. A door is nothing to say here.
     pub fn with(self, kind: LinkKind, yes: bool) -> Can {
         match kind {
             LinkKind::Drop => Can { drop: yes, ..self },
@@ -214,12 +217,15 @@ impl Can {
                 ..self
             },
             LinkKind::Vault => Can { vault: yes, ..self },
+            LinkKind::Door => self,
         }
     }
 
     /// The kinds it crosses, in the order the answers list them.
     pub fn kinds(self) -> impl Iterator<Item = LinkKind> {
-        LinkKind::ALL.into_iter().filter(move |k| self.has(*k))
+        LinkKind::ALL
+            .into_iter()
+            .filter(move |k| *k != LinkKind::Door && self.has(*k))
     }
 
     /// The kinds as three bits: drop 1, ladder 2, vault 4.
@@ -863,7 +869,10 @@ mod tests {
         assert_eq!(all.bits(), 7);
         assert_eq!(Can::from_bits(7), all);
         assert_eq!(Can::from_bits(8), Can::NONE);
-        assert_eq!(all.kinds().collect::<Vec<_>>(), LinkKind::ALL.to_vec());
+        // A door is no capability: whoever may open it crosses it, and the kinds do not
+        // list it.
+        assert_eq!(all.kinds().collect::<Vec<_>>(), LinkKind::ALL[..3].to_vec());
+        assert!(!all.has(LinkKind::Door) && !all.with(LinkKind::Door, true).has(LinkKind::Door));
         assert!(!Can::DROP.has(LinkKind::Ladder) && Can::DROP.with(LinkKind::Ladder, true).ladder);
         // A share of a half voxel more is the same erosion; a millimetre more is another agent.
         assert_eq!(agent(0.3, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);

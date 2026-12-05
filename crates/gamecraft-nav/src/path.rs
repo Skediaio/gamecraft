@@ -42,6 +42,9 @@ pub const COST_DROP: f64 = 2.0;
 pub const COST_LADDER: f64 = 3.0;
 /// What a vault costs per metre of its length: a second or so on the way.
 pub const COST_VAULT: f64 = 2.0;
+/// What a door costs per metre of its length: opening it and waiting for its swing is a
+/// moment on the way, so a way round that is this much longer is not taken.
+pub const COST_DOOR: f64 = 2.0;
 
 /// The cost of a link of `kind` per metre of its length (3D), as a multiple of a metre of
 /// walking.
@@ -50,6 +53,7 @@ pub fn link_cost(kind: LinkKind) -> f64 {
         LinkKind::Drop => COST_DROP,
         LinkKind::Ladder => COST_LADDER,
         LinkKind::Vault => COST_VAULT,
+        LinkKind::Door => COST_DOOR,
     }
 }
 
@@ -454,6 +458,9 @@ enum Hop {
 struct Search<'a> {
     tiles: &'a mut dyn Tiles,
     key: AgentKey,
+    /// Whether the agent may open the door `entity`: a door it may not open is no way, and
+    /// the search goes round it or finds no path.
+    opens: &'a dyn Fn(EntityId) -> bool,
     /// The portals over a border, by tile and side, found once per search.
     across: BTreeMap<([i64; 2], usize), Vec<Crossing>>,
     /// The tiles entered.
@@ -489,7 +496,11 @@ impl<'a> Search<'a> {
                 }
             }
             for link in mesh.offmesh.iter().filter(|l| l.from == node.rect) {
-                if self.key.can().has(link.kind) {
+                let crosses = match link.kind {
+                    LinkKind::Door => link.entity.is_some_and(self.opens),
+                    _ => self.key.can().has(link.kind),
+                };
+                if crosses {
                     links.push(*link);
                 }
             }
@@ -689,13 +700,30 @@ fn no_path(reason: String) -> NotFound {
     }
 }
 
-/// Finds a path from `from` to `to` for the agent over the tiles.
+/// Finds a path from `from` to `to` for the agent over the tiles, through every door on
+/// the way: a search that knows the world takes the doors apart
+/// ([`find_path_opening`]).
 pub fn find_path(
     tiles: &mut dyn Tiles,
     key: AgentKey,
     from: Place,
     to: Place,
     snap_m: f64,
+) -> PathResult {
+    find_path_opening(tiles, key, from, to, snap_m, &|_: EntityId| true)
+}
+
+/// Finds a path from `from` to `to` for the agent over the tiles, through the doors `opens`
+/// lets it open (by the entity of their `door` component): a locked door it holds no key of
+/// is no way, and the search goes round it, or finds no path. Everything else is as
+/// [`find_path`].
+pub fn find_path_opening(
+    tiles: &mut dyn Tiles,
+    key: AgentKey,
+    from: Place,
+    to: Place,
+    snap_m: f64,
+    opens: &dyn Fn(EntityId) -> bool,
 ) -> PathResult {
     let snap_m = if snap_m.is_finite() && snap_m > 0.0 {
         snap_m.min(MAX_SNAP_M)
@@ -738,6 +766,7 @@ pub fn find_path(
     let mut search = Search {
         tiles,
         key,
+        opens,
         across: BTreeMap::new(),
         entered: BTreeSet::new(),
         asked: BTreeSet::new(),
