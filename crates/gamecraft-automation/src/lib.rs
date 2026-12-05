@@ -61,6 +61,8 @@ mod terrain_cache;
 #[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
 pub use docs::{CommandDoc, ParamDoc};
+#[cfg(not(target_arch = "wasm32"))]
+pub use files::{read_save_json, write_save_json};
 pub use host::{
     Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, DownState, Eye, Frame, Host,
     Indexer, MapRequest, PictureShadowFilter, Pictures, ProjectIndex, RenderRequest, Rendered,

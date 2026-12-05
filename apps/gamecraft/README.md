@@ -56,7 +56,7 @@ draws a crosshair (`crosshair`, default true) and how wide the player's camera s
 (`fov_y_deg`, 30 to 120, default 70). The window starts in that view, F1 and the pad's
 select do nothing where the third person is forbidden (one line says why), and a `view.set` over
 `--stdin` while it plays applies at once. `--view first|third` starts in that view instead, at
-every start (F5 too), and is refused with a sentence where the world forbids it.
+every start (F6 too), and is refused with a sentence where the world forbids it.
 `--fov DEG` (natively) or `?fov=DEG` (browser) is the player's own field of view, in both views,
 over the world's for one run; a value outside 30 to 120 is refused. A picture (`view.render`,
 `gamecraft-cli render`) is taken from anywhere, with the field of view it is given: the rule
@@ -98,7 +98,9 @@ storage. The default map:
 | `toggle_view` | F1, select | first or third person (nothing where the world forbids the third person) |
 | `interact` | E, west button | interact (`sim.input`'s `interact`) |
 | `pause` | P, start | pause |
-| `restart` | F5 | restart the simulation from the document, in the starting view again |
+| `quick_save` | F5 | save the running game for the open world |
+| `quick_load` | F9 | load the running game from that save |
+| `restart` | F6 | restart the simulation from the document, in the starting view again |
 | `release` | Esc | release the pointer |
 
 A binding may carry modifiers (`ctrl+WheelUp`), a trigger (`press`, `release`, `hold`,

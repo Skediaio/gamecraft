@@ -8,6 +8,7 @@
 use crate::host::Access;
 use gamecraft_world::World;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -311,9 +312,48 @@ fn read_capped(path: &Path, given: &str, cap: u64) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("cannot read `{given}`: {e}"))
 }
 
+/// Reads a checkpoint from a trusted path, refusing files larger than `cap` bytes.
+/// Automation callers must resolve untrusted paths against their read root first.
+pub fn read_save_json(path: &Path, cap: u64) -> Result<serde_json::Value, String> {
+    let bad = |why| format!("cannot read save `{}`: {why}", path.display());
+    let meta = fs::metadata(path).map_err(|e| bad(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(bad("it is not a regular file".into()));
+    }
+    let too_large = || bad(format!("it exceeds the {} MiB limit", mb(cap)));
+    if meta.len() > cap {
+        return Err(too_large());
+    }
+    let file = fs::File::open(path).map_err(|e| bad(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| bad(e.to_string()))?;
+    if bytes.len() as u64 > cap {
+        return Err(too_large());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| bad(format!("invalid JSON: {e}")))
+}
+
+/// Writes the checkpoint to a trusted path, returning the number of bytes written.
+/// Automation callers must resolve untrusted paths against their write root first.
+pub fn write_save_json(
+    path: &Path,
+    save: &serde_json::Value,
+    overwrite: bool,
+) -> Result<usize, String> {
+    let bytes = serde_json::to_vec(save).map_err(|e| format!("cannot encode save: {e}"))?;
+    write_whole_with(path, &bytes, overwrite)?;
+    Ok(bytes.len())
+}
+
 /// Writes `bytes` to `target` through a temporary file beside it and a rename, so a failed
 /// write never leaves half a file. The temporary file is removed on failure.
 pub(crate) fn write_whole(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_whole_with(target, bytes, true)
+}
+
+fn write_whole_with(target: &Path, bytes: &[u8], overwrite: bool) -> Result<(), String> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let name = target
         .file_name()
@@ -324,9 +364,30 @@ pub(crate) fn write_whole(target: &Path, bytes: &[u8]) -> Result<(), String> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, target));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("cannot write `{}`: {e}", target.display()))?;
+    let written = file.write_all(bytes);
+    drop(file);
+    let written = written.and_then(|()| {
+        if overwrite {
+            fs::rename(&temp, target)
+        } else {
+            // Link the complete temporary file into place without replacing a concurrent save.
+            fs::hard_link(&temp, target)
+        }
+    });
+    let _ = fs::remove_file(&temp);
     written.map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        format!("cannot write `{}`: {e}", target.display())
+        if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "`{}` exists; give overwrite: true to replace it",
+                target.display()
+            )
+        } else {
+            format!("cannot write `{}`: {e}", target.display())
+        }
     })
 }

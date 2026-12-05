@@ -32,10 +32,10 @@ pub fn local_storage_get(key: &str) -> Option<String> {
 pub fn local_storage_set(key: &str, text: &str) -> Result<(), String> {
     let storage = web_sys::window()
         .and_then(|w| w.local_storage().ok().flatten())
-        .ok_or("this page has no local storage to keep the controls in")?;
+        .ok_or("this page has no local storage")?;
     storage.set_item(key, text).map_err(|e| {
         format!(
-            "the page's local storage cannot keep the controls: {}",
+            "the page's local storage could not keep the data: {}",
             describe(&e)
         )
     })

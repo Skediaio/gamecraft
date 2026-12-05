@@ -36,7 +36,7 @@ const MAX_FOLLOW_DISTANCE_M: f64 = 1000.0;
 
 /// Commands that replace the session or step through its history: they cannot be part of an
 /// atomic batch.
-const NOT_ATOMIC: [&str; 7] = [
+const NOT_ATOMIC: [&str; 8] = [
     "file.new",
     "file.open",
     "edit.undo",
@@ -44,6 +44,7 @@ const NOT_ATOMIC: [&str; 7] = [
     "project.new",
     "project.open",
     "pack.add_dependency",
+    "sim.load",
 ];
 
 /// Wall-clock milliseconds to a tenth; `null` where there is no clock (the browser).
@@ -382,6 +383,44 @@ fn file_specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Native hosts add file options to the inline checkpoint commands.
+#[cfg(not(target_arch = "wasm32"))]
+fn checkpoint_file_spec(spec: &CommandSpec) -> Option<CommandSpec> {
+    let save = match spec.name.as_str() {
+        "sim.save" => true,
+        "sim.load" => false,
+        _ => return None,
+    };
+    let mut spec = spec.clone();
+    if save {
+        spec.summary
+            .push_str(" A native host can also write the JSON to a file.");
+        spec.result
+            .push_str(" or with path {path, bytes, tick, hash}");
+        spec.params.push(param(
+            "path",
+            T::String,
+            "A .json file inside the write root.",
+        ));
+        spec.params.push(
+            param("overwrite", T::Boolean, "Replace an existing save at path.")
+                .default(json!(false)),
+        );
+    } else {
+        spec.summary
+            .push_str(" A native host accepts a file path in place of the inline save.");
+        if let Some(inline) = spec.params.iter_mut().find(|p| p.name == "save") {
+            inline.required = false;
+        }
+        spec.params.push(param(
+            "path",
+            T::String,
+            "A .json file inside the read root, instead of save.",
+        ));
+    }
+    Some(spec)
+}
+
 fn find_host_spec(id: &str) -> Option<CommandSpec> {
     host_specs().into_iter().find(|s| s.name == id)
 }
@@ -412,7 +451,18 @@ impl Host {
 
     /// The documentation of every command, the engine's and the host's, sorted by id.
     pub fn command_docs(&self) -> Vec<CommandDoc> {
-        let mut docs: Vec<CommandDoc> = self.session.specs().into_iter().map(from_spec).collect();
+        let mut docs: Vec<CommandDoc> = self
+            .session
+            .specs()
+            .into_iter()
+            .map(|spec| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(spec) = checkpoint_file_spec(spec) {
+                    return from_spec(&spec);
+                }
+                from_spec(spec)
+            })
+            .collect();
         docs.extend(host_specs().iter().map(|s| {
             let mut d = from_spec(s);
             d.scope = "host".into();
@@ -472,9 +522,9 @@ impl Host {
             "sim.start" if playing => {
                 Err("a simulation is already running; stop it with sim.stop".into())
             }
-            "sim.stop" | "sim.step" | "sim.input" | "sim.fire" | "sim.release" | "message.show"
-            | "body.set_velocity" | "body.impulse" | "body.teleport" | "plate.set_wear"
-            | "plate.replace"
+            "sim.stop" | "sim.step" | "sim.input" | "sim.fire" | "sim.release" | "sim.save"
+            | "message.show" | "body.set_velocity" | "body.impulse" | "body.teleport"
+            | "plate.set_wear" | "plate.replace"
                 if !playing =>
             {
                 Err("no simulation is running; start one with sim.start".into())
@@ -550,6 +600,17 @@ impl Host {
     }
 
     fn dispatch(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if (params.get("path").is_some() || params.get("overwrite").is_some())
+            && let Some(spec) = self.session.spec(command).and_then(checkpoint_file_spec)
+        {
+            spec.check(params)
+                .map_err(|why| format!("{command}: bad parameters: {why}"))?;
+            let fields = Fields::new(command, "parameter", Some(params), &spec_keys(&spec))?;
+            return self
+                .checkpoint_file(command, &fields)
+                .map_err(|why| format!("{command}: {why}"));
+        }
         if let Some(spec) = find_host_spec(command) {
             spec.check(params)
                 .map_err(|why| format!("{command}: bad parameters: {why}"))?;
@@ -1553,6 +1614,37 @@ impl Host {
         self.pack = pack_dir;
         self.saved_revision = self.session.revision();
         Ok(result)
+    }
+
+    fn checkpoint_file(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
+        use crate::files::{Direction, read_save_json, resolve, write_save_json};
+
+        let path = p.required_str("path").map_err(strip_owner)?;
+        if command == "sim.load" {
+            if p.get("save").is_some() {
+                return Err("give either `path` or `save`".into());
+            }
+            let target = resolve(&self.access, path, Direction::Read, "json")?;
+            let save = read_save_json(&target, self.access.max_world_bytes())?;
+            return self
+                .session
+                .run("sim.load", &json!({"save": save}))
+                .map_err(|e| format!("`{path}`: {}", strip_owner(e.to_string())));
+        }
+
+        let target = resolve(&self.access, path, Direction::Write, "json")?;
+        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let save = self
+            .session
+            .run("sim.save", &json!({}))
+            .map_err(|e| strip_owner(e.to_string()))?;
+        let bytes = write_save_json(&target, &save, overwrite)?;
+        Ok(json!({
+            "path": target.display().to_string(),
+            "bytes": bytes,
+            "tick": save.get("tick"),
+            "hash": save.get("hash"),
+        }))
     }
 
     fn journal_save(&self, p: &Fields) -> Result<Value, String> {

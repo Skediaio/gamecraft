@@ -485,7 +485,7 @@ impl App {
             );
         }
         // Whom the camera follows, or why the whole world is framed: told at the first frame
-        // and whenever it changes (F1, a character added or removed, F5).
+        // and whenever it changes (F1, a character added or removed, F6 or F9).
         let follows = game.follows();
         if self.follows.as_ref() != Some(&follows) {
             tell(&follows.to_string());
@@ -668,6 +668,7 @@ impl ApplicationHandler for App {
                         crate::web::CONTROLS_KEY,
                     ));
                     game.persist_controls(true);
+                    game.persist_quick_saves();
                     game.provide_assets(files);
                     // The page's Web Audio; a browser that gives none is told on the console.
                     let bank = match &sounds {
@@ -849,6 +850,7 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     // The user's own controls, read now and kept whenever they change.
     game.load_user_controls();
     game.persist_controls(true);
+    game.persist_quick_saves();
     let mut app = App::new(
         args.quality,
         args.shadow_filter,

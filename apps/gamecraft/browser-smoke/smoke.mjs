@@ -9,8 +9,9 @@
 //     [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
 //     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240]
 //
-// Writes <out>/window-browser.png (after the first frames) and <out>/window-browser-walked.png
-// (after the walk); exits 1 when a check failed. --software-gpu is for a machine without a GPU
+// Writes <out>/window-browser.png (after the first frames), <out>/window-browser-walked.png
+// (after the walk) and <out>/window-browser-loaded.png (after loading a quick save).
+// Exits 1 when a check failed. --software-gpu is for a machine without a GPU
 // (CI): Chromium then draws everything with SwiftShader, a frame every second or two.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -176,16 +177,60 @@ const first = await screenshot('window-browser.png');
 
 // Walk: hold W for WALK_MS. No click: the keys work without the pointer lock (the page
 // focuses the canvas), and the walk is what is checked here, not the mouse look.
-const key = type => cdp('Input.dispatchKeyEvent', { type, key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87, nativeVirtualKeyCode: 87 });
+const key = (type, key, code, virtualKeyCode) => cdp('Input.dispatchKeyEvent', {
+  type, key, code, windowsVirtualKeyCode: virtualKeyCode, nativeVirtualKeyCode: virtualKeyCode,
+});
+const pressFunctionKey = async (name, virtualKeyCode) => {
+  await key('rawKeyDown', name, name, virtualKeyCode);
+  await key('keyUp', name, name, virtualKeyCode);
+};
 const before = await frames();
-await key('keyDown');
+await key('keyDown', 'w', 'KeyW', 87);
 await sleep(WALK_MS);
-await key('keyUp');
+await key('keyUp', 'w', 'KeyW', 87);
 await sleep(500);
 const walkedFrames = (await frames()) - before;
 check('frames kept coming during the walk', walkedFrames > 10, `${walkedFrames} frames in ${(WALK_MS + 500) / 1000} s`);
 const second = await screenshot('window-browser-walked.png');
 check('the walk changed the picture', first !== second);
+
+// Save after the walk so the HUD does not affect the walk's screenshot comparison. Chromium
+// starts with a fresh profile: the first F5 must create exactly one world-scoped slot.
+const saveSlot = () => evaluate(`(() => {
+  const keys = Object.keys(localStorage).filter(key => key.startsWith('gamecraft.saves.'));
+  if (keys.length !== 1) return null;
+  const [key] = keys;
+  const {gamecraft_save: version, tick, hash} = JSON.parse(localStorage.getItem(key));
+  return {key, version, tick, hash};
+})()`);
+const waitFor = async (probe, seconds = 30) => {
+  const deadline = Date.now() + seconds * 1000;
+  let found;
+  while (Date.now() < deadline) {
+    found = await probe();
+    if (found) return found;
+    await sleep(250);
+  }
+  return found;
+};
+await pressFunctionKey('F5', 116);
+const slot = await waitFor(saveSlot);
+const saved = !!slot && /^gamecraft\.saves\.[0-9a-f]{16}$/.test(slot.key)
+  && slot.version === 1 && Number.isSafeInteger(slot.tick) && slot.tick > 0
+  && /^[0-9a-f]{16}$/.test(slot.hash);
+check('F5 creates a world-scoped checkpoint in local storage', saved, JSON.stringify(slot));
+if (saved) {
+  // Put more frames between the checkpoint and F9, so loading actually rewinds play.
+  const atSave = await frames();
+  const advanced = await waitFor(async () => (await frames()) >= atSave + 3);
+  check('the game keeps stepping after saving', !!advanced);
+  const from = consoleLines.length;
+  await pressFunctionKey('F9', 120);
+  const loaded = await waitFor(() => consoleLines.slice(from)
+    .some(line => line.text === `Loaded at tick ${slot.tick}`));
+  check('F9 loads the saved tick', !!loaded, `tick ${slot.tick}`);
+  if (loaded) await screenshot('window-browser-loaded.png');
+}
 
 const bad = consoleLines.filter(isBad);
 check('no errors in the console', bad.length === 0, bad.map(l => `${l.level}: ${l.text}`).join(' | ').slice(0, 2000));

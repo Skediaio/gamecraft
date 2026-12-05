@@ -25,7 +25,7 @@ fn get_spec() -> CommandSpec {
         "Journal",
         "The journal of the running simulation, or of the last one until the next sim.start: \
          every command that changed the running world or the simulation (world commands, \
-         sim.input, sim.fire, sim.release, message.show, sim.step), in order, with the tick at \
+         sim.input, sim.fire, sim.release, sim.listen, message.show, sim.step), in order, with the tick at \
          which it took effect and the state hash after it. Queries and the commands of \
          triggers are not recorded. Filter by tick; journal.save writes the whole journal, \
          with the world it started from, to a file that `gamecraft-cli replay` runs again.",
@@ -74,6 +74,7 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "entries": [],
             "final": Value::Null,
             "truncated": false,
+            "started_from": Value::Null,
         }));
     };
     let (entries, total) = journal.select(from, to, usize::try_from(limit).unwrap_or(0));

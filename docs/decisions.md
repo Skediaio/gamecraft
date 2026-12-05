@@ -8,6 +8,14 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: A running checkpoint reconstructs simulation state from its journal
+
+Save schema 1 stores the current world, the boundary tick and hash, the held inputs,
+and the complete journal. Loading reconstructs the session and compares the boundary
+before publishing it. Replaying restores solver contacts and generated state through
+the same code as uninterrupted play and avoids making the solver's internal layout
+part of the file format. Load cost grows with play time. See [Saving a running game](design/save.md).
+
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
 Found when `main`'s ten commits of 2026-11-21 and 22 were merged into the integration line: `main`

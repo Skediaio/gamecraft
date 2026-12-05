@@ -572,9 +572,9 @@ fn the_hosts_ear_hears_a_crack_and_a_blast_through_the_commands() {
     let r = run(&mut s, "sim.listen", json!({"at": null}));
     assert_eq!(r, json!({"at": null, "tick": 151}));
     assert_eq!(s.live().unwrap().ear(), None);
-    // It is the host's, not the world's: no journal entry, no change of the hash.
+    // The host's ear shares the arrival queue, so the journal keeps its moves.
     assert!(
-        !s.journal()
+        s.journal()
             .unwrap()
             .entries
             .iter()
@@ -583,6 +583,9 @@ fn the_hosts_ear_hears_a_crack_and_a_blast_through_the_commands() {
     let before = s.live().unwrap().state_hash();
     run(&mut s, "sim.listen", json!({"at": [0.0, 1.65, 0.0]}));
     assert_eq!(s.live().unwrap().state_hash(), before);
+    let save = run(&mut s, "sim.save", json!({}));
+    run(&mut s, "sim.load", json!({"save": save}));
+    assert_eq!(s.live().unwrap().ear(), Some([0.0, 1.65, 0.0]));
 }
 
 #[test]

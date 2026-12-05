@@ -69,6 +69,7 @@ mod plate_cmds;
 mod play_cmds;
 mod prefab_cmds;
 mod road_cmds;
+mod save_cmds;
 mod scatter_cmds;
 mod scenario_cmds;
 mod script_cmds;

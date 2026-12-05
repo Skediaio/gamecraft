@@ -60,6 +60,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-kit-chamber",
             "weapon-downed",
             "plate-worn",
+            "save-resume",
         ]
     );
 }
@@ -732,4 +733,12 @@ fn tick_scripts_checkpoint_each_tick() {
             "tick 0", "tick 1", "tick 2", "tick 3", "tick 4", "tick 5", "tick 6", "tick 7"
         ]
     );
+}
+
+#[test]
+fn the_save_resume_scenario_compares_each_tick() {
+    let save_resume = outcome("save-resume");
+    assert_eq!(save_resume.hashes.len(), 121);
+    assert_eq!(save_resume.hashes.first().unwrap().0, "saved at tick 15");
+    assert_eq!(save_resume.hashes.last().unwrap().0, "tick 135");
 }

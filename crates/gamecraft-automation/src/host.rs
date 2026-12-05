@@ -722,6 +722,11 @@ impl Host {
         &mut self.session
     }
 
+    /// Takes the configured session out of the host, retaining its world and runtime assets.
+    pub fn into_session(self) -> Session {
+        self.session
+    }
+
     /// The `.gamecraft` file the document was opened from or last saved to.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()

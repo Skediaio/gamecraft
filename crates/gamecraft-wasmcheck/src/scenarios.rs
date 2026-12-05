@@ -37,9 +37,12 @@ pub type Hashes = Vec<(String, String)>;
 
 /// Runs one command, its error as a sentence that names the scenario's step.
 fn run(session: &mut Session, command: &str, params: &Value) -> Result<Value, String> {
-    session
+    let answer = session
         .run(command, params)
-        .map_err(|e| format!("`{command}` with {params} failed: {e}"))
+        .map_err(|e| format!("`{command}` with {params} failed: {e}"))?;
+    #[cfg(test)]
+    crate::save_resume::tests::capture(session, command, params);
+    Ok(answer)
 }
 
 /// A playing session: the hash recorder of a play.

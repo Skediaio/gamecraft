@@ -231,11 +231,19 @@ impl Game {
         };
         let who = self.player;
         self.host.sync_hud_keys();
-        let shown = self.host.session().hud_shown(None, who, view).ok()?;
-        Some(gamecraft_render::hud::HudFrame {
-            profile: shown.profile,
-            shown: shown.shown,
-        })
+        let frame = self
+            .host
+            .session()
+            .hud_shown(None, who, view)
+            .ok()
+            .map(|shown| gamecraft_render::hud::HudFrame {
+                profile: shown.profile,
+                shown: shown.shown,
+            });
+        if let Some(notice) = self.quick_save_notice() {
+            return Some(super::quick_save::with_notice(frame, notice));
+        }
+        frame
     }
 
     /// What the renderer draws of the raised view on a picture of `width` x `height` pixels

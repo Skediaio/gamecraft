@@ -97,7 +97,9 @@ of the record's own too: one `weapon` ask a tick, a slot's press first.
 | `inventory_take_all` | button | window (on the inventory screen: everything of the other pane) | Interface | none by default |
 | `inventory_drop` | button | window (on the inventory screen: the item under the pointer onto the ground) | Interface | none by default |
 | `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
-| `restart` | button | window | Interface | `F5` |
+| `quick_save` | button | window | Interface | `F5` |
+| `quick_load` | button | window | Interface | `F9` |
+| `restart` | button | window | Interface | `F6` |
 | `release` | button | window | Interface | `Escape` |
 | `game_master` | button | window (the game master's mode) | Game master | none; `F10` while the mode is on |
 | `gm_up`, `gm_down` | button | window (the game master's mode) | Game master | none; `KeyE`, `KeyQ` while the mode is on |

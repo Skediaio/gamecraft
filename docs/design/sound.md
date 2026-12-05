@@ -118,7 +118,7 @@ and the event says so:
   hears what a character there would, in `heard` events without a `who`. The window uses it
   while it follows nobody (the game master's camera, the framing view). `at: null` takes it
   away. The ear is nobody's: nothing sounds from it, no behaviour acts on what it hears, no
-  `heard` trigger fires for it, it is in no state hash and in no journal.
+  `heard` trigger fires for it. The journal records its position, which is outside the state hash.
 - **Who hears, and when**: a character that went down, or left the world, before the sound
   reached it hears nothing; the shooter still never hears its own shot, nobody their own steps.
   A behaviour reacts when the event comes, at the arrival.

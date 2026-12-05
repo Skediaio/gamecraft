@@ -12,7 +12,7 @@ changes the running world or the simulation:
 
 - every world command (scope `world`: `entity.*`, `environment.set`, `prefab.spawn`,
   `var.set`, `objective.set`, ...),
-- `sim.input`, `sim.fire`, `sim.release`, `message.show`, `timer.start`, `timer.stop` and `sim.step`.
+- `sim.input`, `sim.fire`, `sim.release`, `sim.listen`, `message.show`, `timer.start`, `timer.stop` and `sim.step`.
 
 Each entry is `{tick, command, params, end_tick?, hash}`: the tick at which it took effect (for
 `sim.step` the tick it started from), the command and its parameters exactly as sent, for a step
@@ -30,6 +30,11 @@ After `sim.stop` the last journal stays readable (`journal.get`, `journal.save`)
 `sim.start`. A transaction that fails puts the journal back as it was, also when it started a new
 simulation inside. A journal holds at most 1,000,000 entries; beyond that it stops recording and
 is marked `truncated`, and `replay --check` refuses to check it to its end.
+
+When a session resumes from a [checkpoint](save.md), `journal.get` and the journal file
+include `started_from`: the count of entries in the checkpoint and its tick and hash. The
+journal retains the prefix so it can play from the beginning or select the remaining entries
+with `replay --from SAVE`.
 
 ### Why a hash after every entry
 

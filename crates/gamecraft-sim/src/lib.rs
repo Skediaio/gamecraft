@@ -253,6 +253,7 @@ pub mod penetrate;
 pub mod perception;
 pub mod physics;
 pub mod ray;
+pub mod save;
 mod solid;
 pub mod sound;
 pub mod stance;

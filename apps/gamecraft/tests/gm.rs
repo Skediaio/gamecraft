@@ -731,15 +731,15 @@ fn the_keys_are_the_controls_to_rebind() {
     // A user who binds the switch elsewhere has it there: F10 then does nothing.
     let mut game = playing();
     game.control(
-        r#"{"id": 1, "method": "engine.execute", "params": {"command": "input.bind", "params": {"action": "game_master", "binding": "F9", "replace": true}}}"#,
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "input.bind", "params": {"action": "game_master", "binding": "F8", "replace": true}}}"#,
     )
     .unwrap();
     frames(&mut game, 1);
     assert_eq!(game.input(Input::F10, true), None);
     game.input(Input::F10, false);
     assert_eq!(game.game_master().unwrap().state(), State::Playing);
-    assert_eq!(game.input(Input::F9, true), Some(Action::Release));
-    game.input(Input::F9, false);
+    assert_eq!(game.input(Input::F8, true), Some(Action::Release));
+    game.input(Input::F8, false);
     assert_eq!(game.game_master().unwrap().state(), State::Camera);
 }
 
@@ -752,8 +752,8 @@ fn a_restart_forgets_the_camera_and_the_character_taken_over() {
     let sentry = character(&game, "Sentry");
     press(&mut game, Input::KeyG);
     assert_eq!(game.player(), Some(sentry));
-    // F5: playing the window's own character again, the selection gone.
-    press(&mut game, Input::F5);
+    // F6: playing the window's own character again, the selection gone.
+    press(&mut game, Input::F6);
     assert_eq!(game.game_master().unwrap().state(), State::Playing);
     assert!(!game.game_master().unwrap().selection().contains(sentry));
     assert!(
@@ -899,7 +899,7 @@ fn a_key_typed_into_the_search_is_not_a_window_action() {
     let view = game.view();
     press(&mut game, Input::Tab);
     assert!(game.game_master().unwrap().is_typing());
-    // P goes into the search (nothing matches it) and does not pause; F1 and F5 wait too.
+    // P goes into the search (nothing matches it) and does not pause; F1, F5 and F6 wait too.
     game.text("p");
     assert_eq!(game.input(Input::KeyP, true), None);
     game.input(Input::KeyP, false);
@@ -912,9 +912,13 @@ fn a_key_typed_into_the_search_is_not_a_window_action() {
     press(&mut game, Input::F1);
     assert_eq!(game.view(), view, "F1 was typed, not pressed");
     press(&mut game, Input::F5);
+    press(&mut game, Input::F6);
     assert!(
-        !game.take_notices().iter().any(|l| l == "Restarted"),
-        "F5 was typed, not pressed"
+        !game
+            .take_notices()
+            .iter()
+            .any(|l| l == "Restarted" || l.starts_with("Saved")),
+        "F5 and F6 were typed, not pressed"
     );
     // Esc ends the typing (it releases the pointer as well): the list closes.
     assert_eq!(game.input(Input::Escape, true), Some(Action::Release));

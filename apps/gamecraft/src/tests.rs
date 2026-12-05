@@ -5566,3 +5566,75 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
 }
+
+#[test]
+fn the_quick_save_keys_restore_the_saved_tick_and_hash() {
+    let mut game = Game::new(example_world());
+    let player = game.player().unwrap();
+    game.input(Input::KeyW, true);
+    for _ in 0..4 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    let saved = game.session().live().unwrap().state_hash();
+    game.input(Input::F5, true);
+    game.input(Input::F5, false);
+
+    game.input(Input::KeyW, false);
+    for _ in 0..3 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    assert_eq!(game.session().live().unwrap().tick(), 7);
+
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), 4);
+    assert_eq!(sim.state_hash(), saved);
+    assert_eq!(sim.input(player).unwrap().forward, 1.0);
+
+    assert_eq!(game.frame(DT), 1);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), 5);
+    assert_eq!(sim.input(player).unwrap().forward, 0.0);
+
+    // A slow load can leave a gap longer than the notice's duration before the first redraw.
+    let loaded_notice = |game: &mut Game| {
+        game.hud_frame().is_some_and(|frame| {
+            frame
+                .shown
+                .iter()
+                .any(|widget| widget.drawn && widget.text.as_deref() == Some("Loaded at tick 4"))
+        })
+    };
+    game.frame(4.0);
+    assert!(
+        loaded_notice(&mut game),
+        "the first redraw shows the notice"
+    );
+    game.frame(4.0);
+    assert!(
+        !loaded_notice(&mut game),
+        "the notice expires after display"
+    );
+}
+
+#[test]
+fn a_control_load_rebuilds_the_windows_presentation() {
+    let mut game = Game::new(example_world());
+    let initial_view = game.view();
+    let save = game.session_mut().run("sim.save", &json!({})).unwrap();
+    game.input(Input::F1, true);
+    game.input(Input::F1, false);
+    assert_ne!(game.view(), initial_view);
+    assert_eq!(game.frame(DT), 1);
+
+    let load = json!({
+        "id": 1,
+        "method": "engine.execute",
+        "params": {"command": "sim.load", "params": {"save": save}},
+    });
+    let answer: Value = serde_json::from_str(&game.control(&load.to_string()).unwrap()).unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(game.view(), initial_view);
+    assert_eq!(game.time_s(), 0.0);
+}

@@ -189,6 +189,7 @@ const MODULES: &[&[Registration]] = &[
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
+    crate::save_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
@@ -287,6 +288,7 @@ pub struct Session {
     redo: Vec<World>,
     revision: u64,
     view_revision: u64,
+    resume_revision: u64,
     heights: HeightCache,
     in_transaction: bool,
     /// `replace_document` ran inside the current transaction: the history is cleared when it
@@ -371,6 +373,7 @@ impl Session {
             redo: Vec::new(),
             revision: 0,
             view_revision: 0,
+            resume_revision: 0,
             in_transaction: false,
             cleared_in_transaction: false,
             play: PlayLog::default(),
@@ -622,6 +625,11 @@ impl Session {
         self.view_revision
     }
 
+    /// Grows each time a checkpoint replaces the running simulation.
+    pub fn resume_revision(&self) -> u64 {
+        self.resume_revision
+    }
+
     /// The specs of all commands, sorted by name.
     pub fn specs(&self) -> Vec<&CommandSpec> {
         self.commands.values().map(|c| &c.spec).collect()
@@ -842,6 +850,22 @@ impl Session {
         self.view_revision += 1;
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
+        if self.in_transaction && self.journal_stash.is_none() {
+            self.journal_stash = Some(old);
+        }
+    }
+
+    pub(crate) fn resume_live(&mut self, mut restored: Session, journal: Journal) {
+        self.live = restored.live.take();
+        self.play = restored.play;
+        self.resume_revision = self.resume_revision.saturating_add(1);
+        self.view_revision = self.view_revision.saturating_add(1);
+        *self.nav.get_mut() = None;
+        self.set_resumed_journal(journal);
+    }
+
+    pub(crate) fn set_resumed_journal(&mut self, journal: Journal) {
+        let old = self.journal.replace(journal);
         if self.in_transaction && self.journal_stash.is_none() {
             self.journal_stash = Some(old);
         }
@@ -1206,6 +1230,7 @@ impl Session {
         let mark = self.journal_mark();
         self.journal_stash = None;
         let (revision, view_revision) = (self.revision, self.view_revision);
+        let resume_revision = self.resume_revision;
         self.in_transaction = true;
         self.cleared_in_transaction = false;
         let outcome = f(self);
@@ -1228,18 +1253,17 @@ impl Session {
                 self.live = live;
                 self.heights = heights;
                 self.play = play;
-                match stash {
-                    Some(old) => self.journal = old,
-                    None => {
-                        if let (Some(j), Some((len, end, truncated))) = (&mut self.journal, mark) {
-                            j.entries.truncate(len);
-                            j.end = end;
-                            j.truncated = truncated;
-                        }
-                    }
+                if let Some(old) = stash {
+                    self.journal = old;
+                }
+                if let (Some(journal), Some((len, end, truncated))) = (&mut self.journal, mark) {
+                    journal.entries.truncate(len);
+                    journal.end = end;
+                    journal.truncated = truncated;
                 }
                 self.revision = revision;
                 self.view_revision = view_revision;
+                self.resume_revision = resume_revision;
                 Err(e)
             }
         }

@@ -4,7 +4,7 @@
 //! The map says which input does what: the engine's defaults (W and S walk, A and D strafe,
 //! Shift runs, Space jumps, E interacts, the mouse turns the character and tilts the camera,
 //! its left button fires and its right button aims down the sights, the wheel sets the
-//! walking pace, F1 switches the view, F5 restarts, P pauses and Esc releases the pointer),
+//! walking pace, F1 switches the view, F5 saves, F9 loads, F6 restarts, P pauses and Esc releases the pointer),
 //! then a pack's `controls.json`, then the user's own overrides (`input.bind`).
 //! [`Controls`] feeds device events into a [`Resolver`] and reads the actions back: the ones
 //! that feed `sim.input` as an [`InputRecord`], the window's own (pause, restart, the view, the
@@ -195,8 +195,12 @@ pub enum Key {
     Interact,
     /// F1: first or third person.
     ToggleView,
-    /// F5: restart the simulation.
+    /// F6: restart the simulation.
     Restart,
+    /// F5: save the running game.
+    QuickSave,
+    /// F9: load the quick save.
+    QuickLoad,
     /// P: pause.
     Pause,
     /// Esc: release the pointer.
@@ -226,7 +230,9 @@ impl Key {
             Key::Jump => Input::Space,
             Key::Interact => Input::KeyE,
             Key::ToggleView => Input::F1,
-            Key::Restart => Input::F5,
+            Key::Restart => Input::F6,
+            Key::QuickSave => Input::F5,
+            Key::QuickLoad => Input::F9,
             Key::Pause => Input::KeyP,
             Key::Release => Input::Escape,
             Key::Mute => Input::KeyM,
@@ -245,6 +251,10 @@ pub enum Action {
     ToggleView,
     /// Stop and start the simulation again.
     Restart,
+    /// Save the running game.
+    QuickSave,
+    /// Load the quick save.
+    QuickLoad,
     /// Pause or resume the simulation.
     Pause,
     /// Release the pointer lock.
@@ -280,6 +290,8 @@ impl Action {
         Some(match id {
             "toggle_view" => Action::ToggleView,
             "restart" => Action::Restart,
+            "quick_save" => Action::QuickSave,
+            "quick_load" => Action::QuickLoad,
             "pause" => Action::Pause,
             "release" => Action::Release,
             "mute" => Action::Mute,

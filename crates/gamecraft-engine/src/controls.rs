@@ -1520,7 +1520,25 @@ pub const ACTIONS: &[Action] = &[
         Kind::Button,
         Output::Window,
         false,
+        &[Binding::press(Input::F6)],
+    ),
+    action(
+        "quick_save",
+        "Save the running game",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
         &[Binding::press(Input::F5)],
+    ),
+    action(
+        "quick_load",
+        "Load the quick save for this world",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::F9)],
     ),
     action(
         "release",
@@ -3791,15 +3809,15 @@ mod tests {
     #[test]
     fn a_release_binding_fires_when_let_go() {
         let map = user(
-            r#"{"gamecraft_controls": 1, "bindings": {"restart": [{"input": "F5", "trigger": "release"}]}}"#,
+            r#"{"gamecraft_controls": 1, "bindings": {"restart": [{"input": "F6", "trigger": "release"}]}}"#,
         );
         let mut r = Resolver::new(&map);
-        r.button(Input::F5, true, 0.0);
+        r.button(Input::F6, true, 0.0);
         assert!(r.take_fired().is_empty());
-        r.button(Input::F5, false, 900.0);
+        r.button(Input::F6, false, 900.0);
         assert_eq!(r.take_fired(), ["restart"]);
         // A window action fires on its edge only: held, it does not repeat.
-        r.button(Input::F5, true, 1000.0);
+        r.button(Input::F6, true, 1000.0);
         assert!(r.take_fired().is_empty());
     }
 
@@ -4025,7 +4043,9 @@ mod tests {
             ("interact", Input::KeyE),
             ("fire", Input::MouseLeft),
             ("toggle_view", Input::F1),
-            ("restart", Input::F5),
+            ("quick_save", Input::F5),
+            ("quick_load", Input::F9),
+            ("restart", Input::F6),
             ("pause", Input::KeyP),
             ("release", Input::Escape),
             ("run", Input::PadLeftThumb),

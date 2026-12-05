@@ -51,7 +51,7 @@ engine's example valley opens.
 
 Keys: W/S forward and back, A/D strafe, Shift run, Space jump, E interact, mouse look (click
 the window to lock the pointer, Esc releases it), F1 first or third person (where the world
-allows the third), F5 restart (in the starting view again), P pause, M mute.
+allows the third), F5 quick save, F9 quick load, F6 restart, P pause, M mute.
 Gamepad: left stick walks, right stick looks, stick click or left trigger runs, south button
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
