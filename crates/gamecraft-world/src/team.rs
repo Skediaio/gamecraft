@@ -254,10 +254,12 @@ impl Team {
 fn ids_text(members: &[EntityId]) -> String {
     let mut text = String::new();
     for (at, id) in members.iter().enumerate() {
-        if at + 2 == members.len() {
-            text.push_str(" and ");
-        } else if at > 0 {
-            text.push_str(", ");
+        if at > 0 {
+            text.push_str(if at + 1 == members.len() {
+                " and "
+            } else {
+                ", "
+            });
         }
         text.push_str(&id.to_string());
     }
@@ -295,7 +297,11 @@ mod tests {
             Some(EntityId(3))
         );
         // None named: the first by id.
-        let team = Team::of(vec![EntityId(7), EntityId(2)]);
+        let team = Team {
+            leader: None,
+            members: vec![EntityId(7), EntityId(2)],
+            ..Team::of(vec![])
+        };
         assert_eq!(
             team.leader_now(&[EntityId(2), EntityId(7)]),
             Some(EntityId(2))
@@ -306,6 +312,7 @@ mod tests {
         assert_eq!(team.rank(&[EntityId(2), EntityId(7)], EntityId(3)), None);
         assert_eq!(ids_text(&[EntityId(3)]), "3");
         assert_eq!(ids_text(&[EntityId(3), EntityId(4)]), "3 and 4");
+        assert_eq!(ids_text(&[]), "");
         assert_eq!(
             ids_text(&[EntityId(3), EntityId(4), EntityId(9)]),
             "3, 4 and 9"

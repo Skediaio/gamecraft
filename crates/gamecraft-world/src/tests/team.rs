@@ -25,7 +25,10 @@ fn world_with(team: &str) -> World {
 
 /// The `team` component of entity 3 (`Squad`) as JSON.
 fn team_of(w: &World) -> Value {
-    serde_json::to_value(w.entity(EntityId(3)).unwrap().team().unwrap()).unwrap()
+    serde_json::to_value(Component::Team(
+        w.entity(EntityId(3)).unwrap().team().unwrap().clone(),
+    ))
+    .unwrap()
 }
 
 #[test]
