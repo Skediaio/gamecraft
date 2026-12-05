@@ -1,5 +1,6 @@
 //! The HUD as data, on the engine's side: the bindings (the player character's state by name,
-//! worked out headless and pure from the session), the profiles a host handed over, the choice
+//! worked out headless and pure from the session, and a number variable of the world by
+//! `var.<name>`), the profiles a host handed over, the choice
 //! of one, and the commands `hud.list`, `hud.set`, `hud.state` and `hud.check`
 //! (`docs/design/hud.md`).
 //!
@@ -18,7 +19,7 @@ use gamecraft_project::hud::{
 };
 use gamecraft_project::locale::Fallback;
 use gamecraft_sim::{Event, EventKind, Shots, TICK_HZ};
-use gamecraft_world::{Entity, EntityId, World};
+use gamecraft_world::{Entity, EntityId, VarValue, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -270,7 +271,14 @@ impl Session {
         })?;
         let who = who.or_else(|| self.hud_default_player());
         let values = who.map_or_else(BTreeMap::new, |who| bindings(self, who));
-        let lookup = |name: &str| values.get(name).cloned().unwrap_or(Value::Null);
+        // A widget's binding: the character's state by name, else a variable of the world.
+        let world = self.current_world();
+        let lookup = |name: &str| {
+            values
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| variable(world, name))
+        };
         let keys = |action: &str| self.hud.keys.get(action).cloned();
         let shown = evaluate(&profile, view, &lookup, &keys, &self.texts());
         Ok(HudShown {
@@ -283,6 +291,20 @@ impl Session {
 
 fn seconds_since(now: u64, then: u64) -> f64 {
     now.saturating_sub(then) as f64 / f64::from(TICK_HZ)
+}
+
+/// What a `var.<name>` binding reads in `world`: the number of the variable `<name>`, else
+/// `null` (no such variable, or one that is not a number).
+fn variable(world: &World, binding: &str) -> Value {
+    binding
+        .strip_prefix(gamecraft_project::hud::VAR_BINDING)
+        .filter(|name| !name.is_empty())
+        .and_then(|name| world.vars.get(name))
+        .and_then(|value| match value {
+            VarValue::Number(n) => serde_json::Number::from_f64(*n).map(Value::Number),
+            _ => None,
+        })
+        .unwrap_or(Value::Null)
 }
 
 /// The launcher of character `who` in a world that is not played: its own, the one of the

@@ -90,6 +90,7 @@ of text.
 | `hit.marker_s` | seconds since a shot of this character hit something |
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
+| `var.<name>` | (since 2026-12-05) the number variable `<name>` of the world: what a rule counts into it (`var.set`, a script), read from the running world while it plays and from the document otherwise; `null` without that variable or when it is not a number, and then the widget is not drawn. It goes wherever a binding goes (a `bind`, a `when`, a text by key's argument, a `{name}` of a format) and reads as a number |
 | `weapon.chambered`, `weapon.pouch.full`, `weapon.pouch.partly`, `load.counted_kg`, `held.item`, `held.view` | **read `null` until the mechanisms exist** (chamber, pouch by feel, counted load, held item: items and containers, slice 1 and 5) |
 
 A world that is not played reads the document: the document's launcher and health, no memory of
