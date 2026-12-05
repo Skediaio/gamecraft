@@ -27,7 +27,8 @@ const SET_SUMMARY: &str = "Gives the world sound settings, and changes the field
      then on a sound is heard where its level at the ear is above `threshold_db`. A shot is \
      `sound_db` at 1 m (a launcher's, less what its mounts silence), a step is by speed and \
      stance, an impact `impact_db`; the air takes `air_db_per_km` and every solid between \
-     `solid_db` (6 dB: a wall costs what a doubling of the distance does). A world without \
+     `solid_db` (6 dB: a wall costs what a doubling of the distance does); a round passing \
+     within `flyby_m` of a listener is heard as a flyby. A world without \
      settings hears a shot within its launcher's `sound_range_m`, and nothing else sounds: \
      `enabled: false` takes them away, and a world that never had them is given the defaults \
      (design/sound.md states them and what they let be heard) by any other call. While \
@@ -82,6 +83,15 @@ fn set_spec() -> CommandSpec {
             )
             .unit("dB"),
             param(
+                "flyby_m",
+                T::Number,
+                "How near a round passes a listener for the hiss of its going by to be heard, \
+                 metres, 0 (none) to 1000: a `heard` event of kind `flyby` for each listener \
+                 it passes so near, once per round, with its miss distance and its speed, \
+                 sub- or supersonic alike. Default 10.",
+            )
+            .unit("m"),
+            param(
                 "stride_m",
                 T::Number,
                 "Metres of the way on the ground between two steps of a character, 0.05 to 10. \
@@ -116,7 +126,7 @@ fn set_spec() -> CommandSpec {
             .unit("dB"),
         ],
         "{sound: {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, walk_db, run_db, \
-         crouch_db, prone_db}, impact_db} | null}",
+         crouch_db, prone_db}, impact_db, flyby_m} | null}",
         json!({"threshold_db": 45, "solid_db": 12}),
     )
 }
@@ -128,6 +138,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         "air_db_per_km",
         "solid_db",
         "impact_db",
+        "flyby_m",
         "stride_m",
         "walk_db",
         "run_db",
@@ -141,7 +152,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             return Err(bad(
                 "enabled is false, so there are no settings to change: give enabled true (or \
                  leave it out) to change threshold_db, air_db_per_km, solid_db, impact_db, \
-                 stride_m, walk_db, run_db, crouch_db or prone_db",
+                 flyby_m, stride_m, walk_db, run_db, crouch_db or prone_db",
             ));
         }
         edit.world.sound = None;
@@ -159,6 +170,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.f64("impact_db")? {
         sound.impact_db = v;
+    }
+    if let Some(v) = p.f64("flyby_m")? {
+        sound.flyby_m = v;
     }
     let footstep = &mut sound.footstep;
     if let Some(v) = p.f64("stride_m")? {
@@ -202,6 +216,7 @@ pub(crate) fn sound_json(sound: &Sound) -> Value {
             "prone_db": prone_db,
         },
         "impact_db": sound.impact_db,
+        "flyby_m": sound.flyby_m,
     })
 }
 
@@ -215,18 +230,22 @@ fn audible_spec() -> CommandSpec {
         "sound.audible",
         "Audible Sounds",
         &format!(
-            "What a listener at `at` would notice now of the sounds of the last \
-             {AUDIBLE_TICKS} ticks of the running simulation, in the order they started: the \
+            "What a listener at `at` would notice of the sounds of the running simulation: the \
              shots (where the muzzle was), the impacts (where the projectile struck) and the \
              steps of characters on the ground, each with who caused it (`source`: the \
              shooter, the character that stepped), where it started, how far away it is, in \
              which direction (degrees as a character's rotation_y_deg: counter-clockwise from \
-             north, 90 west), its level at `at` and how many solids the line from it crosses \
-             (design/sound.md). A sound is listed when its level at `at` is above the world's \
-             `threshold_db` (sound.set); `radius` leaves out what starts farther than that. \
-             The same rule the characters hear by: what is listed for where a character \
-             stands is what it hears. Nothing is listed, and `why` says so, while no \
-             simulation runs or the world has no sound settings.",
+             north, 90 west), its level at `at`, how many solids the line from it crosses and \
+             when it reaches `at` (`arrive_tick`, and `arrive_offset_s` into it; \
+             design/sound.md). Left out `at_tick`: the sounds the last {AUDIBLE_TICKS} ticks \
+             started, in the order they started. With `at_tick`: those that reach `at` within \
+             {AUDIBLE_TICKS} ticks either side of it, in the order they arrive, from every \
+             sound still on its way (a shot 686 m away arrives two seconds later). A sound is \
+             listed when its level at `at` is above the world's `threshold_db` (sound.set); \
+             `radius` leaves out what starts farther than that. The same rule the characters \
+             hear by: what is listed for where a character stands is what it hears. Nothing is \
+             listed, and `why` says so, while no simulation runs or the world has no sound \
+             settings.",
         ),
         vec![
             param(
@@ -243,11 +262,22 @@ fn audible_spec() -> CommandSpec {
                  out.",
             )
             .unit("m"),
+            param(
+                "at_tick",
+                T::Integer,
+                "A tick of the running simulation: the sounds that reach `at` within \
+                 {AUDIBLE_TICKS} ticks either side of it, in the order they arrive, from every \
+                 sound still on its way, not only what started in the last second. Left out: \
+                 the sounds the last {AUDIBLE_TICKS} ticks started.",
+            ),
         ],
         "{at, tick, threshold_db, sounds: [{kind: \"shot\" | \"footstep\" | \"impact\", source, \
-         point, tick, distance_m, direction_deg (null at `at` itself), solids, level_db}], \
-         why?}: `why` says why nothing can be listed: no simulation is running (tick is null \
-         then), or the world has no sound settings (threshold_db is null then).",
+         point, tick, distance_m, direction_deg (null at `at` itself), solids, level_db, \
+         arrive_tick, arrive_offset_s, surface? (a step on a surface that names a material)}], \
+         at_tick?, from_tick?, to_tick?, why?}: `at_tick` is the tick asked and `from_tick` to \
+         `to_tick` the ticks its window covers, when `at_tick` is given. `why` says why nothing \
+         can be listed: no simulation is running (tick is null then), or the world has no \
+         sound settings (threshold_db is null then).",
         json!({"at": [0, 1.65, -40]}),
     )
     .query()
@@ -265,6 +295,13 @@ fn audible(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "`radius` is {radius}; it must be a number of metres above 0, or left out"
         )));
     }
+    let at_tick = p.u64("at_tick")?;
+    let window = at_tick.map(|tick| {
+        (
+            tick.saturating_sub(AUDIBLE_TICKS),
+            tick.saturating_add(AUDIBLE_TICKS),
+        )
+    });
     let Some(sim) = session.live() else {
         return Ok(json!({
             "at": at,
@@ -288,10 +325,10 @@ fn audible(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }));
     };
     let sounds: Vec<Value> = sim
-        .audible(at, radius)
+        .audible_in(at, radius, window)
         .iter()
         .map(|a| {
-            json!({
+            let mut listed = json!({
                 "kind": a.kind.name(),
                 "source": a.source.0,
                 "point": a.point,
@@ -300,13 +337,29 @@ fn audible(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "direction_deg": a.direction_deg,
                 "solids": a.solids,
                 "level_db": (a.level_db * 100.0).round() / 100.0,
-            })
+                "arrive_tick": a.arrive_tick,
+                "arrive_offset_s": (a.arrive_offset_s * 10_000.0).round() / 10_000.0,
+            });
+            if let Some(surface) = a.surface.as_deref()
+                && let Some(object) = listed.as_object_mut()
+            {
+                object.insert("surface".into(), json!(surface));
+            }
+            listed
         })
         .collect();
-    Ok(json!({
+    let mut answer = json!({
         "at": at,
         "tick": sim.tick(),
         "threshold_db": sound.threshold_db,
         "sounds": sounds,
-    }))
+    });
+    if let (Some(at_tick), Some((from_tick, to_tick)), Some(object)) =
+        (at_tick, window, answer.as_object_mut())
+    {
+        object.insert("at_tick".into(), json!(at_tick));
+        object.insert("from_tick".into(), json!(from_tick));
+        object.insert("to_tick".into(), json!(to_tick));
+    }
+    Ok(answer)
 }

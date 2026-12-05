@@ -20,6 +20,9 @@
 //! - **An impact**: a projectile's `hit`. `impact_db` at 1 m, starting a centimetre off the
 //!   surface it struck, on the side it came from.
 //!
+//! A step names its **surface** ([`Sim::surface_under`]): the material of what is under the
+//!   foot, as a projectile's impact names the material of what it struck.
+//!
 //! At most [`MAX_SOURCES_PER_TICK`] sounds start in one tick, in this order: the shots, the
 //!   impacts, the steps. Later ones are left out ([`crate::Sim::sounds_dropped`]).
 //!
@@ -107,6 +110,28 @@ pub const CRACK_DB_PER_DECADE: f64 = 15.0;
 /// The calibre of a round a launcher leaves unsaid, millimetres per cube root of a kilogram:
 /// a jacketed lead core is about 5.56 mm at 4 g and 7.62 mm at 9.5 g.
 pub const CALIBRE_PER_CBRT_MASS: f64 = 35.5;
+/// The level at 1 m from its path of the flyby of the reference round
+/// ([`CRACK_CALIBRE_MM`] at [`CRACK_MACH`]): decibels. The hiss of a round's wake, well under
+/// its crack ([`CRACK_DB`]). An engineering figure for the first cut, to be moved by
+/// measurements.
+pub const FLYBY_DB: f64 = 100.0;
+/// How many decibels less a flyby is per tenfold miss distance: the noise of a round's way
+/// comes from the whole of its passing, and falls as a line of sources does (3 dB a doubling).
+pub const FLYBY_DB_PER_DECADE: f64 = 10.0;
+/// How far above a character's feet the probe for the surface under them starts, metres:
+/// inside its own capsule, which is not a surface.
+pub const SURFACE_PROBE_UP_M: f64 = 0.5;
+/// How far below a character's feet the probe for the surface under them reaches, metres: a
+/// character at the rim of a ledge still finds the ground.
+pub const SURFACE_PROBE_DOWN_M: f64 = 2.0;
+/// How long a sound stays in what [`crate::Sim::audible`] keeps, at most: thirty seconds, the
+/// arrival of a 200 dB shot anywhere it could be heard.
+pub const AUDIBLE_MAX_TICKS: u64 = 1800;
+/// Most sounds kept for [`crate::Sim::audible`]: the oldest go first.
+pub const MAX_AUDIBLE_SOUNDS: usize = 16_384;
+/// The widest range a sound's level could be noticed at, metres: 200 dB is under the
+/// threshold long before.
+const AUDIBLE_RANGE_MAX_M: f64 = 100_000.0;
 /// How close, in ticks, a travel time must be to a whole number of ticks to be that exactly:
 /// sums of tick lengths and of the speed of sound are not exact.
 const TICK_EPSILON: f64 = 1e-9;
@@ -128,6 +153,9 @@ pub enum SoundKind {
     /// The shock wave of a round faster than sound, passing near the ear: a `heard` event
     /// only (`docs/design/sound.md`, *The crack*).
     Crack,
+    /// The hiss of a round passing near the ear, sub- or supersonic: a `heard` event only
+    /// (`docs/design/sound.md`, *The flyby*), once per round and listener.
+    Flyby,
 }
 
 impl SoundKind {
@@ -139,6 +167,7 @@ impl SoundKind {
             SoundKind::Impact => "impact",
             SoundKind::Blast => "blast",
             SoundKind::Crack => "crack",
+            SoundKind::Flyby => "flyby",
         }
     }
 }
@@ -329,6 +358,86 @@ pub(crate) fn crack_on_segment(
     })
 }
 
+/// A round passing an ear ([`flyby_on_segment`]): where the round was nearest and when the
+/// hiss of its passing reaches the ear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Flyby {
+    /// The point of the round's path nearest the ear.
+    pub point: [f64; 3],
+    /// When the flyby reaches the ear, seconds since the start of the simulation.
+    pub at_s: f64,
+    /// How far the round passed from the ear, metres.
+    pub miss_m: f64,
+    /// How fast the round went there, metres per second.
+    pub speed_mps: f64,
+}
+
+/// The flyby of a round that flew from `from` to `to` between `t_from_s` and `t_to_s` (seconds
+/// since the start) at the ear `ear`: `Some` when the round passed within `within_m` of the
+/// ear in that stretch of its flight.
+///
+/// It is given out in the stretch in which the round is at its nearest: the closest point of
+/// the stretch's chord lies within the stretch (the round came at the ear and leaves it), or
+/// the round stopped there (`ended`: it hit, or its flight is over) within the distance. A
+/// round that is still coming (its closest point lies beyond `to`) passes later; one that
+/// leaves from the start (an ear behind the muzzle) never does. Sub- or supersonic alike.
+/// The hiss starts where the round is nearest and reaches the ear `miss / c` seconds later.
+/// `None` for a distance that is not a positive number, a stretch of no length, numbers that
+/// are not, and a round that passes farther than `within_m`.
+pub(crate) fn flyby_on_segment(
+    ear: [f64; 3],
+    from: [f64; 3],
+    to: [f64; 3],
+    t_from_s: f64,
+    t_to_s: f64,
+    within_m: f64,
+    ended: bool,
+) -> Option<Flyby> {
+    if !(within_m.is_finite() && within_m > 0.0) || !ear.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let length = distance(from, to).filter(|l| *l > 0.0)?;
+    let dt = t_to_s - t_from_s;
+    if !(dt.is_finite() && dt > 0.0 && t_from_s.is_finite()) {
+        return None;
+    }
+    let unit = [
+        (to[0] - from[0]) / length,
+        (to[1] - from[1]) / length,
+        (to[2] - from[2]) / length,
+    ];
+    // How far along the path, from `from`, the ear's closest point lies.
+    let along =
+        (ear[0] - from[0]) * unit[0] + (ear[1] - from[1]) * unit[1] + (ear[2] - from[2]) * unit[2];
+    if !(along.is_finite()) || along < 0.0 {
+        return None;
+    }
+    if along >= length && !ended {
+        return None;
+    }
+    let nearest = along.min(length);
+    let point = [
+        from[0] + nearest * unit[0],
+        from[1] + nearest * unit[1],
+        from[2] + nearest * unit[2],
+    ];
+    let miss_m = distance(point, ear)?;
+    if miss_m > within_m {
+        return None;
+    }
+    let speed_mps = length / dt;
+    let at_s = t_from_s + nearest / speed_mps + miss_m / SOUND_SPEED_MPS;
+    if !(at_s.is_finite() && point.iter().all(|v| v.is_finite())) {
+        return None;
+    }
+    Some(Flyby {
+        point,
+        at_s,
+        miss_m,
+        speed_mps,
+    })
+}
+
 /// The distance between two points; `None` when it is not a finite number.
 fn distance(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
     let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -351,6 +460,22 @@ pub fn calibre_mm(launcher: &Launcher) -> f64 {
 /// for a round ten times as wide and 20 dB more for one ten times as fast; a calibre or a
 /// speed that is not a positive number counts as the reference's.
 pub fn crack_level_db(calibre_mm: f64, speed_mps: f64) -> f64 {
+    round_way_level_db(CRACK_DB, calibre_mm, speed_mps)
+}
+
+/// The level at 1 m from its path of the flyby of a round of `calibre_mm` going `speed_mps`:
+/// [`FLYBY_DB`] for the reference round, by the calibre and the speed as a crack's is
+/// ([`round_way_level_db`]).
+pub fn flyby_level_db(calibre_mm: f64, speed_mps: f64) -> f64 {
+    round_way_level_db(FLYBY_DB, calibre_mm, speed_mps)
+}
+
+/// The level at 1 m from its path of the sound of the passing way of a round (a crack's shock
+/// wave, a flyby's hiss): `reference_db` for the reference round ([`CRACK_CALIBRE_MM`] at
+/// [`CRACK_MACH`]), [`CRACK_DB_PER_DECADE`] more for a round ten times as wide and 20 dB more
+/// for one ten times as fast; a calibre or a speed that is not a positive number counts as
+/// the reference's. Minus infinity when the level is not a number.
+fn round_way_level_db(reference_db: f64, calibre_mm: f64, speed_mps: f64) -> f64 {
     let calibre = if calibre_mm.is_finite() && calibre_mm > 0.0 {
         CRACK_DB_PER_DECADE * (calibre_mm / CRACK_CALIBRE_MM).plog10()
     } else {
@@ -362,7 +487,7 @@ pub fn crack_level_db(calibre_mm: f64, speed_mps: f64) -> f64 {
     } else {
         f64::NEG_INFINITY
     };
-    let level = CRACK_DB + calibre + speed;
+    let level = reference_db + calibre + speed;
     if level.is_finite() {
         level
     } else {
@@ -382,14 +507,64 @@ pub struct SoundSource {
     pub point: [f64; 3],
     /// Its level at 1 m, decibels.
     pub level_db: f64,
-    /// The tick it started in.
+    /// The tick its events are stamped with: the hit's for an impact, the step's for a step,
+    /// the shot's for a shot.
     pub tick: u64,
+    /// The tick whose end the sound starts at, which its arrival is counted from
+    /// ([`Arrival::travelling`]): `tick` for a shot, the tick before for a step or an impact
+    /// of a tick's events, as every sound of that tick starts with it.
+    pub start_tick: u64,
+    /// The last tick [`crate::Sim::audible`] keeps it in: it has reached every ear that could
+    /// hear it, and a second passed ([`audible_until`]).
+    pub until_tick: u64,
     /// The ammunition the shot named, while its launcher names any: a shot only.
     pub round: Option<String>,
+    /// The material of the surface under the foot, when it names one: a step only.
+    pub surface: Option<String>,
+}
+
+/// The last tick a sound of `level_db` at 1 m that starts at the end of tick `start_tick`
+/// stays in what [`crate::Sim::audible`] keeps: until it has reached as far as it can be
+/// noticed in the open ([`audible_range_m`], with no solid in the way), and
+/// [`AUDIBLE_TICKS`] more; at most [`AUDIBLE_MAX_TICKS`] after its start.
+pub fn audible_until(level_db: f64, sound: &Sound, start_tick: u64) -> u64 {
+    let travel_ticks = (audible_range_m(level_db, sound) / SOUND_SPEED_MPS / DT).ceil();
+    let ticks = if travel_ticks.is_finite() && travel_ticks >= 0.0 {
+        (travel_ticks as u64).min(AUDIBLE_MAX_TICKS)
+    } else {
+        0
+    };
+    start_tick
+        .saturating_add(AUDIBLE_TICKS)
+        .saturating_add(ticks)
+        .min(start_tick.saturating_add(AUDIBLE_MAX_TICKS))
+}
+
+/// How far away a sound of `level_db` at 1 m is just noticed in the open, metres, with no
+/// solid in the way: where its level is the threshold. 0 when it is not noticed at a metre.
+/// Found by halving, so the same bits on every platform.
+pub fn audible_range_m(level_db: f64, sound: &Sound) -> f64 {
+    let heard = |m: f64| level_db_at(level_db, m, 0, sound) > sound.threshold_db;
+    if !heard(1.0) {
+        return 0.0;
+    }
+    let (mut low, mut high) = (1.0, AUDIBLE_RANGE_MAX_M);
+    if heard(high) {
+        return high;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (low + high);
+        if heard(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 /// A sound of the last ticks as it reaches a point ([`crate::Sim::audible`]).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Audible {
     /// What started it.
     pub kind: SoundKind,
@@ -408,6 +583,11 @@ pub struct Audible {
     pub direction_deg: Option<f64>,
     /// The level at the point, decibels.
     pub level_db: f64,
+    /// When it reaches the point ([`Arrival`]): the tick, and how many seconds into it.
+    pub arrive_tick: u64,
+    pub arrive_offset_s: f64,
+    /// The material of the surface under the foot, when it names one: a step only.
+    pub surface: Option<String>,
 }
 
 /// The sound pressure level at 1 m of a shot of `launcher` on `entity`: the launcher's
@@ -675,6 +855,8 @@ fn reaches(
             distance_band: (source.kind == SoundKind::Shot).then(|| DistanceBand::of(distance_m)),
             miss_m: None,
             round: source.round.clone(),
+            speed_mps: None,
+            surface: source.surface.clone(),
         },
     ))
 }
@@ -692,9 +874,81 @@ pub(crate) fn crack_at_ear(
     ear: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> (f64, usize) {
-    let spread = CRACK_DB_PER_DECADE * crack.miss_m.max(1.0).plog10();
-    let air = sound.air_db_per_km * crack.travel_m.max(0.0) / 1000.0;
-    let clear = crack_level_db(calibre_mm, crack.speed_mps) - spread - air;
+    passing_at_ear(
+        field,
+        Passing {
+            point: crack.point,
+            travel_m: crack.travel_m,
+            miss_m: crack.miss_m,
+            level_1m: crack_level_db(calibre_mm, crack.speed_mps),
+            per_decade: CRACK_DB_PER_DECADE,
+        },
+        sound,
+        ear,
+        skip,
+    )
+}
+
+/// The level of the flyby `flyby` of a round of `calibre_mm` at the ear `ear` in a world with
+/// the settings `sound`: [`flyby_level_db`] less [`FLYBY_DB_PER_DECADE`] per tenfold miss
+/// distance (a miss of less than a metre is one metre), less what the air and the solids
+/// between take over the miss's way from the path to the ear. The level and how many solids
+/// the way crosses; entities `skip` names are not solids.
+pub(crate) fn flyby_at_ear(
+    field: &Field,
+    flyby: &Flyby,
+    calibre_mm: f64,
+    sound: &Sound,
+    ear: [f64; 3],
+    skip: impl Fn(EntityId) -> bool,
+) -> (f64, usize) {
+    passing_at_ear(
+        field,
+        Passing {
+            point: flyby.point,
+            travel_m: flyby.miss_m,
+            miss_m: flyby.miss_m,
+            level_1m: flyby_level_db(calibre_mm, flyby.speed_mps),
+            per_decade: FLYBY_DB_PER_DECADE,
+        },
+        sound,
+        ear,
+        skip,
+    )
+}
+
+/// What measures the way of a round's passing sound from the path to the ear.
+struct Passing {
+    point: [f64; 3],
+    travel_m: f64,
+    miss_m: f64,
+    level_1m: f64,
+    per_decade: f64,
+}
+
+/// The level at the ear of the sound of a round's passing way, a crack's or a flyby's: its
+/// level at 1 m of miss distance `level_1m`, less `per_decade` per tenfold miss distance (a
+/// miss under a metre is one metre), less the air over the `travel_m` metres of its way from
+/// the path to the ear and the solids between `point` and the ear ([`level_db_at`] for
+/// those). The level and how many solids the way crosses; entities `skip` names are not
+/// solids. A flyby that would not be heard without any solid has no line to measure.
+fn passing_at_ear(
+    field: &Field,
+    passing: Passing,
+    sound: &Sound,
+    ear: [f64; 3],
+    skip: impl Fn(EntityId) -> bool,
+) -> (f64, usize) {
+    let Passing {
+        point,
+        travel_m,
+        miss_m,
+        level_1m,
+        per_decade,
+    } = passing;
+    let spread = per_decade * miss_m.max(1.0).plog10();
+    let air = sound.air_db_per_km * travel_m.max(0.0) / 1000.0;
+    let clear = level_1m - spread - air;
     if !(clear.is_finite() && clear > sound.threshold_db) {
         return (
             if clear.is_finite() {
@@ -705,7 +959,7 @@ pub(crate) fn crack_at_ear(
             0,
         );
     }
-    let solids = solids_between(field, crack.point, ear, skip);
+    let solids = solids_between(field, point, ear, skip);
     let loss = if solids == SOLIDS_UNMEASURED {
         f64::INFINITY
     } else {
@@ -722,23 +976,39 @@ pub(crate) fn crack_at_ear(
     )
 }
 
-/// The sounds of `recent` (in the order they started) as they reach the point `at` in a world
-/// with the settings `sound`: those within `radius_m` when it is given whose level at the
-/// point is above the threshold, with how many solids the line crosses and where they are
-/// from the point.
+/// The ticks a listing by arrival covers, inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ArrivalWindow {
+    pub from_tick: u64,
+    pub to_tick: u64,
+}
+
+/// The sounds of `recent` as they reach the point `at` in a world with the settings `sound`:
+/// those within `radius_m` when it is given whose level at the point is above the threshold,
+/// with how many solids the line crosses, where they are from the point and when they reach
+/// it. Without `window`, the sounds whose events are stamped with the last
+/// [`AUDIBLE_TICKS`] of `now_tick`, in the order they started; with one, the sounds that
+/// reach `at` within it, in the order they arrive (then as they started).
 pub(crate) fn audible_at(
     field: &Field,
     sound: &Sound,
     recent: &[SoundSource],
     at: [f64; 3],
     radius_m: Option<f64>,
+    now_tick: u64,
+    window: Option<ArrivalWindow>,
 ) -> Vec<Audible> {
     if !at.iter().all(|c| c.is_finite()) {
         return Vec::new();
     }
-    recent
+    let mut out: Vec<Audible> = recent
         .iter()
         .filter(|source| source.point.iter().all(|c| c.is_finite()))
+        .filter(|source| match window {
+            // What started in the last second, as the events are stamped.
+            None => source.tick.saturating_add(AUDIBLE_TICKS) > now_tick,
+            Some(_) => true,
+        })
         .filter_map(|source| {
             let (dx, dy, dz) = (
                 source.point[0] - at[0],
@@ -747,6 +1017,10 @@ pub(crate) fn audible_at(
             );
             let distance_m = (dx * dx + dy * dy + dz * dz).sqrt();
             if radius_m.is_some_and(|r| distance_m > r) {
+                return None;
+            }
+            let arrival = Arrival::travelling(source.start_tick, distance_m)?;
+            if window.is_some_and(|w| !(w.from_tick..=w.to_tick).contains(&arrival.tick)) {
                 return None;
             }
             let (level_db, solids) = level_at_ear(field, source, sound, at, |_| false);
@@ -759,9 +1033,20 @@ pub(crate) fn audible_at(
                 distance_m,
                 direction_deg: yaw_of(dx, dz),
                 level_db,
+                arrive_tick: arrival.tick,
+                arrive_offset_s: arrival.offset_s,
+                surface: source.surface.clone(),
             })
         })
-        .collect()
+        .collect();
+    if window.is_some() {
+        out.sort_by(|a, b| {
+            a.arrive_tick
+                .cmp(&b.arrive_tick)
+                .then_with(|| a.arrive_offset_s.total_cmp(&b.arrive_offset_s))
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1085,5 +1370,169 @@ mod tests {
             ..Launcher::default()
         };
         assert_eq!(calibre_mm(&said), 7.62);
+    }
+
+    #[test]
+    fn a_flyby_is_raised_where_the_round_is_nearest_the_ear() {
+        // A round of 300 m/s north, 5 m a tick; the ear 3 m east of the path, level with the
+        // round at the end of the second tick: the closest point of the flight is there.
+        let dt = DT;
+        let ear = [3.0, 0.0, -10.0];
+        let stretch = |from_z: f64, to_z: f64, t0: f64| {
+            flyby_on_segment(
+                ear,
+                [0.0, 0.0, from_z],
+                [0.0, 0.0, to_z],
+                t0 * dt,
+                (t0 + 1.0) * dt,
+                10.0,
+                false,
+            )
+        };
+        // Still coming: the closest point lies beyond the stretch.
+        assert!(stretch(-0.0, -5.0, 0.0).is_none());
+        assert!(
+            stretch(-5.0, -10.0, 1.0).is_none(),
+            "at its end, not past it"
+        );
+        let flyby = stretch(-10.0, -15.0, 2.0).unwrap();
+        assert!((flyby.miss_m - 3.0).abs() < 1e-9, "{}", flyby.miss_m);
+        assert!((flyby.point[2] + 10.0).abs() < 1e-9, "{:?}", flyby.point);
+        assert!((flyby.speed_mps - 300.0).abs() < 1e-9);
+        // It reaches the ear 8.7 ms after the round was nearest, 2 ticks in.
+        assert!((flyby.at_s - (2.0 * dt + 3.0 / SOUND_SPEED_MPS)).abs() < 1e-12);
+        // Gone: the round left from the start of every later stretch.
+        assert!(stretch(-15.0, -20.0, 3.0).is_none());
+        // At 30 m it is beyond the distance; at 9.9 m it is not.
+        assert!(
+            flyby_on_segment(
+                [30.0, 0.0, -10.0],
+                [0.0, 0.0, -10.0],
+                [0.0, 0.0, -15.0],
+                0.0,
+                dt,
+                10.0,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            flyby_on_segment(
+                [9.9, 0.0, -10.0],
+                [0.0, 0.0, -10.0],
+                [0.0, 0.0, -15.0],
+                0.0,
+                dt,
+                10.0,
+                false
+            )
+            .is_some()
+        );
+        // A round that stops short is at its nearest where it stopped, if that is near.
+        let stopped =
+            flyby_on_segment(ear, [0.0, 0.0, -7.0], [0.0, 0.0, -9.0], 0.0, dt, 10.0, true).unwrap();
+        assert!((stopped.point[2] + 9.0).abs() < 1e-9, "{:?}", stopped.point);
+        assert!(
+            (stopped.miss_m - 10.0f64.sqrt()).abs() < 1e-9,
+            "{}",
+            stopped.miss_m
+        );
+        // It started where the round stopped, at the end of its stretch, and travelled the miss.
+        assert!(
+            (stopped.at_s - (dt + 10.0f64.sqrt() / SOUND_SPEED_MPS)).abs() < 1e-9,
+            "{}",
+            stopped.at_s
+        );
+        // Still coming when it stops: nothing passed.
+        assert!(
+            flyby_on_segment(ear, [0.0, 0.0, 0.0], [0.0, 0.0, -5.0], 0.0, dt, 10.0, true).is_none()
+        );
+        // Behind the muzzle, no distance, numbers that are not: nothing.
+        assert!(
+            flyby_on_segment(
+                [-3.0, 0.0, 5.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, -5.0],
+                0.0,
+                dt,
+                10.0,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            flyby_on_segment(
+                ear,
+                [0.0, 0.0, -10.0],
+                [0.0, 0.0, -15.0],
+                0.0,
+                dt,
+                0.0,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            flyby_on_segment(
+                ear,
+                [0.0, 0.0, -10.0],
+                [0.0, 0.0, -10.0],
+                0.0,
+                dt,
+                10.0,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            flyby_on_segment(
+                [f64::NAN, 0.0, 0.0],
+                [0.0, 0.0, -10.0],
+                [0.0, 0.0, -15.0],
+                0.0,
+                dt,
+                10.0,
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_flyby_is_softer_than_the_crack_and_falls_with_the_miss() {
+        let reference = flyby_level_db(CRACK_CALIBRE_MM, CRACK_MACH * SOUND_SPEED_MPS);
+        assert!((reference - FLYBY_DB).abs() < 1e-9, "{reference}");
+        assert!(reference < crack_level_db(CRACK_CALIBRE_MM, CRACK_MACH * SOUND_SPEED_MPS));
+        // A subsonic round of 300 m/s: 9.5 dB less for its speed.
+        let slow = flyby_level_db(5.56, 300.0);
+        assert!((reference - slow - 9.46).abs() < 0.01, "{slow}");
+        assert_eq!(flyby_level_db(5.56, 0.0), f64::NEG_INFINITY);
+        assert!(flyby_level_db(12.7, 900.0) > reference);
+    }
+
+    #[test]
+    fn a_sound_stays_listed_until_it_is_heard_everywhere() {
+        let s = sound();
+        // A 160 dB shot is noticed to 4.7 km: 13.6 s, 816 ticks, and a second more.
+        let until = audible_until(160.0, &s, 10);
+        assert!(until > 10 + 60 + 800 && until < 10 + 60 + 830, "{until}");
+        // A walking step, 10 m: a second and a tick.
+        assert_eq!(audible_until(60.0, &s, 10), 10 + 60 + 1);
+        // Under the threshold: a second only; over the cap: the cap.
+        assert_eq!(audible_until(30.0, &s, 10), 10 + 60);
+        assert_eq!(audible_until(200.0, &s, 10), 10 + AUDIBLE_MAX_TICKS);
+        assert!((audible_range_m(160.0, &s) - 4660.0).abs() < 150.0);
+        assert!(
+            (audible_range_m(
+                160.0,
+                &Sound {
+                    air_db_per_km: 0.0,
+                    ..Sound::default()
+                }
+            ) - 1.0e6)
+                .abs()
+                < 1.0
+        );
+        assert_eq!(audible_range_m(20.0, &s), 0.0);
     }
 }

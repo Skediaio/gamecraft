@@ -68,8 +68,9 @@ pub struct LevelLaw {
     #[serde(default)]
     pub from: LevelFrom,
     /// The exponent: the level falls by `20 * exponent` decibels per tenfold distance or
-    /// miss distance. Left out: 1 (1/r), or 0.75 for a `miss` (a shock wave's pressure falls
-    /// with the three-quarter power of the distance). Above 0 and at most 4.
+    /// miss distance. Left out: 1 (1/r), 0.75 for a crack's `miss` (a shock wave's pressure
+    /// falls with the three-quarter power of the distance) and 0.5 for a `flyby`'s (its
+    /// hiss, as the simulation hears it). Above 0 and at most 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exponent: Option<f64>,
 }

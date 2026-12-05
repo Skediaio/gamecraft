@@ -207,6 +207,9 @@ pub const AIR_DB_PER_KM_MAX: f64 = 1000.0;
 pub const STRIDE_MIN_M: f64 = 0.05;
 /// Longest stride between two steps (`sound.stride_m`), metres.
 pub const STRIDE_MAX_M: f64 = 10.0;
+/// Largest distance a round may pass from a listener for its flyby to be heard
+/// (`sound.flyby_m`), metres.
+pub const FLYBY_MAX_M: f64 = 1000.0;
 /// Largest height of a launcher's sight line over its bore (`sight_height_m`), metres.
 pub const SIGHT_HEIGHT_MAX_M: f64 = 1.0;
 /// Largest far zero of a launcher (`zero_m`), metres.

@@ -51,6 +51,7 @@ pub struct Bank {
     /// A step and an impact of the pack, when it gives them.
     step: Option<usize>,
     impact: Option<usize>,
+    own_flyby: usize,
     /// The pack's sound events, by name.
     events: Vec<EventSamples>,
     /// What could not be read, each once.
@@ -70,6 +71,7 @@ impl Bank {
             own_impact: 0,
             step: None,
             impact: None,
+            own_flyby: 0,
             events: Vec::new(),
             problems: Vec::new(),
         };
@@ -79,6 +81,7 @@ impl Bank {
         bank.own_crack = bank.add(synth::crack());
         bank.own_step = bank.add(synth::step());
         bank.own_impact = bank.add(synth::impact());
+        bank.own_flyby = bank.add(synth::flyby());
         bank
     }
 
@@ -315,6 +318,11 @@ impl Bank {
         self.event("step")
     }
 
+    /// The event of the flyby of a round passing, when the pack names one.
+    pub fn flyby_event(&self) -> Option<(&SoundEvent, &[LayerFiles])> {
+        self.event("flyby")
+    }
+
     /// Every event, by name.
     pub fn events(&self) -> impl Iterator<Item = &EventSamples> {
         self.events.iter()
@@ -328,6 +336,11 @@ impl Bank {
     /// An impact.
     pub fn impact(&self) -> Arc<Sample> {
         self.get(self.impact.unwrap_or(self.own_impact))
+    }
+
+    /// A flyby: the window's own, as the first cut names no flyby sample.
+    pub fn flyby(&self) -> Arc<Sample> {
+        self.get(self.own_flyby)
     }
 }
 

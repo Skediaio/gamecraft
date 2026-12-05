@@ -2250,6 +2250,7 @@ impl Game {
                 source_environment,
                 shooter,
                 material,
+                surface: None,
                 event: Some(event.clone()),
                 own_shot: None,
             });
@@ -2275,6 +2276,7 @@ impl Game {
                 source_environment: Some(here),
                 shooter: Some(shooter),
                 material: None,
+                surface: None,
                 event: None,
                 own_shot: Some(OwnShot {
                     point: shot.point,

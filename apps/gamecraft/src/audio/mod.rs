@@ -37,6 +37,7 @@ pub mod zones;
 use gamecraft_math::wrap_deg_signed;
 use gamecraft_project::Sounds;
 use gamecraft_sim::{DT, DistanceBand, sound::calibre_mm};
+use gamecraft_world::audio::is_environment_name;
 use gamecraft_world::{Ammo, Entity, Launcher};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -187,6 +188,8 @@ pub struct Hearing {
     pub source_environment: Option<String>,
     /// The material a projectile struck, for an impact's `impact.<material>` event.
     pub material: Option<String>,
+    /// The material of the surface under the foot, for a step's `step.<surface>` event.
+    pub surface: Option<String>,
 }
 
 impl Hearing {
@@ -379,10 +382,14 @@ impl Audio {
     /// when the picture shows it arriving. An event without a kind (a world without `sound`
     /// settings) or with a kind the window does not know sounds nothing. `shooter` is what
     /// the event's target fires ([`Shooter::of`]), or `None`.
-    pub fn hear_in(&mut self, hearing: Hearing) {
+    pub fn hear_in(&mut self, mut hearing: Hearing) {
         // Nothing sounds muted or at no volume, and nothing of it holds the HDR window.
         if self.muted || self.volume <= 0.0 {
             return;
+        }
+        // The surface a step names is the simulation's, unless the host saw one.
+        if hearing.surface.is_none() {
+            hearing.surface = hearing.event.as_ref().and_then(surface_of);
         }
         let sound = match (&hearing.event, &hearing.own_shot) {
             (Some(event), _) => heard_of(event, &self.listener),
@@ -395,8 +402,8 @@ impl Audio {
         let when_s = self.when(sound.arrival_s);
         let shooter = hearing.shooter.as_ref();
         // The event of the pack, when its launcher names one (a shot), its shot's event names
-        // the crack, or the pack names the step or the impact's material: its name and where
-        // the bank holds it.
+        // the crack, or the pack names the step's surface, the impact's material or the
+        // flyby: its name and where the bank holds it.
         let event = match sound.kind {
             Kind::Blast | Kind::OwnShot => shooter
                 .and_then(|s| s.event.clone())
@@ -409,11 +416,20 @@ impl Audio {
                     let crack = self.bank.crack_event(shot, calibre)?;
                     self.bank.event_index(crack).map(|i| (crack.to_owned(), i))
                 }),
-            Kind::Step => self
-                .bank
-                .step_event()
-                .and_then(|_| self.bank.event_index("step"))
-                .map(|i| ("step".to_owned(), i)),
+            // A step switches on the surface under the foot: `step.<surface>`, else `step`.
+            Kind::Step => hearing
+                .surface
+                .as_deref()
+                .filter(|s| is_environment_name(s))
+                .and_then(|s| {
+                    let name = format!("step.{s}");
+                    self.bank.event_index(&name).map(|i| (name, i))
+                })
+                .or_else(|| {
+                    self.bank
+                        .event_index("step")
+                        .map(|i| ("step".to_owned(), i))
+                }),
             Kind::Impact => self
                 .bank
                 .impact_event(hearing.material.as_deref())
@@ -421,6 +437,11 @@ impl Audio {
                     let name = impact_name(hearing.material.as_deref());
                     self.bank.event_index(&name).map(|i| (name, i))
                 }),
+            Kind::Flyby => self
+                .bank
+                .flyby_event()
+                .and_then(|_| self.bank.event_index("flyby"))
+                .map(|i| ("flyby".to_owned(), i)),
         };
         let Some((name, index)) = event else {
             self.one_sample(&sound, shooter, when_s);
@@ -452,6 +473,7 @@ impl Audio {
             ),
             Kind::Step => self.bank.step(),
             Kind::Impact => self.bank.impact(),
+            Kind::Flyby => self.bank.flyby(),
         };
         // A blast's level is the simulation's at the ear; the shooter's own is its launcher's
         // at 1 m.
@@ -519,6 +541,14 @@ impl Audio {
                         s.calibre_mm.unwrap_or(5.56),
                         s.speed_mps.unwrap_or(800.0),
                     ) - 20.0 * layers::CRACK_LAW_EXPONENT * miss_m.unwrap_or(1.0).max(1.0).log10(),
+                ),
+                (Kind::Flyby, Some(level), Some(s)) => layers::solids_db(
+                    level,
+                    gamecraft_sim::sound::flyby_level_db(
+                        s.calibre_mm.unwrap_or(5.56),
+                        s.speed_mps.unwrap_or(800.0),
+                    ) - gamecraft_sim::sound::FLYBY_DB_PER_DECADE
+                        * miss_m.unwrap_or(1.0).max(1.0).log10(),
                 ),
                 _ => 0.0,
             };
@@ -797,8 +827,19 @@ fn heard_kind(event: &Value) -> Option<Kind> {
         "crack" => Some(Kind::Crack),
         "footstep" => Some(Kind::Step),
         "impact" => Some(Kind::Impact),
+        "flyby" => Some(Kind::Flyby),
         _ => None,
     }
+}
+
+/// The surface a `heard` step event names, for its `step.<surface>` event.
+fn surface_of(event: &Value) -> Option<String> {
+    (event.get("kind").and_then(Value::as_str) == Some("footstep"))
+        .then(|| event.get("surface"))
+        .flatten()
+        .and_then(Value::as_str)
+        .filter(|s| is_environment_name(s))
+        .map(str::to_owned)
 }
 
 fn impact_name(material: Option<&str>) -> String {
@@ -900,7 +941,16 @@ mod tests {
           {"name": "impact_concrete", "files": ["assets/s/impact_concrete.wav"],
            "distance_m": [0, 0, 50, 60]}]},
         "step": {"loudness_db": 60.0, "layers": [
-          {"name": "step", "files": ["assets/s/step.wav"]}]}
+          {"name": "step", "files": ["assets/s/step.wav"]}]},
+        "step.grass": {"loudness_db": 55.0, "layers": [
+          {"name": "step_grass", "files": ["assets/s/step_grass.wav"]}]},
+        "step.stone": {"loudness_db": 68.0, "layers": [
+          {"name": "step_stone", "files": ["assets/s/step_stone.wav"]}]},
+        "flyby": {"loudness_db": 100.0, "layers": [
+          {"name": "flyby_close", "files": ["assets/s/flyby_close.wav"],
+           "miss_m": [0, 0, 10, 20]},
+          {"name": "flyby_far", "files": ["assets/s/flyby_far.wav"],
+           "miss_m": [10, 20, 180, 200]}]}
       },
       "file_gain_db": {"assets/s/er_street.wav": 0.5},
       "step": "assets/s/step.wav"}}"#;
@@ -1635,7 +1685,106 @@ mod tests {
         );
         assert!(bank.impact_event(Some("wood")).is_none());
         assert!(bank.step_event().is_some());
+        assert!(bank.flyby_event().is_some());
         assert!(!Bank::own().events().next().is_some());
+    }
+
+    #[test]
+    fn a_flyby_plays_the_packs_event_by_its_miss_or_the_windows_own() {
+        // 3 m of miss: the close layer whole, through the event's law by the miss distance
+        // (100 dB at 1 m, 4.8 less at 3 m), when it reaches the ear.
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        let event = |miss: f64| {
+            heard(
+                "flyby",
+                42,
+                0.0149,
+                95.2,
+                json!({"miss_m": miss, "speed_mps": 899.0, "distance_m": miss}),
+            )
+        };
+        audio.hear(&event(3.0), None);
+        assert_eq!(names_of(&audio), ["flyby_close.wav"]);
+        let played = audio.backend_played();
+        assert!((played[0].when_s - (41.0 * DT + 0.0149)).abs() < 1e-9);
+        assert!(
+            (f64::from(played[0].gain) - f64::from(gain_of(100.0 - 10.0 * 3.0f64.log10()))).abs()
+                < 1e-6,
+            "{}",
+            played[0].gain
+        );
+        // 12 m: whole in neither, both layers at their fade's weight.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&event(12.0), None);
+        let mut names = names_of(&audio);
+        names.sort();
+        assert_eq!(names, ["flyby_close.wav", "flyby_far.wav"]);
+        // 100 m: the far layer only; and always by the listener's environment.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&event(100.0), None);
+        assert_eq!(names_of(&audio), ["flyby_far.wav"]);
+        // Without the event, the window's own flyby at the simulation's level.
+        let mut audio = Audio::silent(pack_bank());
+        audio.sync(0.0);
+        audio.hear(
+            &heard(
+                "flyby",
+                42,
+                0.0149,
+                93.0,
+                json!({"miss_m": 5.0, "speed_mps": 899.0, "direction_deg": 90.0}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:flyby");
+        assert!((f64::from(played[0].gain) - f64::from(gain_of(93.0))).abs() < 1e-6);
+        assert_eq!(played[0].pan, -1.0, "from the west, at the left ear");
+    }
+
+    #[test]
+    fn a_step_switches_on_the_surface_under_the_foot() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        let step = |more: Value| heard("footstep", 10, 0.0, 60.0, more);
+        // Stone: the pack's `step.stone` event, at its own loudness.
+        audio.hear(&step(json!({"distance_m": 2.0, "surface": "stone"})), None);
+        assert_eq!(names_of(&audio), ["step_stone.wav"]);
+        assert!((audio.played()[0].gain - gain_of(68.0 - 20.0 * 2.0f64.log10())).abs() < 1e-7);
+        // Grass, softer; a surface the pack has no event for: the one step event; no
+        // surface at all: the same.
+        for (surface, name, loudness) in
+            [("grass", "step_grass.wav", 55.0), ("mud", "step.wav", 60.0)]
+        {
+            audio.backend_clear();
+            audio.hdr_mut().reset();
+            let mut more = json!({"distance_m": 2.0});
+            if surface != "mud" {
+                more["surface"] = json!(surface);
+            }
+            audio.hear(&step(more), None);
+            assert_eq!(names_of(&audio), [name], "{surface}");
+            let gain = audio.played()[0].gain;
+            assert!(
+                (gain - gain_of(loudness - 20.0 * 2.0f64.log10())).abs() < 1e-7,
+                "{surface}"
+            );
+        }
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(
+            &step(json!({"distance_m": 2.0, "surface": "not a name!"})),
+            None,
+        );
+        assert_eq!(
+            names_of(&audio),
+            ["step.wav"],
+            "a surface that is no name switches nothing"
+        );
     }
 
     impl backend::Played {

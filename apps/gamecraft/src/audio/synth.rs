@@ -1,7 +1,7 @@
 //! The window's own samples: what a pack without samples sounds like
 //! (`docs/design/sound.md`, *The samples a pack gives*). Made from noise and sines at load,
 //! the same on every run: a blast is a thump with a burst, a crack a short N-wave with a
-//! hiss, a step a click, an impact a thud. Short and plain, so a play test hears where a
+//! hiss, a flyby a hiss that swells and goes, a step a click, an impact a thud. Short and plain, so a play test hears where a
 //! sound comes from and when, until a pack gives the real thing.
 
 use super::sample::Sample;
@@ -91,6 +91,26 @@ pub fn crack() -> Sample {
     })
 }
 
+/// The flyby of a round passing: a hiss of noise through a filter that opens as it comes
+/// and shuts as it goes, a snap at its nearest. 250 ms, loudest in the middle.
+pub fn flyby() -> Sample {
+    let mut hiss = LowPass { y: 0.0 };
+    let mut snap = LowPass { y: 0.0 };
+    render("synth:flyby", 0.25, 0.8, |t, noise| {
+        // Nearest at 120 ms: the Doppler shift of what goes by, as a cutoff that falls.
+        let near = (t - 0.12).abs();
+        let cutoff = 7000.0 * (-near * 25.0).exp() + 900.0;
+        let swell = (-near * 28.0).exp();
+        let hiss_v = hiss.feed(noise.next(), cutoff) * swell as f32;
+        let snap_v = if (0.118..0.124).contains(&t) {
+            snap.feed(noise.next(), 3000.0) * 1.5
+        } else {
+            0.0
+        };
+        hiss_v + snap_v
+    })
+}
+
 /// A step: a click of noise through a closed filter. 80 ms.
 pub fn step() -> Sample {
     let mut body = LowPass { y: 0.0 };
@@ -126,13 +146,14 @@ mod tests {
         assert_eq!(a.rate_hz, RATE_HZ);
         assert_eq!(a.channels.len(), 1);
         assert!((a.duration_s() - 1.2).abs() < 1e-9);
-        for s in [a, crack(), step(), impact()] {
+        for s in [a, crack(), flyby(), step(), impact()] {
             let loudest = s.channels[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loudest > 0.45 && loudest <= 0.96, "{}: {loudest}", s.name);
             assert!(s.channels[0].iter().all(|v| v.is_finite()));
         }
-        // The crack is over in a tenth of a second, a step in less.
+        // The crack is over in a tenth of a second, a step in less; a flyby in a quarter.
         assert!(crack().duration_s() < 0.1);
+        assert!((flyby().duration_s() - 0.25).abs() < 1e-9);
         assert!(step().duration_s() < 0.1);
         // A blast starts loud and dies away: its last quarter is nearly silent.
         let tail = &blast().channels[0][BLAST_TAIL..];
