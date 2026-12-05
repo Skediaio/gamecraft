@@ -34,6 +34,7 @@ mod formats;
 mod fracture;
 mod fragmentation;
 mod game_master;
+mod glow;
 mod graph_cmds;
 mod ground;
 mod healing;

@@ -697,6 +697,35 @@ const DECAL_FIELDS: &[Field] = &[
     ),
 ];
 
+const GLOW_FIELDS: &[Field] = &[
+    field(
+        "size_m",
+        "[w, h]",
+        Some("m"),
+        "The quad's width and height in metres, 0.01 to 1000 each, before the entity's scale. \
+         Default [1, 1].",
+    ),
+    field(
+        "color",
+        "[r, g, b]",
+        None,
+        "Linear RGB, each channel 0 to 1. Default [1, 0.85, 0.6], a warm white.",
+    ),
+    field(
+        "strength",
+        "number",
+        None,
+        "How strongly it glows, 0 to 1000: as a model's emissive, a colour of 1 at 1 is 1000 \
+         cd/m2, so a lit window is a few units and a lamp tens. Default 3.",
+    ),
+    field(
+        "two_sided",
+        "boolean",
+        None,
+        "Drawn from behind as well as from the front. Default false; written only when true.",
+    ),
+];
+
 const WATER_FIELDS: &[Field] = &[
     field(
         "level_m",
@@ -1902,6 +1931,20 @@ const KINDS: &[Kind] = &[
         fields: DOOR_FIELDS,
         minimal: || json!({"type": "door"}),
         example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12, "close_after_s": 5}),
+    },
+    Kind {
+        kind: "glow",
+        summary: "A quad that glows: a lit window, a lamp, a lit sign, an indicator light \
+                  without a model of its own. size_m [w, h], centred on the entity's position \
+                  (times its scale, turned as the entity is), showing its front to the entity's \
+                  front (-z); two_sided draws it from behind too. One draw item per colour and \
+                  strength with an instance per glow, drawn as far as the far plane and casting \
+                  no shadow. It collides with nothing: no ray, line of sight or projectile hits \
+                  it, and nothing stands on it. It lights nothing around it: that is a `light`; \
+                  a whole model glows through the model's `emissive`.",
+        fields: GLOW_FIELDS,
+        minimal: || json!({"type": "glow"}),
+        example: || json!({"type": "glow", "size_m": [1.2, 0.8], "color": [1.0, 0.5, 0.25], "strength": 4, "two_sided": true}),
     },
 ];
 

@@ -9,6 +9,7 @@ use crate::culling::{self, LodDistance};
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::foot_ik::FootGround;
+use crate::glow;
 use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
@@ -44,11 +45,11 @@ use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
-use gamecraft_world::Emissive;
 use gamecraft_world::attachments::{DrawDistance, Sockets, hidden_nodes, shown};
 use gamecraft_world::{
-    Cable, Character, Decal, DecalBlend, Entity, EntityId, Environment, HeightField, Model, Plant,
-    Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Vehicle, Water, WeaponSlot, World,
+    Cable, Character, Decal, DecalBlend, Emissive, Entity, EntityId, Environment, Glow,
+    HeightField, Model, Plant, Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Vehicle,
+    Water, WeaponSlot, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -98,7 +99,7 @@ const SUN_GLOW: f64 = 0.5;
 const PUFF_EMISSIVE_STRENGTH: f32 = 6_000.0;
 /// A glTF emissive colour of 1 glows with this luminance, cd/m2 (glTF gives no unit; this is a
 /// lit panel's, bright at dusk and readable by day).
-const GLTF_EMISSIVE_CD_M2: f32 = 1_000.0;
+pub(crate) const GLTF_EMISSIVE_CD_M2: f32 = 1_000.0;
 /// The stand-in of a model that cannot be drawn: magenta, so it is seen.
 const MISSING_MODEL_COLOR: [f32; 3] = [1.0, 0.0, 1.0];
 /// The stand-in's side, metres (times the entity's and the model's scale).
@@ -222,6 +223,9 @@ struct Built {
     /// The decal items, whose instances are placed again for every view: they carry the
     /// lift, which depends on where the camera is ([`WorldRenderer::place_decals`]).
     decals: Vec<DecalItem>,
+    /// The glow items ([`crate::glow`]), whose instances are placed again at every sync for
+    /// the glows of entities that walk ([`WorldRenderer::move_glows`]).
+    glows: Vec<GlowItem>,
     /// The same by block of the horizon level ([`hlod::BLOCK_M`] metres). A block's meshes
     /// are made the first frame it takes over, from what it keeps meanwhile
     /// ([`HlodBuilt::pending`]).
@@ -243,6 +247,24 @@ struct DecalItem {
     placed: Vec<PlacedDecal>,
     /// The instances as last handed to the renderer (lifted); an unchanged view uploads nothing.
     instances: Vec<Mat4>,
+}
+
+/// One glow item: every glow that shares a colour, a strength and its sides
+/// ([`glow::Key`]), with what is needed to place its instances again.
+struct GlowItem {
+    item: vc::ItemId,
+    /// The glows, in instance order.
+    placed: Vec<PlacedGlow>,
+    /// The instances as last handed to the renderer; an unchanged sync uploads nothing.
+    instances: Vec<Mat4>,
+}
+
+/// One glow of an item: placed again at every sync while its entity walks.
+struct PlacedGlow {
+    id: EntityId,
+    /// The entity is a character that walks (no shape or plant with it): it moves without a
+    /// rebuild, and so does its glow.
+    walks: bool,
 }
 
 /// One decal of an item: its quad before the lift, placed again at every sync while its
@@ -270,8 +292,10 @@ struct ResidentImage {
 type FailedImage = String;
 
 /// A far cell on the GPU: its merged meshes as one item, a part per colour (or per material
-/// of a model), and the meshes to free with it. The materials are not its own: a colour's is
-/// the world's ([`WorldRenderer::colour_materials`]), a model's the model's.
+/// of a model, glowing with an `emissive` override or not), and the meshes to free with it. The
+/// materials are not its own: a colour's is the world's ([`WorldRenderer::colour_materials`]),
+/// a model's the model's, and the variant a glowing part draws with is the world's too
+/// ([`WorldRenderer::glow_materials`]).
 struct HlodBuilt {
     /// What it was built from: the cell, its content's hash and its take-over distance.
     key: (Cell, u64, u64),
@@ -284,6 +308,9 @@ struct HlodBuilt {
     meshes: Vec<vc::MeshId>,
     /// The colours of its shapes' parts: what asks for their materials at every build.
     colours: Vec<[u32; 3]>,
+    /// The glowing materials of its model parts whose entities glowed with an `emissive`
+    /// override: what asks for them at every build, so they stay.
+    glows: Vec<GlowKey>,
     /// Triangles of its merged meshes, all materials together; a waiting block's are its
     /// cells', the same geometry merged once more.
     triangles: u64,
@@ -316,6 +343,7 @@ impl HlodBuilt {
             item: None,
             meshes: Vec::new(),
             colours: Vec::new(),
+            glows: Vec::new(),
             triangles: 0,
             bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             near_m,
@@ -343,11 +371,51 @@ struct ColourMaterial {
     build: u64,
 }
 
-/// What draws a part of a far cell's item: the material of a shape's colour (the world's) or
-/// a model's own material.
+/// The variant of a model's material that a far level draws a part with when the entities it
+/// merged glowed with an `emissive` override ([`Scene::glowing`] makes the near levels'), and
+/// the build that last asked for it: one nothing shows any more is let go of at the end of a
+/// build, as a colour's is.
+struct GlowMaterial {
+    id: vc::MaterialId,
+    build: u64,
+}
+
+/// What names such a variant: the asset, the place of the material among the asset's (what a
+/// cooked far level names it by too), the bits of the override (the colour's three, then the
+/// strength's) and the revision of the assets it was made at, so that another file of the
+/// asset is another variant, made from the new material.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct GlowKey {
+    asset: String,
+    slot: usize,
+    glow: ([u32; 3], u64),
+    revision: u64,
+}
+
+/// The override `glow` as an [`Emissive`] reads it.
+fn emissive_of(glow: ([u32; 3], u64)) -> Emissive {
+    Emissive {
+        color: glow.0.map(f32::from_bits),
+        strength: f64::from_bits(glow.1),
+    }
+}
+
+/// What draws a part of a far cell's item: the material of a shape's colour (the world's), or
+/// a model's material as its asset has it or as an `emissive` override glows it.
 enum PartMaterial {
     Colour([u32; 3]),
-    Model(vc::MaterialId),
+    Model(ModelPart),
+}
+
+/// What names a model's part of a far level: the asset and the place of the material among the
+/// asset's (the renderer's material ids are of one run), and the bits of the `emissive` override
+/// of the entities the part merged (`None`: the asset's own material). Entities of one asset
+/// that glow alike share a part; a part per override beside the asset's own.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ModelPart {
+    asset: String,
+    slot: usize,
+    glow: Option<([u32; 3], u64)>,
 }
 
 /// A static entity as a far level merges it: its shape or its model, placed where the
@@ -360,13 +428,15 @@ enum Placed {
         kind: ShapeKind,
         color: [u32; 3],
     },
-    /// A model: its asset (resident on the GPU), every part of its coarsest level, and the
-    /// nodes the mounts on it hide ([`hidden_nodes`]): the level without those nodes
-    /// ([`ResidentModel::shown`]).
+    /// A model: its asset (resident on the GPU), every part of its coarsest level, the nodes
+    /// the mounts on it hide ([`hidden_nodes`]: the level without those nodes,
+    /// [`ResidentModel::shown`]) and the bits of its entity's `emissive` override (`None`: the
+    /// asset's own materials), which every part of it glows with in the far level too.
     Model {
         at: Mat4,
         asset: String,
         hidden: Vec<String>,
+        emissive: Option<([u32; 3], u64)>,
     },
 }
 
@@ -374,15 +444,18 @@ enum Placed {
 struct CellMeshes {
     /// The shapes' triangles by the bits of their colour, in colour order.
     colours: BTreeMap<[u32; 3], Merged>,
-    /// The models' triangles by material, in the order the entities show them (the renderer's
+    /// The models' triangles by what draws them ([`ModelPart`]: the asset's material, or its
+    /// variant for an `emissive` override), in the order the entities show them (the renderer's
     /// ids do not order).
-    models: Vec<(vc::MaterialId, Merged)>,
+    models: Vec<(ModelPart, Merged)>,
     /// A mesh could not take everything: the cell has no far level then, and says so.
     over: bool,
 }
 
 /// Merges `placed` ([`placed`]) into the meshes of a far level: the shapes by colour, every
-/// model at its coarsest level by material. A part without triangles is no part.
+/// model at its coarsest level by material, a part per `emissive` override beside the asset's
+/// own (the override glows in the far level as it does near: [`Scene::glowing`]). A part
+/// without triangles is no part.
 fn merge(
     placed: &[Placed],
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
@@ -406,6 +479,7 @@ fn merge(
                 at: pose,
                 ref asset,
                 ref hidden,
+                emissive,
             } => {
                 let Some(Ok(model)) = resident.get(asset) else {
                     continue;
@@ -416,14 +490,21 @@ fn merge(
                     if part.indices.is_empty() {
                         continue;
                     }
-                    let at = match out
-                        .models
-                        .iter()
-                        .position(|(material, _)| *material == part.material)
-                    {
+                    // The material's place among the asset's: what names the part and its
+                    // variant. A material that is not among the asset's is no part of it.
+                    let Some(slot) = model.materials.iter().position(|&id| id == part.material)
+                    else {
+                        continue;
+                    };
+                    let what = ModelPart {
+                        asset: asset.clone(),
+                        slot,
+                        glow: emissive,
+                    };
+                    let at = match out.models.iter().position(|(part, _)| *part == what) {
                         Some(at) => at,
                         None => {
-                            out.models.push((part.material, Merged::default()));
+                            out.models.push((what, Merged::default()));
                             out.models.len() - 1
                         }
                     };
@@ -482,6 +563,10 @@ fn placed(
                 at: placement_of(e, model_size(e, m)),
                 asset: m.asset.clone(),
                 hidden,
+                // The entity's `emissive` override glows in the far level too.
+                emissive: m
+                    .emissive
+                    .map(|g| (g.color.map(f32::to_bits), g.strength.to_bits())),
             });
             vertices += coarsest.iter().map(|p| p.positions.len()).sum::<usize>();
         }
@@ -508,29 +593,94 @@ struct Uploaded {
     meshes: Vec<vc::MeshId>,
     /// The colours of the shapes' parts: what asks for their materials at every build.
     colours: Vec<[u32; 3]>,
+    /// The glowing variants its model parts draw with: what asks for them at every build.
+    glows: Vec<GlowKey>,
     /// Triangles, all materials together.
     triangles: u64,
     /// The box of every merged mesh, in world coordinates.
     bounds: (Vec3, Vec3),
 }
 
+/// The materials the far levels draw with that outlive a build, and the build that asks for
+/// them: the world's colours, the glowing variants of models' materials ([`GlowKey`]) and
+/// the revision of the assets a variant is keyed by.
+struct KeptMaterials<'a> {
+    colors: &'a mut BTreeMap<[u32; 3], ColourMaterial>,
+    glows: &'a mut BTreeMap<GlowKey, GlowMaterial>,
+    build: u64,
+    revision: u64,
+}
+
+/// The material at `slot` among the asset's materials, when the asset is resident.
+fn asset_material(
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    asset: &str,
+    slot: usize,
+) -> Option<vc::MaterialId> {
+    resident
+        .get(asset)?
+        .as_ref()
+        .ok()?
+        .materials
+        .get(slot)
+        .copied()
+}
+
+/// The variant of the asset's material at `slot` that glows with the `emissive` override of
+/// `key`: its emissive colour and strength replaced by the override's, everything else as the
+/// file says (what [`Scene::glowing`] makes for the near levels). The world's, made the first
+/// time a build asks for the key and asked for by build `build`, so it stays until nothing
+/// shows it. `None` when the asset is not resident or has no such material.
+fn glow_material(
+    r: &mut vc::Renderer,
+    glows: &mut BTreeMap<GlowKey, GlowMaterial>,
+    build: u64,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    key: &GlowKey,
+) -> Option<vc::MaterialId> {
+    if let Some(material) = glows.get_mut(key) {
+        material.build = build;
+        return Some(material.id);
+    }
+    let mut lit = *resident
+        .get(&key.asset)?
+        .as_ref()
+        .ok()?
+        .cpu_materials
+        .get(key.slot)?;
+    let glow = emissive_of(key.glow);
+    lit.emissive = glow.color;
+    lit.emissive_strength = glow.strength as f32 * GLTF_EMISSIVE_CD_M2;
+    // Not one of the build's own materials ([`Scene::add_material`]): it stays.
+    let id = r.add_material(&lit);
+    glows.insert(key.clone(), GlowMaterial { id, build });
+    Some(id)
+}
+
 /// Uploads the merged meshes of the far level at `at` and makes its one item of them, a part
 /// per mesh with triangles: the shapes' by colour, then the models' by material. The item is
 /// made without an instance: a frame gives it one where the level takes over
 /// ([`WorldRenderer::place_far_cells`]). A mesh that cannot be uploaded is missing, with a
-/// problem line.
+/// problem line; so is a model's part whose asset is not resident any more.
 fn upload_level(
     r: &mut vc::Renderer,
-    colors: &mut BTreeMap<[u32; 3], ColourMaterial>,
-    build: u64,
+    kept: &mut KeptMaterials<'_>,
     problems: &mut Vec<String>,
     at: Cell,
     meshes: CellMeshes,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
 ) -> Uploaded {
+    let KeptMaterials {
+        colors,
+        glows,
+        build,
+        revision,
+    } = kept;
     let mut made = Uploaded {
         item: None,
         meshes: Vec::new(),
         colours: Vec::new(),
+        glows: Vec::new(),
         triangles: 0,
         bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
     };
@@ -544,12 +694,47 @@ fn upload_level(
             meshes
                 .models
                 .into_iter()
-                .map(|(material, mesh)| (PartMaterial::Model(material), mesh)),
+                .map(|(part, mesh)| (PartMaterial::Model(part), mesh)),
         );
     for (what, mesh) in meshes {
         if mesh.indices.is_empty() {
             continue;
         }
+        let material = match what {
+            PartMaterial::Colour(color) => {
+                made.colours.push(color);
+                colour_material(r, colors, *build, color.map(f32::from_bits))
+            }
+            PartMaterial::Model(part) => {
+                // The asset's own material, or the variant the entities' `emissive` override
+                // glows with (a part per override beside the asset's own).
+                let found = match part.glow {
+                    None => asset_material(resident, &part.asset, part.slot),
+                    Some(glow) => {
+                        let key = GlowKey {
+                            asset: part.asset.clone(),
+                            slot: part.slot,
+                            glow,
+                            revision: *revision,
+                        };
+                        let id = glow_material(r, glows, *build, resident, &key);
+                        if id.is_some() {
+                            made.glows.push(key);
+                        }
+                        id
+                    }
+                };
+                let Some(material) = found else {
+                    problems.push(format!(
+                        "A part of the far level of ({}, {}) that shows `{}` is missing: the \
+                         asset is not resident, or has no material at its place.",
+                        at.x, at.z, part.asset
+                    ));
+                    continue;
+                };
+                material
+            }
+        };
         match upload_mesh(r, &mesh.mesh()) {
             Ok(id) => {
                 if let Some(b) = mesh.bounds() {
@@ -557,13 +742,6 @@ fn upload_level(
                 }
                 made.triangles += mesh.triangles();
                 made.meshes.push(id);
-                let material = match what {
-                    PartMaterial::Colour(color) => {
-                        made.colours.push(color);
-                        colour_material(r, colors, build, color.map(f32::from_bits))
-                    }
-                    PartMaterial::Model(material) => material,
-                };
                 parts.push((id, material, FAR_M as f32));
             }
             Err(e) => problems.push(format!(
@@ -1664,6 +1842,7 @@ struct DrawnEntity {
     /// Its `vehicle`: its wheels are drawn where the simulation has them
     /// ([`crate::wheels`]), and a vehicle added to an entity is a rebuild.
     vehicle: Option<Vehicle>,
+    glow: Option<Glow>,
 }
 
 /// What the picture takes from a slot of a `weapons` component: its model and the sockets of
@@ -1709,6 +1888,7 @@ fn draws(e: &Entity) -> bool {
         || e.decal().is_some()
         // The wheels of a vehicle are drawn whatever else of it is.
         || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
+        || e.glow().is_some()
 }
 
 impl DrawnEntity {
@@ -1744,6 +1924,7 @@ impl DrawnEntity {
             cable: cable.cloned(),
             decal: e.decal().cloned(),
             vehicle: e.vehicle().cloned(),
+            glow: e.glow().cloned(),
         })
     }
 
@@ -1762,6 +1943,7 @@ impl DrawnEntity {
             && self.cable.as_ref() == e.cable()
             && self.decal.as_ref() == e.decal()
             && self.vehicle.as_ref() == e.vehicle()
+            && self.glow.as_ref() == e.glow()
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -2206,6 +2388,11 @@ pub struct WorldRenderer {
     /// the whole world, made the first time a build asks for it and kept while anything shows
     /// it ([`WorldRenderer::rebuild`] lets go of the others).
     colour_materials: BTreeMap<[u32; 3], ColourMaterial>,
+    /// The variants of models' materials that the far levels draw a part with where the
+    /// entities it merged glowed with an `emissive` override ([`GlowKey`]), by what names
+    /// them: made the first time a build asks and kept while a far level shows them, as the
+    /// colours' are.
+    glow_materials: BTreeMap<GlowKey, GlowMaterial>,
     /// How many far levels were built so far, one per cell: a count of work for tests.
     hlod_builds: u64,
     /// What the last plan of the far levels found to say (a cell too dense for a merged
@@ -2744,6 +2931,7 @@ impl WorldRenderer {
             followed: None,
             live_stats: None,
             colour_materials: BTreeMap::new(),
+            glow_materials: BTreeMap::new(),
             hlod_builds: 0,
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
@@ -2892,6 +3080,7 @@ impl WorldRenderer {
             self.move_cables(world);
         }
         self.move_decals(world);
+        self.move_glows(world);
         self.problems()
     }
 
@@ -6255,6 +6444,46 @@ impl WorldRenderer {
         self.built.decals.iter().map(|g| g.placed.len()).sum()
     }
 
+    /// Places again the glows of the entities that walk (their quad follows the entity
+    /// without a rebuild); called by every sync. An item whose entities all stand still
+    /// uploads nothing.
+    fn move_glows(&mut self, world: &World) {
+        let mut uploads: Vec<(vc::ItemId, Vec<Mat4>)> = Vec::new();
+        for group in &mut self.built.glows {
+            if !group.placed.iter().any(|p| p.walks) {
+                continue;
+            }
+            let mut instances = Vec::with_capacity(group.placed.len());
+            let mut changed = false;
+            for (p, before) in group.placed.iter().zip(&group.instances) {
+                let now = world
+                    .entity(p.id)
+                    .and_then(|e| e.glow().and_then(|g| glow::matrix(e, g)))
+                    .unwrap_or(*before);
+                changed |= now != *before;
+                instances.push(now);
+            }
+            if changed {
+                group.instances = instances.clone();
+                uploads.push((group.item, instances));
+            }
+        }
+        for (item, instances) in uploads {
+            self.renderer.set_instances(item, &instances);
+        }
+    }
+
+    /// How many glow items the last build made (one per colour, strength and sides): a count
+    /// for tests.
+    pub fn glow_items(&self) -> usize {
+        self.built.glows.len()
+    }
+
+    /// How many glows the last build placed, over all its items: a count for tests.
+    pub fn glow_instances(&self) -> usize {
+        self.built.glows.iter().map(|g| g.placed.len()).sum()
+    }
+
     /// Draws the synced scene and waits for the pixels (native only). A picture with an
     /// exposure of its own is drawn with it in place of the world's. Its exposure is the one
     /// its scene asks for at its own eye, at once; the live view's is back on the renderer
@@ -6592,6 +6821,12 @@ impl WorldRenderer {
         self.colour_materials.len()
     }
 
+    /// How many variants of models' materials the far levels glow with, for tests: one per
+    /// (asset, material, `emissive` override) that a merged mesh of a cell or a block shows.
+    pub fn glow_material_count(&self) -> usize {
+        self.glow_materials.len()
+    }
+
     /// Sun, sky, the moon, clouds, mist, rain, wind, haze and exposure from the environment;
     /// `lamps` when lights shine (the exposure keeps dusk and night darker so their pools read).
     fn apply_environment(&mut self, env: &Environment, lamps: bool) {
@@ -6757,7 +6992,9 @@ impl WorldRenderer {
             built: &mut self.built,
             problems: &mut problems,
             colors: &mut self.colour_materials,
+            glows: &mut self.glow_materials,
             build,
+            revision: self.assets_revision,
             cascades: self.cascades,
             cache: &mut self.far_cache,
         };
@@ -6790,6 +7027,7 @@ impl WorldRenderer {
         scene.characters(world);
         scene.plants(world);
         scene.decals(world, &self.decal_images);
+        scene.glows(world);
         let mut built = 0_usize;
         scene.far_levels(
             &plan.cells,
@@ -6847,6 +7085,18 @@ impl WorldRenderer {
             self.renderer.remove_material(id);
         }
         self.wheel_nodes(world);
+        // A glowing variant no far level shows any more goes with this build too.
+        let stale: Vec<GlowKey> = self
+            .glow_materials
+            .iter()
+            .filter(|(_, material)| material.build != build)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            if let Some(material) = self.glow_materials.remove(&key) {
+                self.renderer.remove_material(material.id);
+            }
+        }
         self.problems = problems;
     }
 
@@ -6906,11 +7156,13 @@ impl WorldRenderer {
     fn merge_block(&mut self, cell: Cell) {
         let build = self.rebuilds;
         let cascades = self.cascades;
+        let revision = self.assets_revision;
         let Self {
             renderer,
             built,
             models,
             colour_materials,
+            glow_materials,
             problems,
             ..
         } = self;
@@ -6946,9 +7198,22 @@ impl WorldRenderer {
             item,
             meshes,
             colours,
+            glows,
             triangles,
             bounds,
-        } = upload_level(renderer, colour_materials, build, problems, cell, meshes);
+        } = upload_level(
+            renderer,
+            &mut KeptMaterials {
+                colors: colour_materials,
+                glows: glow_materials,
+                build,
+                revision,
+            },
+            problems,
+            cell,
+            meshes,
+            models,
+        );
         // Out of the cascades that end before the block takes over, as a cell's level is told
         // where it is made ([`Scene::far_levels`]): the far items are told again only when the
         // splits move ([`WorldRenderer::aim`]), and this item is made in a frame in between.
@@ -6965,6 +7230,7 @@ impl WorldRenderer {
         block.item = item;
         block.meshes = meshes;
         block.colours = colours;
+        block.glows = glows;
         block.triangles = triangles;
         block.bounds = bounds;
     }
@@ -7994,6 +8260,7 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     // a red dot once more (its dot drawn as many times, `tests/slots.rs`).
     built.reticles.clear();
     built.decals.clear();
+    built.glows.clear();
     for id in built.items.drain(..) {
         r.remove_item(id);
     }
@@ -8777,8 +9044,14 @@ struct Scene<'a> {
     /// The materials of plain colours, by the colour's bits: the world's
     /// ([`WorldRenderer::colour_materials`]), one made when a build first asks for the colour.
     colors: &'a mut BTreeMap<[u32; 3], ColourMaterial>,
-    /// This build's number, stamped on every colour it asks for.
+    /// The variants of models' materials that glow with an `emissive` override for the far
+    /// levels ([`WorldRenderer::glow_materials`]), made when a build first asks for one.
+    glows: &'a mut BTreeMap<GlowKey, GlowMaterial>,
+    /// This build's number, stamped on every colour and every glowing variant it asks for.
     build: u64,
+    /// The revision of the assets ([`WorldRenderer::assets_revision`]): what a glowing
+    /// variant is keyed by, so another file of an asset is another variant.
+    revision: u64,
     /// The sun's shadow cascades of the last frame, when a frame was drawn: a far item made
     /// now is told at once from which cascade it casts, before its first frame.
     cascades: Option<shadows::Cascades>,
@@ -8827,6 +9100,16 @@ impl Scene<'_> {
     /// ([`colour_material`]).
     fn color(&mut self, color: [f32; 3]) -> vc::MaterialId {
         colour_material(self.r, self.colors, self.build, color)
+    }
+
+    /// The variant a far level's part glows with, asked for by this build so it stays
+    /// ([`glow_material`]).
+    fn glow(
+        &mut self,
+        resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+        key: &GlowKey,
+    ) -> Option<vc::MaterialId> {
+        glow_material(self.r, self.glows, self.build, resident, key)
     }
 
     /// The terrain chunks plus the apron that eases their edge down to the ground plane at
@@ -9047,14 +9330,18 @@ impl Scene<'_> {
         }
         for (cell, (cell_plan, members)) in planned {
             let key = cell_plan.key();
-            // One kept as it was asks for its colours again, so their materials stay.
+            // One kept as it was asks for its colours and its glowing variants again, so
+            // their materials stay.
             let asked = kept
                 .get(cell)
                 .filter(|built| built.key == key)
-                .map(|built| built.colours.clone());
-            if let Some(colours) = asked {
+                .map(|built| (built.colours.clone(), built.glows.clone()));
+            if let Some((colours, glows)) = asked {
                 for color in colours {
                     self.color(color.map(f32::from_bits));
+                }
+                for glow in &glows {
+                    self.glow(resident, glow);
                 }
                 continue;
             }
@@ -9086,15 +9373,21 @@ impl Scene<'_> {
                 item,
                 meshes,
                 colours,
+                glows,
                 triangles,
                 bounds,
             } = upload_level(
                 self.r,
-                self.colors,
-                self.build,
+                &mut KeptMaterials {
+                    colors: self.colors,
+                    glows: self.glows,
+                    build: self.build,
+                    revision: self.revision,
+                },
                 self.problems,
                 *cell,
                 meshes,
+                resident,
             );
             // Out of the cascades that end before the level takes over: before the item's
             // first frame (VisionCraft keeps a cascade it has already drawn). Before any
@@ -9115,6 +9408,7 @@ impl Scene<'_> {
                     item,
                     meshes,
                     colours,
+                    glows,
                     triangles,
                     bounds,
                     near_m: cell_plan.near_m,
@@ -10170,6 +10464,59 @@ impl Scene<'_> {
                 item,
                 placed,
                 instances: Vec::new(),
+            });
+        }
+    }
+}
+
+impl Scene<'_> {
+    /// Glows ([`crate::glow`]): one item per colour, strength and sides, an instance per glow,
+    /// drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow: a lit
+    /// pane is no wall. The instances are set here; a glow of an entity that walks is placed
+    /// again at every sync ([`WorldRenderer::move_glows`]). A glow that cannot be placed is a
+    /// problem line.
+    fn glows(&mut self, world: &World) {
+        let mut groups: BTreeMap<glow::Key, (Glow, Vec<(PlacedGlow, Mat4)>)> = BTreeMap::new();
+        for e in world.entities() {
+            let Some(g) = e.glow() else { continue };
+            match glow::matrix(e, g) {
+                Some(at) => groups
+                    .entry(glow::Key::of(g))
+                    .or_insert_with(|| (g.clone(), Vec::new()))
+                    .1
+                    .push((
+                        PlacedGlow {
+                            id: e.id,
+                            walks: walks(e),
+                        },
+                        at,
+                    )),
+                None => self.problems.push(format!(
+                    "Entity {} \"{}\" has a glow that cannot be placed (a number of it is not \
+                     finite), so it is not drawn.",
+                    e.id, e.name
+                )),
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        let Some(quad) = self.add_mesh(&mesh::glow_quad(), "the glows") else {
+            return;
+        };
+        for (_, (glow, placed)) in groups {
+            let material = self.add_material(&crate::glow::material(&glow));
+            let instances: Vec<Mat4> = placed.iter().map(|(_, at)| *at).collect();
+            let item = self
+                .r
+                .add_lod_item(&[(quad, material, FAR_M as f32)], &instances);
+            // A glow casts no shadow: an opaque quad in front of a wall would shade the wall.
+            self.r.set_item_shadow_cascades(item, u8::MAX);
+            self.built.items.push(item);
+            self.built.glows.push(GlowItem {
+                item,
+                placed: placed.into_iter().map(|(p, _)| p).collect(),
+                instances,
             });
         }
     }

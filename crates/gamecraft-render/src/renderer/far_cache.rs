@@ -10,19 +10,23 @@
 //! ([`super::WorldRenderer::place_far_cells`]): a cached one is simply ready sooner.
 //!
 //! The key of a level is a hash of what it is merged from ([`key_of`]): every source as it is
-//! placed for the merge (a shape's matrix, kind and colour; a model's matrix, asset and the
-//! nodes its mounts hide) and a hash of every asset file handed over so far. A moved box,
-//! another colour, another model file (a reimport) or another set of hidden nodes is another
-//! key: the file is ignored and the level merged again. The take-over distance plays no part:
-//! it says when the meshes draw, not what they are.
+//! placed for the merge (a shape's matrix, kind and colour; a model's matrix, asset, the
+//! nodes its mounts hide and its `emissive` override where it glows) and a hash of every asset
+//! file handed over so far. A moved box, another colour, another model file (a reimport),
+//! another set of hidden nodes or another override is another key: the file is ignored and the
+//! level merged again. The take-over distance plays no part: it says when the meshes draw,
+//! not what they are.
 //!
 //! The file (`docs/decisions.md`, *The far levels of a project are cooked to its cache*) is
 //! little-endian: the 8 bytes `GCFARLVL`, the format version (u32), the kind (u8: 0 a cell, 1
 //! a block), the level's x and z (i64), the key (u64) and the number of parts (u32), then each
 //! part: what draws it (u8: 0 a colour, then its bits as three u32; 1 a model's material, then
-//! the asset's byte length (u32) and name, and the material's place among the model's (u32)),
-//! its vertices and indices (u32), and its positions, normals, texture coordinates and
-//! indices, as f32 and u32.
+//! the asset's byte length (u32) and name, and the material's place among the model's (u32);
+//! 2 that material as an `emissive` override glows it, as 1 then the override's bits, its
+//! colour as three u32 and its strength as a u64), its vertices and indices (u32), and its
+//! positions, normals, texture coordinates and indices, as f32 and u32. The format stays 1: a
+//! file without a part of kind 2 reads as before, and an engine that knows no kind 2 takes
+//! such a file for damaged and merges the level again.
 //!
 //! A file is used only when its head names the level asked for with the key computed now, its
 //! lengths fit its bytes, its numbers are finite and every index points at a vertex. A file
@@ -32,12 +36,14 @@
 //! reaches a simulation. The browser has no folder: nothing is kept there and every level is
 //! merged, as before.
 
-use super::{CellMeshes, FailedModel, Placed, ResidentModel, cell_meshes, merge, placed};
+use super::{
+    CellMeshes, FailedModel, ModelPart, Placed, ResidentModel, asset_material, cell_meshes, merge,
+    placed,
+};
 use crate::hlod::{Cell, MAX_CELL_VERTICES, Merged};
 use gamecraft_math::StateHasher;
 use gamecraft_world::{EntityId, World};
 use std::collections::BTreeMap;
-use visioncraft_render as vc;
 
 /// The first bytes of a file of a cooked far level.
 const MAGIC: [u8; 8] = *b"GCFARLVL";
@@ -116,13 +122,15 @@ pub(crate) fn file_name(cell: Cell, block: bool) -> String {
 }
 
 /// One mesh of a cooked far level: the triangles of a colour, or of a model's material (the
-/// asset, and the material's place among that model's materials, one per prim of its file).
-#[derive(Debug)]
+/// asset, the material's place among that model's materials, one per prim of its file, and
+/// the `emissive` override it glows with, when the entities it merged glowed).
+#[derive(Debug, PartialEq)]
 pub(crate) enum Part {
     Colour([u32; 3], Merged),
     Model {
         asset: String,
         slot: usize,
+        glow: Option<([u32; 3], u64)>,
         mesh: Merged,
     },
 }
@@ -143,11 +151,24 @@ fn key_of(sources: &[Placed], assets: u64) -> u64 {
                 }
                 (at, *kind as u8, 0)
             }
-            Placed::Model { at, asset, hidden } => {
+            Placed::Model {
+                at,
+                asset,
+                hidden,
+                emissive,
+            } => {
                 h.write_str(asset);
                 h.write_u64(hidden.len() as u64);
                 for name in hidden {
                     h.write_str(name);
+                }
+                // The override, written only where the model glows: a level without one keeps
+                // its key and its file.
+                if let Some((color, strength)) = emissive {
+                    for c in color {
+                        h.write_u32(*c);
+                    }
+                    h.write_u64(*strength);
                 }
                 (at, 0, 1)
             }
@@ -170,57 +191,22 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-/// The asset and the place among its materials of the material `id` of a resident model: what
-/// a file names a model's part by (the renderer's ids are of one run).
-fn named(
-    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    id: vc::MaterialId,
-) -> Option<(String, usize)> {
-    for (asset, model) in resident {
-        if let Ok(model) = model
-            && let Some(slot) = model.materials.iter().position(|&m| m == id)
-        {
-            return Some((asset.clone(), slot));
-        }
-    }
-    None
-}
-
-/// The material at `slot` among the asset's materials, when the asset is resident.
-fn material(
-    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    asset: &str,
-    slot: usize,
-) -> Option<vc::MaterialId> {
-    resident
-        .get(asset)?
-        .as_ref()
-        .ok()?
-        .materials
-        .get(slot)
-        .copied()
-}
-
-/// The parts of a level's merged meshes, as its file keeps them: `None` when a model's
-/// material cannot be named (then nothing is kept; the level is merged again next time).
-fn parts_of(
-    meshes: &CellMeshes,
-    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Option<Vec<Part>> {
+/// The parts of a level's merged meshes, as its file keeps them.
+fn parts_of(meshes: &CellMeshes) -> Option<Vec<Part>> {
     let mut parts: Vec<Part> = meshes
         .colours
         .iter()
         .filter(|(_, merged)| !merged.indices.is_empty())
         .map(|(color, merged)| Part::Colour(*color, merged.clone()))
         .collect();
-    for (id, mesh) in &meshes.models {
+    for (part, mesh) in &meshes.models {
         if mesh.indices.is_empty() {
             continue;
         }
-        let (asset, slot) = named(resident, *id)?;
         parts.push(Part::Model {
-            asset,
-            slot,
+            asset: part.asset.clone(),
+            slot: part.slot,
+            glow: part.glow,
             mesh: mesh.clone(),
         });
     }
@@ -244,8 +230,15 @@ fn meshes_of(
                 out.colours.insert(color, merged);
             }
             Part::Model {
-                asset, slot, mesh, ..
-            } => out.models.push((material(resident, &asset, slot)?, mesh)),
+                asset,
+                slot,
+                glow,
+                mesh,
+            } => {
+                // The asset must still be there, with a material at that place.
+                asset_material(resident, &asset, slot)?;
+                out.models.push((ModelPart { asset, slot, glow }, mesh));
+            }
         }
     }
     Some(out)
@@ -309,6 +302,11 @@ fn encode(cell: Cell, block: bool, key: u64, parts: &[Part]) -> Vec<u8> {
                     Part::Model { mesh: m, .. } => m,
                 })
                 + match p {
+                    Part::Model {
+                        asset,
+                        glow: Some(_),
+                        ..
+                    } => asset.len() + 20,
                     Part::Model { asset, .. } => asset.len(),
                     Part::Colour(..) => 0,
                 }
@@ -332,11 +330,22 @@ fn encode(cell: Cell, block: bool, key: u64, parts: &[Part]) -> Vec<u8> {
                 }
                 mesh
             }
-            Part::Model { asset, slot, mesh } => {
-                w.u8(1);
+            Part::Model {
+                asset,
+                slot,
+                glow,
+                mesh,
+            } => {
+                w.u8(if glow.is_some() { 2 } else { 1 });
                 w.u32(asset.len() as u32);
                 w.bytes.extend_from_slice(asset.as_bytes());
                 w.u32(*slot as u32);
+                if let Some((color, strength)) = glow {
+                    for c in color {
+                        w.u32(*c);
+                    }
+                    w.u64(*strength);
+                }
                 mesh
             }
         };
@@ -482,7 +491,7 @@ fn decode(bytes: &[u8], cell: Cell, block: bool, key: u64) -> Result<Vec<Part>, 
                 ];
                 Part::Colour(color, merged(&mut r)?)
             }
-            1 => {
+            kind @ (1 | 2) => {
                 let len = r.u32().ok_or_else(|| damaged(CUT_SHORT))? as usize;
                 if len > MAX_NAME_BYTES {
                     return Err(damaged(CUT_SHORT));
@@ -492,9 +501,24 @@ fn decode(bytes: &[u8], cell: Cell, block: bool, key: u64) -> Result<Vec<Part>, 
                     .map_err(|_| damaged("it names an asset that is not UTF-8 text"))?
                     .to_string();
                 let slot = r.u32().ok_or_else(|| damaged(CUT_SHORT))? as usize;
+                // Kind 2: the material as an `emissive` override glows it, then the override's
+                // bits.
+                let glow = if kind == 2 {
+                    Some((
+                        [
+                            r.u32().ok_or_else(|| damaged(CUT_SHORT))?,
+                            r.u32().ok_or_else(|| damaged(CUT_SHORT))?,
+                            r.u32().ok_or_else(|| damaged(CUT_SHORT))?,
+                        ],
+                        r.u64().ok_or_else(|| damaged(CUT_SHORT))?,
+                    ))
+                } else {
+                    None
+                };
                 Part::Model {
                     asset,
                     slot,
+                    glow,
                     mesh: merged(&mut r)?,
                 }
             }
@@ -706,7 +730,7 @@ impl FarCache {
         self.stats.merged += 1;
         if !meshes.over
             && self.files.as_ref().is_some_and(|files| files.writable())
-            && let Some(parts) = parts_of(&meshes, resident)
+            && let Some(parts) = parts_of(&meshes)
             && let Some(files) = self.files.as_mut()
         {
             files.store(&name, &encode(cell, block, key, &parts));
@@ -787,7 +811,7 @@ mod tests {
         let resident = BTreeMap::new();
         let meshes = merge(placed, &resident);
         assert!(!meshes.over);
-        parts_of(&meshes, &resident).unwrap()
+        parts_of(&meshes).unwrap()
     }
 
     /// A mesh as a model's part holds one.
@@ -810,6 +834,20 @@ mod tests {
         Part::Model {
             asset: "models/crate.glb".into(),
             slot: 3,
+            glow: None,
+            mesh: model_mesh(),
+        }
+    }
+
+    /// The same part as an `emissive` override glows it: kind 2, with the override's bits.
+    fn glowing_part() -> Part {
+        Part::Model {
+            asset: "models/crate.glb".into(),
+            slot: 3,
+            glow: Some((
+                [1.0f32.to_bits(), 0.5f32.to_bits(), 0.25f32.to_bits()],
+                4.0f64.to_bits(),
+            )),
             mesh: model_mesh(),
         }
     }
@@ -822,6 +860,7 @@ mod tests {
             (true, {
                 let mut parts = parts(&placed_of(&world()));
                 parts.push(model_part());
+                parts.push(glowing_part());
                 parts
             }),
         ] {
@@ -842,15 +881,17 @@ mod tests {
                         Part::Model {
                             asset: a,
                             slot: s,
+                            glow: g,
                             mesh: m,
                         },
                         Part::Model {
                             asset: b,
                             slot: t,
+                            glow: h,
                             mesh: n,
                         },
                     ) => {
-                        assert_eq!((a, *s), (b, *t));
+                        assert_eq!((a, *s, g), (b, *t, h));
                         assert_eq!((&m.positions, &m.indices), (&n.positions, &n.indices));
                     }
                     _ => panic!("another kind of part"),
@@ -954,7 +995,19 @@ mod tests {
             why(&bytes),
             Unused::Damaged("it holds a number that is not finite".into())
         );
-        // A part of no known kind, and a name that is no text.
+        // A part of no known kind, and a name that is no text. A glowing part is known: its
+        // kind byte is 2, and its override's bits follow the material's place.
+        let glowing = encode(cell, false, 42, &[glowing_part()]);
+        assert_eq!(glowing[HEAD_BYTES], 2, "kind 2");
+        assert_eq!(
+            glowing.len(),
+            encode(cell, false, 42, &[model_part()]).len() + 20
+        );
+        assert_eq!(
+            decode(&glowing, cell, false, 42).unwrap(),
+            vec![glowing_part()],
+            "it reads back with its override"
+        );
         let mut bytes = encode(cell, false, 42, &[model_part()]);
         bytes[HEAD_BYTES] = 7;
         assert_eq!(
@@ -974,6 +1027,7 @@ mod tests {
             &[Part::Model {
                 asset: "x".into(),
                 slot: 0,
+                glow: None,
                 mesh: model_mesh(),
             }],
         );
@@ -1023,10 +1077,30 @@ mod tests {
                     at,
                     asset: asset.into(),
                     hidden: hidden.iter().map(|h| h.to_string()).collect(),
+                    emissive: None,
                 }],
                 1,
             )
         };
+        // An `emissive` override is part of the key; none written, the key is as it was.
+        let glowing = |glow: Option<([u32; 3], u64)>| {
+            key_of(
+                &[Placed::Model {
+                    at,
+                    asset: "models/a.glb".into(),
+                    hidden: Vec::new(),
+                    emissive: glow,
+                }],
+                1,
+            )
+        };
+        assert_eq!(glowing(None), model("models/a.glb", &[]));
+        assert_ne!(glowing(Some(([1, 0, 0], 4.0f64.to_bits()))), glowing(None));
+        assert_ne!(
+            glowing(Some(([1, 0, 0], 4.0f64.to_bits()))),
+            glowing(Some(([1, 0, 0], 5.0f64.to_bits()))),
+            "another strength"
+        );
         assert_ne!(model("models/a.glb", &[]), model("models/b.glb", &[]));
         assert_ne!(
             model("models/a.glb", &[]),

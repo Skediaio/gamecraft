@@ -36,6 +36,36 @@ event, and the planner's `opens` takes the character. Decisions:
   every locked door (a guard with a key could not walk its post) and over a `can_open` flag on
   the agent (the key is data the world has, and the plan follows it).
 
+### 2026-12-05: The far levels keep a model's glow, and a `glow` is a component that is a quad
+
+The open point of 2026-11-27 is closed and the wish list's emissive window that is no model is
+built (`docs/design/projects.md`, *Emissive* and *A `glow` component*).
+
+- **A merged mesh has a part per (material, override).** The merged mesh of a cell merges what
+  is alike; a model with the `emissive` override is not alike its dark neighbour, so its
+  triangles of each material go to a part of their own, drawn with the variant material the
+  model's own item uses (kept per build, as the world's colour materials are). Chosen over
+  giving every merged part per-instance material data, which the pinned VisionCraft has no
+  slot for. A cell that holds only dark models merges as before, to the bit: its file key and
+  its content hash are unchanged. A cell that holds a glowing model writes its override into
+  the key (so a changed override merges again) and as a part of kind 2 into the cache file
+  (three colours and a strength after the material's own bits); the format version stays 1,
+  and an older engine that reads such a file sees a damaged part and merges the cell again.
+- **A `glow` is decoration, like a `decal`.** It is a component (`{size_m, color, strength,
+  two_sided?}`) with the generic component commands, no `glow.*` commands, no collider and no
+  part in the simulation: a ray, a line of sight, a projectile and a walking character pass
+  through it. The state hash is the hash of the world's text, so adding one moves it as a
+  decal does; every world without glows keeps its hash. Its strength is in the unit of the
+  model's `emissive` (1 is 1000 cd/m2), so a pane and a model can be made to agree.
+- **It is centred on the entity, with no offset of its own.** A window, a lamp or a sign is an
+  entity of its own where it belongs (a prefab's child, in the wall's frame); an offset field
+  would be the `decal`'s over again for the few cases where an entity must carry both a body
+  and a pane. If a second, unrelated case asks for it, the component grows an `offset`.
+- **One item per colour, strength and sides, drawn to the far plane, casting no shadow.** An
+  opaque quad in front of a wall would shade the wall by its shadow; a lit pane lights
+  nothing (that is a `light`), so it casts none. It is one item with an instance per glow
+  because a hundred windows of a street are one draw.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
@@ -4036,7 +4066,8 @@ which takes the place of the emissive colour and strength of every material of t
   VisionCraft has no slot for.
 - **Not in the far levels yet.** A cell's merged mesh has the asset's materials: where it takes
   over, the glow goes out. Closing it is a part per (material, override) in the merged meshes
-  with a variant material each; it waits until the far-cell code is free to change.
+  with a variant material each; it waits until the far-cell code is free to change. (Closed
+  2026-12-05: *The far levels keep a model's glow*.)
 - **It lights nothing around it.** Light on what stands beside it is a `light` component.
 
 ### 2026-11-28: Stance is a ladder of nine notches, moved through continuously

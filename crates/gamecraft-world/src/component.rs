@@ -9,6 +9,7 @@ use crate::combat::{Behaviour, Health, Launcher, Weapons};
 use crate::decal::Decal;
 use crate::door::Door;
 use crate::error::Ctx;
+use crate::glow::Glow;
 use crate::inventory::{Container, Item, Magazine};
 use crate::joint::Joint;
 use crate::layers::Collision;
@@ -108,11 +109,13 @@ pub enum Component {
     /// A panel that swings about one of its edges: closed it blocks the doorway, open it
     /// does not (`door.rs`).
     Door(Door),
+    /// A quad that glows: a lit window, a lamp, a sign, without a model. Decoration only.
+    Glow(Glow),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 32] = [
+    pub const KINDS: [&'static str; 33] = [
         "shape",
         "plant",
         "character",
@@ -145,13 +148,14 @@ impl Component {
         "joint",
         "vehicle",
         "door",
+        "glow",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint`, `vehicle` or `door`),
+    /// `team`, `joint`, `vehicle`, `door` or `glow`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -187,6 +191,7 @@ impl Component {
             Component::Joint(_) => "joint",
             Component::Vehicle(_) => "vehicle",
             Component::Door(_) => "door",
+            Component::Glow(_) => "glow",
         }
     }
 
@@ -225,6 +230,7 @@ impl Component {
             Component::Joint(j) => j.validate(ctx),
             Component::Vehicle(v) => v.validate(ctx),
             Component::Door(d) => d.validate(ctx),
+            Component::Glow(g) => g.validate(ctx),
         }
     }
 }

@@ -86,7 +86,8 @@ measures and the world carries as derived data, so the simulation can collide wi
 file), terrain edits (sculpting and painting as an ordered list of recipes over the source),
 water (`water` components: an outline and a level, derived into where it is water and how deep;
 `design/water.md`), decals (`decal` components: a flat image of the pack on a surface, decoration
-the simulation never sees), attachments (models mounted on a model's named sockets: a tree on the
+the simulation never sees), glows (`glow` components: an emissive quad at the entity's pose, a lit
+window that is no model, decoration the simulation never sees), attachments (models mounted on a model's named sockets: a tree on the
 `model` component, placed through sockets the host measures; `design/attachments.md`; what a
 character carries is held relative to the eye in the first person, `design/held-weapon.md`), a
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`;

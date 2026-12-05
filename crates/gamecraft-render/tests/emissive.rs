@@ -1,9 +1,10 @@
 //! A model entity's `emissive` override on a real GPU: every material of that one instance
 //! glows with the given colour and strength, where the same asset on the entity beside it
-//! stays as dark as its file says. Read from the pixels of a picture at night, with no terrain
-//! (the ground plane only). The GPU test skips without an adapter (and fails with
-//! `GAMECRAFT_REQUIRE_GPU=1`). The model is built in the test: a unit cube with one dark
-//! material.
+//! stays as dark as its file says; and the glow stays in the far levels: the same brightness
+//! at every level of detail of the model's own item and where the merged mesh of its cell
+//! takes over, read at dusk from the pixels of pictures. With no terrain (the ground plane
+//! only). The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`).
+//! The models are built in the test: unit cubes with one dark material.
 
 #![allow(
     clippy::unwrap_used,
@@ -204,4 +205,224 @@ fn an_entity_with_an_emissive_override_glows_where_the_same_asset_stays_dark() {
         luma(b) * 3.0 < luma(lit),
         "no glow of its own: {b:?}, where it glowed {lit:?}"
     );
+}
+
+// ------------------------------------------------------------- the far levels keep the glow
+
+/// The vertices of the unit cube with every face split into four triangles from its centre
+/// (24 triangles, 72 vertices): the finest level, the same outline as the plain cube.
+fn split_cube() -> Vec<[f32; 3]> {
+    let mut out = Vec::new();
+    for face in 0..6 {
+        let corners = [
+            corner(face, 0),
+            corner(face, 1),
+            corner(face, 2),
+            corner(face, 3),
+        ];
+        let mut centre = [0.0; 3];
+        for v in corners {
+            for k in 0..3 {
+                centre[k] += v[k] / 4.0;
+            }
+        }
+        for i in 0..4 {
+            out.extend([centre, corners[i], corners[(i + 1) % 4]]);
+        }
+    }
+    out
+}
+
+/// A GLB of one dark material and three levels of detail of the unit cube, named Unity
+/// style: `Box_LOD0` every face split (24 triangles), `Box_LOD1` the plain cube (12) and
+/// `Box_LOD2` its +Z face alone (2), a stand-in for the cube seen from the south.
+fn levels_glb() -> Vec<u8> {
+    let plain: Vec<[f32; 3]> = (0..6)
+        .flat_map(|f| (0..6).map(move |k| corner(f, k)))
+        .collect();
+    let quad: Vec<[f32; 3]> = [(5, 0), (5, 1), (5, 2), (5, 0), (5, 2), (5, 3)]
+        .into_iter()
+        .map(|(f, k)| corner(f, k))
+        .collect();
+    let meshes = [split_cube(), plain, quad];
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    for mesh in &meshes {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let offset = bin.len();
+        for v in mesh {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v[k]);
+                hi[k] = hi[k].max(v[k]);
+                bin.extend_from_slice(&v[k].to_le_bytes());
+            }
+        }
+        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
+        accessors.push(json!({
+            "bufferView": views.len() - 1, "componentType": 5126, "count": mesh.len(),
+            "type": "VEC3", "min": lo, "max": hi,
+        }));
+    }
+    let meshes: Vec<serde_json::Value> = (0..3)
+        .map(|i| json!({"primitives": [{"attributes": {"POSITION": i}, "material": 0}]}))
+        .collect();
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {"name": "Box_LOD0", "mesh": 0},
+            {"name": "Box_LOD1", "mesh": 1},
+            {"name": "Box_LOD2", "mesh": 2},
+        ],
+        "meshes": meshes,
+        "materials": [{
+            "pbrMetallicRoughness": {"baseColorFactor": DARK, "metallicFactor": 0.0, "roughnessFactor": 0.9},
+        }],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// The dusk of the example world's midsummer day at its latitude: the sun 2.5 degrees over
+/// the horizon in the north-west.
+const DUSK_H: f64 = 19.75;
+
+/// A world at dusk with one entity: the cube of three levels, 6 m, with the override, switched
+/// at 10 and 20 m and drawn to 100 m by its own item (so the merged mesh of its cell takes
+/// over at the 300 m minimum).
+fn far_world(glow: serde_json::Value) -> World {
+    let mut w = World::new("glow", 1);
+    w.environment.time_of_day_h = DUSK_H;
+    w.add_entity(EntityDraft {
+        name: "Lit".into(),
+        position: [0.0, 0.0, 0.0],
+        scale: gamecraft_world::Scale::uniform(6.0),
+        components: vec![
+            serde_json::from_value(json!({
+                "type": "model", "asset": LEVELS, "lod_distances_m": [10.0, 20.0],
+                "draw_distance_m": 100.0, "emissive": glow,
+            }))
+            .unwrap(),
+        ],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    w
+}
+
+const LEVELS: &str = "models/levels.glb";
+
+/// A picture from `distance` metres south of the cube's south face (its box's nearest point
+/// to the eye), face-on, with a vertical field of view of `fov` degrees.
+fn from(distance: f64, fov: f64) -> PictureRequest {
+    PictureRequest {
+        width: 320,
+        height: 240,
+        camera: Camera {
+            position: [0.0, 3.0, distance + 3.0],
+            target: [0.0, 3.0, 0.0],
+            fov_y_deg: fov,
+        },
+        time_s: 0.0,
+        exposure: None,
+        shadow_filter: None,
+    }
+}
+
+/// The focal length of a picture 240 pixels high with a vertical field of view of `fov`
+/// degrees.
+fn focal(fov: f64) -> f64 {
+    120.0 / (fov / 2.0).to_radians().tan()
+}
+
+#[test]
+fn the_glow_stays_through_the_levels_and_in_the_merged_mesh_of_the_cell() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    r.provide_asset(LEVELS, levels_glb());
+    let glow = json!({"color": [1.0, 0.5, 0.25], "strength": 3.0});
+    assert_eq!(r.sync(&far_world(glow.clone()), None), Vec::<String>::new());
+    // One variant of the asset's one material glows in the far levels.
+    assert_eq!(r.glow_material_count(), 1, "one override: one variant");
+    // Level 0 at 9 m, level 1 at 15 m, level 2 at 30 m: the face is 6 m, so its height in
+    // pixels is 6 / distance * f; the merged mesh at 600 m through a 5 degree lens.
+    let mut means = Vec::new();
+    for (distance, fov, level) in [(9.0, 50.0, 0), (15.0, 50.0, 1), (30.0, 50.0, 2)] {
+        let p = r.render(&from(distance, fov)).unwrap();
+        assert!(p.problems.is_empty(), "{:?}", p.problems);
+        let drawn: Vec<(usize, usize)> = p.stats.models[0]
+            .levels
+            .iter()
+            .filter(|l| l.instances > 0)
+            .map(|l| (l.level, l.instances))
+            .collect();
+        assert_eq!(
+            drawn,
+            vec![(level, 1)],
+            "from {distance} m: {:?}",
+            p.stats.models
+        );
+        let half = (3.0 / distance * focal(fov) / 4.0) as usize;
+        let m = mean_around(&p, 160, 120, half);
+        println!("level {level} from {distance} m: mean {m:?}");
+        means.push(luma(m));
+    }
+    let p = r.render(&from(600.0, 5.0)).unwrap();
+    assert!(p.problems.is_empty(), "{:?}", p.problems);
+    assert_eq!(
+        p.stats.models[0].drawn, 0,
+        "the own item ended: {:?}",
+        p.stats.models
+    );
+    assert_eq!(
+        p.stats.hlod.drawn, 1,
+        "the merged mesh shows: {:?}",
+        p.stats.hlod
+    );
+    let m = mean_around(&p, 160, 120, 6);
+    println!("merged from 600 m: mean {m:?}");
+    means.push(luma(m));
+    // The band: the same material at the same exposure (the exposure is metered from the
+    // environment, not from the frame), so the face's centre has the same radiance at every
+    // distance. What differs is the bloom, which spreads a small face's light over its rim,
+    // and the filter at its edges. Measured within 1.3 % (luma 187.9, 187.6, 187.0 and 185.5
+    // of 255); the band is a quarter either way for another renderer's bloom and filter, and
+    // it is tight where it matters: the dark material is 115 at the same exposure, a third
+    // below.
+    let finest = means[0];
+    for (what, m) in ["level 1", "level 2", "merged"].iter().zip(&means[1..]) {
+        assert!(
+            *m > 0.75 * finest && *m < 1.25 * finest,
+            "{what}: luma {m} against the finest level's {finest}"
+        );
+    }
+    // Without the override the same cube does not glow: its face is the dusk's grey (the
+    // exposure is metered from the environment, so it is no black), neutral where the glow is
+    // warm, and darker; and no variant is kept.
+    assert_eq!(r.sync(&far_world(json!(null)), None), Vec::<String>::new());
+    assert_eq!(r.glow_material_count(), 0, "nothing glows: no variant");
+    let p = r.render(&from(9.0, 50.0)).unwrap();
+    let dark = mean_around(&p, 160, 120, 17);
+    println!("dark from 9 m: {dark:?}");
+    assert!(
+        luma(dark) * 1.4 < finest,
+        "no glow of its own: {dark:?} against {finest}"
+    );
+    // (The dusk's sky is warm, so the grey face is a little warm: measured r - b = 15
+    // against the glow's 46.)
+    assert!(
+        dark[0] - dark[2] < 30.0,
+        "the dark face is the dusk's grey, not warm: {dark:?}"
+    );
+    // The override back on: the cell is merged again with a glowing part, and the variant is
+    // asked for again.
+    assert_eq!(r.sync(&far_world(glow), None), Vec::<String>::new());
+    assert_eq!(r.glow_material_count(), 1);
+    let p = r.render(&from(600.0, 5.0)).unwrap();
+    assert!(luma(mean_around(&p, 160, 120, 6)) > 0.75 * finest);
 }
