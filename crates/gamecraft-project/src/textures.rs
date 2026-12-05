@@ -28,7 +28,8 @@
 
 use crate::assets::RECORD_SUFFIX;
 use crate::model::{
-    ModelSummary, decode_uri, folder_of, inspect, relative_uri, resolve_uri, split_glb,
+    ModelSummary, decode_uri, folder_of, inspect, inspect_for_import, relative_uri, resolve_uri,
+    split_glb,
 };
 use gamecraft_math::StateHasher;
 use gamecraft_world::is_model_path;
@@ -103,8 +104,9 @@ pub fn is_texture(path: &str) -> bool {
 /// document refers to them. `resource(path)` gives the bytes of a file the model refers to by
 /// URI, relative to its own folder (its buffers, images beside a `.gltf`).
 ///
-/// The model is read first ([`inspect`]): one that cannot be read is refused, and nothing is
-/// rewritten. The views that held only images leave the model: a buffer the import can rewrite
+/// The model is read first ([`crate::model::inspect_for_import`], which lets an image as a
+/// `data:` URI through, as this is what moves it to the store): one that cannot be read is
+/// refused, and nothing is rewritten. The views that held only images leave the model: a buffer the import can rewrite
 /// (the binary chunk of a `.glb`, a buffer file) loses them and is given back as new bytes
 /// ([`ModelFile::bytes`]), a buffer that keeps no view goes, and the accessors point at the
 /// views' new indices; a document where anything else names a buffer view is refused. The file
@@ -115,7 +117,7 @@ pub fn import(
     resource: &dyn Fn(&str) -> Option<Vec<u8>>,
     to: &str,
 ) -> Result<Imported, String> {
-    let summary = inspect(bytes, resource)?;
+    let summary = inspect_for_import(bytes, resource)?;
     let glb = bytes.starts_with(b"glTF");
     let (json, chunk) = split_glb(bytes)?;
     let mut doc: Value =

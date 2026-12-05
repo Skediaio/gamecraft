@@ -116,6 +116,10 @@ pub struct ModelSummary {
     /// duration and the channels of each, and how many joints it moves. Empty for a file
     /// without.
     pub animations: Vec<crate::skin::AnimationSummary>,
+    /// What the file uses beyond the glTF core and what the engine does with it
+    /// ([`crate::features`]): what is left out ([`Self::warnings`]) and how a texture
+    /// transform or a transmission is drawn.
+    pub features: crate::features::Features,
 }
 
 /// Where a model's collision parts come from.
@@ -219,13 +223,15 @@ impl ModelSummary {
     /// Everything that is wrong with the model's file, as sentences an agent can act on: what
     /// is broken in its levels ([`Self::lod`], `asset.list`'s `lod_warnings`), what is not as
     /// its collision geometry was meant (the note of [`Self::collider`]) and what is wrong
-    /// with its skins ([`Self::skeleton`]). The model is drawn and collides all the same.
+    /// with its skins ([`Self::skeleton`]) and what its glTF features leave out
+    /// ([`Self::features`]). The model is drawn and collides all the same.
     pub fn warnings(&self) -> Vec<String> {
         self.lod
             .warnings
             .iter()
             .chain(self.collider.note.iter())
             .chain(self.skeleton.iter().flat_map(|s| s.warnings.iter()))
+            .chain(self.features.problems.iter())
             .cloned()
             .collect()
     }
@@ -359,13 +365,33 @@ pub fn referred(path: &str, gltf_json: &[u8]) -> Result<Vec<String>, String> {
 /// Reads a `.glb` or `.gltf` model: `resource(path)` gives the bytes of a file it refers to
 /// (a path relative to the model's folder, from [`references`]). Counts the triangles of each
 /// level of detail ([`crate::lod`]: one for a model without any) and measures the bounding
-/// box of the finest level that draws, over the default scene (else the first). An error,
-/// never a panic, for a file that is
+/// box of the finest level that draws, over the default scene (else the first). What the file
+/// uses beyond the glTF core is read with it ([`ModelSummary::features`];
+/// `design/projects.md`, *What a glTF file may assume*). An error, never a panic, for a file that is
 /// not glTF, a buffer that is missing or too short, an index past the vertices, a scene
-/// without triangles or a model past the limits.
+/// without triangles, a model past the limits, or one the engine cannot draw
+/// ([`crate::features::refusal`]: an extension it requires and the engine does not read, a
+/// mesh in a compression the engine cannot decode, an image as a `data:` URI).
 pub fn inspect(
     bytes: &[u8],
     resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<ModelSummary, String> {
+    inspect_inner(bytes, resource, crate::features::DataImages::Refuse)
+}
+
+/// [`inspect`] as the import into a pack reads a model before its images go to the texture
+/// store: an image as a `data:` URI does not refuse it then ([`crate::textures::import`]).
+pub(crate) fn inspect_for_import(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<ModelSummary, String> {
+    inspect_inner(bytes, resource, crate::features::DataImages::Allow)
+}
+
+fn inspect_inner(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    data_images: crate::features::DataImages,
 ) -> Result<ModelSummary, String> {
     let (document, blob) = open(bytes)?;
     let doc = &document;
@@ -373,6 +399,11 @@ pub fn inspect(
     // the materials of the collision parts.
     let json = split_glb(bytes)?.0;
     let parsed = serde_json::from_slice::<serde_json::Value>(json);
+    if let Ok(root) = &parsed
+        && let Some(why) = crate::features::refusal(doc, root, data_images)
+    {
+        return Err(why);
+    }
     let (plan, declared, held) = match &parsed {
         Ok(root) => {
             let mut warnings = Vec::new();
@@ -631,6 +662,10 @@ pub fn inspect(
         held,
         skeleton: skeleton.map(|s| s.summary(doc)),
         animations: crate::skin::read_animations(doc, &data),
+        features: match &parsed {
+            Ok(root) => crate::features::read(doc, root),
+            Err(_) => Default::default(),
+        },
     })
 }
 
@@ -963,6 +998,11 @@ pub fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), String> {
 pub fn open(bytes: &[u8]) -> Result<(gltf::Document, Option<Vec<u8>>), String> {
     let (json, bin) = split_glb(bytes)?;
     let root = gltf::json::Root::from_slice(json).map_err(|e| format!("not a glTF model: {e}"))?;
+    // Before the crate refuses the file for a required extension it does not know, with a
+    // sentence nobody can act on: this one names the way out.
+    if let Some(why) = crate::features::required_refusal(&root) {
+        return Err(why);
+    }
     for mesh in &root.meshes {
         for p in &mesh.primitives {
             let attributes = p.attributes.values().chain(
