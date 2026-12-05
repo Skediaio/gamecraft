@@ -249,6 +249,7 @@ pub mod combat;
 pub mod cover;
 mod events;
 pub mod falls;
+mod incapacity;
 pub mod index;
 mod kit;
 mod lower;
@@ -285,6 +286,7 @@ pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
+pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
@@ -1081,8 +1083,13 @@ pub struct Sim {
     /// The incapacitation a wound's clock counts down to, by character ([`PendingDown`]):
     /// at most one each, the earliest. In the state hash only while there is any.
     pending_downs: BTreeMap<EntityId, PendingDown>,
+    /// The characters down and alive on their clock, and those that died of it, by character
+    /// ([`incapacitation`] docs): made where one with the block goes down, gone when it is
+    /// revived. In the state hash only while there is any.
+    downs: BTreeMap<EntityId, Downed>,
     /// What the bleeding wounds of a character add up to, by character ([`bleed`] docs):
-    /// made by the first wound that bleeds, gone when the character goes down or leaves. In
+    /// made by the first wound that bleeds, gone when the character dies, goes down at once
+    /// or leaves (a character down and alive keeps it: [`incapacitation`]). In
     /// the state hash only while there is any.
     bleeds: BTreeMap<EntityId, Bleeding>,
     /// What the plates that wear took, by character ([`wear`] docs): made by the first hit
@@ -1348,6 +1355,7 @@ impl Sim {
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
+            downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
             wear: BTreeMap::new(),
             treatments: BTreeMap::new(),
@@ -3665,6 +3673,7 @@ impl Sim {
                 &mut self.pending_downs,
                 &mut self.bleeds,
                 &mut self.wear,
+                &mut self.downs,
                 &cast,
                 &mut tests,
                 tick,
@@ -3823,6 +3832,8 @@ impl Sim {
             // The transfers that land in this tick land first, before anyone fires or moves.
             let transfers = self.finish_transfers(stepping);
             let mut downs = self.expire_pending(stepping);
+            // Then the characters down and alive whose clock ran out die.
+            downs.extend(self.expire_downs(stepping));
             // The actions that turn on in this tick are this tick's.
             self.went_on.clear();
             // What went down since, by a clock just now or by a command, treats nobody and
@@ -4538,8 +4549,7 @@ impl Sim {
             health.is_down()
         };
         if down {
-            self.pending_downs.remove(&id);
-            self.bleeds.remove(&id);
+            self.goes_down(id, id, None, self.tick.saturating_add(1));
             events.push(EventKind::Down {
                 who: id,
                 target: id,
@@ -4572,25 +4582,29 @@ impl Sim {
             let Some(pending) = self.pending_downs.remove(&id) else {
                 continue;
             };
-            let bleeding = self.bleeds.remove(&id);
+            let top = self
+                .bleeds
+                .get(&id)
+                .and_then(Bleeding::top)
+                .map(|z| (z.name.clone(), z.shooter));
             let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
                 continue;
             };
             if health.is_down() {
+                self.bleeds.remove(&id);
                 continue;
             }
             health.current = 0.0;
             // A bleeding downs the character with the zone that bled most by now and whose
             // round opened it; what the slot says stands when the record is gone.
-            let (zone, shooter, cause) =
-                match (pending.cause, bleeding.as_ref().and_then(Bleeding::top)) {
-                    (Cause::Bleed, Some(top)) => (
-                        top.name.clone(),
-                        top.shooter.unwrap_or(pending.shooter),
-                        Some(Cause::Bleed),
-                    ),
-                    _ => (pending.zone, pending.shooter, None),
-                };
+            let (zone, shooter, cause) = match (pending.cause, top) {
+                (Cause::Bleed, Some((name, shooter))) => {
+                    (name, shooter.unwrap_or(pending.shooter), Some(Cause::Bleed))
+                }
+                _ => (pending.zone, pending.shooter, None),
+            };
+            // Down: alive on its clock with the block (its bleeding is kept), else as before.
+            self.goes_down(id, shooter, Some(zone.clone()), tick);
             events.push(EventKind::Down {
                 who: shooter,
                 target: id,
@@ -4604,18 +4618,28 @@ impl Sim {
 
     /// One tick of bleeding for every character that bleeds ([`bleed`] docs): the whole and
     /// each zone lose a tick's worth at their rates. A character that is down or gone since
-    /// (a command between two ticks) loses its record first: nothing bleeds on after a down.
-    /// Nothing is done while nobody bleeds.
+    /// (a command between two ticks) loses its record first: nothing bleeds on after a down,
+    /// but for one that is down and alive: its wounds are still open
+    /// ([`incapacitation`]). Nothing is done while nobody bleeds.
     fn bleed_a_tick(&mut self) {
         if self.bleeds.is_empty() {
             return;
         }
-        self.bleeds.retain(|id, _| {
-            self.world
-                .entity(*id)
-                .and_then(Entity::health)
-                .is_some_and(|h| !h.is_down())
-        });
+        // One that is down and alive goes on bleeding (its loss grows, to be dressed or healed
+        // back); one that died bleeds no more, and one that went down at once lost its record.
+        let open: Vec<EntityId> = self
+            .bleeds
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.world
+                    .entity(*id)
+                    .and_then(Entity::health)
+                    .is_some_and(|h| !h.is_down())
+                    || self.down_alive(*id)
+            })
+            .collect();
+        self.bleeds.retain(|id, _| open.contains(id));
         for bleeding in self.bleeds.values_mut() {
             bleeding.tick();
         }
@@ -5191,11 +5215,22 @@ impl Sim {
         self.pending_downs.retain(|id, _| {
             self.bodies.contains_key(id) && !world.entity(*id).is_some_and(Entity::is_down)
         });
+        // A character down and alive keeps its clock over a take-over, one shown up again
+        // loses it and one shown down with the block on and no clock gets one from here.
+        self.sync_downs(&world);
         // The same for what a character bleeds: it goes with the character, and with a
-        // character the new world shows as down already.
-        self.bleeds.retain(|id, _| {
-            self.bodies.contains_key(id) && !world.entity(*id).is_some_and(Entity::is_down)
-        });
+        // character the new world shows as down already, but for one that is down and alive:
+        // its wounds are still open.
+        let open: Vec<EntityId> = self
+            .bleeds
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.bodies.contains_key(id)
+                    && (world.entity(*id).is_some_and(|e| !e.is_down()) || self.down_alive(*id))
+            })
+            .collect();
+        self.bleeds.retain(|id, _| open.contains(id));
         // A route of corners belongs to the route it was planned for ([`walk`]): the engine
         // plans again for a route that changed. The walk is kept while its character still
         // patrols that route, and goes with the character, its behaviour or the route.
@@ -6084,6 +6119,7 @@ impl Sim {
         self.hash_fractures(&mut hasher);
         self.hash_splints(&mut hasher);
         self.hash_pending_downs(&mut hasher);
+        self.hash_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);

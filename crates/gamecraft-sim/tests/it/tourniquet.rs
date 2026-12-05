@@ -106,6 +106,7 @@ fn blood(max: f64, volume_ml: Option<f64>, share: Option<f64>) -> Health {
         armor: 0.0,
         blood_volume_ml: volume_ml,
         bleed_down_share: share,
+        incapacitation: None,
     }
 }
 

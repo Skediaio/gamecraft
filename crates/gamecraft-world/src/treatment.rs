@@ -1,11 +1,12 @@
 //! Treatments as data (`docs/design/ballistics.md`, *Treatment and healing*): the `treatment`
 //! component of an item a pack declares.
 //!
-//! A dressing, a tourniquet, a splint and a medic's bag are items: an entity with an `item`
-//! component and a `treatment` component that says what treating with it does. The engine
-//! matches and adds; the pack says what the numbers mean. Nothing here names a game: the
-//! kinds are the mechanisms the simulation has (`gamecraft_sim::treat`), the sites are those
-//! of a body's zones (`crate::HitZone`) and the seconds and shares are the pack's.
+//! A dressing, a tourniquet, a splint, a medic's bag and what brings a downed character back
+//! are items: an entity with an `item` component and a `treatment` component that says what
+//! treating with it does. The engine matches and adds; the pack says what the numbers mean.
+//! Nothing here names a game: the kinds are the mechanisms the simulation has
+//! (`gamecraft_sim::treat`), the sites are those of a body's zones (`crate::HitZone`) and the
+//! seconds and shares are the pack's.
 
 use crate::error::{Ctx, WorldError};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,10 @@ pub enum TreatmentKind {
     /// Care that restores health and blood over time, a medic's or a field hospital's, up to a
     /// cap and never above the character's own maxima. It is for the whole body: no zone.
     Heal,
+    /// What brings back a character that is down and alive (`crate::Incapacitation`): applied
+    /// by another character, it stands the character up with a share of its `max` health. For
+    /// the whole body: no zone. Nothing for a character that is up, or one that died.
+    Revive,
 }
 
 impl fmt::Display for TreatmentKind {
@@ -45,11 +50,12 @@ impl fmt::Display for TreatmentKind {
 
 impl TreatmentKind {
     /// Every kind there is, in the order the docs name them.
-    pub const ALL: [TreatmentKind; 4] = [
+    pub const ALL: [TreatmentKind; 5] = [
         TreatmentKind::Tourniquet,
         TreatmentKind::Dressing,
         TreatmentKind::Splint,
         TreatmentKind::Heal,
+        TreatmentKind::Revive,
     ];
 
     /// The kind's name, as `sim.input` takes it and the events write it.
@@ -59,6 +65,7 @@ impl TreatmentKind {
             TreatmentKind::Dressing => "dressing",
             TreatmentKind::Splint => "splint",
             TreatmentKind::Heal => "heal",
+            TreatmentKind::Revive => "revive",
         }
     }
 
@@ -67,9 +74,13 @@ impl TreatmentKind {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
-    /// Whether the kind is put on one zone of a body (it is not: a heal is for the whole body).
+    /// Whether the kind is put on one zone of a body (it is not: a heal and a revive are for
+    /// the whole body).
     pub fn is_zonal(self) -> bool {
-        self != TreatmentKind::Heal
+        matches!(
+            self,
+            TreatmentKind::Tourniquet | TreatmentKind::Dressing | TreatmentKind::Splint
+        )
     }
 }
 
@@ -108,15 +119,16 @@ impl TreatSite {
 
 /// What treating with an item does: the `treatment` component of an item. Which fields it
 /// takes depends on its `kind`: a tourniquet takes none but the seconds, a dressing its
-/// `stop_share`, a splint its `function_share` and a heal its rates and its cap; a field of
-/// another kind is refused, naming it.
+/// `stop_share`, a splint its `function_share`, a heal its rates and its cap, and a revive its
+/// `revive_health` or nothing; a field of another kind is refused, naming it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Treatment {
     /// What it does.
     pub kind: TreatmentKind,
     /// The zones it can go on, each site once: 1 to 3 of `limb`, `junctional` and `truncal`.
-    /// Left out only for a heal (it is for the whole body). A tourniquet cannot name `truncal`
+    /// Left out only for a heal or a revive (they are for the whole body). A tourniquet cannot
+    /// name `truncal`
     /// (there is no limb to tie it to) and a splint names `limb` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applies_to: Option<Vec<TreatSite>>,
@@ -143,6 +155,10 @@ pub struct Treatment {
     /// out: 1, all of it. Never above the character's own maxima.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up_to: Option<f64>,
+    /// A revive: the share of its `max` health the character comes back with, above 0 and at
+    /// most 1. Left out: the share its own `incapacitation` block names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revive_health: Option<f64>,
 }
 
 impl Treatment {
@@ -156,6 +172,12 @@ impl Treatment {
         self.up_to.unwrap_or(1.0)
     }
 
+    /// The share of its `max` health a revived character comes back with: the item's, or the
+    /// one the character's own `incapacitation` block names (`fallback`).
+    pub fn revive_health(&self, fallback: f64) -> f64 {
+        self.revive_health.unwrap_or(fallback)
+    }
+
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         let kind = self.kind;
         ctx.range(
@@ -166,7 +188,7 @@ impl Treatment {
             " seconds",
         )?;
         match (&self.applies_to, kind) {
-            (None, TreatmentKind::Heal) => {}
+            (None, TreatmentKind::Heal | TreatmentKind::Revive) => {}
             (None, _) => {
                 return Err(ctx.invalid(
                     "treatment.applies_to",
@@ -181,11 +203,11 @@ impl Treatment {
                     ),
                 ));
             }
-            (Some(_), TreatmentKind::Heal) => {
+            (Some(_), TreatmentKind::Heal | TreatmentKind::Revive) => {
                 return Err(ctx.invalid(
                     "treatment.applies_to",
                     "given",
-                    "a heal is for the whole body and names no zone: leave it out",
+                    format!("a {kind} is for the whole body and names no zone: leave it out"),
                 ));
             }
             (Some(sites), _) => {
@@ -247,12 +269,14 @@ impl Treatment {
                 only("health_per_s", &self.health_per_s, "heal")?;
                 only("blood_ml_per_s", &self.blood_ml_per_s, "heal")?;
                 only("up_to", &self.up_to, "heal")?;
+                only("revive_health", &self.revive_health, "revive")?;
             }
             TreatmentKind::Dressing => {
                 only("function_share", &self.function_share, "splint")?;
                 only("health_per_s", &self.health_per_s, "heal")?;
                 only("blood_ml_per_s", &self.blood_ml_per_s, "heal")?;
                 only("up_to", &self.up_to, "heal")?;
+                only("revive_health", &self.revive_health, "revive")?;
                 let Some(stop) = self.stop_share else {
                     return Err(ctx.invalid(
                         "treatment.stop_share",
@@ -268,6 +292,7 @@ impl Treatment {
                 only("health_per_s", &self.health_per_s, "heal")?;
                 only("blood_ml_per_s", &self.blood_ml_per_s, "heal")?;
                 only("up_to", &self.up_to, "heal")?;
+                only("revive_health", &self.revive_health, "revive")?;
                 let Some(function) = self.function_share else {
                     return Err(ctx.invalid(
                         "treatment.function_share",
@@ -281,6 +306,7 @@ impl Treatment {
             TreatmentKind::Heal => {
                 only("stop_share", &self.stop_share, "dressing")?;
                 only("function_share", &self.function_share, "splint")?;
+                only("revive_health", &self.revive_health, "revive")?;
                 ctx.range(
                     "treatment.health_per_s",
                     self.health_per_s.unwrap_or(0.0),
@@ -306,6 +332,16 @@ impl Treatment {
                         self.health_per_s.unwrap_or(0.0),
                         "a heal restores something: `health_per_s` or `blood_ml_per_s` above 0",
                     ));
+                }
+            }
+            TreatmentKind::Revive => {
+                only("stop_share", &self.stop_share, "dressing")?;
+                only("function_share", &self.function_share, "splint")?;
+                only("health_per_s", &self.health_per_s, "heal")?;
+                only("blood_ml_per_s", &self.blood_ml_per_s, "heal")?;
+                only("up_to", &self.up_to, "heal")?;
+                if let Some(given) = self.revive_health {
+                    share("revive_health", given)?;
                 }
             }
         }
@@ -334,7 +370,13 @@ mod tests {
         assert_eq!(TreatmentKind::parse("bandage"), None);
         assert_eq!(TreatmentKind::Tourniquet.name(), "tourniquet");
         assert!(!TreatmentKind::Heal.is_zonal());
+        assert!(!TreatmentKind::Revive.is_zonal());
         assert!(TreatmentKind::Dressing.is_zonal());
+        assert_eq!(TreatmentKind::parse("revive"), Some(TreatmentKind::Revive));
+        assert_eq!(TreatmentKind::Revive.name(), "revive");
+        // The last kind: the ones before it keep the numbers the state hash writes.
+        assert_eq!(TreatmentKind::Heal as u64, 3);
+        assert_eq!(TreatmentKind::Revive as u64, 4);
         for site in TreatSite::ALL {
             assert_eq!(TreatSite::parse(site.name()), Some(site));
         }
@@ -375,6 +417,16 @@ mod tests {
         let splint = check(json!({"kind": "splint", "applies_to": ["limb"], "duration_s": 8, "function_share": 0.5})).unwrap();
         assert_eq!(splint.function_share, Some(0.5));
         check(json!({"kind": "tourniquet", "applies_to": ["limb"], "duration_s": 0})).unwrap();
+        // A revive: the seconds, and a share of its own or the character's.
+        let plain = check(json!({"kind": "revive", "duration_s": 6})).unwrap();
+        assert!(plain.sites().is_empty());
+        assert_eq!(plain.revive_health(0.3), 0.3);
+        let kit = check(json!({"kind": "revive", "duration_s": 6, "revive_health": 0.6})).unwrap();
+        assert_eq!(kit.revive_health(0.3), 0.6);
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({"kind": "revive", "duration_s": 6.0})
+        );
         // A field there is not is refused.
         assert!(
             serde_json::from_value::<Treatment>(
@@ -416,6 +468,10 @@ mod tests {
             &["treatment.applies_to", "whole body"],
         );
         refused(
+            json!({"kind": "revive", "duration_s": 1, "applies_to": ["limb"]}),
+            &["treatment.applies_to", "revive", "whole body"],
+        );
+        refused(
             json!({"kind": "dressing", "duration_s": 1, "stop_share": 1, "applies_to": ["limb", "limb"]}),
             &["treatment.applies_to[1]", "limb", "once"],
         );
@@ -439,6 +495,28 @@ mod tests {
         refused(
             json!({"kind": "splint", "duration_s": 1, "applies_to": ["limb"], "function_share": 0.5, "blood_ml_per_s": 1}),
             &["treatment.blood_ml_per_s", "heal"],
+        );
+        // A revive's share belongs to a revive.
+        refused(
+            json!({"kind": "heal", "duration_s": 1, "health_per_s": 1, "revive_health": 0.5}),
+            &["treatment.revive_health", "revive"],
+        );
+        refused(
+            json!({"kind": "tourniquet", "duration_s": 1, "applies_to": ["limb"], "revive_health": 0.5}),
+            &["treatment.revive_health", "revive"],
+        );
+        // A revive takes no heal's numbers, and its share is a share.
+        refused(
+            json!({"kind": "revive", "duration_s": 1, "health_per_s": 1}),
+            &["treatment.health_per_s", "heal"],
+        );
+        refused(
+            json!({"kind": "revive", "duration_s": 1, "revive_health": 1.5}),
+            &["treatment.revive_health", "1.5", "share"],
+        );
+        refused(
+            json!({"kind": "revive", "duration_s": 1, "revive_health": 0}),
+            &["treatment.revive_health", "0", "share"],
         );
         // A share out of range, or left out.
         refused(

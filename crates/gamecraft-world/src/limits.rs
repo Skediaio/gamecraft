@@ -246,6 +246,12 @@ pub const BLEED_DOWN_SHARE_MIN: f64 = 0.05;
 /// Largest share of its blood a character loses before it goes down
 /// (`health.bleed_down_share`).
 pub const BLEED_DOWN_SHARE_MAX: f64 = 0.9;
+/// Longest a character that is down lives untreated
+/// (`health.incapacitation.bleed_out_s`), seconds (an hour).
+pub const INCAPACITATION_BLEED_OUT_MAX_S: f64 = 3600.0;
+/// Largest damage a hit on a character that is down may do without finishing it
+/// (`health.incapacitation.die_above_damage`), health points.
+pub const INCAPACITATION_DAMAGE_MAX: f64 = HEALTH_MAX;
 /// Most plates a character wears (`plates`).
 pub const MAX_PLATES: usize = 16;
 /// Thickest plate (`thickness_m`), metres.

@@ -3588,6 +3588,7 @@ pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
                 health_per_s: None,
                 blood_ml_per_s: None,
                 up_to: None,
+                revive_health: None,
             },
         ),
         (
@@ -3601,6 +3602,7 @@ pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
                 health_per_s: None,
                 blood_ml_per_s: None,
                 up_to: None,
+                revive_health: None,
             },
         ),
         (
@@ -3614,6 +3616,7 @@ pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
                 health_per_s: Some(10.0),
                 blood_ml_per_s: Some(100.0),
                 up_to: Some(0.75),
+                revive_health: None,
             },
         ),
     ];
