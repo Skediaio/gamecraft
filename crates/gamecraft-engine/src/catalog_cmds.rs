@@ -265,6 +265,19 @@ const CHARACTER_FIELDS: &[Field] = &[
          Reported as `swimming` by sim.state and sim.step while the block is there.",
     ),
     field(
+        "jump",
+        "{coyote_ticks?, rise_gravity_mps2?, fall_gravity_mps2?}|null",
+        None,
+        "How its jump feels, for a platformer (design/falls.md, A platformer's jump): with \
+         `coyote_ticks` (0 to 60; left out: 0) a press of `jump` within that many ticks after \
+         its feet left the ground by walking off an edge still jumps, once; while it rises with \
+         the button let go it slows by `rise_gravity_mps2` (0.1 to 200; left out: the world's \
+         gravity, so a tap and a held button jump alike), and while it falls it speeds up by \
+         `fall_gravity_mps2` (the same range; left out: the world's). Left out altogether: it \
+         jumps only while grounded, under the world's gravity, as every character did before \
+         the block existed.",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -1535,7 +1548,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",

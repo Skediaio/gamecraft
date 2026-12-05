@@ -54,6 +54,12 @@
       "project": "examples/tumble",
       "world": "yard",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "skyllop",
+      "project": "examples/skyllop/project",
+      "world": "climb",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

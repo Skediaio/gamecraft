@@ -1,0 +1,33 @@
+{
+  "gamecraft_controls": 1,
+  "bindings": {
+    "move_forward": [
+      "KeyD",
+      "ArrowRight",
+      {
+        "input": "PadLeftStickX",
+        "scale": 1
+      }
+    ],
+    "move_back": [
+      "KeyA",
+      "ArrowLeft",
+      {
+        "input": "PadLeftStickX",
+        "scale": -1
+      }
+    ],
+    "move_right": [],
+    "look_x": [],
+    "look_y": [],
+    "fire": [],
+    "aim": [],
+    "focus": [],
+    "vault": [],
+    "interact": [],
+    "pace_adjust": [],
+    "free_look": [],
+    "raise_held": [],
+    "map": []
+  }
+}

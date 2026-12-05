@@ -126,7 +126,11 @@
 //!    tick a wall or a slope held the character back.
 //! 3. **Jump and gravity.** A grounded character with `jump` gets `jump_speed_mps` upwards and
 //!    leaves the ground. In the air `vy -= GRAVITY_MPS2 * DT`, then `y += vy * DT`
-//!    (semi-implicit Euler: velocity first).
+//!    (semi-implicit Euler: velocity first). A character whose `character` has a `jump` block
+//!    jumps as a platformer's does ([`gamecraft_world::Jump`], *A platformer's jump*): within
+//!    `coyote_ticks` of walking off an edge a press still jumps (once), a rise with the button
+//!    let go and a fall take the block's gravities. Without the block nothing of this counts,
+//!    and the character moves as it did before the block existed, to the bit.
 //! 4. **Slope limit.** A character standing on the terrain does not take a horizontal step
 //!    over which the terrain rises more than `tan(max_slope_deg)` per metre; it stays where it
 //!    is that tick. Downhill is always allowed, and there is no sliding: a character without
@@ -487,6 +491,18 @@ const HASH_MARK_BREATH: u64 = 0xB8EA_7B8E_A7B8_EA70;
 /// Marks the lamps the simulation switched, against the document's word, in the state hash
 /// (only while any is).
 const HASH_MARK_LAMPS: u64 = 0x1A3D_1A3D_C0FF_EE01;
+/// Marks, per body, the ticks a character with a jump grace has been off the ground (only
+/// while it is not 0, so every other world hashes as before the grace existed).
+const HASH_MARK_OFF_GROUND: u64 = 0x0FF_6200_0DDE_6201;
+
+/// The grace's count of a character's body, written only while it counts (off the ground,
+/// a character with a grace): so every other world hashes as before the grace existed.
+fn write_off_ground(hasher: &mut StateHasher, body: &Body) {
+    if body.off_ground_ticks != 0 {
+        hasher.write_u64(HASH_MARK_OFF_GROUND);
+        hasher.write_u64(u64::from(body.off_ground_ticks));
+    }
+}
 /// Marks the slot in the hands of the characters that carry `weapons` (only where it is not
 /// the document's or a switch runs), the switches under way and what each slot keeps, in the
 /// state hash (only while any is).
@@ -793,6 +809,12 @@ pub struct Body {
     /// foot of the link to the tick the character stands at its landing ([`climb`] docs);
     /// `None` while the character walks, stands, vaults or falls.
     pub climbing: Option<Climb>,
+    /// How many ticks the feet have been off the ground since they left it by walking off an
+    /// edge, for the grace of a jump (`gamecraft_world::Jump`, *A platformer's jump*): counted
+    /// only for a character whose `character` has a `jump` block with a grace above 0, 0 for
+    /// every other and while it stands on the ground, and spent (over the grace) by a jump.
+    /// Part of the state hash only while it is not 0, so every other world hashes as before.
+    pub off_ground_ticks: u32,
     /// The seat of a vehicle the character sits in, while it does ([`seats`] docs); `None`
     /// while it is on foot.
     pub seated: Option<Seated>,
@@ -6179,6 +6201,7 @@ impl Sim {
             if landed && body.velocity[1] <= 0.0 {
                 body.grounded = true;
                 body.velocity[1] = 0.0;
+                body.off_ground_ticks = 0;
             }
             for body in &through {
                 self.solids.update_body(&self.world, *body);
@@ -6827,6 +6850,7 @@ impl Sim {
                 hasher.write_f64(v);
             }
             hasher.write_bool(body.grounded);
+            write_off_ground(&mut hasher, body);
             match self.inputs.get(id) {
                 Some(input) => {
                     hasher.write_bool(true);
@@ -8543,5 +8567,37 @@ mod tests {
             degrees_per_second([0.0, core::f64::consts::PI, 0.0])[1],
             180.0
         );
+    }
+
+    /// The grace's count is written only while it is not 0: a body at 0 hashes as a body
+    /// before the count existed, and two counts differ.
+    #[test]
+    fn the_grace_count_is_hashed_only_while_it_counts() {
+        let mut plain = StateHasher::new();
+        plain.write_u64(7);
+        let mut zero = StateHasher::new();
+        zero.write_u64(7);
+        write_off_ground(&mut zero, &crate::Body::default());
+        assert_eq!(plain.finish(), zero.finish(), "0 writes nothing");
+        let mut three = StateHasher::new();
+        three.write_u64(7);
+        write_off_ground(
+            &mut three,
+            &crate::Body {
+                off_ground_ticks: 3,
+                ..crate::Body::default()
+            },
+        );
+        assert_ne!(three.finish(), plain.finish(), "3 is in the hash");
+        let mut four = StateHasher::new();
+        four.write_u64(7);
+        write_off_ground(
+            &mut four,
+            &crate::Body {
+                off_ground_ticks: 4,
+                ..crate::Body::default()
+            },
+        );
+        assert_ne!(four.finish(), three.finish(), "counts differ");
     }
 }

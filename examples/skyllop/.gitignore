@@ -1,0 +1,5 @@
+.tmp-project/
+.build.log
+shots/
+__pycache__/
+shots-bundle/

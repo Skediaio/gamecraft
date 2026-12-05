@@ -290,9 +290,11 @@ pub fn named_files(manifest: &Value, shown: &str) -> Result<BTreeSet<String>, St
 /// Whether the file at `path` (relative to a pack, `/` between its parts) is copied for the
 /// world `world` (`None`: the pack's worlds are not this world's, as for a dependency that
 /// brings none of it... still its world folders are never copied then): the manifest, the
-/// prefab files, the files under `assets/` (the licence records with them), the pack's own
-/// small files, the files its manifest names, and the world's folder without its derived
-/// caches. Everything else stays home: another world, notes and tools.
+/// prefab files, the menus, languages and graphs (`menus/<id>.json`, `lang/<tag>.json`,
+/// `graphs/<id>.json`, found by their folders as `project.open` finds them), the files under
+/// `assets/` (the licence records with them), the pack's own small files, the files its
+/// manifest names, and the world's folder without its derived caches. Everything else stays
+/// home: another world, notes and tools.
 pub fn wanted(world: Option<&str>, named: &BTreeSet<String>, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
@@ -507,6 +509,10 @@ mod tests {
             "hud/sparse.json",
             "maps/roads.json",
             "prefabs/soldier.json",
+            "menus/start.json",
+            "menus/won.json",
+            "lang/en.json",
+            "lang/nl-BE.json",
             "assets/models/crate.glb",
             "assets/models/crate.glb.license.json",
             "assets/textures/ab12.png",
@@ -532,6 +538,9 @@ mod tests {
             "hud/other.json",
             "prefabs/notes.txt",
             "prefabs/nested/soldier.json",
+            "menus/notes.txt",
+            "menus/nested/start.json",
+            "lang/README.md",
             "worlds/city/world.json",
             "worlds/city/layers/main.json",
             "worlds/village/terrain/cache/tile_0_0.bin",

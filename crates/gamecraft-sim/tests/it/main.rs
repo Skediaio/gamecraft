@@ -34,6 +34,7 @@ mod hit_zones;
 mod hostile;
 mod index;
 mod joints;
+mod jump;
 mod links;
 mod lower;
 mod models;

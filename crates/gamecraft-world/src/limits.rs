@@ -411,6 +411,15 @@ pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
 pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
 /// Shortest `character.swim.breath_s`, seconds.
 pub const SWIM_BREATH_MIN_S: f64 = 0.1;
+/// Longest grace after walking off an edge in which `jump` still jumps
+/// (`character.jump.coyote_ticks`), ticks: a second, far more than a player means.
+pub const JUMP_COYOTE_MAX_TICKS: u32 = 60;
+/// Largest gravity of a character's jump (`character.jump.rise_gravity_mps2` and
+/// `fall_gravity_mps2`), metres per second squared: about twenty times the Earth's.
+pub const JUMP_GRAVITY_MAX_MPS2: f64 = 200.0;
+/// Smallest gravity of a character's jump, metres per second squared: a moon's (1.6) is
+/// above it, and nothing hangs forever.
+pub const JUMP_GRAVITY_MIN_MPS2: f64 = 0.1;
 /// The time a door takes to swing when its component gives none, seconds.
 pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
 /// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes
