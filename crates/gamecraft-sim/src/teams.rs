@@ -244,7 +244,10 @@ pub(crate) fn share(
                 if tick.saturating_sub(k.since) < view.delay_ticks {
                     continue;
                 }
-                if !Team::acting(world, *enemy) {
+                if !world
+                    .entity(*enemy)
+                    .is_some_and(|e| e.character().is_some() && !e.is_down())
+                {
                     continue;
                 }
                 let told = k.knowledge * (1.0 - view.share_loss);

@@ -474,6 +474,8 @@ impl Mind<'_> {
                 .entry(t.id)
                 .or_insert_with(|| Knowledge::first(0.0, chest, self.tick));
             k.seen = true;
+            // It knows this one by itself now, whoever told it of it before.
+            k.from = None;
             k.last_known = chest;
             let next = if spot_s > 0.0 {
                 k.knowledge + gain * DT / spot_s
