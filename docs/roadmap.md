@@ -50,7 +50,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05) built | cover from vegetation, swimming and doors |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
 | M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings (2026-12-05) done | interface from scripts (in progress), action labels cut short at 150 %, pack fonts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
