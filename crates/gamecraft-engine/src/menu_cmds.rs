@@ -33,14 +33,17 @@ fn list_spec() -> CommandSpec {
         "List Menus",
         "Names the menus a screen can open (ui.open) and ui.state answers for: the engine's own \
          (`pause`, `settings`, `start`) with every pack's over them by id, in load order. Each \
-         with its screens' ids and its first screen's title in the language in use.",
+         with its screens' ids and its first screen's title in the language in use, whether \
+         the game waits while it is open (`pause`) and the condition that shows it by itself \
+         (`opens`).",
         vec![param(
             "pack",
             T::String,
             "Only the menus of the pack with this id, or `engine` for the engine's own. Left \
              out: all of them.",
         )],
-        "{menus: [{id, screens: [id], title, pack}]}; pack is null for the engine's own",
+        "{menus: [{id, screens: [id], title, pack, pause, opens}]}; pack is null for the \
+         engine's own, opens null for a menu nothing opens by itself",
         json!({}),
     )
     .query()
@@ -65,6 +68,8 @@ fn list(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "screens": entry.menu.screen_ids(),
             "title": title,
             "pack": entry.pack,
+            "pause": entry.menu.pause,
+            "opens": entry.menu.opens_json(),
         }));
     }
     Ok(json!({ "menus": menus }))
@@ -75,12 +80,15 @@ fn get_spec() -> CommandSpec {
         "menu.get",
         "Get Menu",
         "Gives a menu as its file writes it: its screens with their title (by key), their \
-         columns (a width, their items) and their foot. What a pack's `menus/<id>.json` holds, \
-         with the pack it came from; a pack's menu of the engine's id is the one given.",
+         columns (a width, their items) and their foot, and whether the game waits while it \
+         is open (`pause`) and what shows it by itself (`opens`). What a pack's \
+         `menus/<id>.json` holds, with the pack it came from; a pack's menu of the engine's id \
+         is the one given.",
         vec![param("id", T::String, "The menu's id, as menu.list gives them.").required()],
-        "{id, pack, screens: [{id, title, columns: [{width?, items: [{kind, id, text, act, \
-         setting, max_rows, min_rows, bus, heading, space}]}], foot: {refusal, items}}]}; the \
-         last fields as the kinds have them",
+        "{id, pack, pause?, opens?, screens: [{id, title, columns: [{width?, items: [{kind, \
+         id, text, act, setting, max_rows, min_rows, bus, heading, space}]}], foot: {refusal, \
+         items}}]}; the last fields as the kinds have them, pause and opens as the file has \
+         them",
         json!({"id": "pause"}),
     )
     .query()

@@ -997,6 +997,7 @@ mod tests {
     use gamecraft_project::menu::Menu;
     use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, SettingsView, Values};
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     /// The engine's words of a language.
     fn words(lang: &str) -> gamecraft_project::locale::Table {
@@ -1046,6 +1047,8 @@ mod tests {
             refusal: Some("refused".into()),
             scroll: 2,
             quit: false,
+            restart: false,
+            vars: BTreeMap::new(),
         }
     }
 
