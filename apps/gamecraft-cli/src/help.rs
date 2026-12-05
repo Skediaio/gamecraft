@@ -251,6 +251,15 @@ Usage: gamecraft-cli project new DIR --id ID [--name NAME] [--world W] [--from F
        gamecraft-cli project bake SCRIPT --into DIR [--cell-size-m M] [--id ID --name NAME]
                                                            [--world W]
        gamecraft-cli project bake-terrain DIR [--world W]
+       gamecraft-cli project import-geodata --dem FILE [--osm FILE] --into DIR --id ID
+                                             [--name NAME] [--world W] [--cell-size-m M]
+                                             [--window-m M] [--origin LON,LAT | --origin-utm E,N]
+                                             [--building-height-m M] [--road-width CLASS=M ...]
+                                             [--layer KIND=NAME ...] --dem-licence ID
+                                             --dem-author TEXT --dem-source URL [--dem-title T]
+                                             [--dem-changes T] [--dem-copyright T]
+                                             [--osm-licence ID --osm-author TEXT
+                                              --osm-source URL [--osm-title T] ...]
 
 A project is a folder of text files: pack.json, prefabs/<id>.json and
 worlds/<world>/{world.json, layers/<layer>.json}, layered over the packs it depends on
@@ -285,4 +294,21 @@ Actions:
                 (terrain.bake, then project.save): the ground as it is becomes the world's
                 heightmap, one sample per node of the height field, and the sculpt edits go;
                 paint stays; the ground is the same at every sample, and only the tiles an edit
-                touched are rewritten. Prints what both answer.";
+                touched are rewritten. Prints what both answer.
+  import-geodata  Make the project DIR (new or empty) from a digital elevation model, a
+                GeoTIFF in WGS 84 / UTM (EPSG 32601-32660, 32701-32760; any other CRS is an
+                error that names its EPSG code), and an OpenStreetMap extract in XML (.osm;
+                PBF: convert it with osmium export): the terrain is the DEM (x east, z south,
+                the world's origin its centre sample, or the centre of a window --window-m
+                metres wide around --origin longitude,latitude or --origin-utm easting,northing),
+                roads from highway ways (a width by class, --road-width CLASS=M for one),
+                buildings from building areas as boxes on the lowest ground under their
+                footprint (--building-height-m M for those that say neither height nor
+                building:levels), water from water areas, in the layers roads, buildings and
+                water (--layer KIND=NAME for one). Each source gets a record in the pack beside
+                the licence record you give: the DEM's with --dem-licence, --dem-author and
+                --dem-source (its id, author and source; OpenStreetMap's extract is ODbL-1.0,
+                credited to OpenStreetMap contributors, with --osm-licence, --osm-author and
+                --osm-source); the importer assumes no licence, and the rules of a place (what
+                a building is in a game) stay in the game. Prints what geodata.import answers
+                (docs/control-protocol.md, docs/design/geodata.md).";

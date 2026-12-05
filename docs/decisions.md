@@ -36,6 +36,75 @@ event, and the planner's `opens` takes the character. Decisions:
   every locked door (a guard with a key could not walk its post) and over a `can_open` flag on
   the agent (the key is data the world has, and the plan follows it).
 
+### 2026-12-05: The far levels keep a model's glow, and a `glow` is a component that is a quad
+
+The open point of 2026-11-27 is closed and the wish list's emissive window that is no model is
+built (`docs/design/projects.md`, *Emissive* and *A `glow` component*).
+
+- **A merged mesh has a part per (material, override).** The merged mesh of a cell merges what
+  is alike; a model with the `emissive` override is not alike its dark neighbour, so its
+  triangles of each material go to a part of their own, drawn with the variant material the
+  model's own item uses (kept per build, as the world's colour materials are). Chosen over
+  giving every merged part per-instance material data, which the pinned VisionCraft has no
+  slot for. A cell that holds only dark models merges as before, to the bit: its file key and
+  its content hash are unchanged. A cell that holds a glowing model writes its override into
+  the key (so a changed override merges again) and as a part of kind 2 into the cache file
+  (three colours and a strength after the material's own bits); the format version stays 1,
+  and an older engine that reads such a file sees a damaged part and merges the cell again.
+- **A `glow` is decoration, like a `decal`.** It is a component (`{size_m, color, strength,
+  two_sided?}`) with the generic component commands, no `glow.*` commands, no collider and no
+  part in the simulation: a ray, a line of sight, a projectile and a walking character pass
+  through it. The state hash is the hash of the world's text, so adding one moves it as a
+  decal does; every world without glows keeps its hash. Its strength is in the unit of the
+  model's `emissive` (1 is 1000 cd/m2), so a pane and a model can be made to agree.
+- **It is centred on the entity, with no offset of its own.** A window, a lamp or a sign is an
+  entity of its own where it belongs (a prefab's child, in the wall's frame); an offset field
+  would be the `decal`'s over again for the few cases where an entity must carry both a body
+  and a pane. If a second, unrelated case asks for it, the component grows an `offset`.
+- **One item per colour, strength and sides, drawn to the far plane, casting no shadow.** An
+  opaque quad in front of a wall would shade the wall by its shadow; a lit pane lights
+  nothing (that is a `light`), so it casts none. It is one item with an instance per glow
+  because a hundred windows of a street are one draw.
+
+### 2026-12-05: The geodata importer reads WGS 84 / UTM only, its rules are a table in data, and a building is a box until a shape carries a footprint
+
+Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodata.md`):
+`geodata.import`, `geodata.to_world` and `gamecraft-cli project import-geodata`. Decisions:
+
+- **UTM only, by the EPSG codes of WGS 84 / UTM** (32601 to 32660 and 32701 to 32760), or a
+  user-defined CRS that says WGS 84 and a transverse Mercator projection. A raster in another
+  projection is reprojected first with the GIS tool the user already has (`gdalwarp`): the
+  engine does not become a projection library. The vertical datum is not read; the numbers are
+  metres as the file holds them.
+- **The projection is Krueger's series to the sixth order as Karney (2011) gives it**, written
+  from the paper in `gamecraft-math` through `Portable`, not taken from a library: the rule of
+  no new dependency and of deterministic maths on every platform, and UTM is one projection
+  with a closed form that a zone wide is exact to a millimetre. Its tests hold GeoConvert's
+  points to a millimetre.
+- **The origin is a sample of the DEM and a window an even number of intervals wide**, so the
+  centre is a sample with the same room on every side; the frame's extent is the square of the
+  samples, where the terrain gives ground, not the outer edge of the pixels.
+- **The reader of `.osm` is our own, streamed**, as the GeoTIFF reader is: OSM XML is plain
+  elements with attributes. PBF is refused with the command that converts it. A reference to a
+  node the file does not hold is a skip that is counted, not an error, so one gap in an
+  extract does not stop a map; a coordinate that is not a number is an error.
+- **The rules are a table in data** (`ImportRules`): the width of a road by `highway` class,
+  3 m a storey, a default height of 7 m, the names of the layers; the command takes what
+  differs. What a building *is* in a game (its prefab, its material, whether it can be
+  entered) stays in the game (rule 16).
+- **A building is an oriented box**: the least rectangle around the hull of its footprint,
+  standing on the lowest ground under its corners. No component carries a polygon today (a
+  `shape` is a box, a sphere or a cylinder), and a new component is the developer's to decide.
+  Open: a footprint shape; the importer then places it and keeps the holes of a multipolygon.
+- **Water is one flat surface at the median height of its shore** (the `water` component is
+  flat): robust against one wrong shore sample; a lake on a slope is a step at one side.
+- **The licences are parameters; the importer assumes none.** A record of each source goes
+  into the pack as an asset beside the licence record the user gives, as `asset.import` writes
+  them. ODbL is not one of the three licences the engine writes the credit line of (2026-12-04),
+  so `asset.credits` lists the extract in `other`; whether the engine learns ODbL is open.
+- **An element's `name` tag names its entity** (at most 200 characters), so a player or an
+  agent finds a road or a lake by name; no other tag is kept in the world.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
@@ -4093,7 +4162,8 @@ which takes the place of the emissive colour and strength of every material of t
   VisionCraft has no slot for.
 - **Not in the far levels yet.** A cell's merged mesh has the asset's materials: where it takes
   over, the glow goes out. Closing it is a part per (material, override) in the merged meshes
-  with a variant material each; it waits until the far-cell code is free to change.
+  with a variant material each; it waits until the far-cell code is free to change. (Closed
+  2026-12-05: *The far levels keep a model's glow*.)
 - **It lights nothing around it.** Light on what stands beside it is a `light` component.
 
 ### 2026-11-28: Stance is a ladder of nine notches, moved through continuously

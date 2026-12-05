@@ -85,7 +85,7 @@ const CELL_SIZE_DOC: &str = "Save the world's layers in cells of this side (16 t
     for one file per layer. Left out: as the project's world.json says.";
 
 /// `cell_size_m` of `p`: `None` left out, `Some(None)` for 0 (one file per layer).
-fn cell_size_param(p: &Fields) -> Result<Option<Option<f64>>, String> {
+pub(crate) fn cell_size_param(p: &Fields) -> Result<Option<Option<f64>>, String> {
     match p.get("cell_size_m") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {

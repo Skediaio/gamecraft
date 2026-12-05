@@ -1,5 +1,5 @@
-//! `project new|open|info|export|query|bake|bake-terrain`: projects on disk from the
-//! command line.
+//! `project new|open|info|export|query|bake|bake-terrain|import-geodata`: projects on disk
+//! from the command line.
 
 use crate::args::Args;
 use crate::commands::{absolute, exec, folder, host, opened, print, print_json};
@@ -9,7 +9,7 @@ use gamecraft_project::{BakeRecord, DEFAULT_CELL_SIZE_M};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// How many steps between two lines of progress on stderr.
@@ -29,9 +29,10 @@ pub fn project(raw: &[String]) -> Res {
         "query" => query(rest),
         "bake" => bake(rest),
         "bake-terrain" => bake_terrain(rest),
+        "import-geodata" => import_geodata(rest),
         other => Err(CliError::Usage(format!(
             "unknown action `{other}`; the actions are: new, open, info, export, query, bake, \
-             bake-terrain"
+             bake-terrain, import-geodata"
         ))),
     }
 }
@@ -160,6 +161,250 @@ fn bake_terrain(raw: &[String]) -> Res {
         "unchanged": said("unchanged"),
         "heightmap_tiles_written": said("heightmap_tiles_written"),
     }))
+}
+
+/// The flags of `project import-geodata` that take a value.
+const GEODATA_FLAGS: &[&str] = &[
+    "--dem",
+    "--osm",
+    "--into",
+    "--id",
+    "--name",
+    "--world",
+    "--cell-size-m",
+    "--window-m",
+    "--origin",
+    "--origin-utm",
+    "--building-height-m",
+    "--road-width",
+    "--layer",
+    "--dem-licence",
+    "--dem-author",
+    "--dem-source",
+    "--dem-title",
+    "--dem-changes",
+    "--dem-copyright",
+    "--osm-licence",
+    "--osm-author",
+    "--osm-source",
+    "--osm-title",
+    "--osm-changes",
+    "--osm-copyright",
+];
+
+/// `project import-geodata --dem FILE [--osm FILE] --into DIR --id ID [--name NAME]
+/// [--world W] [--cell-size-m M] [--window-m M] [--origin LON,LAT | --origin-utm E,N]
+/// [--building-height-m M] [--road-width CLASS=M ...] [--layer KIND=NAME ...]
+/// --dem-licence ID --dem-author TEXT --dem-source URL [--dem-title TEXT]
+/// [--dem-changes TEXT] [--dem-copyright TEXT] [--osm-licence ID --osm-author TEXT
+/// --osm-source URL ...]`.
+///
+/// Makes a new project from a digital elevation model (a GeoTIFF in WGS 84 / UTM) and an
+/// OpenStreetMap extract with `geodata.import`: the terrain, roads, buildings and water, and
+/// a record of each source beside the licence the user gives (the importer assumes none:
+/// OpenStreetMap's is ODbL-1.0, credited to OpenStreetMap contributors). Prints what the
+/// command answers, and the seconds it took.
+fn import_geodata(raw: &[String]) -> Res {
+    let a = Args::parse(raw, GEODATA_FLAGS, &[])?;
+    if a.help() {
+        return print(help::PROJECT);
+    }
+    a.positional(0)?;
+    let required = |flag: &str, what: &str| -> Result<String, CliError> {
+        a.value(flag)?
+            .map(str::to_string)
+            .ok_or_else(|| CliError::Usage(format!("give {what} with {flag}")))
+    };
+    let dem = absolute(&required("--dem", "the elevation model, a GeoTIFF")?)?;
+    let osm = a.value("--osm")?.map(absolute).transpose()?;
+    let into = absolute(&required("--into", "the project folder to make")?)?;
+    let id = required("--id", "the pack's id")?;
+    let name = a.value("--name")?.unwrap_or(&id).to_string();
+    let started = Instant::now();
+
+    // The read root: the folder that holds the files (the deepest one they share); the write
+    // root: the folder the project is made in.
+    let mut files = vec![dem.clone(), into.clone()];
+    files.extend(osm.iter().cloned());
+    let read = common_folder(&files);
+    let mut host = host(Some(read), Some(folder(&into)));
+
+    let metres = |flag: &str| -> Result<Option<f64>, CliError> {
+        a.value(flag)?
+            .map(|text| {
+                text.parse::<f64>().map_err(|_| {
+                    CliError::Usage(format!(
+                        "`{flag} {text}`: a number of metres (a point is written with a point)"
+                    ))
+                })
+            })
+            .transpose()
+    };
+    let pair = |flag: &str| -> Result<Option<Vec<f64>>, CliError> {
+        a.value(flag)?
+            .map(|text| {
+                let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+                match parts.as_slice() {
+                    [x, y] => Ok(vec![
+                        x.parse::<f64>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`{flag} {text}`: two numbers separated by a comma, e.g. 3.0,51.0"
+                            ))
+                        })?,
+                        y.parse::<f64>().map_err(|_| {
+                            CliError::Usage(format!(
+                                "`{flag} {text}`: two numbers separated by a comma, e.g. 3.0,51.0"
+                            ))
+                        })?,
+                    ]),
+                    _ => Err(CliError::Usage(format!(
+                        "`{flag} {text}`: two numbers separated by a comma, e.g. 3.0,51.0"
+                    ))),
+                }
+            })
+            .transpose()
+    };
+    let origin = pair("--origin")?;
+    let origin_utm = pair("--origin-utm")?;
+    if origin.is_some() && origin_utm.is_some() {
+        return Err(CliError::Usage(
+            "give `--origin` or `--origin-utm`, not both".into(),
+        ));
+    }
+    // The repeated flags: a road class's width and a feature's layer, each once.
+    let mut road_widths = serde_json::Map::new();
+    let mut layers = serde_json::Map::new();
+    for (flag, target) in [("--road-width", &mut road_widths), ("--layer", &mut layers)] {
+        for value in a
+            .flags
+            .iter()
+            .filter(|(f, _)| f.as_str() == flag)
+            .filter_map(|(_, v)| v.as_deref())
+        {
+            let value = value.trim();
+            let Some((key, rest)) = value.split_once('=') else {
+                return Err(CliError::Usage(format!(
+                    "`{flag} {value}`: NAME=VALUE, e.g. {}",
+                    if flag == "--layer" {
+                        "roads=streets"
+                    } else {
+                        "secondary=12"
+                    }
+                )));
+            };
+            let entry = if flag == "--layer" {
+                if !matches!(key, "roads" | "buildings" | "water") {
+                    return Err(CliError::Usage(format!(
+                        "`{flag} {value}`: the features are roads, buildings and water"
+                    )));
+                }
+                json!(rest)
+            } else {
+                let width: f64 = rest.parse().map_err(|_| {
+                    CliError::Usage(format!("`{flag} {value}`: the width in metres"))
+                })?;
+                json!(width)
+            };
+            if target.insert(key.to_string(), entry).is_some() {
+                return Err(CliError::Usage(format!(
+                    "`{flag} {key}=...` is given twice"
+                )));
+            }
+        }
+    }
+    let cell = metres("--cell-size-m")?;
+    let window = metres("--window-m")?;
+    let building_height = metres("--building-height-m")?;
+    // A licence record: its id, author and source; the texts are optional.
+    let record = |which: &str| -> Result<Value, CliError> {
+        let flag = |suffix: &str| format!("--{which}-{suffix}");
+        let text = |suffix: &str| -> Result<String, CliError> {
+            a.value(&flag(suffix))?
+                .map(str::to_string)
+                .ok_or_else(|| CliError::Usage(format!("give {} with {}", suffix, flag(suffix))))
+        };
+        let mut record = json!({
+            "license": text("licence")?,
+            "author": text("author")?,
+            "source_url": text("source")?,
+        });
+        for suffix in ["title", "changes", "copyright"] {
+            if let (Some(value), Some(map)) = (a.value(&flag(suffix))?, record.as_object_mut()) {
+                map.insert(suffix.into(), json!(value));
+            }
+        }
+        Ok(record)
+    };
+    let dem_license = record("dem")?;
+    let osm_license = if osm.is_some() || a.has("--osm-licence") {
+        Some(record("osm")?)
+    } else {
+        None
+    };
+
+    let mut params = json!({
+        "dem": dem.display().to_string(),
+        "path": into.display().to_string(),
+        "id": id,
+        "name": name,
+        "dem_license": dem_license,
+    });
+    let mut map = params.as_object_mut();
+    let mut put = |key: &str, value: Value| {
+        if let Some(map) = map.as_mut() {
+            map.insert(key.into(), value);
+        }
+    };
+    if let Some(osm) = osm {
+        put("osm", json!(osm.display().to_string()));
+    }
+    if let Some(record) = osm_license {
+        put("osm_license", record);
+    }
+    if let Some(world) = a.value("--world")? {
+        put("world", json!(world));
+    }
+    if let Some(size) = cell {
+        put("cell_size_m", json!(size));
+    }
+    if let Some(window) = window {
+        put("window_m", json!(window));
+    }
+    if let Some(height) = building_height {
+        put("building_height_m", json!(height));
+    }
+    if let Some(origin) = origin {
+        put("origin_lon_lat", json!(origin));
+    }
+    if let Some(origin) = origin_utm {
+        put("origin_easting_northing", json!(origin));
+    }
+    if !road_widths.is_empty() {
+        put("road_widths_m", Value::Object(road_widths));
+    }
+    if !layers.is_empty() {
+        put("layers", Value::Object(layers));
+    }
+    let mut answer = exec(&mut host, "geodata.import", &params)?;
+    if let Some(map) = answer.as_object_mut() {
+        map.insert("seconds".into(), json!(started.elapsed().as_secs_f64()));
+    }
+    print_json(&answer)
+}
+
+/// The deepest folder that holds every path (the folder itself when it is one of them).
+fn common_folder(paths: &[PathBuf]) -> PathBuf {
+    let mut root: PathBuf = paths
+        .first()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    while !paths.iter().all(|p| p.starts_with(&root)) {
+        // Up one folder, until the root of the file system.
+        if !root.pop() {
+            break;
+        }
+    }
+    root
 }
 
 /// `project query DIR SQL [--limit N]`.

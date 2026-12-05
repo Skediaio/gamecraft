@@ -387,6 +387,23 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
+/// Shortest side of a `glow` (width or height), metres, before the entity's scale: an
+/// indicator light, a lamp's filament.
+pub const GLOW_SIZE_MIN_M: f64 = 0.01;
+/// Longest side of a `glow` (width or height), metres, before the entity's scale: a lit
+/// shopfront, a sign on a building.
+pub const GLOW_SIZE_MAX_M: f64 = 1000.0;
+/// Strongest a `glow` may be, in the units of a model's `emissive` (`model::EMISSIVE_STRENGTH_MAX`):
+/// a colour of 1 at 1 is 1000 cd/m2, so 1000 is a surface as bright as the sun's disc.
+pub const GLOW_STRENGTH_MAX: f64 = 1000.0;
+/// The sides of a `glow` when it says not, metres before the entity's scale: a window pane.
+pub const GLOW_SIZE_DEFAULT_M: [f64; 2] = [1.0, 1.0];
+/// How strongly a `glow` glows when it says not: a lit window, a few units, as a model's
+/// emissive is described (`docs/design/projects.md`, *Emissive*).
+pub const GLOW_STRENGTH_DEFAULT: f64 = 3.0;
+/// The colour of a `glow` when it says not, linear RGB: the warm white of a light's default
+/// ([`crate::Light`]'s), a lamp behind glass.
+pub const GLOW_COLOR_DEFAULT: [f32; 3] = [1.0, 0.85, 0.6];
 /// Longest `nav_link` (the distance between its two points, before its entity's scale),
 /// metres: a ladder, a fence, not a way across the world.
 pub const NAV_LINK_LENGTH_MAX_M: f64 = 64.0;

@@ -12,8 +12,7 @@
 )]
 
 use crate::common;
-#[path = "../geotiff/fixtures.rs"]
-mod fixtures;
+use crate::fixtures;
 
 use common::{TempDir, host_in};
 use fixtures::{Compression, GEOGRAPHIC, PROJECTED, Raster, Sample, Tok, Zlib};

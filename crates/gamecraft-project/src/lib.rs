@@ -50,6 +50,7 @@ pub mod cells;
 mod error;
 pub mod features;
 mod fields;
+pub mod geodata;
 pub mod geotiff;
 pub mod graphs;
 pub mod heightmap;

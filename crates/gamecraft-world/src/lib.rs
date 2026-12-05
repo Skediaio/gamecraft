@@ -56,6 +56,9 @@
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
+//! A `glow` component is an emissive quad of its own, a lit window or a lamp that is no model:
+//! decoration that takes no part in the simulation too ([`glow`]).
+//!
 //! A `door` component is a panel that swings about one of its edges: the entity's solid box
 //! `shape` is the panel and its pose the closed one, and while the simulation runs the panel
 //! turns about the hinge over `open_s` seconds, open or closed, locked or not
@@ -101,6 +104,7 @@ mod error;
 pub mod flatten;
 pub mod format;
 pub mod gear;
+mod glow;
 mod grid_heights;
 pub mod ground;
 pub mod heightmap;
@@ -183,6 +187,7 @@ pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosi
 pub use error::WorldError;
 pub use flatten::{FlattenStats, Flattener};
 pub use format::ENGINE_VERSION;
+pub use glow::Glow;
 pub use grid_heights::GridHeights;
 pub use ground::Ground;
 pub use heightmap::{

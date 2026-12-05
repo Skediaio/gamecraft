@@ -291,7 +291,11 @@ the flattening: junction patches where three or more roads meet, cut and fill ba
 road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
 A road that starts or stops flattening, in a running world too, marks the tiles of the
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
-there is planned over the ground as it is.
+there is planned over the ground as it is. Geodata (2026-12-05): `geodata.import` and
+`gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
+(a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as boxes,
+water and a record of each source under the licence the user gives; `geodata.to_world`
+projects longitude and latitude into that world (`design/geodata.md`).
 
 
 Worlds of real size, made of reusable parts, by anyone.
@@ -374,8 +378,10 @@ the project's `ENGINE-WISHLIST.md`):
   parabola that follows the entities it hangs from (`design/cables.md`).
 - **Emissive windows** and a cheap interior suggestion for dusk. Partly done 2026-11-27:
   `emissive` on the `model` component makes one placed model glow with a colour and strength,
-  in place of its asset's (`docs/design/projects.md`, *Emissive*). Open: the glow in the far
-  levels, and a `glow` component (an emissive quad of its own).
+  in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the glow stays
+  through a model's levels of detail and in the merged mesh of its far cell, and a `glow`
+  component is an emissive quad of its own (no collider, never read by the simulation). Open:
+  the cheap interior suggestion.
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. 2026-11-27: `with_assets` copies the
@@ -463,9 +469,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    without saying why; merging rectangles into larger polygons; a region counted over the
    tiles it crosses; a copy of the mesh in a project; jumping down and ladders (off-mesh
    links).
-5. **A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
+5. ~~**A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
-   the game.
+   the game.~~ Done 2026-12-05: `geodata.import` (a command of the host) and
+   `gamecraft-cli project import-geodata` make a new project of cells from a projected GeoTIFF
+   in WGS 84 / UTM and an `.osm` extract: the terrain from a window of the DEM, roads by class,
+   buildings as oriented boxes standing on the ground, water at the median height of its shore,
+   each element named by its `name` tag, and a record of each source beside the licence the user
+   gives (`design/geodata.md`, `decisions.md`). `geodata.to_world` projects longitude and
+   latitude into that world. Open: footprints as polygons (no shape carries one; holes are
+   dropped), OSM PBF, other projections.
 6. ~~**A ground-height query while building**, and spans (decks) whose ends snap to the
    ground,~~ done 2026-11-25: `query.ground {points}` gives the ground (height, normal, slope)
    at up to 65 536 points in one call, from the document as it is being built; `at` takes an

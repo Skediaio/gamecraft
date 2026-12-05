@@ -41,6 +41,11 @@
 //!   opacity with an instance per decal, following its entity. Each quad is lifted off its
 //!   surface by what the depth buffer resolves at the distance the camera is from it, so it
 //!   never fights the surface, up to 200 m away; it takes no part in the far levels of cells.
+//! - **Glows** ([`glow`]): the `glow` component as an emissive quad at its entity's pose, a
+//!   lit window or a lamp that is no model, one item per colour, strength and sides with an
+//!   instance per glow, following its entity, drawn until the far plane and casting no shadow.
+//!   A model's `emissive` override glows in every level of detail of its own item and in the
+//!   merged mesh of its cell (a part per override beside the asset's own materials).
 //! - **Attachments** ([`gamecraft_world::attachments`]): a model mounted on a named socket of
 //!   another model (a sight on a rail, an optic on a riser on the rail) is drawn as its own
 //!   item, with its own levels of detail, at the socket's full rotation, and follows its
@@ -84,6 +89,7 @@ mod debug_draw;
 pub mod decals;
 pub mod effects;
 pub mod foot_ik;
+pub mod glow;
 pub mod held;
 pub mod held_item;
 pub mod held_view;
