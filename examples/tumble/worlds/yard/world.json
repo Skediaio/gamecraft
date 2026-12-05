@@ -1,0 +1,235 @@
+{
+  "gamecraft_world": 1,
+  "name": "Tumble",
+  "seed": 3,
+  "default_layer": "yard",
+  "terrain": {
+    "cell_m": 1.0,
+    "layers": [
+      {
+        "color": [
+          0.21,
+          0.34,
+          0.12
+        ],
+        "name": "grass",
+        "roughness": 0.95
+      }
+    ],
+    "size_m": 64.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.25,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 15.5,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 2.0
+  },
+  "view": {
+    "camera": {
+      "fov_deg": 50.0,
+      "look_at": [
+        0.0,
+        1.8,
+        3.0
+      ],
+      "mode": "fixed",
+      "position": [
+        9.0,
+        6.0,
+        12.0
+      ]
+    }
+  },
+  "vars": {
+    "balls_left": 3.0,
+    "balls_used": 0.0,
+    "crates_on": 11.0,
+    "off": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "clear",
+      "status": "open",
+      "title": "Knock every crate off the plinth"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "Three balls: knock every crate off the plinth."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "welcome",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 3,
+            "text": "Two balls left."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "thrown-two",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "balls_used"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "balls_used"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 3,
+            "text": "One ball left."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "thrown-one",
+      "if": {
+        "op": "==",
+        "value": 2.0,
+        "var": "balls_used"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "balls_used"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "clear",
+            "status": "done"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "Every crate is off: {var:off} bodies down."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "won",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 0.0,
+            "var": "crates_on"
+          },
+          {
+            "objective": "clear",
+            "status": "open"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "crates_on"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "settle"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "last-ball",
+      "if": {
+        "op": "==",
+        "value": 3.0,
+        "var": "balls_used"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "balls_used"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "clear",
+            "status": "failed"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "Out of balls. Crates left on the plinth: {var:crates_on}."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "lost",
+      "if": {
+        "objective": "clear",
+        "status": "open"
+      },
+      "once": true,
+      "when": {
+        "event": "timer",
+        "timer": "settle"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "judge",
+      "source": "// Tumble's judge, every sixth tick. A crate is on the plinth while its base is within\n// half a crate of the top (2.0 m) or above it; a plank or the beam is off once its\n// base is below the top; a ball is thrown once it has left its rest spot.\nlet line = 1.75;\nlet on = 0.0;\nfor n in [\"Crate 1\", \"Crate 2\", \"Crate 3\", \"Crate 4\", \"Crate 5\", \"Crate 6\", \"Crate 7\", \"Crate 8\", \"Crate 9\", \"Crate 10\", \"Crate 11\"] {\n    if position(n)[1] >= line { on += 1.0; }\n}\nlet off = 11.0 - on;\nfor n in [\"Plank 1\", \"Plank 2\"] {\n    if position(n)[1] < 1.95 { off += 1.0; }\n}\nif position(\"Beam\")[1] < 1.9 { off += 1.0; }\nlet rests = [[-0.6, 6.0, \"Ball 1\"], [0.0, 6.0, \"Ball 2\"], [0.6, 6.0, \"Ball 3\"]];\nlet used = 0.0;\nfor i in 0..3 {\n    let b = position(rests[i][2]);\n    if abs(b[0] - rests[i][0]) > 0.3 || abs(b[2] - rests[i][1]) > 0.3 { used += 1.0; }\n}\nif off != variable(\"off\") { emit(\"var.set\", #{name: \"off\", value: off}); }\nif on != variable(\"crates_on\") { emit(\"var.set\", #{name: \"crates_on\", value: on}); }\nif used != variable(\"balls_used\") {\n    emit(\"var.set\", #{name: \"balls_left\", value: 3.0 - used});\n    emit(\"var.set\", #{name: \"balls_used\", value: used});\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    }
+  ],
+  "timers": [
+    {
+      "duration_s": 5.0,
+      "id": "settle"
+    }
+  ]
+}

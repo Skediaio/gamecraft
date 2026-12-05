@@ -1,0 +1,1122 @@
+{
+  "gamecraft": 1,
+  "name": "Tumble",
+  "seed": 3,
+  "terrain": {
+    "size_m": 64.0,
+    "cell_m": 1.0,
+    "source": {
+      "kind": "flat",
+      "height_m": 0.0
+    },
+    "layers": [
+      {
+        "name": "grass",
+        "color": [
+          0.21,
+          0.34,
+          0.12
+        ],
+        "roughness": 0.95
+      }
+    ]
+  },
+  "environment": {
+    "time_of_day_h": 15.5,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 2.0,
+    "cloud_cover": 0.25,
+    "mist": 0.0,
+    "rain": 0.0
+  },
+  "view": {
+    "camera": {
+      "mode": "fixed",
+      "fov_deg": 50.0,
+      "position": [
+        9.0,
+        6.0,
+        12.0
+      ],
+      "look_at": [
+        0.0,
+        1.8,
+        3.0
+      ]
+    }
+  },
+  "next_entity_id": 28,
+  "entities": [
+    {
+      "id": 1,
+      "name": "Plinth",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            2.2,
+            2.0,
+            1.2
+          ],
+          "color": [
+            0.46,
+            0.45,
+            0.42
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Post West",
+      "position": [
+        -2.3,
+        0.0,
+        1.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.2,
+            4.4,
+            0.2
+          ],
+          "color": [
+            0.25,
+            0.25,
+            0.27
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Post East",
+      "position": [
+        2.3,
+        0.0,
+        1.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.2,
+            4.4,
+            0.2
+          ],
+          "color": [
+            0.25,
+            0.25,
+            0.27
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Crossbar",
+      "position": [
+        0.0,
+        4.2,
+        1.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            4.8,
+            0.2,
+            0.2
+          ],
+          "color": [
+            0.25,
+            0.25,
+            0.27
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Crate 1",
+      "position": [
+        -0.753,
+        2.0,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.66,
+            0.48,
+            0.28
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Crate 2",
+      "position": [
+        -0.251,
+        2.0,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.55,
+            0.38,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Crate 3",
+      "position": [
+        0.251,
+        2.0,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.66,
+            0.48,
+            0.28
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Crate 4",
+      "position": [
+        0.753,
+        2.0,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.55,
+            0.38,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Plank 1",
+      "position": [
+        0.0,
+        2.502,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            2.0,
+            0.1,
+            0.6
+          ],
+          "color": [
+            0.5,
+            0.36,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 3.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Crate 5",
+      "position": [
+        -0.753,
+        2.604,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.55,
+            0.38,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "Crate 6",
+      "position": [
+        -0.251,
+        2.604,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.66,
+            0.48,
+            0.28
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Crate 7",
+      "position": [
+        0.251,
+        2.604,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.55,
+            0.38,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Crate 8",
+      "position": [
+        0.753,
+        2.604,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.66,
+            0.48,
+            0.28
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Plank 2",
+      "position": [
+        0.0,
+        3.106,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            2.0,
+            0.1,
+            0.6
+          ],
+          "color": [
+            0.5,
+            0.36,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 3.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Crate 9",
+      "position": [
+        -0.502,
+        3.208,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.66,
+            0.48,
+            0.28
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Crate 10",
+      "position": [
+        0.0,
+        3.208,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.55,
+            0.38,
+            0.2
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Crate 11",
+      "position": [
+        0.502,
+        3.208,
+        0.2
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.66,
+            0.48,
+            0.28
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 5.0,
+          "friction": 0.6,
+          "restitution": 0.1
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Beam",
+      "position": [
+        0.0,
+        2.9,
+        1.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.2,
+            0.2,
+            0.2
+          ],
+          "color": [
+            0.55,
+            0.14,
+            0.1
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 6.0,
+          "friction": 0.5,
+          "restitution": 0.2
+        },
+        {
+          "type": "joint",
+          "kind": "distance",
+          "max_m": 1.1,
+          "other": null,
+          "anchor": [
+            0.0,
+            0.2,
+            0.0
+          ],
+          "other_anchor": [
+            0.0,
+            4.2,
+            1.5
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "Wall north",
+      "position": [
+        0.0,
+        0.0,
+        -8.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            20.0,
+            4.6,
+            0.25
+          ],
+          "color": [
+            0.4,
+            0.4,
+            0.38
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Wall south",
+      "position": [
+        0.0,
+        0.0,
+        12.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            20.0,
+            4.6,
+            0.25
+          ],
+          "color": [
+            0.4,
+            0.4,
+            0.38
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Wall west",
+      "position": [
+        -10.0,
+        0.0,
+        2.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.25,
+            4.6,
+            20.25
+          ],
+          "color": [
+            0.4,
+            0.4,
+            0.38
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "Wall east",
+      "position": [
+        10.0,
+        0.0,
+        2.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.25,
+            4.6,
+            20.25
+          ],
+          "color": [
+            0.4,
+            0.4,
+            0.38
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Throwing spot",
+      "position": [
+        0.0,
+        0.0,
+        6.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            3.2,
+            0.04,
+            3.2
+          ],
+          "color": [
+            0.6,
+            0.52,
+            0.36
+          ],
+          "solid": false
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 1.6,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.0
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "Ball 1",
+      "position": [
+        -0.6,
+        0.0,
+        6.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "sphere",
+          "size": [
+            0.4,
+            0.4,
+            0.4
+          ],
+          "color": [
+            0.16,
+            0.3,
+            0.62
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 10.0,
+          "friction": 0.6,
+          "restitution": 0.3
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "Ball 2",
+      "position": [
+        0.0,
+        0.0,
+        6.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "sphere",
+          "size": [
+            0.4,
+            0.4,
+            0.4
+          ],
+          "color": [
+            0.16,
+            0.3,
+            0.62
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 10.0,
+          "friction": 0.6,
+          "restitution": 0.3
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Ball 3",
+      "position": [
+        0.6,
+        0.0,
+        6.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "sphere",
+          "size": [
+            0.4,
+            0.4,
+            0.4
+          ],
+          "color": [
+            0.16,
+            0.3,
+            0.62
+          ],
+          "solid": true
+        },
+        {
+          "type": "body",
+          "mass_kg": 10.0,
+          "friction": 0.6,
+          "restitution": 0.3
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Thrower",
+      "position": [
+        -1.9,
+        0.0,
+        6.6
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.6,
+          "run_speed_mps": 5.0,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "player"
+          ]
+        }
+      ]
+    }
+  ],
+  "vars": {
+    "balls_left": 3.0,
+    "balls_used": 0.0,
+    "crates_on": 11.0,
+    "off": 0.0
+  },
+  "objectives": [
+    {
+      "id": "clear",
+      "title": "Knock every crate off the plinth",
+      "status": "open",
+      "hidden": false
+    }
+  ],
+  "triggers": [
+    {
+      "id": "welcome",
+      "when": {
+        "event": "start"
+      },
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "Three balls: knock every crate off the plinth."
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "thrown-two",
+      "when": {
+        "event": "var",
+        "name": "balls_used"
+      },
+      "if": {
+        "var": "balls_used",
+        "op": "==",
+        "value": 1.0
+      },
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 3,
+            "text": "Two balls left."
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "thrown-one",
+      "when": {
+        "event": "var",
+        "name": "balls_used"
+      },
+      "if": {
+        "var": "balls_used",
+        "op": "==",
+        "value": 2.0
+      },
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 3,
+            "text": "One ball left."
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "won",
+      "when": {
+        "event": "var",
+        "name": "crates_on"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "crates_on",
+            "op": "==",
+            "value": 0.0
+          },
+          {
+            "objective": "clear",
+            "status": "open"
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "clear",
+            "status": "done"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "Every crate is off: {var:off} bodies down."
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "last-ball",
+      "when": {
+        "event": "var",
+        "name": "balls_used"
+      },
+      "if": {
+        "var": "balls_used",
+        "op": "==",
+        "value": 3.0
+      },
+      "do": [
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "settle"
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "lost",
+      "when": {
+        "event": "timer",
+        "timer": "settle"
+      },
+      "if": {
+        "objective": "clear",
+        "status": "open"
+      },
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "clear",
+            "status": "failed"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "Out of balls. Crates left on the plinth: {var:crates_on}."
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    }
+  ],
+  "scripts": [
+    {
+      "id": "judge",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      },
+      "source": "// Tumble's judge, every sixth tick. A crate is on the plinth while its base is within\n// half a crate of the top (2.0 m) or above it; a plank or the beam is off once its\n// base is below the top; a ball is thrown once it has left its rest spot.\nlet line = 1.75;\nlet on = 0.0;\nfor n in [\"Crate 1\", \"Crate 2\", \"Crate 3\", \"Crate 4\", \"Crate 5\", \"Crate 6\", \"Crate 7\", \"Crate 8\", \"Crate 9\", \"Crate 10\", \"Crate 11\"] {\n    if position(n)[1] >= line { on += 1.0; }\n}\nlet off = 11.0 - on;\nfor n in [\"Plank 1\", \"Plank 2\"] {\n    if position(n)[1] < 1.95 { off += 1.0; }\n}\nif position(\"Beam\")[1] < 1.9 { off += 1.0; }\nlet rests = [[-0.6, 6.0, \"Ball 1\"], [0.0, 6.0, \"Ball 2\"], [0.6, 6.0, \"Ball 3\"]];\nlet used = 0.0;\nfor i in 0..3 {\n    let b = position(rests[i][2]);\n    if abs(b[0] - rests[i][0]) > 0.3 || abs(b[2] - rests[i][1]) > 0.3 { used += 1.0; }\n}\nif off != variable(\"off\") { emit(\"var.set\", #{name: \"off\", value: off}); }\nif on != variable(\"crates_on\") { emit(\"var.set\", #{name: \"crates_on\", value: on}); }\nif used != variable(\"balls_used\") {\n    emit(\"var.set\", #{name: \"balls_left\", value: 3.0 - used});\n    emit(\"var.set\", #{name: \"balls_used\", value: used});\n}"
+    }
+  ],
+  "timers": [
+    {
+      "id": "settle",
+      "duration_s": 5.0
+    }
+  ]
+}

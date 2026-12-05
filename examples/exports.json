@@ -36,6 +36,12 @@
       "project": "examples/inventory-demo",
       "world": "loot",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "tumble",
+      "project": "examples/tumble",
+      "world": "yard",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

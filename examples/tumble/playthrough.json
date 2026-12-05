@@ -1,0 +1,9 @@
+[
+  ["sim.step", {"ticks": 60}],
+  ["body.impulse", {"entity": "Ball 1", "impulse_ns": [0, 79, -150]}],
+  ["sim.step", {"ticks": 300}],
+  ["body.impulse", {"entity": "Ball 2", "impulse_ns": [-3, 79, -150]}],
+  ["sim.step", {"ticks": 300}],
+  ["body.impulse", {"entity": "Ball 3", "impulse_ns": [5, 79, -150]}],
+  ["sim.step", {"ticks": 60}]
+]

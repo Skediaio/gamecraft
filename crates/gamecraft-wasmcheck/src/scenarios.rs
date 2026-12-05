@@ -43,6 +43,13 @@ const HOLLOW_BELL_PLAYTHROUGH: &str =
 /// 48 s; the tide comes at 600 s).
 const HOLLOW_BELL_END_S: u64 = 50;
 
+/// The Tumble example, as committed.
+const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
+/// The playthrough that wins Tumble: three balls thrown at the stack.
+const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
+/// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
+const TUMBLE_END_S: u64 = 30;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -250,6 +257,17 @@ pub fn hollow_bell(hashes: &mut Hashes) -> Result<(), String> {
         HOLLOW_BELL_PLAYTHROUGH,
         HOLLOW_BELL_END_S,
         "escape",
+    )
+}
+
+/// Tumble won by its playthrough: three balls thrown at a stack of crates on a plinth.
+pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        TUMBLE_WORLD,
+        TUMBLE_PLAYTHROUGH,
+        TUMBLE_END_S,
+        "clear",
     )
 }
 

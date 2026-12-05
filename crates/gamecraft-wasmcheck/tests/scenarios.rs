@@ -62,6 +62,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "lantern-playthrough",
             "skirmish-playthrough",
             "hollow-bell-playthrough",
+            "tumble-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -600,6 +601,21 @@ fn the_lantern_playthrough_is_won_and_hashed_every_second() {
 fn the_skirmish_playthrough_is_won() {
     let o = outcome("skirmish-playthrough");
     assert_eq!(o.hashes.len(), 60 + 1 + 1, "{:?}", labels(&o));
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective clear");
+    assert_eq!(won, "done");
+}
+
+/// The state hash after the Tumble playthrough and 30 s in all, as the CLI test of the
+/// example pins it (`apps/gamecraft-cli/tests/tumble.rs`): both hosts step the same world.
+const TUMBLE_END_HASH: &str = "a02146b404e4b4e6";
+
+#[test]
+fn the_tumble_playthrough_is_won() {
+    let o = outcome("tumble-playthrough");
+    assert_eq!(o.hashes.len(), 30 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[30].0, "tick 1800");
+    assert_eq!(o.hashes[30].1, TUMBLE_END_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective clear");
     assert_eq!(won, "done");

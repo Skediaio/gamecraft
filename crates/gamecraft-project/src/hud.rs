@@ -83,8 +83,9 @@ impl BindKind {
     }
 }
 
-/// Every binding: the player character's state by name, read-only, with what its value is. A
-/// binding whose mechanism does not exist reads `null` and a widget bound to it is not drawn
+/// Every binding of the player character's state by name, read-only, with what its value is;
+/// a variable of the world is bound by its name besides them ([`VAR_BINDING`]). A binding
+/// whose mechanism does not exist reads `null` and a widget bound to it is not drawn
 /// (`docs/design/hud.md`, *Bindings*).
 pub const BINDINGS: &[(&str, BindKind)] = &[
     ("weapon.name", BindKind::Text),
@@ -116,21 +117,35 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("held.view", BindKind::Text),
 ];
 
+/// The prefix of a binding that reads a variable of the world: `var.<name>`, the number
+/// variable `<name>` of the running world (the document's when it does not play); one that
+/// is not there, or is not a number, reads `null` (`docs/design/hud.md`, *Bindings*).
+pub const VAR_BINDING: &str = "var.";
+
 /// The kind of the binding `name`; `None` for no such binding.
 pub fn binding_kind(name: &str) -> Option<BindKind> {
+    if let Some(variable) = name.strip_prefix(VAR_BINDING)
+        && !variable.is_empty()
+    {
+        return Some(BindKind::Number);
+    }
     BINDINGS
         .iter()
         .find_map(|(known, kind)| (*known == name).then_some(*kind))
 }
 
-/// The names of the bindings, as an error lists them.
+/// The names of the bindings, as an error lists them: those of the kinds `of` (every one
+/// without `of`), then `var.<name>` (a number variable, so only where a number is read).
 fn binding_names(of: Option<&[BindKind]>) -> String {
-    BINDINGS
+    let mut names: Vec<&str> = BINDINGS
         .iter()
         .filter(|(_, kind)| of.is_none_or(|kinds| kinds.contains(kind)))
         .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect();
+    if of.is_none_or(|kinds| kinds.contains(&BindKind::Number)) {
+        names.push("var.<name>");
+    }
+    names.join(", ")
 }
 
 /// The words of a text: as a pack writes them, or by key.
@@ -2081,6 +2096,54 @@ mod tests {
 
     fn profile(widgets: Value) -> Value {
         json!({"gamecraft_hud": 1, "id": "test", "widgets": widgets})
+    }
+
+    /// `var.<name>` is a binding of a number wherever a binding goes: a widget's `bind`, a
+    /// `when`, an argument of a text by key and a placeholder of a format. The name after
+    /// `var.` is anything not empty; what it reads is the engine's (a number variable of the
+    /// world, `hud.state`). `var.` alone, and a prefix that just looks like it, bind nothing,
+    /// and the error lists `var.<name>` among the bindings.
+    #[test]
+    fn a_variable_is_a_binding_of_a_number_by_its_name() {
+        assert_eq!(binding_kind("var.balls_left"), Some(BindKind::Number));
+        assert_eq!(binding_kind("var.x"), Some(BindKind::Number));
+        for (name, kind) in BINDINGS {
+            assert_eq!(binding_kind(name), Some(*kind), "{name}");
+        }
+        for not in ["var.", "vars.x", "var", "va.x"] {
+            assert_eq!(binding_kind(not), None, "{not}");
+        }
+        // A bar (a number) takes it, a prompt (a text) does not, and the error names both.
+        let bar = parse(&profile(json!([
+            {"kind": "bar", "bind": "var.share", "range": [0, 1], "length": 0.2},
+            {"kind": "text", "bind": "stance", "format": "{var.share} of {var.count}"},
+            {"kind": "text", "bind": "stance", "when": {"bind": "var.on", "op": "==", "value": 1}}
+        ])))
+        .unwrap();
+        assert_eq!(bar.binds(), ["stance", "var.on", "var.share"]);
+        // A prompt reads text, which a variable never is: the error lists the text bindings
+        // without `var.<name>`; a bar's lists it last.
+        let e = parse(&profile(json!([
+            {"kind": "prompt", "bind": "var.share", "key_action": "interact"}
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("widgets[0].bind: \"var.share\" is not text") && !e.contains("var.<name>"),
+            "{e}"
+        );
+        let e = parse(&profile(json!([
+            {"kind": "bar", "bind": "stance", "range": [0, 1], "length": 0.2}
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(e.ends_with("var.<name>"), "{e}");
+        let e = parse(&profile(json!([
+            {"kind": "text", "bind": "stance", "format": "{vars.x}"}
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("{vars.x} is not a placeholder"), "{e}");
     }
 
     #[test]
