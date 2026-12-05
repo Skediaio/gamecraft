@@ -38,7 +38,8 @@ use gamecraft_world::limits::MAX_EXPR_CHARS;
 use gamecraft_world::{Condition, EntityId, VarValue, When, World};
 use rhai::packages::{ArithmeticPackage, LogicPackage, Package};
 use rhai::{
-    Array, Dynamic, Engine, EvalAltResult, INT, Module, OptimizationLevel, Position, Scope, Shared,
+    Array, Dynamic, Engine, EvalAltResult, INT, ImmutableString, Module, OptimizationLevel,
+    Position, Scope, Shared,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -106,6 +107,16 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
     (
         "round",
         "round(x): the nearest whole number, away from zero at .5",
+    ),
+    (
+        "whole",
+        "whole(x): x as a whole number, for an index or a loop's end; an error when x is not \
+         one (a variable's number comes back a real)",
+    ),
+    (
+        "text",
+        "text(x): a number, a boolean or a text as a text, to join with `+`: \"r\" + text(3) \
+         is \"r3\", a variable's name by index",
     ),
     (
         "variable",
@@ -357,6 +368,38 @@ fn whole_pow(x: INT, n: INT) -> Result<INT, Box<EvalAltResult>> {
     Ok(result)
 }
 
+/// `whole(x)` of a real: the whole number it is, for an array's index or a loop's end, which
+/// take whole numbers only (a variable's number comes back a real). A real that is not a
+/// whole number, or one a whole number cannot hold, is an error, never a truncation: write
+/// `whole(floor(x))` to round down.
+fn whole_real(x: f64) -> Result<INT, Box<EvalAltResult>> {
+    const WHOLE_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if !x.is_finite() || x.fract() != 0.0 || !(-WHOLE_LIMIT..WHOLE_LIMIT).contains(&x) {
+        return Err(arithmetic(&format!(
+            "{x} is not a whole number a whole can hold; whole(x) takes one (write \
+             whole(floor(x)) to round down)"
+        )));
+    }
+    Ok(x as INT)
+}
+
+/// `text(x)` of a real: a whole number without decimals, else as Rust writes it shortest
+/// (the same on every platform: no library of the platform's).
+fn text_real(x: f64) -> Result<ImmutableString, Box<EvalAltResult>> {
+    if !x.is_finite() {
+        return Err(runtime(format!(
+            "{x} is not a finite number: text(x) takes one"
+        )));
+    }
+    Ok(ImmutableString::from(
+        if x.fract() == 0.0 && x.abs() < 1e15 {
+            format!("{x:.0}")
+        } else {
+            format!("{x}")
+        },
+    ))
+}
+
 /// Rhai's arithmetic and logic, and the functions of [`FUNCTIONS`] that need no world.
 fn pure_module() -> Shared<Module> {
     let mut m = Module::new();
@@ -378,6 +421,20 @@ fn pure_module() -> Shared<Module> {
     pure!(m, "pow", f64, |x: f64, y: INT| x.ppowf(y as f64));
     pure!(m, "pow", f64, |x: INT, y: f64| (x as f64).ppowf(y));
     m.set_native_fn("pow", whole_pow);
+    m.set_native_fn("whole", whole_real);
+    pure!(m, "whole", INT, |x: INT| x);
+    // A number, a boolean or a text becomes a text with `text`, to join with the `+` texts
+    // have (Rhai's own, kept within [`MAX_EXPR_STRING_BYTES`] by the engine's string limit);
+    // the rest of its string package is not loaded, so nothing of the platform's formatting
+    // or parsing comes with it.
+    m.set_native_fn("text", text_real);
+    pure!(m, "text", ImmutableString, |x: INT| ImmutableString::from(
+        x.to_string()
+    ));
+    pure!(m, "text", ImmutableString, |x: bool| ImmutableString::from(
+        if x { "true" } else { "false" }
+    ));
+    pure!(m, "text", ImmutableString, |x: ImmutableString| x);
 
     // `sqrt`, `floor`, `ceil` and `round` are exact (IEEE 754), so the standard's are the
     // same bits on every platform.
@@ -1649,6 +1706,78 @@ mod tests {
         let clamped = e.evaluate("clamp(5, 1, 3)", None, None).unwrap();
         assert!(matches!(clamped, Outcome::Int(3)), "{clamped:?}");
         assert_eq!(number(&e, "min(0, 100 - health(\"Scout\"))"), 0.0);
+    }
+
+    #[test]
+    fn a_whole_number_is_a_whole_and_nothing_else_is() {
+        let (e, _session) = evaluator();
+        for (text, want) in [("whole(3.0)", 3), ("whole(-12.0)", -12), ("whole(7)", 7)] {
+            let got = e.evaluate(text, None, None).unwrap();
+            assert_eq!(got, Outcome::Int(want), "{text}: {got:?}");
+        }
+        let (e, mut session) = evaluator();
+        session
+            .run("var.set", &json!({"name": "count", "value": 41}))
+            .unwrap();
+        // The evaluator reads the host it was made with: one made after the change.
+        e.set_host(Host::of(&session));
+        // A variable's number comes back a real: an index or a loop's end needs a whole.
+        assert!(matches!(
+            e.evaluate("variable(\"count\")", None, None).unwrap(),
+            Outcome::Float(_)
+        ));
+        let got = e
+            .evaluate("whole(variable(\"count\")) + 1", None, None)
+            .unwrap();
+        assert_eq!(got, Outcome::Int(42));
+        for bad in ["whole(3.5)", "whole(0.1 + 0.2 - 0.3)", "whole(1.0 / 0.0)"] {
+            let error = e.evaluate(bad, None, None).unwrap_err();
+            assert!(error.contains("is not a whole number"), "{bad}: {error}");
+        }
+        // Whole numbers divide and take the rest as whole numbers, and a power of ten of
+        // them is exact: what a rule that packs digits into a number needs.
+        assert_eq!(
+            e.evaluate("whole(7) / whole(2)", None, None).unwrap(),
+            Outcome::Int(3),
+            "whole numbers divide as whole numbers, cut off"
+        );
+        assert_eq!(number(&e, "whole(7) % whole(2)"), 1.0);
+        assert_eq!(
+            number(&e, "whole(27 - 27 % whole(pow(10, 1))) / pow(10, 1)"),
+            2.0
+        );
+    }
+
+    #[test]
+    fn texts_join_with_plus_and_anything_becomes_a_text() {
+        let (e, _session) = evaluator();
+        for (text, want) in [
+            ("\"r\" + text(3)", "r3"),
+            ("\"b\" + text(1) + \"_\" + text(12)", "b1_12"),
+            ("text(3.0)", "3"),
+            ("text(2.5)", "2.5"),
+            ("text(true) + text(false)", "truefalse"),
+            ("text(\"as is\")", "as is"),
+            ("\"\" + \"\"", ""),
+        ] {
+            let got = e.evaluate(text, None, None).unwrap();
+            assert_eq!(got, Outcome::Text(want.into()), "{text}: {got:?}");
+        }
+        let error = e.evaluate("\"a\" + 3", None, None).unwrap_err();
+        assert!(error.contains("Function not found: +"), "{error}");
+        let error = e.evaluate("text(1.0 / 0.0)", None, None).unwrap_err();
+        assert!(error.contains("not a finite number"), "{error}");
+        // Long, but within the limit of a text.
+        let long = format!("\"{}\"", "x".repeat(4000));
+        let source = format!("{long} + {long}");
+        assert_eq!(
+            e.evaluate(&source, None, None).unwrap(),
+            Outcome::Text("x".repeat(8000))
+        );
+        // Over the limit of a text: an error, never a panic or a text without its end.
+        let source = format!("{long} + {long} + {long}");
+        let error = e.evaluate(&source, None, None).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
     }
 
     #[test]
