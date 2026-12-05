@@ -2517,7 +2517,7 @@ impl ActionMap {
     }
 
     /// The conflicts that touch `id`.
-    fn conflicts_of(&self, id: &str) -> Vec<Conflict> {
+    pub fn conflicts_of(&self, id: &str) -> Vec<Conflict> {
         self.conflicts()
             .into_iter()
             .filter(|c| c.actions.iter().any(|(a, _)| a == id))

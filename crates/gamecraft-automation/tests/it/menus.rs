@@ -356,3 +356,70 @@ fn a_pack_s_menu_replaces_the_engine_s_and_a_command_button_the_host_lacks_refus
         "{e}"
     );
 }
+
+/// The row of `id` in `input.actions`' answer.
+fn bound(listed: &Value, id: &str) -> Value {
+    listed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("{id} is an action: {listed}"))
+}
+
+/// A key another action has is refused in the menu with a sentence that names the action and
+/// the way out: nothing is bound, `input.conflicts` stays empty, the menu shows why and the
+/// wait goes on; once the key is freed there, the same press binds it.
+#[test]
+fn a_key_another_action_has_is_refused_in_the_menu_with_a_sentence() {
+    let mut h = host();
+    ok(&mut h, "ui.open", json!({"menu": "pause"}));
+    act(&mut h, json!({"op": "rebind", "action": "jump"}));
+    assert_eq!(state(&mut h)["rebinding"], json!("jump"));
+    let answer = act(
+        &mut h,
+        json!({"op": "rebind", "action": "jump", "key": "KeyW"}),
+    );
+    assert_eq!(answer["sent"][0]["command"], json!("input.bind"));
+    assert_eq!(answer["sent"][0]["ok"], json!(false), "{answer}");
+    let error = answer["sent"][0]["error"].as_str().unwrap().to_string();
+    assert!(
+        error.contains("`KeyW` is bound to `move_forward`"),
+        "names the key and the action: {error}"
+    );
+    assert!(
+        error.contains("input.unbind {action: \"move_forward\", binding: \"KeyW\"}"),
+        "names the way out: {error}"
+    );
+    assert_eq!(answer["refusal"], json!(error), "the menu shows it");
+    assert_eq!(answer["rebinding"], json!("jump"), "the wait goes on");
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(
+        bound(&listed, "move_forward")["bindings"][0]["input"],
+        json!("KeyW")
+    );
+    assert_ne!(
+        bound(&listed, "jump")["bindings"][0]["input"],
+        json!("KeyW")
+    );
+    assert_eq!(
+        ok(&mut h, "input.conflicts", json!({}))["conflicts"],
+        json!([]),
+        "nothing was made"
+    );
+    // Freed there, the same press binds it and the wait is over.
+    ok(
+        &mut h,
+        "input.unbind",
+        json!({"action": "move_forward", "binding": "KeyW"}),
+    );
+    let pressed = h.press_for_rebind("KeyW").unwrap();
+    assert_eq!(pressed["ok"], json!(true), "{pressed}");
+    assert_eq!(state(&mut h)["rebinding"], json!(null));
+    assert_eq!(state(&mut h)["refusal"], json!(null));
+    assert_eq!(
+        bound(&ok(&mut h, "input.actions", json!({})), "jump")["bindings"][0]["input"],
+        json!("KeyW")
+    );
+}

@@ -9,7 +9,7 @@
 //! afterwards (`ui.state`'s answer, with the controls' rows).
 
 use crate::host::Host;
-use gamecraft_engine::controls::unknown_action;
+use gamecraft_engine::controls::{Binding, unknown_action};
 use gamecraft_project::menu::{MenuOp, MenuView};
 use serde_json::{Value, json};
 
@@ -30,24 +30,60 @@ impl Host {
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
-    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. The
-    /// answer is the entry `ui.act` gives.
+    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. A
+    /// key that another action has is refused with a sentence (the menu shows it) and the
+    /// wait goes on for another key. The answer is the entry `ui.act` gives.
     pub fn press_for_rebind(&mut self, key: &str) -> Option<Value> {
         let action = self.session().menu_rebinding()?.to_string();
         Some(self.rebind(&action, key))
     }
 
     /// Rebinds `action` to `key` through `input.bind` (replace on): the entry of the answer
-    /// and, on the menu, the refusal or its end.
+    /// and, on the menu, the refusal or its end. A conflict is refused before it is made
+    /// ([`Host::conflict_of`]): nothing is bound, the menu shows why, and the wait goes on.
     fn rebind(&mut self, action: &str, key: &str) -> Value {
-        let (entry, error) = sent(
-            self,
-            "input.bind",
-            json!({"action": action, "binding": key, "replace": true}),
-        );
+        let params = json!({"action": action, "binding": key, "replace": true});
+        if let Some(error) = self.conflict_of(action, key) {
+            self.session_mut().menu_refusal(Some(error.clone()));
+            return json!({"command": "input.bind", "params": params, "ok": false, "error": error});
+        }
+        let (entry, error) = sent(self, "input.bind", params);
         self.session_mut().menu_arm(None);
         self.session_mut().menu_refusal(error);
         entry
+    }
+
+    /// Why `key` cannot go to `action` in the menu: another action has it (the same input
+    /// and modifiers, a press both would take), as `input.conflicts` would report it once
+    /// bound. `None` when the key is free, and when `key` is no binding the action takes
+    /// (`input.bind` then says what is wrong with it).
+    fn conflict_of(&self, action: &str, key: &str) -> Option<String> {
+        let map = self.controls();
+        let own = map.action(action)?;
+        let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
+        let mut after = map.clone();
+        after.bind(action, binding, true).ok()?;
+        let mut others: Vec<String> = after
+            .conflicts_of(action)
+            .iter()
+            .flat_map(|c| c.actions.iter())
+            .map(|(id, _)| id.clone())
+            .filter(|id| id != action)
+            .collect();
+        others.sort();
+        others.dedup();
+        let named: Vec<String> = others.iter().map(|id| format!("`{id}`")).collect();
+        let (last, head) = named.split_last()?;
+        let names = if head.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", head.join(", "))
+        };
+        let other = others.first()?.clone();
+        Some(format!(
+            "`{key}` is bound to {names}; both would act when it is pressed. Press another \
+             key, or unbind it there first (input.unbind {{action: \"{other}\", binding: \"{key}\"}})"
+        ))
     }
 }
 

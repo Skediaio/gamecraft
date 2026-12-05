@@ -5656,15 +5656,39 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .area;
     game.menu_click(at(jump.centre()));
     assert_eq!(game.menu_rebinding().as_deref(), Some("jump"));
+    // A mouse button is a key too. One another action has is refused with a sentence, shown
+    // on the menu, and the wait goes on; a free key is bound.
     let pressed = game
         .menu_press(Input::MouseRight)
         .expect("the button was the rebind's");
-    assert_eq!(
-        pressed["params"]["binding"],
-        json!("MouseRight"),
+    assert_eq!(pressed["ok"], json!(false), "{pressed}");
+    assert!(
+        pressed["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("`MouseRight` is bound to `"),
         "{pressed}"
     );
+    assert_eq!(
+        game.menu_rebinding().as_deref(),
+        Some("jump"),
+        "still waiting"
+    );
+    assert!(
+        game.menu_state()["refusal"]
+            .as_str()
+            .unwrap()
+            .starts_with("`MouseRight` is bound to `"),
+        "the menu shows why"
+    );
+    game.input(Input::MouseRight, false);
+    let pressed = game
+        .menu_press(Input::KeyJ)
+        .expect("the key was the rebind's");
+    assert_eq!(pressed["ok"], json!(true), "{pressed}");
+    assert_eq!(pressed["params"]["binding"], json!("KeyJ"), "{pressed}");
     assert_eq!(game.menu_rebinding(), None);
+    game.input(Input::KeyJ, false);
     // The wheel scrolls the controls list, three rows a notch, and no further than its end.
     let before = game.menu_state()["scroll"].as_u64().unwrap();
     assert_eq!(game.wheel(false), None);
