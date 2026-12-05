@@ -37,7 +37,7 @@ const OSM: &str = r#"<?xml version='1.0' encoding='UTF-8'?>
   <node id="21" lat="45.000135" lon="3.000508"/>
   <node id="22" lat="45.000045" lon="3.000508"/>
   <node id="23" lat="45.000045" lon="3.000382"/>
-  <way id="102"><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="23"/><nd ref="20"/><tag k="natural" v="water"/></way>
+  <way id="102"><nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="23"/><nd ref="20"/><tag k="natural" v="water"/><tag k="name" v="Mill Pond"/></way>
   <way id="103"><nd ref="1"/><nd ref="99"/><nd ref="3"/><tag k="highway" v="track"/></way>
   <node id="30" lat="46.0" lon="3.0"/>
   <node id="31" lat="46.0" lon="3.001"/>
@@ -191,6 +191,10 @@ fn a_dem_and_an_extract_become_a_project_that_info_and_run_open() {
             "entity.find",
             "--params",
             r#"{"component": "shape"}"#,
+            "--cmd",
+            "entity.find",
+            "--params",
+            r#"{"name": "mill pond"}"#,
         ],
     );
     assert_eq!(ground.code, 0, "{}", ground.err);
@@ -203,6 +207,9 @@ fn a_dem_and_an_extract_become_a_project_that_info_and_run_open() {
         (building["position"][1].as_f64().unwrap() - 21.0).abs() < 0.2,
         "{building}"
     );
+    // The `name` tag names the entity.
+    assert_eq!(lines[3]["total"], 1, "{}", lines[3]);
+    assert_eq!(lines[3]["entities"][0]["name"], "Mill Pond");
 }
 
 #[test]

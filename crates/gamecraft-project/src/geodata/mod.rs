@@ -18,6 +18,7 @@ pub mod provenance;
 
 use crate::geotiff::GeoFrame;
 use gamecraft_math::yaw_of;
+use gamecraft_world::limits::MAX_NAME_CHARS;
 use geometry::{MAX_OUTLINE_POINTS, Point};
 use osm::{MemberKind, OsmData, OsmRelation, OsmWay};
 use serde::{Deserialize, Serialize};
@@ -193,6 +194,14 @@ pub enum Decision {
     Skip(String),
 }
 
+/// An element's `name` tag as the name of its entity: at most `MAX_NAME_CHARS` characters,
+/// empty without one.
+pub fn entity_name(tags: &[(String, String)]) -> String {
+    tag(tags, "name")
+        .map(|name| name.chars().take(MAX_NAME_CHARS).collect())
+        .unwrap_or_default()
+}
+
 /// The value of a tag.
 fn tag<'a>(tags: &'a [(String, String)], key: &str) -> Option<&'a str> {
     tags.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
@@ -247,6 +256,8 @@ pub struct PlannedRoad {
     pub width_m: f64,
     /// The `highway` class.
     pub class: String,
+    /// The way's `name` tag, at most 200 characters; empty without one.
+    pub name: String,
 }
 
 /// A building the plan places: a box standing on the ground, turned to its footprint's
@@ -262,6 +273,8 @@ pub struct PlannedBuilding {
     pub rotation_y_deg: f64,
     /// The box's extent `[x, y, z]`: the rectangle's length, the height, the rectangle's width.
     pub size_m: [f64; 3],
+    /// The element's `name` tag, at most 200 characters; empty without one.
+    pub name: String,
 }
 
 /// Water the plan places: a flat surface over an outline.
@@ -273,6 +286,8 @@ pub struct PlannedWater {
     pub position: [f64; 3],
     /// The outline, `[x, z]` offsets from the position, 3 to 64 points.
     pub outline: Vec<Point>,
+    /// The way's or relation's `name` tag, at most 200 characters; empty without one.
+    pub name: String,
 }
 
 /// What the planner made of a file, and what it left.
@@ -476,7 +491,7 @@ impl<'a> Planner<'a> {
                         self.holes_dropped(&rings, "water");
                         for i in 0..rings.outers.len() {
                             let outer = rings.outers.get(i).cloned().unwrap_or_default();
-                            self.water(relation.id, &outer);
+                            self.water(relation.id, &outer, &relation.tags);
                         }
                         self.plan.count("relations_water");
                     }
@@ -510,7 +525,7 @@ impl<'a> Planner<'a> {
                 }
                 Decision::Water if way.is_closed() => {
                     let ring: Ring = way.nodes.clone();
-                    self.water(way.id, &ring);
+                    self.water(way.id, &ring, &way.tags);
                 }
                 Decision::Building | Decision::Water => {
                     // An area tag on an open way: a line, not an area.
@@ -647,12 +662,13 @@ impl<'a> Planner<'a> {
             position: [rect.centre[0], ground_y, rect.centre[1]],
             rotation_y_deg: yaw,
             size_m: [rect.length_m, height_m, rect.width_m],
+            name: entity_name(tags),
         });
     }
 
     /// Water from a closed ring: the outline thinned to 64 points, the surface at the median
     /// height of its shore.
-    fn water(&mut self, id: i64, ring: &[u32]) {
+    fn water(&mut self, id: i64, ring: &[u32], tags: &[(String, String)]) {
         let Some(points) = self.positions(ring) else {
             self.plan.count("nodes_unprojected");
             return;
@@ -706,6 +722,7 @@ impl<'a> Planner<'a> {
                 .iter()
                 .map(|p| [p[0] - first[0], p[1] - first[1]])
                 .collect(),
+            name: entity_name(tags),
         });
     }
 
@@ -747,6 +764,7 @@ impl<'a> Planner<'a> {
                         .collect(),
                     width_m,
                     class: class.to_string(),
+                    name: entity_name(&way.tags),
                 });
                 if n > 0 {
                     self.plan.count("roads_split");
@@ -879,7 +897,8 @@ mod tests {
             <node id=\"1\" lat=\"51.0\" lon=\"3.0\"/>\
             <node id=\"2\" lat=\"51.0\" lon=\"3.0002\"/>\
             <node id=\"3\" lat=\"51.0\" lon=\"3.0004\"/>\
-            <way id=\"100\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"secondary\"/></way>\
+            <way id=\"100\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"secondary\"/>\
+              <tag k=\"name\" v=\"Station Road\"/></way>\
             <node id=\"10\" lat=\"50.99991\" lon=\"3.0001\"/>\
             <node id=\"11\" lat=\"50.99991\" lon=\"3.000243\"/>\
             <node id=\"12\" lat=\"51.0\" lon=\"3.000243\"/>\
@@ -890,7 +909,8 @@ mod tests {
             <node id=\"21\" lat=\"51.000135\" lon=\"3.000429\"/>\
             <node id=\"22\" lat=\"51.000045\" lon=\"3.000429\"/>\
             <node id=\"23\" lat=\"51.000045\" lon=\"3.000286\"/>\
-            <way id=\"102\"><nd ref=\"20\"/><nd ref=\"21\"/><nd ref=\"22\"/><nd ref=\"23\"/><nd ref=\"20\"/><tag k=\"natural\" v=\"water\"/></way>\
+            <way id=\"102\"><nd ref=\"20\"/><nd ref=\"21\"/><nd ref=\"22\"/><nd ref=\"23\"/><nd ref=\"20\"/><tag k=\"natural\" v=\"water\"/>\
+              <tag k=\"name\" v=\"Mill Pond\"/></way>\
             <node id=\"30\" lat=\"52.0\" lon=\"3.0\"/>\
             <node id=\"31\" lat=\"52.0\" lon=\"3.001\"/>\
             <way id=\"103\"><nd ref=\"30\"/><nd ref=\"31\"/><tag k=\"highway\" v=\"residential\"/></way>\
@@ -990,6 +1010,8 @@ mod tests {
             road.points
         );
         assert_eq!(plan.roads[1].width_m, 4.0, "the `width` tag wins");
+        assert_eq!(plan.roads[0].name, "Station Road");
+        assert_eq!(plan.buildings[0].name, "", "no `name` tag");
         assert_eq!(plan.counts.get("roads_outside_frame"), Some(&1));
         // One building: 2.5 levels of 3 m, a box around the 10 m by 10 m footprint.
         assert_eq!(
@@ -1022,6 +1044,7 @@ mod tests {
         // The lake: at the flat ground's level, with few enough points.
         assert_eq!(plan.water.len(), 1);
         let lake = &plan.water[0];
+        assert_eq!(lake.name, "Mill Pond");
         assert_eq!(lake.id, 102);
         assert_eq!(lake.position[1], 5.0);
         assert!((3..=MAX_OUTLINE_POINTS).contains(&lake.outline.len()));

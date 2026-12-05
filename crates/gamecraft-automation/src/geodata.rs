@@ -859,6 +859,7 @@ fn apply(session: &mut Session, plan: &Plan, rules: &ImportRules) -> Result<usiz
         );
         let entity = world
             .add_entity(EntityDraft {
+                name: road.name.clone(),
                 position: road.position,
                 components: vec![Component::Road(component)],
                 layer: Some(rules.layers.roads.clone()),
@@ -876,6 +877,7 @@ fn apply(session: &mut Session, plan: &Plan, rules: &ImportRules) -> Result<usiz
         };
         world
             .add_entity(EntityDraft {
+                name: building.name.clone(),
                 position: building.position,
                 rotation_y_deg: building.rotation_y_deg,
                 components: vec![Component::Shape(shape)],
@@ -889,6 +891,7 @@ fn apply(session: &mut Session, plan: &Plan, rules: &ImportRules) -> Result<usiz
         let component = Water::new(0.0, water.outline.clone());
         world
             .add_entity(EntityDraft {
+                name: water.name.clone(),
                 position: water.position,
                 components: vec![Component::Water(component)],
                 layer: Some(rules.layers.water.clone()),

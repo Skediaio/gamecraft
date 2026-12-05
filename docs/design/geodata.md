@@ -1,0 +1,172 @@
+# Geodata: a DEM and an OpenStreetMap extract to a project
+
+How a world is made from real places: a digital elevation model (a projected GeoTIFF) and an
+OpenStreetMap extract become a new project of cells with the terrain, roads, buildings and
+water, and a record of where both came from under the licence the user gives.
+Status: built 2026-12-05 (roadmap, *Open: found by building a large real-place map*, item 5).
+Decisions in `decisions.md` (*A geodata importer reads WGS 84 / UTM only, its rules are a
+table in data, and a building is a box until a shape carries a footprint*).
+
+The mechanism belongs in the engine because a game built an 8 km map from such data with
+scripts of its own (roadmap, the same section). What a building *is* in a game (its prefab,
+its material, whether it can be entered) stays in the game: the importer places boxes.
+
+## The command
+
+`geodata.import` is a command of the host (`gamecraft-automation`, `docs/control-protocol.md`):
+the engine core touches no files, so a host reads them, plans the world with pure code
+(`gamecraft_project::geodata`), writes the plan into a document with the engine's own
+components, and saves it as a project with `project.new`. From the command line it is
+`gamecraft-cli project import-geodata --dem FILE [--osm FILE] --into DIR --id ID --name NAME
+...` (the same command; `gamecraft-cli project --help`). The window, the control channel and
+MCP dispatch it as any command; it needs a read root and a write root, so it is native only.
+
+```json
+{
+  "dem": "maps/hill.tif",
+  "osm": "maps/hill.osm",
+  "path": "hill",
+  "id": "hill",
+  "name": "Hill",
+  "cell_size_m": 512,
+  "dem_license": {"license": "CC-BY-4.0", "author": "The survey", "source_url": "https://example.org/hill"},
+  "osm_license": {"license": "ODbL-1.0", "author": "OpenStreetMap contributors", "source_url": "https://www.openstreetmap.org/copyright"}
+}
+```
+
+The answer: `{path, id, world, cell_size_m, frame: {epsg, zone, origin_easting_m,
+origin_northing_m, window_m, extent_m}, dem: {file, cols, rows, spacing_m, sample_format,
+compression, raster_type, min_height_m, max_height_m}, osm: null | {file, nodes, ways,
+relations, bounds, generator, dropped}, counts: {roads, buildings, water, entities},
+other_counts, skipped, warnings, files, records}`. `skipped` counts, by tag key, the
+elements that are nothing of the three (`{"landuse": 1, "railway": 1}`); `other_counts`
+counts what else happened (`roads_outside_frame`, `roads_split`, `buildings_too_small`,
+`building_height_levels`, `building_height_default`, `building_height_tag`,
+`building_height_bad`, `building_holes_dropped`, `relations_buildings`, `ways_in_relations`,
+`ways_unusable`, `open_ways`, `nodes_unprojected`, ...); `warnings` holds the first twenty
+sentences about single elements (a relation whose ways do not close, a `height` tag that is
+not a number), the rest counted as `more_warnings`. Two runs over the same files give the
+same answer: every count is in file order and every map sorted by name.
+
+`geodata.to_world {points: [[lon, lat], ...]}` projects WGS 84 longitude and latitude into the
+open world, when `geodata.import` made it: `[x, z]` in metres, the same series as the import.
+An agent that knows a place by its coordinates (a shop, a stop) finds where it is in the world.
+
+## The frame
+
+- **The DEM is a projected GeoTIFF in WGS 84 / UTM**, EPSG 32601 to 32660 and 32701 to 32760,
+  read from its GeoKeys: a `ProjectedCSTypeGeoKey` with one of those codes, or a user-defined
+  CRS (`ProjectedCSTypeGeoKey` 32767) that says WGS 84 (`GeographicTypeGeoKey` 4326) and a
+  transverse Mercator projection by `ProjectionGeoKey` 16001 to 16060 or 16101 to 16160. Any
+  other CRS is an error that names the EPSG code and what is supported; a geographic CRS is
+  an error that says the units are degrees and how to reproject; no CRS at all is an error.
+- **The origin is a sample of the DEM**: its centre, or the centre of a window `window_m`
+  metres wide around `origin_lon_lat` (`[lon, lat]`) or `origin_easting_northing` (`[easting,
+  northing]` in the DEM's zone). `window_m` is rounded to a whole number of sample intervals,
+  then down to an even one, so that the centre is a sample with the same room on every side;
+  the whole DEM must then fit a terrain (2 to 2049 samples a side, 2 to 16384 m).
+- **Axes**: x east, z south, y up, metres; UTM easting and northing are what the GeoTIFF's tie
+  point and pixel scale say (PixelIsArea by default: a sample at the centre of its pixel;
+  `RasterTypeGeoKey` 1 says PixelIsPoint). `GeoFrame` in `gamecraft_project::geotiff` holds
+  the frame and its conversions.
+- **The terrain** is the window's samples as a heightmap in tiles (`TerrainSource::Heightmap`),
+  so the ground is the DEM at full resolution, in the project as
+  `worlds/<world>/terrain/heightmap/`.
+- **The extent** of the frame is the square from its first to its last sample: where the
+  terrain gives ground. A feature whose centre lies outside it is counted
+  `*_outside_frame`; a road is clipped to it.
+
+## The projection
+
+OpenStreetMap coordinates are WGS 84 longitude and latitude. `gamecraft_math::utm` projects
+them with Krueger's series as Karney (2011) gives it, to the sixth order in the third
+flattening, through `gamecraft_math::Portable` (deterministic on every platform; wasm
+included). Its tests hold GeoConvert's points to a millimetre. The projection is written
+from the paper; `ATTRIBUTION.md` names it.
+
+## The extract
+
+- **Format**: `.osm` in XML, version 0.6, read by a streamed pull parser of our own
+  (`gamecraft_project::geodata::osm`; no dependency). PBF is refused with how to convert it
+  (`osmium export in.pbf -o in.osm`).
+- **Hostile input**: caps on everything (20 million nodes, 5 million ways, a million
+  relations, 100 000 references in a way, 256 tags, 8 192 bytes a value, 8 deep), every
+  number parsed and checked, and an error that names the file, the line and the element: a
+  coordinate that is not a number, a reference without its `ref`, a closing tag that matches
+  nothing, a file that ends inside an element. A way that refers to a node the file does not
+  hold is skipped and counted (`ways_unusable`), as is a relation without its ways, so one
+  gap in an extract does not stop a map.
+- **What is imported**, by tag: the first rule that wins, in this order:
+  1. `building=*` (not `no`) on a closed way or a multipolygon relation: a building.
+  2. `natural=water`, `waterway=riverbank` or `water=*` on a closed way or a multipolygon:
+     water.
+  3. `highway=*` on a way that is not an area: a road of that class (a class that is not a
+     road a vehicle or a person walks along, a platform, a stop, a `proposed` one, is
+     skipped under `highway`).
+  4. Anything else is skipped and counted under the key that best says what it is (not
+     `name`, `source`, `addr:*`, ...).
+
+## The rules, in data
+
+`ImportRules` is a table with defaults; `geodata.import` takes what differs:
+
+| Rule | Default | Parameter |
+|---|---|---|
+| The width of a road by `highway` class | motorway 13.5, trunk 12.5, primary 10.5, secondary 9.5, tertiary 8.5, residential 6.5, unclassified 5.5, service 3.5, track 3.0, footway 1.5, path 1.2, ... (one carriageway; a way's `width` tag in metres wins) | `road_widths_m: {"secondary": 12}` |
+| The width of a class the table does not name | 5.0 | (the table) |
+| The height of a storey (`building:levels`) | 3 m | (fixed, `BUILDING_LEVEL_M`) |
+| The height of a building that says neither `height` nor `building:levels` | 7 m (1 to 1000) | `building_height_m` |
+| The layers written to | `roads`, `buildings`, `water` | `layers: {roads?, buildings?, water?}` |
+
+## What is placed
+
+- **A road** is one entity with a `road` component: its centre line clipped to the frame,
+  with its points at least 0.01 m apart, split where it is longer than 4096 points (the
+  pieces keep the way's id in their name), of the class's width, standing on the ground at its
+  first point. The tiers are given as `road.set` `retier_all` gives them, so overlapping roads
+  are never coplanar. The surface is draped on the terrain by the renderer as for any road.
+- **A building** is an oriented box: the least rectangle around the convex hull of the
+  footprint (rotating calipers over Andrew's monotone chain; `geometry::min_area_rect`), of
+  the rectangle's length and width, turned by its axis, standing on the lowest ground under
+  its four corners, as high as `height` says (metres, or a number of feet with `'`), else
+  `building:levels` times 3 m, else the default; a footprint with a side under 0.5 m is
+  skipped. **This is the gap**: no component carries a polygon footprint today, so an L-shaped
+  building becomes its bounding box; the holes of a multipolygon are dropped and counted
+  (`building_holes_dropped`).
+- **Water** is an entity with a `water` component: the outline thinned to 64 points
+  (Douglas–Peucker), its surface at the median height of the ground under up to 256 samples
+  of its shore.
+- **Multipolygons**: a relation tagged `type=multipolygon` with `building`, `water` or
+  `natural=water` is one feature over its outer ways joined into rings (`join_rings`); its
+  member ways are not imported again on their own (`ways_in_relations`). A relation that does
+  not close is a warning and is skipped.
+
+## The records
+
+A record of each source goes into the pack as an asset, beside the licence record the user
+gives, as `asset.import` writes one (`assets/<path>.license.json`):
+
+- `assets/geodata/dem.json`: the file, its bytes and content hash, and the frame
+  (`epsg`, `origin_easting_m`, `origin_northing_m`, `spacing_m`, `cols`, `rows`, the window),
+  with the CRS, the sample format and the height range.
+- `assets/geodata/osm.json`: the file, its bytes and hash, the generator, the bounds, the
+  counts of nodes, ways and relations, what was dropped, the counts and skips of the plan and
+  the rules it ran with.
+
+The licence is a parameter the user gives (`dem_license` always, `osm_license` with `osm`; the
+id, the author and the source; OpenStreetMap's is ODbL-1.0, credited to OpenStreetMap
+contributors): the importer assumes none, and refuses `OFL-1.1`, which is for bitmap fonts.
+`asset.credits` lists both: the DEM under CC BY in its credited assets, the extract, under a
+licence the engine does not write the line of, in `other`, where a game shows what each
+licence asks. `geodata.to_world` reads the frame back from the DEM's record.
+
+## The limits, and what is open
+
+- A whole DEM of at most 2049 samples a side; a bigger one needs a window.
+- UTM only; a raster in Lambert, a state plane or Web Mercator is reprojected first
+  (`gdalwarp -t_srs EPSG:32631`). The vertical datum is not read: the numbers are metres as
+  the file holds them.
+- Footprints are boxes until a shape carries a polygon (a decision for the developer).
+- Nothing of the extract but roads, buildings and water: land use, natural features, places
+  and addresses are counted and skipped. A second game's needs say whether a mechanism
+  moves from a pack into the engine (`AGENTS.md`, rule 16).

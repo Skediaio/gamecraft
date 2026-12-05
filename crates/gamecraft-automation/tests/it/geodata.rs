@@ -102,7 +102,7 @@ const OSM: &str = "<?xml version='1.0' encoding='UTF-8'?>
   <node id=\"21\" lat=\"45.000135\" lon=\"3.000508\"/>
   <node id=\"22\" lat=\"45.000045\" lon=\"3.000508\"/>
   <node id=\"23\" lat=\"45.000045\" lon=\"3.000382\"/>
-  <way id=\"102\"><nd ref=\"20\"/><nd ref=\"21\"/><nd ref=\"22\"/><nd ref=\"23\"/><nd ref=\"20\"/><tag k=\"natural\" v=\"water\"/></way>
+  <way id=\"102\"><nd ref=\"20\"/><nd ref=\"21\"/><nd ref=\"22\"/><nd ref=\"23\"/><nd ref=\"20\"/><tag k=\"natural\" v=\"water\"/><tag k=\"name\" v=\"Mill Pond\"/></way>
   <way id=\"103\"><nd ref=\"1\"/><nd ref=\"99\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"track\"/></way>
   <node id=\"30\" lat=\"46.0\" lon=\"3.0\"/>
   <node id=\"31\" lat=\"46.0\" lon=\"3.001\"/>
@@ -285,6 +285,7 @@ fn a_dem_and_an_extract_become_a_project_with_the_ground_roads_buildings_and_wat
         near(position[1], 25.0, 0.2),
         "the shore's median over x = 30 to 40 m: {position:?}"
     );
+    assert_eq!(lake["name"], "Mill Pond", "the `name` tag names the entity");
     let outline: Vec<[f64; 2]> =
         serde_json::from_value(component(&lake, "water")["outline"].clone()).unwrap();
     assert_eq!(outline.len(), 4, "{outline:?}");
