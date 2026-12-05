@@ -106,9 +106,14 @@ Why: the state hash is the oracle (rule 3), so what never happens in a play may 
 hash, and a listener's ears are not the world (the mixer's decision); whatever the engine knows
 an agent can ask for (rule 4): arrivals, shares; a world command acts on a running world (rule
 6): `environment.set` moves the ambience at once; a mechanism is the engine's and the things
-are a pack's (rule 16): the engine gives the rule, the pack its layers. Left to the developer:
-whether a headless host (the control protocol, MCP) hands a pack's layers to the session too,
-which the window does and a headless host does not yet.
+are a pack's (rule 16): the engine gives the rule, the pack its layers. Whether a headless
+host (the control protocol, MCP) hands a pack's layers to the session too was left to the
+developer; **closed 2026-12-05: it does.** `project.open` hands the layers of the project's
+root pack and `file.open` those of the world file's pack to the session as it opens it, a
+world without a pack hands none: the pack whose `pack.json` the window reads its bank from,
+so `audio.ambience.state` answers the same headless as in the window, on the same clock. A
+dependency's layers are not read, in a window no more than here: one pack's file is the
+bank's.
 
 ### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
 
