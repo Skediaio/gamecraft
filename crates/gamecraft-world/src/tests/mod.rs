@@ -15,6 +15,7 @@ mod doors;
 mod flatten;
 mod format;
 mod fuzz;
+mod glow;
 mod held_view;
 mod hit_zones;
 mod instance;
