@@ -272,3 +272,37 @@ pub fn mime_of(image: &[u8]) -> &'static str {
         "image/jpeg"
     }
 }
+
+/// A GLB of named nodes over one small quad (two triangles, so the file is a model the engine
+/// reads): `(name, translation)`, each at its translation; a node named `socket_*` shows
+/// nothing, as a socket is a point. What a vehicle's model is checked against, by name.
+pub fn named_nodes_glb(nodes: &[(&str, [f64; 3])]) -> Vec<u8> {
+    let mut bin = Vec::new();
+    for v in [
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+    ] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let nodes: Vec<Value> = nodes
+        .iter()
+        .map(|(name, at)| {
+            let mut node = json!({"name": name, "translation": at});
+            if !name.starts_with("socket_") {
+                node["mesh"] = json!(0);
+            }
+            node
+        })
+        .collect();
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<usize>>()}],
+        "nodes": nodes,
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": [{"buffer": 0, "byteLength": bin.len(), "target": 34962}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                       "min": [0.0, 0.0, 0.0], "max": [1.0, 0.0, 1.0]}],
+    });
+    glb(&serde_json::to_vec(&doc).unwrap(), &bin)
+}

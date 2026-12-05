@@ -14,6 +14,7 @@
 use crate::common;
 
 use common::models::glb;
+use common::models::named_nodes_glb;
 use common::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -301,4 +302,219 @@ fn model_check_reads_a_model_through_a_link_inside_the_root() {
         json!({"path": "linked.gamecraft", "overwrite": true}),
     );
     assert!(e.contains("outside the write root"), "{e}");
+}
+
+/// A vehicle's model as the glTF conventions want it (`design/physics.md`, *Vehicles*, *The
+/// model of a vehicle*): four wheels over their hubs, the driver's seat with its camera, the
+/// passenger's, a collision node; `without` leaves nodes out, `extra` adds ones of its own.
+/// Each node shows the same quad, so the file is a model the engine reads.
+fn vehicle_glb(without: &[&str], extra: &[&str]) -> Vec<u8> {
+    let all = [
+        "hub_0",
+        "wheel_0",
+        "hub_1",
+        "wheel_1",
+        "hub_2",
+        "wheel_2",
+        "hub_3",
+        "wheel_3",
+        "socket_seat_driver",
+        "socket_camera_driver",
+        "socket_seat_passenger",
+        "chassis_collider",
+    ];
+    let names: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|name| !without.contains(name))
+        .chain(extra.iter().copied())
+        .collect();
+    let nodes: Vec<(&str, [f64; 3])> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (*name, [i as f64, 0.0, 0.0]))
+        .collect();
+    named_nodes_glb(&nodes)
+}
+
+/// The `vehicle` parameter of a four-wheeled car with a driver and a passenger, as
+/// `vehicle.add` takes the component.
+fn car() -> Value {
+    json!({
+        "wheels": [{"position": [-0.8, 0, -1.3]}, {"position": [0.8, 0, -1.3]},
+                   {"position": [-0.8, 0, 1.3], "drive": true}, {"position": [0.8, 0, 1.3], "drive": true}],
+        "seats": [{"id": "driver", "role": "driver", "position": [-0.4, 0.5, 0], "exit": [-1.5, 0, 0]},
+                  {"id": "passenger", "position": [0.4, 0.5, 0], "exit": [1.5, 0, 0]}],
+        "engine_force_n": 4000,
+    })
+}
+
+#[test]
+fn a_vehicle_model_is_checked_against_its_component() {
+    let dir = TempDir::new("model-check-vehicle");
+    std::fs::write(dir.join("car.glb"), vehicle_glb(&[], &[])).unwrap();
+    // Without `vehicle`: a plain model, nothing of a vehicle in the report.
+    let mut h = host_in(&dir);
+    let plain = ok(&mut h, "model.check", json!({"path": "car.glb"}));
+    assert_eq!(plain["verdict"], "ok", "{plain}");
+    assert!(plain.get("vehicle").is_none(), "{plain}");
+    // With it: every wheel and seat found, the collision node listed, the passenger's camera
+    // a note.
+    let r = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "car.glb", "vehicle": car()}),
+    );
+    assert_eq!(r["verdict"], "ok", "{r}");
+    let v = &r["vehicle"];
+    assert_eq!(v["wheels"].as_array().unwrap().len(), 4, "{v}");
+    assert_eq!(v["wheels"][3]["wheel"], "wheel_3");
+    assert_eq!(v["wheels"][3]["hub"], "hub_3");
+    assert_eq!(v["seats"][0]["seat"], "socket_seat_driver");
+    assert_eq!(v["seats"][0]["camera"], "socket_camera_driver");
+    assert_eq!(v["seats"][1]["camera"], Value::Null);
+    assert_eq!(v["colliders"], json!(["chassis_collider"]));
+    assert_eq!(v["problems"], json!([]), "{v}");
+    assert_eq!(v["notes"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(r["problems"], json!([]), "{r}");
+    // The document form, with its `type`, is taken too.
+    let mut typed = car();
+    typed["type"] = json!("vehicle");
+    let r = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "car.glb", "vehicle": typed}),
+    );
+    assert_eq!(r["verdict"], "ok", "{r}");
+}
+
+#[test]
+fn a_wheel_node_and_a_seat_socket_missing_are_problems_with_the_nearest() {
+    let dir = TempDir::new("model-check-vehicle-missing");
+    std::fs::write(
+        dir.join("car.glb"),
+        vehicle_glb(
+            &["wheel_2", "socket_seat_passenger"],
+            &["socket_seat_gunner"],
+        ),
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    let r = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "car.glb", "vehicle": car()}),
+    );
+    assert_eq!(r["verdict"], "drawn_with_problems", "{r}");
+    let problems = r["problems"].as_array().unwrap();
+    let said: Vec<&str> = problems.iter().map(|p| p.as_str().unwrap()).collect();
+    assert!(
+        said.iter().any(|p| p.contains(
+            "car.glb has no node `wheel_2` for wheel 2 of the vehicle: the picture draws that \
+             wheel as a plain cylinder"
+        )),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|p| p.contains(
+            "car.glb has no socket `socket_seat_passenger` for the vehicle's seat `passenger`"
+        ) && p.contains("the nearest socket is `socket_seat_gunner`")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|p| p.contains(
+            "car.glb has a seat socket `socket_seat_gunner`, which names no seat of this \
+             vehicle (its seats: driver, passenger); the nearest is `socket_seat_driver`"
+        )),
+        "{said:?}"
+    );
+    assert_eq!(r["vehicle"]["wheels"][2]["wheel"], Value::Null, "{r}");
+    assert_eq!(r["vehicle"]["wheels"][2]["hub"], "hub_2");
+    // The vehicle's problems are the report's.
+    assert_eq!(r["vehicle"]["problems"], r["problems"]);
+}
+
+#[test]
+fn a_model_without_the_vehicle_s_nodes_is_still_a_model() {
+    let dir = TempDir::new("model-check-vehicle-plain");
+    std::fs::write(
+        dir.join("crate.glb"),
+        vehicle_glb(
+            &[
+                "hub_0",
+                "wheel_0",
+                "hub_1",
+                "wheel_1",
+                "hub_2",
+                "wheel_2",
+                "hub_3",
+                "wheel_3",
+                "socket_seat_driver",
+                "socket_camera_driver",
+                "socket_seat_passenger",
+            ],
+            &["Crate"],
+        ),
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    let r = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "crate.glb", "vehicle": car()}),
+    );
+    assert_eq!(r["readable"], true, "{r}");
+    assert_eq!(r["verdict"], "drawn_with_problems", "{r}");
+    assert_eq!(r["vehicle"]["wheels"].as_array().unwrap().len(), 4, "{r}");
+    // Four wheels without their nodes, two seats without their sockets.
+    assert_eq!(r["vehicle"]["problems"].as_array().unwrap().len(), 6, "{r}");
+}
+
+#[test]
+fn bad_vehicle_parameters_are_named() {
+    let dir = TempDir::new("model-check-vehicle-bad");
+    std::fs::write(dir.join("car.glb"), vehicle_glb(&[], &[])).unwrap();
+    let mut h = host_in(&dir);
+    let mut v = |vehicle: Value| {
+        err(
+            &mut h,
+            "model.check",
+            json!({"path": "car.glb", "vehicle": vehicle}),
+        )
+    };
+    assert!(
+        v(json!(3)).contains("`vehicle` must be object"),
+        "{}",
+        v(json!(3))
+    );
+    let e = v(json!({}));
+    assert!(e.contains("`vehicle.wheels` is missing"), "{e}");
+    let e = v(json!({"wheels": []}));
+    assert!(e.contains("`vehicle.wheels` is empty"), "{e}");
+    let e = v(json!({"wheels": [1]}));
+    assert!(
+        e.contains("`vehicle.wheels[0]` must be an object, got a number"),
+        "{e}"
+    );
+    let e = v(json!({"wheels": "four"}));
+    assert!(e.contains("`vehicle.wheels` must be an array"), "{e}");
+    let e = v(json!({"wheels": vec![json!({"position": [0, 0, 0]}); 33]}));
+    assert!(e.contains("33 wheels") && e.contains("at most 32"), "{e}");
+    let e = v(json!({"wheels": [{"position": [0, 0, 0]}], "seats": [{"role": "driver"}]}));
+    assert!(e.contains("`vehicle.seats[0].id` is missing"), "{e}");
+    let e = v(json!({"wheels": [{"position": [0, 0, 0]}], "seats": [{"id": " "}]}));
+    assert!(e.contains("`vehicle.seats[0].id` is empty"), "{e}");
+    let e = v(json!({"wheels": [{"position": [0, 0, 0]}], "colour": 1}));
+    assert!(e.contains("unknown field `colour`"), "{e}");
+    let e = v(json!({"wheels": [{"position": [0, 0, 0]}], "seats": [{"id": "driver", "seat": 1}]}));
+    assert!(e.contains("unknown field `seat`"), "{e}");
+    // A cut file is refused as any model is, with the vehicle given or not.
+    std::fs::write(dir.join("cut.glb"), &vehicle_glb(&[], &[])[..40]).unwrap();
+    let r = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "cut.glb", "vehicle": car()}),
+    );
+    assert_eq!(r["verdict"], "refused", "{r}");
+    assert!(r.get("vehicle").is_none(), "{r}");
 }

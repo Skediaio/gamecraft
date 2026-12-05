@@ -719,6 +719,63 @@ input: `sim.input {entity, throttle, steer, brake}` names the vehicle itself.
   `steer` or `brake`, or a vehicle given a character's field, is refused saying which is whose.
   Seats came in the next step (*Seats*): a character in a driver's seat takes the three beside
   its own fields, and the vehicle's own input stays as it was.
+- **A slope (2026-12-05).** The closed form of what the oracle car climbs, from a standing
+  start at full throttle on a ramp of `theta`. Along the ramp the engine's force `F` pushes,
+  cut to what the tyres of the driven wheels hold: the library halves a wheel's forward
+  impulse before it compares it with its friction circle of `mu` (`friction_slip`) times the
+  suspension impulse, so a driven wheel holds `2 mu N`, `N` its load; on the ramp the rear
+  axle carries `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the
+  contact points and `L` the axle base. What holds the car is the share of its weight along
+  the ramp, `m g sin theta`, and the rolling resistance `c m g` (the weight, in this model,
+  not the load on the slope); the drag is nothing at a standing start. So it climbs while
+
+  ```text
+      min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
+  ```
+
+  Two roots come out and the limit is the smaller: the engine's force gives `sin theta = F /
+  (m g) - c`, the grip gives `acos(c / r) + phi` with `r = sqrt(mu^2 + (2 mu h / L - 1)^2)`
+  and `phi = atan2(2 mu h / L - 1, mu)`, which with the default grip of 10.5 lies past the
+  vertical (the tyres hold over 100 kN against the engine's 4 kN). The limit of the oracle
+  car is 18.96 degrees; a probe of the scene agrees to the half degree (it climbs 18.5 and
+  stands at 19). The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on
+  a terrain ramp cut on a 2 m grid, facing up it, held on its brakes for a second (under the
+  brakes it creeps a few centimetres while the springs settle) and then at full throttle for
+  twelve: on 12 degrees it reaches the plateau at the top (its base 4 m past the edge at
+  tick 600) and rests on it; on 25 degrees it never comes within 4 m of the edge and slides
+  back to the foot. Each reading is asserted, each checkpoint pinned natively and compared
+  in wasm.
+- **The model of a vehicle (2026-12-05).** The vehicle models are the game's; what the engine
+  asks of the file, whatever tool made it, is a few names, as M6 asks a skeleton's:
+  - **Wheels.** Wheel `i` of the component's `wheels` (from 0, in the document's order) is
+    the node `wheel_<i>`: the wheel proper, its origin at the wheel's centre and its axle
+    along the vehicle's own x, as the component's wheel hangs on that axle. The picture
+    turns it by the wheel's steer and spins it by its rolling (`vehicle.inspect`'s
+    `steer_deg` and `spin_deg`). What the wheel hangs in, a steering knuckle or the lower
+    end of a spring, is `hub_<i>`: the parent of `wheel_<i>`, at the same origin, turned by
+    the steer and never spun. A hub is optional: a wheel without one steers and spins as one.
+    A wheel without its node is drawn as a plain cylinder of the component wheel's radius
+    (the width is the picture's: a share of the radius, since the component has no width).
+  - **Seats and cameras** are sockets, in the notation every model uses for them
+    (`attachments.md`): the seat `id` is `socket_seat_<id>`, where a seated character's base
+    sits, its turn the seat's facing; the eye of its camera is `socket_camera_<id>`. A camera
+    socket is optional (a seat's camera is otherwise the component's own point).
+  - **Collision shapes** are their own nodes, as for every model with the `mesh` collider:
+    `chassis_collider`, `turret_collider`, ... (`*_collider` or `*-collider`, in any case).
+    Without any, the vehicle's body collides as the model's bounding box.
+  - **Checked at import.** `model.check {path, vehicle}` and `asset.import {..., vehicle}`
+    take the `vehicle` component the model is for (only its wheels and its seats' ids are
+    read) and check the file against it: a wheel without its node and a seat without its
+    socket are problems, in a sentence that names the file, the node and the fix; a node or
+    socket that looks like one and is none (`wheel_fl`, `Wheel_1`, `wheel_4` for four wheels,
+    `socket_seat_gunner` when nobody sits there) is a problem naming the nearest valid name
+    (`wheel_0`, `wheel_1`, `wheel_3`, `socket_seat_driver`); a missing hub, a missing camera
+    socket and a model without collision nodes are notes. With `model.check` the verdict is
+    `drawn_with_problems` while there is any problem. A model without the vehicle's nodes is
+    still a model: never refused for it, imported as it is, and drawn with cylinders for
+    wheels. The report's `vehicle` lists what was found, wheel by wheel and seat by seat.
+  - **Later.** Road wheels and sprockets of tracks, a turret and a gun's cradle, doors and
+    hatches get their names when the simulation moves them (`roadmap.md`, M4 step 8).
 - **Open.** The wheels are not drawn: no wheel meshes yet (`spin_deg` and `steer_deg` are
   there for a pack that draws them). No handbrake turns (no slip curve). Two vehicles on one
   another's wheels are untested (the rays see the other chassis, a dynamic body, and the

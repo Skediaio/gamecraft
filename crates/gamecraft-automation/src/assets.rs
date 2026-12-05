@@ -464,6 +464,16 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                 )
                 .required(),
                 param("title", T::String, "Its name for people."),
+                param(
+                    "vehicle",
+                    T::Object,
+                    "The `vehicle` component the model is for, as `vehicle.add` takes it \
+                     ({wheels, seats, ...}): the model is checked against the glTF conventions \
+                     of a vehicle's model (design/physics.md, *Vehicles*, *The model of a \
+                     vehicle*) and the answer's `vehicle` says what it found, in sentences with \
+                     the nearest valid name. Nothing is refused for it: a model without the \
+                     vehicle's nodes is imported as a plain model.",
+                ),
                 param("copyright", T::String, "The copyright notice supplied with the asset."),
                 param(
                     "changes",
@@ -479,7 +489,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                 ),
             ],
             "{asset, pack, files: [paths written], record, license, bytes, triangles, bounds: \
-             {min, max}, textures: [{path, bytes, stored, record}]}",
+             {min, max}, textures: [{path, bytes, stored, record}], vehicle?: {wheels: [{index, \
+             wheel, hub}], seats: [{id, seat, camera}], colliders, problems, notes}}",
             json!({"file": "downloads/crate.glb", "to": "models/crate.glb", "license": "CC0-1.0", "author": "Jane Doe", "source_url": "https://example.org/crate"}),
         ),
         host_spec(
@@ -1289,6 +1300,7 @@ impl Host {
             files: buffers,
         } = textures::import(&bytes, &resource, to)
             .map_err(|e| format!("`{file}` is not a model that can be used: {e}"))?;
+        let vehicle = crate::model_check::vehicle_shape("asset.import", p)?;
         let record_file = record_path(to);
         // The texture store: an image the pack has is reused once its bytes match its name and
         // it has its record; a new one is written with the texture's record.
@@ -1382,7 +1394,7 @@ impl Host {
             .as_ref()
             .map(|o| o.project.root().to_string())
             .unwrap_or_default();
-        let answer = json!({
+        let mut answer = json!({
             "asset": to,
             "pack": pack,
             "files": written,
@@ -1393,6 +1405,17 @@ impl Host {
             "bounds": bounds_json(&summary.bounds),
             "textures": store,
         });
+        // Against the conventions of a vehicle's model, when the model is for one: said, never
+        // a refusal (the import is written all the same).
+        if let Some(shape) = &vehicle {
+            let check = gamecraft_project::model_check::vehicle_check(&summary, shape, to);
+            let said = serde_json::to_value(&check).unwrap_or_else(
+                |e| json!({"problems": [format!("the vehicle check could not be written: {e}")]}),
+            );
+            if let Some(object) = answer.as_object_mut() {
+                object.insert("vehicle".into(), said);
+            }
+        }
         for (path, bytes) in new_textures {
             let files = vec![format!("{ASSETS_DIR}/{path}")];
             self.assets.insert(

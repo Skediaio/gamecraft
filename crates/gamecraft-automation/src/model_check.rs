@@ -4,15 +4,34 @@
 //! textures, the extensions read and left out, problems in sentences and a verdict, the one a
 //! character wearing the model is drawn by. With `picture: true` the host's renderer draws the
 //! model on a character standing on flat ground, through the same path as `view.render`;
-//! without a renderer the answer says the picture was skipped.
+//! without a renderer the answer says the picture was skipped. With `vehicle` (the `vehicle`
+//! component the model is for) the file is checked against the glTF conventions of a
+//! vehicle's model too ([`vehicle_shape`]), as `asset.import` does with the same parameter.
 
 use crate::commands::{host_spec, strip_owner};
-use crate::fields::{Fields, shorten};
+use crate::fields::{Fields, describe, shorten};
 use crate::host::{CameraRequest, Host, RenderRequest};
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
-use gamecraft_project::model_check;
+use gamecraft_project::model_check::{self, VehicleShape};
 use gamecraft_project::rig_check::JOINT_MAP_SUFFIX;
+use gamecraft_world::limits::{VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX};
 use serde_json::{Value, json};
+
+/// The fields of the `vehicle` parameter, as the component has them (`vehicle.add`): only
+/// `wheels` and the seats' `id`s are read for a check; the rest are the component's own.
+const VEHICLE_FIELDS: [&str; 10] = [
+    "type",
+    "wheels",
+    "max_steer_deg",
+    "engine_force_n",
+    "brake_force_n",
+    "rolling_resistance",
+    "drag",
+    "seats",
+    "enter_reach_m",
+    "enter_prompt",
+];
+const SEAT_FIELDS: [&str; 6] = ["id", "role", "position", "exit", "yaw_deg", "camera"];
 
 /// The command's id.
 pub(crate) const MODEL_CHECK: &str = "model.check";
@@ -68,16 +87,120 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             param("height", T::Integer, "The picture's height, 16 to 4096.")
                 .unit("px")
                 .default(json!(PICTURE_DEFAULT.1)),
+            param(
+                "vehicle",
+                T::Object,
+                "The `vehicle` component the model is for, as `vehicle.add` takes it \
+                 ({wheels, seats, ...}); only its wheels and its seats' ids are read. The file \
+                 is then checked against the glTF conventions of a vehicle's model \
+                 (design/physics.md, *Vehicles*, *The model of a vehicle*): wheel i the node \
+                 `wheel_<i>` over its `hub_<i>`, seat id the socket `socket_seat_<id>` with its \
+                 `socket_camera_<id>`, the collision shapes `*_collider` nodes. A missing or \
+                 extra node is a sentence in `problems` naming the nearest valid name, and the \
+                 verdict is `drawn_with_problems`; a model without the vehicle's nodes is still \
+                 a model. Left out, nothing of the kind is checked.",
+            ),
         ],
         "{file, verdict, readable, triangles, bounds, nodes, nodes_total, sockets, clips, lod, \
-         skins, materials, extensions, joint_map, problems, notes, picture?: {mime, base64 | \
-         path, bytes, width, height, camera, problems} | {skipped}}",
+         skins, materials, extensions, joint_map, problems, notes, vehicle?: {wheels: [{index, \
+         wheel, hub}], seats: [{id, seat, camera}], colliders, problems, notes}, picture?: \
+         {mime, base64 | path, bytes, width, height, camera, problems} | {skipped}}",
         json!({"path": "examples/characters/mannequin.glb"}),
     )]
 }
 
+/// The `vehicle` parameter of a command that checks or imports a model for a vehicle: the
+/// `vehicle` component as `vehicle.add` takes it, read into what a check needs (how many
+/// wheels, and the seats' ids); the component's other fields are the component's own and are
+/// not read here. `None` when the parameter is left out. `command` names the owner in a
+/// refusal, which names the parameter.
+pub(crate) fn vehicle_shape(command: &str, p: &Fields) -> Result<Option<VehicleShape>, String> {
+    let Some(given) = p.get("vehicle") else {
+        return Ok(None);
+    };
+    let owner = format!("{command}: `vehicle`");
+    let v = Fields::new(&owner, "field", Some(given), &VEHICLE_FIELDS).map_err(strip_owner)?;
+    // A key of the component is named as the parameter's, as the other sentences here are.
+    let mine = |e: String| {
+        e.strip_prefix(&format!("{}: ", v.owner()))
+            .unwrap_or(&e)
+            .replace("`wheels`", "`vehicle.wheels`")
+            .replace("`seats`", "`vehicle.seats`")
+            .to_string()
+    };
+    let wheels = v.array("wheels").map_err(mine)?.ok_or_else(|| {
+        "`vehicle.wheels` is missing: give the component's wheels, at least one, as \
+                 `vehicle.add` takes them, such as [{\"position\": [0.8, 0, -1.3]}]"
+            .to_owned()
+    })?;
+    if wheels.is_empty() {
+        return Err("`vehicle.wheels` is empty: a vehicle has at least one wheel".to_string());
+    }
+    if wheels.len() > VEHICLE_WHEELS_MAX {
+        return Err(format!(
+            "`vehicle.wheels` lists {} wheels; a vehicle has at most {VEHICLE_WHEELS_MAX}",
+            wheels.len()
+        ));
+    }
+    for (index, wheel) in wheels.iter().enumerate() {
+        if !wheel.is_object() {
+            return Err(format!(
+                "`vehicle.wheels[{index}]` must be an object, got {}",
+                describe(wheel)
+            ));
+        }
+    }
+    let mut seats: Vec<String> = Vec::new();
+    if let Some(list) = v.array("seats").map_err(mine)? {
+        if list.len() > VEHICLE_SEATS_MAX {
+            return Err(format!(
+                "`vehicle.seats` lists {} seats; a vehicle has at most {VEHICLE_SEATS_MAX}",
+                list.len()
+            ));
+        }
+        for (index, seat) in list.iter().enumerate() {
+            let at = format!("vehicle.seats[{index}]");
+            let seat = Fields::new(
+                &format!("{command}: `{at}`"),
+                "field",
+                Some(seat),
+                &SEAT_FIELDS,
+            )
+            .map_err(|e| {
+                e.strip_prefix(&format!("{command}: "))
+                    .unwrap_or(&e)
+                    .to_string()
+            })?;
+            let id = match seat.get("id") {
+                None | Some(Value::Null) => {
+                    return Err(format!(
+                        "`{at}.id` is missing: give each seat its own id, such as \"driver\""
+                    ));
+                }
+                Some(Value::String(id)) if !id.trim().is_empty() => id.clone(),
+                Some(Value::String(_)) => {
+                    return Err(format!(
+                        "`{at}.id` is empty; give each seat its own id, such as \"driver\""
+                    ));
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "`{at}.id` must be a string, got {}",
+                        describe(other)
+                    ));
+                }
+            };
+            seats.push(id);
+        }
+    }
+    Ok(Some(VehicleShape {
+        wheels: wheels.len(),
+        seats,
+    }))
+}
+
 impl Host {
-    /// `model.check {path, picture?, width?, height?}`.
+    /// `model.check {path, picture?, picture_path?, width?, height?, vehicle?}`.
     pub(crate) fn model_check(&mut self, p: &Fields) -> Result<Value, String> {
         let given = p.required_str("path").map_err(strip_owner)?;
         let picture = p.bool("picture").map_err(strip_owner)?.unwrap_or(false);
@@ -99,7 +222,13 @@ impl Host {
                 .find(|(path, _)| path == rel)
                 .map(|(_, bytes)| bytes.clone())
         };
-        let report = model_check::check(&bytes, &resource, map.as_deref(), given);
+        let vehicle = vehicle_shape(MODEL_CHECK, p)?;
+        let report = match &vehicle {
+            Some(shape) => {
+                model_check::check_as_vehicle(&bytes, &resource, map.as_deref(), shape, given)
+            }
+            None => model_check::check(&bytes, &resource, map.as_deref(), given),
+        };
         let mut out = report.to_json();
         if picture && let Some(object) = out.as_object_mut() {
             let (mut drawn, png) =
