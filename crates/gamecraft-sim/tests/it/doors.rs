@@ -1027,6 +1027,42 @@ fn a_self_closing_door_never_closes_before_the_behaviour_that_opened_it_passed()
 }
 
 #[test]
+fn a_self_closing_door_waits_no_longer_for_a_behaviour_that_went_away() {
+    // The patrol asked the door open and then was driven away from it: the door waits for it
+    // only while it is near the door, and closes by itself.
+    let mut world = flat_world(0.0);
+    let door = doorway(&mut world, self_closing(false, 0.5));
+    let hero = patrol_through(&mut world, "hero", [0.0, 0.0, 1.5], -2.0, false);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    sim.set_walk(hero, walk_through(door, 1.0)).unwrap();
+    for _ in 0..200 {
+        sim.step(1);
+        if sim.door(door).unwrap().asked_by == Some(hero) {
+            break;
+        }
+    }
+    assert_eq!(sim.door(door).unwrap().asked_by, Some(hero));
+    sim.take_events();
+    // Driven back along the way it came, past the door's reach.
+    sim.set_input(hero, walk(180.0)).unwrap();
+    let mut closed = None;
+    for tick in 0..300 {
+        sim.step(1);
+        if door_event(&sim.take_events(), "door_closed").is_some() {
+            closed = Some(tick);
+            break;
+        }
+    }
+    let closed = closed.expect("the door closed by itself once the hero went away");
+    assert!(pos(&sim, hero)[2] > 2.0, "{:?}", pos(&sim, hero));
+    // Asked in the first ticks, open 60 later, due 30 after that, the swing back 60.
+    assert!(closed <= 200, "{closed}");
+    assert!(near(sim.door(door).unwrap().angle_deg, 0.0));
+    assert_eq!(sim.door(door).unwrap().closes_in_s, None);
+}
+
+#[test]
 fn a_key_holder_at_a_locked_door_on_its_way_unlocks_it_and_opens_it() {
     let mut world = flat_world(0.0);
     let key = world

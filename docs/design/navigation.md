@@ -468,7 +468,8 @@ character: due, the door waits and says who keeps it (`held_by`, with `closes_in
 nobody stands where the panel sweeps. It also waits for a behaviour that opened the door on
 its way: the door remembers the character and the side it is headed for (`DoorMind::pass`)
 and does not close before its disc is wholly on that side of the closed panel's plane and out
-of the sweep, or the character is gone or down. A character that merely stands in an open
+of the sweep, or the character is gone, down, or went away from the door (farther than `DOOR_REACH_M`
+2 m from its closed pose). A character that merely stands in an open
 doorway is not waited for: the time is up, the panel is held, and closes once the character
 steps out. `door.inspect` and `sim.state` show `close_after_s`, `closes_in_s` and `closes_by`;
 the countdown, the opener waited for and who will close are in the state hash, in a block

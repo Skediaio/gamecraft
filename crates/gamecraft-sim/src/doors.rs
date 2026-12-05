@@ -501,7 +501,7 @@ impl Sim {
     /// from this tick on). It waits, and says who keeps it ([`DoorMind::held_by`]), while a
     /// character stands where the panel sweeps; its own time also waits for the behaviour
     /// that opened it on its way until it passed ([`DoorMind::pass`]), and a behaviour that
-    /// cannot pass anymore (gone, or down) is waited for no longer.
+    /// cannot pass anymore (gone or down) or went away from the door is waited for no longer.
     fn close_when_due(&mut self, id: EntityId) -> bool {
         let Some((door, mind)) = self
             .world
@@ -553,8 +553,9 @@ impl Sim {
 
     /// Whether the behaviour `pass` that opened the door on its way has passed it: `Some`
     /// once its disc is wholly on the far side of the closed panel's plane and out of the
-    /// sweep of the closing panel, `Some(false)` while it is not there yet, and `None` when
-    /// it cannot pass anymore (not a character of the world, or down).
+    /// sweep of the closing panel, `Some(false)` while it is not there yet and still near the
+    /// door (within [`gamecraft_world::limits::DOOR_REACH_M`] of its closed pose), and `None`
+    /// when it is waited for no longer: gone from the world, down, or went away.
     fn opener_passed(
         &self,
         door: &gamecraft_world::Door,
@@ -563,7 +564,13 @@ impl Sim {
     ) -> Option<bool> {
         let entity = self.world.entity(pass.who)?;
         let character = entity.character()?;
-        if entity.is_down() {
+        let [dx, _, dz] = [
+            entity.position[0] - mind.closed.position[0],
+            0.0,
+            entity.position[2] - mind.closed.position[2],
+        ];
+        let away = (dx * dx + dz * dz).sqrt() > gamecraft_world::limits::DOOR_REACH_M;
+        if entity.is_down() || away {
             return None;
         }
         let posture = self.posture_or_default(pass.who);
