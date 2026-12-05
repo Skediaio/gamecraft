@@ -573,3 +573,69 @@ fn bad_parameters_name_the_parameter() {
         &["entity", "character"],
     );
 }
+
+/// A profile whose widgets read the world's variables: a text and a bar of two number
+/// variables, a text of a variable that does not exist and one of a variable that is not a
+/// number; its format names a variable too.
+fn var_profile(s: &mut Session) {
+    let text = json!({"gamecraft_hud": 1, "id": "vars", "widgets": [
+        {"kind": "text", "bind": "var.balls_left", "format": "{} left, {var.share}"},
+        {"kind": "bar", "bind": "var.share", "range": [0, 1], "length": 0.2},
+        {"kind": "text", "bind": "var.nothing", "format": "{}"},
+        {"kind": "text", "bind": "var.word", "format": "{}"}]})
+    .to_string();
+    let profile = Profile::parse(&text, "vars.json").unwrap();
+    s.set_hud_catalog(HudCatalog {
+        profiles: vec![HudEntry {
+            profile: Arc::new(profile),
+            pack: Some("t".into()),
+        }],
+        default: Some("vars".into()),
+    });
+}
+
+/// `var.<name>` reads the number variable `<name>` of the world: the running world's while it
+/// plays, the document's otherwise; a variable that is not there or not a number reads null
+/// and its widget is not drawn.
+#[test]
+fn a_var_binding_reads_a_number_variable_of_the_world() {
+    let mut s = range();
+    for (name, value) in [
+        ("balls_left", json!(3)),
+        ("share", json!(0.5)),
+        ("word", json!("hi")),
+    ] {
+        s.run("var.set", &json!({"name": name, "value": value}))
+            .unwrap();
+    }
+    var_profile(&mut s);
+    let list = widgets(&mut s, "vars");
+    let balls = widget(&list, "text", "var.balls_left");
+    assert_eq!(balls["value"], json!(3.0));
+    assert_eq!(balls["text"], json!("3 left, 0.5"));
+    assert_eq!(balls["drawn"], json!(true));
+    assert_eq!(widget(&list, "bar", "var.share")["value"], json!(0.5));
+    let nothing = widget(&list, "text", "var.nothing");
+    assert_eq!(nothing["value"], Value::Null);
+    assert_eq!(nothing["drawn"], json!(false));
+    let word = widget(&list, "text", "var.word");
+    assert_eq!(
+        word["value"],
+        Value::Null,
+        "a text variable is not a number"
+    );
+    assert_eq!(word["drawn"], json!(false));
+    // While it plays the running world's variables are read, which a command changes.
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run("var.set", &json!({"name": "balls_left", "add": -1}))
+        .unwrap();
+    let list = widgets(&mut s, "vars");
+    assert_eq!(widget(&list, "text", "var.balls_left")["value"], json!(2.0));
+    s.run("sim.stop", &json!({})).unwrap();
+    assert_eq!(
+        widget(&widgets(&mut s, "vars"), "text", "var.balls_left")["value"],
+        json!(3.0),
+        "not kept: the document's again"
+    );
+}
