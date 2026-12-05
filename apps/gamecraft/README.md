@@ -264,8 +264,9 @@ It serves the build, opens it in headless Chromium on WebGPU (`--enable-unsafe-w
 --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist`, and flags that keep a
 background page's frames running), waits for 60 frames, holds W for two seconds, and fails on
 console errors, WebGPU validation messages, a panic, the page's error card, a canvas that is
-not the window's size, or a walk that changes nothing. It writes `out/window-browser.png` and
-`out/window-browser-walked.png`.
+not the window's size, or a walk that changes nothing. A file the page asked for and the build
+has not is a console error too (a 404), and the check names the file. It writes
+`out/window-browser.png` and `out/window-browser-walked.png`.
 
 `--software-gpu` is for a machine without a GPU, as in CI (the `browser-smoke` job of
 `.github/workflows/ci.yml`): Chromium then draws everything with SwiftShader, a frame every

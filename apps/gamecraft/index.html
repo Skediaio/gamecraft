@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GameCraft</title>
+  <!-- A web export (xtask/src/export/web.rs) puts a meta tag under the title that names the
+       marker of the game the page starts; this page bundles no game and asks for nothing. -->
   <link rel="icon" href="data:,">
   <!-- The window's binary built for wasm32 (README.md); the page starts it once WebGPU is checked. -->
   <link data-trunk rel="rust" data-bin="gamecraft" data-wasm-opt="z" />

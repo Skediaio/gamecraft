@@ -17,7 +17,7 @@
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
 //! - [`bundled`] (native) reads the marker of a game an export put beside the program, which
 //!   the window opens when no world is given; the page in a browser reads the same marker
-//!   itself (`web`).
+//!   itself (`web`), which the page's head names.
 //! - [`heightmap`] loads the ground the same way (the tiles of the world's heightmap), and
 //!   [`limited`] keeps a few futures in flight at a time for it, with plain `std`.
 //!

@@ -5436,6 +5436,13 @@ made with GameCraft, not only of the engine's own apps). Decisions:
   remains the command line. The engine has no new command: the export drives the release
   `gamecraft-cli` over `serve` (`project.open`, `asset.credits`, `project.export`), so the
   export cannot know a rule the engine does not.
+  In the browser the page says so itself (2026-12-05): a web export puts `<meta
+  name="gamecraft-game" content="game.gamecraft.json">` in the page's head, and the window asks
+  for the marker only when the page names one. Until then the window's own page asked every
+  time for a marker beside it, which a plain build does not have: the browser logged the 404 as
+  a console error, and the `browser-smoke` job of the release gate of `v0.1.0-showcase.28`
+  failed on it. A marker the page names and the server does not have is a broken bundle, told
+  as an error naming the file.
 - **Checked before and after.** The project is opened with the checks of `project.open`
   before anything is copied; a missing licence record or a failing pack is an error naming
   the file. The bundle is then written apart, opened again with the engine from inside it,
