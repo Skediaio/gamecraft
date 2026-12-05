@@ -48,6 +48,8 @@ fn component_json(body: &Body) -> Value {
         "mass_kg": body.mass_kg,
         "friction": body.friction,
         "restitution": body.restitution,
+        "events": body.events,
+        "events_above_impulse_ns": body.events_above_impulse_ns,
     })
 }
 
@@ -141,9 +143,23 @@ fn add_spec() -> CommandSpec {
                 "Restitution, 0 (no bounce) to 1 (bounces back to where it fell from); left \
                  out, 0.",
             ),
+            param(
+                "events",
+                T::Boolean,
+                "Whether its contacts raise `hit` events (a body's, with `impulse_ns` and no \
+                 projectile) on the tick a contact begins; left out, false.",
+            ),
+            param(
+                "events_above_impulse_ns",
+                T::Number,
+                "The normal impulse, newton-seconds, a contact must carry in its first tick \
+                 for that event: 0 to 1e9; left out, 50 (a body put down gently is silent).",
+            )
+            .unit("N·s"),
         ],
         "{entity, body: {mass_kg: number | null, friction: number | null, restitution: number | \
-         null}}: the component as it is now (null: the default)",
+         null, events: boolean, events_above_impulse_ns: number | null}}: the component as it \
+         is now (null: the default)",
         json!({"entity": "Crate", "mass_kg": 20}),
     )
 }
@@ -163,6 +179,12 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.f64("restitution")? {
         body.restitution = Some(v);
+    }
+    if let Some(v) = p.bool("events")? {
+        body.events = v;
+    }
+    if let Some(v) = p.f64("events_above_impulse_ns")? {
+        body.events_above_impulse_ns = Some(v);
     }
     match edit.world.entity_mut(id) {
         Some(entity) => entity.set_component(Component::Body(body.clone())),

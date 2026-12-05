@@ -5695,3 +5695,143 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
 }
+
+/// The window finds the ground under a character's foot as the engine's queries do
+/// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
+/// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground
+/// through a shape that is not solid, nothing within a metre of the ground, and nothing
+/// without a terrain.
+#[test]
+fn the_window_finds_the_ground_under_a_foot() {
+    use crate::game::ground_under;
+    use gamecraft_render::foot_ik::GroundUnderFoot;
+    use gamecraft_world::{HeightField, Shape, ShapeKind};
+
+    fn under(
+        world: &World,
+        stander: EntityId,
+        heights: Option<&HeightField>,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Option<GroundUnderFoot> {
+        ground_under(
+            world,
+            heights,
+            None,
+            world.entity(stander).unwrap(),
+            &[[x as f32, y as f32, z as f32]],
+        )
+        .feet
+        .into_iter()
+        .next()?
+    }
+
+    let slope = 20.0_f64.to_radians();
+    let (tan, s, c) = (slope.tan(), slope.sin(), slope.cos());
+    let half = 32.0;
+    let sloped = Terrain::new(
+        2.0 * half,
+        1.0,
+        TerrainSource::Grid {
+            cols: 2,
+            rows: 2,
+            heights: vec![-half * tan, half * tan, -half * tan, half * tan].into(),
+        },
+    );
+    let sloped_heights: HeightField = sloped.build().unwrap();
+    let flat = Terrain::new(64.0, 1.0, TerrainSource::Flat { height_m: 0.0 });
+    let flat_heights: HeightField = flat.build().unwrap();
+    let mut world = World::new("feet", 1);
+    world.terrain = Some(sloped);
+    let stander = world
+        .add_entity(EntityDraft {
+            name: "Stander".into(),
+            position: [0.0; 3],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    for (name, position, size, solid) in [
+        ("step", [0.3, 0.0, 0.0], [0.6, 0.3, 0.6], true),
+        ("wall", [-2.0, 0.0, 0.0], [0.6, 2.0, 0.6], true),
+        ("curtain", [3.0, 0.5, 0.0], [0.6, 1.0, 0.6], false),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position,
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size,
+                    solid,
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let ankle = 0.079_f64;
+
+    // Across the slope (a metre to the side of the step and the wall): the left foot
+    // downhill, the right foot uphill; the slope's height under each, over the entity's
+    // position (the origin), and its normal.
+    for (x, sign) in [(-0.208, -1.0), (0.208, 1.0)] {
+        let found = under(&world, stander, Some(&sloped_heights), x, ankle, 1.0)
+            .expect("the slope under the foot");
+        assert!(
+            (f64::from(found.height_m) - x * tan).abs() < 1e-3,
+            "{found:?}"
+        );
+        assert!(f64::from(found.height_m) * sign > 0.0, "{found:?}");
+        let n = found.normal.map(f64::from);
+        assert!(
+            (n[0] + s).abs() < 1e-5 && (n[1] - c).abs() < 1e-5 && n[2].abs() < 1e-5,
+            "{found:?}"
+        );
+    }
+
+    // On flat ground with the step, the wall and the curtain: the ray starts a step's height
+    // over the ankle, so a foot below the top of the step finds it.
+    world.terrain = Some(flat);
+    let flat = Some(&flat_heights);
+    let top = under(&world, stander, flat, 0.208, ankle, -0.004);
+    assert_eq!(top.map(|g| g.height_m), Some(0.3), "the top of the step");
+    assert_eq!(top.map(|g| g.normal), Some([0.0, 1.0, 0.0]));
+    let level = |at: Option<GroundUnderFoot>| at.map(|g| f64::from(g.height_m));
+    assert!(
+        level(under(&world, stander, flat, -0.208, ankle, -0.004)).is_some_and(|h| h.abs() < 1e-6)
+    );
+    // Inside the wall: the ray starts inside the solid, a hit at no distance: nothing.
+    let inside = under(&world, stander, flat, -2.0, ankle, 0.0);
+    assert!(inside.is_none(), "{inside:?}");
+    // Through the curtain, which is not solid: the ground below it.
+    let through = under(&world, stander, flat, 3.0, ankle, 0.0);
+    assert!(
+        level(through).is_some_and(|h| h.abs() < 1e-6),
+        "{through:?}"
+    );
+    // Far above the ground: nothing within the reach.
+    let far = under(&world, stander, flat, 0.0, 2.0, 0.0);
+    assert!(far.is_none(), "{far:?}");
+    // Without the terrain there is nothing under the flat ground.
+    let none = under(&world, stander, None, -0.208, ankle, -0.004);
+    assert!(none.is_none(), "{none:?}");
+    // Both feet at once: one entry per ankle, in order (the step's top, then the ground).
+    let both = ground_under(
+        &world,
+        flat,
+        None,
+        world.entity(stander).unwrap(),
+        &[
+            [0.208, ankle as f32, -0.004],
+            [-0.208, ankle as f32, -0.004],
+        ],
+    );
+    assert_eq!(both.feet.len(), 2, "{both:?}");
+    assert!(
+        (both.feet[0].unwrap().height_m - 0.3).abs() < 1e-6,
+        "{both:?}"
+    );
+    assert!(both.feet[1].unwrap().height_m.abs() < 1e-6, "{both:?}");
+}

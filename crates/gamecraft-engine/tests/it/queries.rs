@@ -714,6 +714,10 @@ fn species_list_filters() {
 #[test]
 fn component_list_describes_every_component_and_its_examples_parse() {
     let mut s = example();
+    // The collision example names layers: the document gets them (not a command's doing).
+    let mut world = s.document().clone();
+    world.physics = Some(gamecraft_world::Layers::of(&["props", "fx"]));
+    s.replace_document(world);
     let r = s.run("component.list", &json!({})).unwrap();
     let list = r["components"].as_array().unwrap();
     let types: Vec<&str> = list.iter().map(|c| c["type"].as_str().unwrap()).collect();
@@ -745,7 +749,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "audio_zone",
             "item",
             "magazine",
-            "container"
+            "container",
+            "collision"
         ]
     );
     for c in list {

@@ -9,6 +9,7 @@ use crate::combat::{Behaviour, Health, Launcher, Weapons};
 use crate::decal::Decal;
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
+use crate::layers::Collision;
 use crate::limits::{
     INTERACT_REACH_MAX_M, LIGHT_FLUX_MAX_LM, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M,
     MAX_DROP_MAX_M, MAX_DROP_MIN_M, MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS,
@@ -87,11 +88,14 @@ pub enum Component {
     Container(Container),
     /// An off-mesh link: a ladder or a vault between two points of the navigation mesh.
     NavLink(NavLink),
+    /// On which collision layer the entity's colliders are and which layers they collide
+    /// with.
+    Collision(Collision),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 26] = [
+    pub const KINDS: [&'static str; 27] = [
         "shape",
         "plant",
         "character",
@@ -118,12 +122,13 @@ impl Component {
         "item",
         "magazine",
         "container",
+        "collision",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
-    /// `body`, `audio_zone`, `item`, `magazine` or `container`),
+    /// `body`, `audio_zone`, `item`, `magazine`, `container` or `collision`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -153,6 +158,7 @@ impl Component {
             Component::Magazine(_) => "magazine",
             Component::Container(_) => "container",
             Component::NavLink(_) => "nav_link",
+            Component::Collision(_) => "collision",
         }
     }
 
@@ -185,6 +191,7 @@ impl Component {
             Component::Magazine(m) => m.validate(ctx),
             Component::Container(c) => c.validate(ctx),
             Component::NavLink(l) => l.validate(ctx),
+            Component::Collision(c) => c.validate(ctx),
         }
     }
 }
