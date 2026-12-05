@@ -124,14 +124,14 @@ pub const SURFACE_PROBE_UP_M: f64 = 0.5;
 /// How far below a character's feet the probe for the surface under them reaches, metres: a
 /// character at the rim of a ledge still finds the ground.
 pub const SURFACE_PROBE_DOWN_M: f64 = 2.0;
-/// How long a sound stays in what [`crate::Sim::audible`] keeps, at most: thirty seconds, the
-/// arrival of a 200 dB shot anywhere it could be heard.
+/// How long a sound stays in what [`crate::Sim::audible`] keeps, at most: thirty seconds, by
+/// which a sound of 200 dB has reached the farthest ear that could notice it.
 pub const AUDIBLE_MAX_TICKS: u64 = 1800;
 /// Most sounds kept for [`crate::Sim::audible`]: the oldest go first.
 pub const MAX_AUDIBLE_SOUNDS: usize = 16_384;
-/// The widest range a sound's level could be noticed at, metres: 200 dB is under the
-/// threshold long before.
-const AUDIBLE_RANGE_MAX_M: f64 = 100_000.0;
+/// The bound the range of a sound is sought below, metres: where the air takes nothing a
+/// sound of 200 dB is noticed to 100 000 km, and nothing is louder.
+const AUDIBLE_RANGE_MAX_M: f64 = 1_000_000_000.0;
 /// How close, in ticks, a travel time must be to a whole number of ticks to be that exactly:
 /// sums of tick lengths and of the speed of sound are not exact.
 const TICK_EPSILON: f64 = 1e-9;
@@ -377,13 +377,13 @@ pub(crate) struct Flyby {
 /// ear in that stretch of its flight.
 ///
 /// It is given out in the stretch in which the round is at its nearest: the closest point of
-/// the stretch's chord lies within the stretch (the round came at the ear and leaves it), or
-/// the round stopped there (`ended`: it hit, or its flight is over) within the distance. A
-/// round that is still coming (its closest point lies beyond `to`) passes later; one that
-/// leaves from the start (an ear behind the muzzle) never does. Sub- or supersonic alike.
-/// The hiss starts where the round is nearest and reaches the ear `miss / c` seconds later.
-/// `None` for a distance that is not a positive number, a stretch of no length, numbers that
-/// are not, and a round that passes farther than `within_m`.
+/// the stretch's chord lies within the stretch (the round came at the ear and leaves it). A
+/// round that is still coming (its closest point lies beyond `to`) passes later, and one that
+/// stopped before it was nearest never does: what is heard then is its impact. One that leaves
+/// from the start (an ear behind the muzzle) never does. Sub- or supersonic alike. The hiss
+/// starts where the round is nearest and reaches the ear `miss / c` seconds later. `None` for a
+/// distance that is not a positive number, a stretch of no length, numbers that are not, and a
+/// round that passes farther than `within_m`.
 pub(crate) fn flyby_on_segment(
     ear: [f64; 3],
     from: [f64; 3],
@@ -391,7 +391,6 @@ pub(crate) fn flyby_on_segment(
     t_from_s: f64,
     t_to_s: f64,
     within_m: f64,
-    ended: bool,
 ) -> Option<Flyby> {
     if !(within_m.is_finite() && within_m > 0.0) || !ear.iter().all(|c| c.is_finite()) {
         return None;
@@ -409,13 +408,12 @@ pub(crate) fn flyby_on_segment(
     // How far along the path, from `from`, the ear's closest point lies.
     let along =
         (ear[0] - from[0]) * unit[0] + (ear[1] - from[1]) * unit[1] + (ear[2] - from[2]) * unit[2];
-    if !(along.is_finite()) || along < 0.0 {
+    // At or beyond the stretch's end the round is still coming or stopped short: it did not
+    // pass here (the next stretch gives it out where it is nearest, at its start).
+    if !along.is_finite() || !(0.0..length).contains(&along) {
         return None;
     }
-    if along >= length && !ended {
-        return None;
-    }
-    let nearest = along.min(length);
+    let nearest = along;
     let point = [
         from[0] + nearest * unit[0],
         from[1] + nearest * unit[1],
@@ -1375,7 +1373,7 @@ mod tests {
     #[test]
     fn a_flyby_is_raised_where_the_round_is_nearest_the_ear() {
         // A round of 300 m/s north, 5 m a tick; the ear 3 m east of the path, level with the
-        // round at the end of the second tick: the closest point of the flight is there.
+        // round at the start of the third tick: the closest point of the flight is there.
         let dt = DT;
         let ear = [3.0, 0.0, -10.0];
         let stretch = |from_z: f64, to_z: f64, t0: f64| {
@@ -1386,7 +1384,6 @@ mod tests {
                 t0 * dt,
                 (t0 + 1.0) * dt,
                 10.0,
-                false,
             )
         };
         // Still coming: the closest point lies beyond the stretch.
@@ -1403,6 +1400,20 @@ mod tests {
         assert!((flyby.at_s - (2.0 * dt + 3.0 / SOUND_SPEED_MPS)).abs() < 1e-12);
         // Gone: the round left from the start of every later stretch.
         assert!(stretch(-15.0, -20.0, 3.0).is_none());
+        // The closest point inside the stretch, wherever it lies: a round that covers its
+        // nearest point half way through a stretch is heard from there, 2.5 ticks in.
+        let mid = flyby_on_segment(
+            ear,
+            [0.0, 0.0, -7.5],
+            [0.0, 0.0, -12.5],
+            2.0 * dt,
+            3.0 * dt,
+            10.0,
+        )
+        .unwrap();
+        assert!((mid.point[2] + 10.0).abs() < 1e-9, "{:?}", mid.point);
+        assert!((mid.miss_m - 3.0).abs() < 1e-9);
+        assert!((mid.at_s - (2.5 * dt + 3.0 / SOUND_SPEED_MPS)).abs() < 1e-12);
         // At 30 m it is beyond the distance; at 9.9 m it is not.
         assert!(
             flyby_on_segment(
@@ -1411,8 +1422,7 @@ mod tests {
                 [0.0, 0.0, -15.0],
                 0.0,
                 dt,
-                10.0,
-                false
+                10.0
             )
             .is_none()
         );
@@ -1423,30 +1433,17 @@ mod tests {
                 [0.0, 0.0, -15.0],
                 0.0,
                 dt,
-                10.0,
-                false
+                10.0
             )
             .is_some()
         );
-        // A round that stops short is at its nearest where it stopped, if that is near.
-        let stopped =
-            flyby_on_segment(ear, [0.0, 0.0, -7.0], [0.0, 0.0, -9.0], 0.0, dt, 10.0, true).unwrap();
-        assert!((stopped.point[2] + 9.0).abs() < 1e-9, "{:?}", stopped.point);
+        // A round that stops short of its nearest point never passed, however near it stopped:
+        // what is heard then is its impact.
+        assert!(flyby_on_segment(ear, [0.0, 0.0, -7.0], [0.0, 0.0, -9.0], 0.0, dt, 10.0).is_none());
         assert!(
-            (stopped.miss_m - 10.0f64.sqrt()).abs() < 1e-9,
-            "{}",
-            stopped.miss_m
+            flyby_on_segment(ear, [0.0, 0.0, -9.9], [0.0, 0.0, -10.0], 0.0, dt, 10.0).is_none()
         );
-        // It started where the round stopped, at the end of its stretch, and travelled the miss.
-        assert!(
-            (stopped.at_s - (dt + 10.0f64.sqrt() / SOUND_SPEED_MPS)).abs() < 1e-9,
-            "{}",
-            stopped.at_s
-        );
-        // Still coming when it stops: nothing passed.
-        assert!(
-            flyby_on_segment(ear, [0.0, 0.0, 0.0], [0.0, 0.0, -5.0], 0.0, dt, 10.0, true).is_none()
-        );
+        assert!(flyby_on_segment(ear, [0.0, 0.0, 0.0], [0.0, 0.0, -5.0], 0.0, dt, 10.0).is_none());
         // Behind the muzzle, no distance, numbers that are not: nothing.
         assert!(
             flyby_on_segment(
@@ -1455,44 +1452,38 @@ mod tests {
                 [0.0, 0.0, -5.0],
                 0.0,
                 dt,
-                10.0,
-                false
+                10.0
             )
             .is_none()
+        );
+        assert!(
+            flyby_on_segment(ear, [0.0, 0.0, -10.0], [0.0, 0.0, -15.0], 0.0, dt, 0.0).is_none()
+        );
+        assert!(
+            flyby_on_segment(ear, [0.0, 0.0, -10.0], [0.0, 0.0, -10.0], 0.0, dt, 10.0).is_none()
+        );
+        assert!(
+            flyby_on_segment(ear, [0.0, 0.0, -10.0], [0.0, 0.0, f64::NAN], 0.0, dt, 10.0).is_none()
         );
         assert!(
             flyby_on_segment(
                 ear,
                 [0.0, 0.0, -10.0],
                 [0.0, 0.0, -15.0],
-                0.0,
+                f64::NAN,
                 dt,
-                0.0,
-                false
+                10.0
             )
             .is_none()
         );
         assert!(
             flyby_on_segment(
-                ear,
-                [0.0, 0.0, -10.0],
-                [0.0, 0.0, -10.0],
-                0.0,
-                dt,
-                10.0,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            flyby_on_segment(
-                [f64::NAN, 0.0, 0.0],
+                [f64::INFINITY, 0.0, -10.0],
                 [0.0, 0.0, -10.0],
                 [0.0, 0.0, -15.0],
                 0.0,
                 dt,
-                10.0,
-                false
+                10.0
             )
             .is_none()
         );
@@ -1516,11 +1507,21 @@ mod tests {
         // A 160 dB shot is noticed to 4.7 km: 13.6 s, 816 ticks, and a second more.
         let until = audible_until(160.0, &s, 10);
         assert!(until > 10 + 60 + 800 && until < 10 + 60 + 830, "{until}");
-        // A walking step, 10 m: a second and a tick.
-        assert_eq!(audible_until(60.0, &s, 10), 10 + 60 + 1);
-        // Under the threshold: a second only; over the cap: the cap.
+        // A walking step, 10 m: 1.7 ticks of travel, so two, and a second.
+        assert_eq!(audible_until(60.0, &s, 10), 10 + 60 + 2);
+        // Under the threshold: a second only. A shot of 200 dB in the default air is noticed
+        // to about 8 km, the air taking 10 dB a kilometre: about 24 seconds; where the air
+        // takes nothing, the cap of thirty seconds is reached.
         assert_eq!(audible_until(30.0, &s, 10), 10 + 60);
-        assert_eq!(audible_until(200.0, &s, 10), 10 + AUDIBLE_MAX_TICKS);
+        let loud = audible_until(200.0, &s, 10) - 70;
+        assert!(loud > 1400 && loud < 1500, "{loud}");
+        let no_air = Sound {
+            air_db_per_km: 0.0,
+            ..Sound::default()
+        };
+        assert_eq!(audible_until(200.0, &no_air, 10), 10 + AUDIBLE_MAX_TICKS);
+        // Just noticed at 100 000 km, where 20 log10 of it has taken 160 dB.
+        assert!((audible_range_m(200.0, &no_air) - 1.0e8).abs() < 1.0);
         assert!((audible_range_m(160.0, &s) - 4660.0).abs() < 150.0);
         assert!(
             (audible_range_m(

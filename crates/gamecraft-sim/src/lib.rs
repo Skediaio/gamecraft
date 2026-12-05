@@ -1112,9 +1112,6 @@ struct FlightStretch {
     /// was at the end of the tick.
     from: [f64; 3],
     to: [f64; 3],
-    /// Whether the round stopped in this stretch: it hit, or its flight is over. Then its
-    /// nearest point to an ear may be where it stopped.
-    ended: bool,
     /// The simulation's time at the start of the tick, seconds: the stretch of flight runs
     /// from it to a tick later. When the round was fired this tick, it is when a sound of the
     /// shot starts.
@@ -1190,7 +1187,6 @@ fn flyby_event(
         stretch.t_from_s,
         stretch.t_from_s + DT,
         sound.flyby_m,
-        stretch.ended,
     )?;
     let (level_db, _) = sound::flyby_at_ear(field, &flyby, calibre_mm, sound, at, |other| {
         Some(other) == who
@@ -3611,7 +3607,6 @@ impl Sim {
                     round: p.id,
                     from,
                     to: hit.unwrap_or(p.position),
-                    ended: !flies,
                     t_from_s,
                     mass_kg: p.mass_kg,
                 });

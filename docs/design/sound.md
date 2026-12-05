@@ -188,9 +188,9 @@ reference round against 140) and falling as a line of sources does. The simulati
 
 - **Who**: a character or the host's ear within `flyby_m` of the path (`sound.set`, 10 m by
   default, 0 to 1000; 0: none). The shooter never hears its own round's.
-- **Where and when**: in the stretch of the round's flight where it is nearest the ear, or
-  the stretch in which it stopped within the distance (it hit, or its flight is over). A round
-  that is still coming passes later; an ear behind the muzzle never hears it. The hiss starts
+- **Where and when**: in the stretch of the round's flight where it is nearest the ear. A
+  round that is still coming passes later; one that stops before it is nearest never does
+  (what is heard then is its impact); an ear behind the muzzle never hears it. The hiss starts
   where the round is nearest and reaches the ear `miss / 343` seconds later: a round of
   900 m/s passing 3 m from an ear 600 m downrange is heard 9 ms after it passes, a breath
   after its crack.
@@ -631,8 +631,8 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
   `at` within 60 ticks either side of it, in the order they arrive, from every sound still on
   its way (a shot 686 m away arrives two seconds later, at the 120th tick after its own); the
   answer then has `at_tick`, `from_tick` and `to_tick`. A sound stays listed until it has
-  reached every ear that could notice it in the open (at most 30 seconds: a 200 dB shot at
-  10 km), so an arrival can be asked for after the fact. It is the same rule the characters
+  reached every ear that could notice it in the open (at most 30 seconds: a 200 dB shot, in
+  air that takes nothing, to 100 000 km), so an arrival can be asked for after the fact. It is the same rule the characters
   hear by. `world.inspect` shows the settings (`sound`, null without any).
 
 ## The state hash, the journal
