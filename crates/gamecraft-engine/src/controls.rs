@@ -1370,7 +1370,7 @@ pub const ACTIONS: &[Action] = &[
     ),
     action(
         "look_x",
-        "Look left and right (pixels right)",
+        "Look left and right",
         Group::View,
         Kind::Relative,
         Output::Input,
@@ -1382,7 +1382,7 @@ pub const ACTIONS: &[Action] = &[
     ),
     action(
         "look_y",
-        "Look up and down (pixels down)",
+        "Look up and down",
         Group::View,
         Kind::Relative,
         Output::Input,
