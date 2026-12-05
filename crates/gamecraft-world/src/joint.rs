@@ -162,18 +162,18 @@ pub struct Joint {
     /// What it lets the two bodies do, with the numbers of its own.
     #[serde(flatten)]
     pub kind: JointKind,
-    /// The entity whose body is the other side, by id. Left out: the world, and
-    /// `other_anchor` is a point of the world. Not written when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The entity whose body is the other side, by id. Left out (written `null`): the world,
+    /// and `other_anchor` is a point of the world.
+    #[serde(default)]
     pub other: Option<EntityId>,
     /// The joint's point in this entity's own frame, metres (its base is the origin): the
     /// hinge's axis, the anchor of a rope. Default `[0, 0, 0]`; written only when not 0.
     #[serde(default, skip_serializing_if = "is_zero_vec")]
     pub anchor: [f64; 3],
     /// The joint's point in the other entity's own frame, metres, or in the world when there
-    /// is no other entity. Left out: the point that meets `anchor` where the two stand when
-    /// the joint is made, so nothing jumps. Not written when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// is no other entity. Left out (written `null`): the point that meets `anchor` where the
+    /// two stand when the joint is made, so nothing jumps.
+    #[serde(default)]
     pub other_anchor: Option<[f64; 3]>,
 }
 

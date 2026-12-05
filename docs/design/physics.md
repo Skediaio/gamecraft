@@ -577,10 +577,11 @@ measures and carries. Angles in degrees at the commands, radians in the adapter.
 - **Made where the bodies stand.** The simulation makes a joint the first time it sees it:
   satisfied at the poses of that moment, its second frame derived from the first
   (`frame2 = R2^-1 R1 frame1`), so nothing snaps and a hinge's angle, a slider's offset and a
-  cone's swing are 0 there. `other_anchor` left out is the point that meets `anchor`. The
-  library counts body 2 relative to body 1, so the joint's own entity is its second body and
-  the other (or the world) its first: a door's angle and its motor's turn are the door's,
-  relative to what holds it.
+  cone's swing are 0 there. `other_anchor` left out (`null` in the document, as a component
+  writes an optional field it has not) is the point that meets `anchor`. The library counts
+  body 2 relative to body 1, so the joint's own entity is its second body and the other (or
+  the world) its first: a door's angle and its motor's turn are the door's, relative to what
+  holds it.
 - **The world is a fixed body.** This version of the library has no joint to the world
   (`ImpulseJointSet::insert` takes two handles), so the adapter makes one fixed body at the
   origin, without a collider, when the first joint to the world is, and every such joint holds

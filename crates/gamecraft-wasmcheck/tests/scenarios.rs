@@ -784,17 +784,17 @@ fn tick_scripts_checkpoint_each_tick() {
 /// Rapier version moves (the root `Cargo.toml`) or when joints, the body commands or the tick
 /// change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
 const JOINTS_HASHES: [&str; 11] = [
-    "65fa242985b03edd",
-    "54cbe3b4aeeee3d8",
-    "56f359d177a2ad56",
-    "daed12b86b9087f3",
-    "cdb44c293fb510ed",
-    "c7305bdb4ba05e56",
-    "e0b559d7e706945e",
-    "ea7ea88d1a5cb673",
-    "81a60e0a36ba13fc",
-    "1ff525de6d123d5e",
-    "b24ffed303fcb5b2",
+    "6defb18156c884d5",
+    "3bf26e3d23cc8100",
+    "91e647e9307d220e",
+    "8f98cc87d239de80",
+    "a152a74488d65b0e",
+    "4772b1d586ec4aad",
+    "fe2010c09b93a9a9",
+    "16e9f202f43882b8",
+    "437aa7504b4d8163",
+    "e643a6cf54e7d3b9",
+    "daf250d433bb9edd",
 ];
 
 #[test]

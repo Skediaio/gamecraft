@@ -750,7 +750,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "item",
             "magazine",
             "container",
-            "collision"
+            "collision",
+            "joint"
         ]
     );
     for c in list {
@@ -795,8 +796,12 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             continue;
         }
         let mut components = Vec::new();
-        if c["type"] == json!("body") {
+        if c["type"] == json!("body") || c["type"] == json!("joint") {
             components.push(json!({"type": "shape", "kind": "box"}));
+            if c["type"] == json!("joint") {
+                // A joint needs the entity's body.
+                components.push(json!({"type": "body"}));
+            }
         }
         components.push(example);
         s.run(

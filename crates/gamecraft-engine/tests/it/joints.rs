@@ -115,7 +115,7 @@ fn joint_add_set_and_remove_are_edits_of_the_document() {
     assert!(
         same(
             &crate_joint(&mut s).unwrap(),
-            &json!({"kind": "revolute", "axis": [0, 1, 0], "limits_deg": [0, 90], "motor": {"target_dps": 45, "max_torque_nm": 30}})
+            &json!({"kind": "revolute", "other": null, "other_anchor": null, "axis": [0, 1, 0], "limits_deg": [0, 90], "motor": {"target_dps": 45, "max_torque_nm": 30}})
         ),
         "{}",
         crate_joint(&mut s).unwrap()

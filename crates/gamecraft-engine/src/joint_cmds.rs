@@ -443,7 +443,7 @@ fn add_spec() -> CommandSpec {
             .unit("m"),
         ],
         &format!("{{entity, joint: {JOINT_DOC}}}"),
-        json!({"entity": "Crate", "kind": "fixed"}),
+        json!({"entity": "Crate", "kind": "revolute", "axis": [0, 1, 0], "limits_deg": [0, 90]}),
     )
 }
 

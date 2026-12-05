@@ -361,6 +361,17 @@ fn every_world_command_acts_on_the_running_world() {
             s.run("body.add", &serde_json::json!({"entity": "Crate"}))
                 .unwrap();
         }
+        if name.starts_with("joint.") {
+            // Their examples joint the example world's crate, which has no body and no
+            // joint: it gets both first.
+            s.run("body.add", &serde_json::json!({"entity": "Crate"}))
+                .unwrap();
+            s.run(
+                "joint.add",
+                &serde_json::json!({"entity": "Crate", "kind": "fixed"}),
+            )
+            .unwrap();
+        }
         let doc = s.document().clone();
         let running = s.live().unwrap().world().clone();
         let (rev, view) = (s.revision(), s.view_revision());

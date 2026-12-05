@@ -53,12 +53,16 @@ fn a_joint_is_read_and_written_like_every_component() {
         Component::Joint(Joint::to_world(JointKind::Fixed(Fixed {}))).kind(),
         "joint"
     );
-    // Everything left out is left out of the text: a fixed joint to the world, at the base.
+    // The base is left out of the text; the two sides are written, `null` for the world: a
+    // fixed joint to the world, at the base.
     let json = serde_json::to_string(&Component::Joint(Joint::to_world(JointKind::Fixed(
         Fixed {},
     ))))
     .unwrap();
-    assert_eq!(json, r#"{"type":"joint","kind":"fixed"}"#);
+    assert_eq!(
+        json,
+        r#"{"type":"joint","kind":"fixed","other":null,"other_anchor":null}"#
+    );
     // Each kind with its own numbers.
     let cases: [(Component, &str); 5] = [
         (
@@ -76,28 +80,28 @@ fn a_joint_is_read_and_written_like_every_component() {
                     EntityId(7),
                 )
             }),
-            r#"{"type":"joint","kind":"revolute","axis":[0.0,1.0,0.0],"limits_deg":[-15.0,90.0],"motor":{"target_dps":45.0,"max_torque_nm":20.0},"other":7,"anchor":[0.0,1.0,0.0]}"#,
+            r#"{"type":"joint","kind":"revolute","axis":[0.0,1.0,0.0],"limits_deg":[-15.0,90.0],"motor":{"target_dps":45.0,"max_torque_nm":20.0},"other":7,"anchor":[0.0,1.0,0.0],"other_anchor":null}"#,
         ),
         (
             Component::Joint(Joint::to_world(JointKind::Prismatic(Prismatic {
                 axis: [0.0, 0.0, -1.0],
                 limits_m: Some([0.0, 0.6]),
             }))),
-            r#"{"type":"joint","kind":"prismatic","axis":[0.0,0.0,-1.0],"limits_m":[0.0,0.6]}"#,
+            r#"{"type":"joint","kind":"prismatic","axis":[0.0,0.0,-1.0],"limits_m":[0.0,0.6],"other":null,"other_anchor":null}"#,
         ),
         (
             Component::Joint(Joint::to_world(JointKind::Spherical(Spherical {
                 cone_deg: Some(30.0),
                 axis: Some([0.0, 1.0, 0.0]),
             }))),
-            r#"{"type":"joint","kind":"spherical","cone_deg":30.0,"axis":[0.0,1.0,0.0]}"#,
+            r#"{"type":"joint","kind":"spherical","cone_deg":30.0,"axis":[0.0,1.0,0.0],"other":null,"other_anchor":null}"#,
         ),
         (
             Component::Joint(Joint::to_world(JointKind::Distance(Distance {
                 min_m: Some(1.0),
                 max_m: 2.5,
             }))),
-            r#"{"type":"joint","kind":"distance","min_m":1.0,"max_m":2.5}"#,
+            r#"{"type":"joint","kind":"distance","min_m":1.0,"max_m":2.5,"other":null,"other_anchor":null}"#,
         ),
         (
             Component::Joint(Joint {
@@ -107,7 +111,7 @@ fn a_joint_is_read_and_written_like_every_component() {
                     max_m: 2.0,
                 }))
             }),
-            r#"{"type":"joint","kind":"distance","max_m":2.0,"other_anchor":[0.0,2.0,0.0]}"#,
+            r#"{"type":"joint","kind":"distance","max_m":2.0,"other":null,"other_anchor":[0.0,2.0,0.0]}"#,
         ),
     ];
     for (component, text) in cases {

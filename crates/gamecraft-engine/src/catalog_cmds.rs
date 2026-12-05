@@ -1549,7 +1549,7 @@ const KINDS: &[Kind] = &[
                   away takes the joint along.",
         fields: JOINT_FIELDS,
         minimal: || json!({"type": "joint", "kind": "fixed"}),
-        example: || json!({"type": "joint", "kind": "revolute", "other": 3, "anchor": [-0.5, 0.0, 0.0], "other_anchor": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "limits_deg": [0.0, 90.0], "motor": {"target_dps": 45.0, "max_torque_nm": 30.0}}),
+        example: || json!({"type": "joint", "kind": "revolute", "anchor": [-0.5, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "limits_deg": [0.0, 90.0], "motor": {"target_dps": 45.0, "max_torque_nm": 30.0}}),
     },
 ];
 
@@ -1855,7 +1855,13 @@ mod tests {
                 .filter(|f| !keys.contains(f))
                 .collect();
             let example = (kind.example)();
-            for field in &unset {
+            // A joint's kinds refuse each other's fields (`docs/design/physics.md`,
+            // *Joints*), so no example shows them all: the fields of the kinds the example
+            // is not of are documented with the kind that takes them, and shown by none.
+            let of_another_kind = |field: &str| {
+                kind.kind == "joint" && matches!(field, "limits_m" | "cone_deg" | "min_m" | "max_m")
+            };
+            for field in unset.iter().filter(|f| !of_another_kind(f)) {
                 assert!(
                     example.get(field).is_some(),
                     "{}: `{field}` is neither written by default nor in the example",
@@ -1869,7 +1875,7 @@ mod tests {
             assert_eq!(parsed.kind(), kind.kind);
             // What the example sets is written back, and reads the same again.
             let written = serde_json::to_value(&parsed).unwrap();
-            for field in &unset {
+            for field in unset.iter().filter(|f| !of_another_kind(f)) {
                 assert!(written.get(*field).is_some(), "{}.{}", kind.kind, field);
             }
             let again: Component = serde_json::from_value(written).unwrap();
