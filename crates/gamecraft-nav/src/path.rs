@@ -2,9 +2,14 @@
 //! then the funnel algorithm over the portals the search crossed.
 //!
 //! The search asks for a tile when it enters it ([`Tiles`]), so only the tiles a path needs are
-//! built. Its cost is the distance between the midpoints of the portals crossed and its
-//! heuristic the distance to the end, both in metres; the order of equal candidates is the
-//! order of their nodes, so the same mesh gives the same path. The funnel (the simple, stupid
+//! built. Its cost is the length of a walk that crosses each portal where it comes nearest to
+//! the crossing before it (a real walk, which the funnel straightens afterwards) and its
+//! heuristic the closest the portal crossed comes to the end (a lower bound on what is left),
+//! both in metres; the order of equal candidates is the order of their nodes, so the same mesh
+//! gives the same path. Until 2026-12-05 the cost was measured between the midpoints of the
+//! portals, which misprices a walk that crosses a long portal far from its middle: in a town
+//! of streets with many side openings a straight street came out longer than a detour through
+//! a courtyard (the patrols of the Courier example walked it). The funnel (the simple, stupid
 //! one of Mononen's Detour; the visibility walk of Haines and Amanatides 1988, and Lee and
 //! Preparata 1984) runs in integers over the portals' ends and gives the corners.
 //!
@@ -182,6 +187,34 @@ pub fn neighbour(tile: [i64; 2], side: usize) -> [i64; 2] {
 pub fn distance(a: (i64, i64), b: (i64, i64)) -> f64 {
     let (dx, dz) = (a.0 - b.0, a.1 - b.1);
     ((dx * dx + dz * dz) as f64).sqrt() / FIXED as f64 * VOXEL_M
+}
+
+/// Where a walk from a point of the ground plane crosses a portal: its point nearest to that
+/// point, in fixed voxels (a portal whose ends coincide is a point); its height is that of
+/// the nearer end.
+fn nearest_crossing(a: (i64, i64), portal: &Portal) -> Point {
+    let (px, pz) = (portal.p.x, portal.p.z);
+    let (dx, dz) = (portal.q.x - px, portal.q.z - pz);
+    let long2 = i128::from(dx) * i128::from(dx) + i128::from(dz) * i128::from(dz);
+    let t = if long2 == 0 {
+        0.0
+    } else {
+        let along = i128::from(a.0 - px) * i128::from(dx) + i128::from(a.1 - pz) * i128::from(dz);
+        (along as f64 / long2 as f64).clamp(0.0, 1.0)
+    };
+    let near = |v: i64, d: i64| (v as f64 + t * d as f64).round() as i64;
+    Point {
+        x: near(px, dx),
+        z: near(pz, dz),
+        h: if t <= 0.5 { portal.p.h } else { portal.q.h },
+    }
+}
+
+/// Metres from a point of the ground plane to the nearest point of a portal: the least any
+/// walk from the point to the portal can be.
+fn near_portal(a: (i64, i64), portal: &Portal) -> f64 {
+    let at = nearest_crossing(a, portal);
+    distance(a, (at.x, at.z))
 }
 
 /// `cross(a, b) = a.x * b.z - a.z * b.x`, in 128 bits: the ends are up to 2^32 apart.
@@ -413,6 +446,8 @@ struct Open {
     g: f64,
     node: Node,
     portal: Portal,
+    /// Where the node was reached: the start, the crossing of the portal, or a link's landing.
+    at: Point,
     /// The link it was reached over, when it was.
     link: Option<LinkUse>,
 }
@@ -754,6 +789,7 @@ pub fn find_path(
         g: 0.0,
         node: start.node,
         portal: start_portal,
+        at: start.point,
         link: None,
     });
     best.insert(start.node, 0.0);
@@ -856,15 +892,8 @@ pub fn find_path(
             return PathResult::NotFound(miss);
         }
         search.entered.insert(current.node.tile);
-        // Where this node was reached: the middle of its portal, or the landing of its link.
-        let here = if current.link.is_some() {
-            (current.portal.q.x, current.portal.q.z)
-        } else {
-            (
-                (current.portal.p.x + current.portal.q.x) / 2,
-                (current.portal.p.z + current.portal.q.z) / 2,
-            )
-        };
+        // Where this node was reached.
+        let here = (current.at.x, current.at.z);
         let far = distance(here, (ex, ez));
         if far < nearest.0 {
             let h = current.portal.p.h.max(current.portal.q.h);
@@ -887,14 +916,20 @@ pub fn find_path(
         };
         let next = search.beside(current.node);
         for (there, portal, link) in next {
-            let mid = ((portal.p.x + portal.q.x) / 2, (portal.p.z + portal.q.z) / 2);
             // A link costs its length (heights included) times its kind's factor, from where
-            // it starts; a portal costs the walk from the last one to its middle.
-            let g = current.g
-                + match link {
-                    Some(use_) => link_length(&portal.p, &portal.q) * link_cost(use_.kind),
-                    None => distance(here, mid),
-                };
+            // it starts, and lands where it ends; a portal is crossed where the walk from
+            // the last crossing comes nearest to it, and costs that walk.
+            let (cost, at) = match link {
+                Some(use_) => (
+                    link_length(&portal.p, &portal.q) * link_cost(use_.kind),
+                    portal.q,
+                ),
+                None => {
+                    let at = nearest_crossing(here, &portal);
+                    (distance(here, (at.x, at.z)), at)
+                }
+            };
+            let g = current.g + cost;
             if best.get(&there.node).is_some_and(|b| *b <= g) {
                 continue;
             }
@@ -905,18 +940,20 @@ pub fn find_path(
                     Hop::Portal(left, right)
                 }
             };
-            let far = if link.is_some() {
-                (portal.q.x, portal.q.z)
+            // What is still ahead, at the very least: from the portal crossed to the end.
+            let ahead = if link.is_some() {
+                distance((at.x, at.z), (ex, ez))
             } else {
-                mid
+                near_portal((ex, ez), &portal)
             };
             best.insert(there.node, g);
             came.insert(there.node, (current.node, crossing));
             open.push(Open {
-                f: g + distance(far, (ex, ez)),
+                f: g + ahead,
                 g,
                 node: there.node,
                 portal,
+                at,
                 link,
             });
         }
