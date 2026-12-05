@@ -491,8 +491,8 @@ impl Pictures for GpuPictures {
                 look.texts.clone(),
             );
         }
-        gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
-            gamecraft_render::pause::PauseFrame {
+        gpu.renderer.set_menu(request.menu.as_ref().map(|menu| {
+            gamecraft_render::menu::MenuFrame {
                 view: std::sync::Arc::new(menu.view.clone()),
                 pointer: None,
             }

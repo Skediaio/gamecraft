@@ -62,8 +62,8 @@ mod held_view;
 mod inventory;
 // The map screen (the pack's paper map): the window's state and hooks.
 mod map;
-// The pause menu (Escape): the window's state and hooks.
-mod pause;
+// A menu over the window (Escape opens the pause menu): the window's state and hooks.
+mod menu;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -483,8 +483,8 @@ pub struct Game {
     /// The pointer on the inventory screen (`game/inventory.rs`); whether it is open is the
     /// session's.
     inventory: inventory::InventoryScreen,
-    /// The pointer on the pause menu (`game/pause.rs`); whether it is open is the session's.
-    pause: pause::PauseMenu,
+    /// The pointer on the open menu (`game/menu.rs`); whether one is open is the session's.
+    menu: menu::Menu,
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
@@ -882,7 +882,7 @@ impl Game {
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
-            pause: pause::PauseMenu::default(),
+            menu: menu::Menu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
@@ -1132,15 +1132,15 @@ impl Game {
         self.audio.resume();
         let was_free = self.pointer_is_free();
         self.refresh_controls();
-        // The key a rebind of the pause menu waits for is bound and read by nothing else.
-        if self.pause_takes_key(input, pressed) {
+        // The key a rebind of the menu waits for is bound and read by nothing else.
+        if self.menu_takes_key(input, pressed) {
             return Some(Action::Release);
         }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
         self.inventory_button(input, pressed);
-        self.pause_button(input, pressed);
+        self.menu_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -1173,8 +1173,8 @@ impl Game {
             self.inventory_wheel(up);
             return self.acted();
         }
-        if self.pause_open() {
-            self.pause_wheel(up);
+        if self.menu_open() {
+            self.menu_wheel(up);
             return self.acted();
         }
         if self.map_open() {
@@ -1424,7 +1424,7 @@ impl Game {
                 None
             }
         });
-        for (bus, _) in gamecraft_project::pause_ui::MIXER {
+        for (bus, _) in gamecraft_project::menu::MIXER {
             let volume = saved
                 .as_ref()
                 .and_then(|v| v.get(bus))
@@ -1473,7 +1473,7 @@ impl Game {
     /// The player's volumes as the settings keep them.
     pub fn player_mix_text(&self) -> String {
         let session = self.host.session();
-        let volumes: serde_json::Map<String, Value> = gamecraft_project::pause_ui::MIXER
+        let volumes: serde_json::Map<String, Value> = gamecraft_project::menu::MIXER
             .iter()
             .map(|(bus, _)| ((*bus).to_owned(), json!(session.player_volume(bus))))
             .collect();
@@ -1582,14 +1582,14 @@ impl Game {
             // inventory screen.
             Some(Action::Release) => {
                 // Esc closes what is open, one thing at a time: the game master's camera or
-                // placing, the map, the inventory screen, the pause menu. With none of them
-                // open it opens the pause menu (`game/pause.rs`).
+                // placing, the map, the inventory screen, a menu. With none of them open it
+                // opens the pause menu (`game/menu.rs`).
                 let other = self.gm_camera().is_some() || self.map_open() || self.inventory_open();
                 self.gm_cancel();
                 self.map_cancel();
                 self.inventory_close();
-                if self.pause_open() || !other {
-                    self.pause_pressed();
+                if self.menu_open() || !other {
+                    self.menu_pressed();
                 }
             }
             Some(Action::Mute) => {
@@ -3028,9 +3028,9 @@ impl Game {
         if self.map_typing() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
-        // Over the inventory screen or the pause menu the character stands still and does
-        // not fire; the simulation runs on (`game/inventory.rs`, `game/pause.rs`).
-        if self.inventory_open() || self.pause_open() {
+        // Over the inventory screen or a menu the character stands still and does not fire;
+        // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
+        if self.inventory_open() || self.menu_open() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
