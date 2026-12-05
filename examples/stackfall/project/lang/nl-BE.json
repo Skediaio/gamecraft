@@ -3,9 +3,7 @@
   "lang": "nl-BE",
   "messages": {
     "stackfall.title": "Stackfall",
-    "stackfall.rules": "Stukken van drie tot vijf blokken vallen in de put. Ruim een volle rij op om te scoren; bij elke tien rijen valt alles wat sneller. Ruim 5 rijen op en je wint. Is de put vol, dan is het spel voorbij.",
     "stackfall.goal": "Ruim 5 rijen op: {lines} gedaan",
-    "stackfall.keys": "Links en rechts: schuiven   Omhoog: draaien   Omlaag: sneller zakken   Spatie: meteen vallen   Esc: pauzeren",
     "stackfall.hud_lines": "Rijen {value}",
     "stackfall.hud_level": "Niveau {value}",
     "stackfall.over": "De stapel reikt tot aan de top",
@@ -13,6 +11,18 @@
     "stackfall.over_lines": "{lines} rijen, niveau {level}",
     "stackfall.won": "Vijf rijen, netjes gestapeld",
     "stackfall.won_score": "Je wint met {score} punten",
-    "stackfall.again": "Opnieuw spelen"
+    "stackfall.again": "Opnieuw spelen",
+    "stackfall.keys_move": "Links en rechts: schuiven",
+    "stackfall.keys_turn": "Omhoog: draaien",
+    "stackfall.keys_drop": "Omlaag: sneller zakken",
+    "stackfall.keys_drop2": "Spatie: meteen vallen",
+    "stackfall.keys_pause": "Esc: pauzeren",
+    "stackfall.rules1": "Stukken van drie tot vijf blokken vallen in de put.",
+    "stackfall.rules2": "Ruim een volle rij op om te scoren.",
+    "stackfall.rules3": "Bij elke tien rijen valt alles wat sneller.",
+    "stackfall.rules4": "Ruim 5 rijen op en je wint.",
+    "stackfall.rules5": "Kan een stuk niet meer binnen, dan verlies je.",
+    "stackfall.rules6": "Links/rechts: schuiven   Omhoog: draaien   Omlaag: zakken",
+    "stackfall.rules7": "Spatie: meteen vallen   Esc: pauzeren"
   }
 }

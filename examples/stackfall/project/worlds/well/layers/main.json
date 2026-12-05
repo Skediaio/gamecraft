@@ -2,9 +2,9 @@
   "gamecraft_layer": 1,
   "entities": [
     {"id":"entity","name":"","position":[0.0,-0.5,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[12.0,1.0,1.4],"color":[0.22,0.24,0.3],"solid":true}]},
-    {"id":"entity-2","name":"","position":[-5.5,10.0,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.0,21.0,1.4],"color":[0.3,0.33,0.42],"solid":true}]},
-    {"id":"entity-3","name":"","position":[5.5,10.0,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.0,21.0,1.4],"color":[0.3,0.33,0.42],"solid":true}]},
-    {"id":"entity-4","name":"","position":[0.0,9.5,-0.7],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[10.0,20.0,0.1],"color":[0.07,0.08,0.12],"solid":false}]},
+    {"id":"entity-2","name":"","position":[-5.5,0.5,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.0,20.0,1.4],"color":[0.3,0.33,0.42],"solid":true}]},
+    {"id":"entity-3","name":"","position":[5.5,0.5,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.0,20.0,1.4],"color":[0.3,0.33,0.42],"solid":true}]},
+    {"id":"entity-4","name":"","position":[0.0,0.5,-0.7],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[10.0,20.0,0.1],"color":[0.07,0.08,0.12],"solid":false}]},
     {"id":"b0-0","name":"b0_0","position":[-4.5,0.5,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.92,0.92,0.92],"color":[1.0,1.0,1.0],"solid":false,"visible":false}]},
     {"id":"b1-0","name":"b1_0","position":[-3.5,0.5,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.92,0.92,0.92],"color":[1.0,1.0,1.0],"solid":false,"visible":false}]},
     {"id":"b2-0","name":"b2_0","position":[-2.5,0.5,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.92,0.92,0.92],"color":[1.0,1.0,1.0],"solid":false,"visible":false}]},

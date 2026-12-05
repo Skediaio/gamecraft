@@ -10,7 +10,7 @@
  [
   "environment.set",
   {
-   "time_of_day_h": 10.0,
+   "time_of_day_h": 12.5,
    "day_of_year": 172,
    "cloud_cover": 0.2,
    "wind_speed_mps": 1.0
@@ -66,7 +66,7 @@
   {
    "position": [
     -5.5,
-    10.0,
+    0.5,
     0
    ],
    "components": [
@@ -75,7 +75,7 @@
      "kind": "box",
      "size": [
       1,
-      21,
+      20,
       1.4
      ],
      "color": [
@@ -93,7 +93,7 @@
   {
    "position": [
     5.5,
-    10.0,
+    0.5,
     0
    ],
    "components": [
@@ -102,7 +102,7 @@
      "kind": "box",
      "size": [
       1,
-      21,
+      20,
       1.4
      ],
      "color": [
@@ -120,7 +120,7 @@
   {
    "position": [
     0,
-    9.5,
+    0.5,
     -0.7
    ],
    "components": [

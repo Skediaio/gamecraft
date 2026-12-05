@@ -402,16 +402,19 @@ def box(position, size, color, solid=True, name=None):
 def build():
     out = []
     out.append(["terrain.set", {"kind": "flat", "size_m": 64, "cell_m": 2}])
-    out.append(["environment.set", {"time_of_day_h": 10.0, "day_of_year": 172,
+    # The sun high behind the camera: the blocks' shadows fall under them, not across the well.
+    out.append(["environment.set", {"time_of_day_h": 12.5, "day_of_year": 172,
                                     "cloud_cover": 0.2, "wind_speed_mps": 1.0}])
     out.append(["camera.set", {"mode": "fixed", "projection": "orthographic",
                                "height_m": 23.0, "position": [0, 10.5, 40],
                                "look_at": [0, 10.5, 0]}])
-    # The well: a floor slab, two walls and a dark back panel.
+    # The well: a floor slab, two walls and a dark back panel. A box stands on its base (the
+    # entity's origin is the base of its shape), so the slab's top, the cells' floor, is at
+    # y = 0.5 and the walls and the panel rise from there.
     out.append(box([0, -0.5, 0], [COLUMNS + 2, 1, 1.4], [0.22, 0.24, 0.30]))
-    out.append(box([-(COLUMNS + 1) / 2, ROWS / 2, 0], [1, ROWS + 1, 1.4], [0.30, 0.33, 0.42]))
-    out.append(box([(COLUMNS + 1) / 2, ROWS / 2, 0], [1, ROWS + 1, 1.4], [0.30, 0.33, 0.42]))
-    out.append(box([0, (ROWS - 1) / 2, -0.7], [COLUMNS, ROWS, 0.1], [0.07, 0.08, 0.12],
+    out.append(box([-(COLUMNS + 1) / 2, 0.5, 0], [1, ROWS, 1.4], [0.30, 0.33, 0.42]))
+    out.append(box([(COLUMNS + 1) / 2, 0.5, 0], [1, ROWS, 1.4], [0.30, 0.33, 0.42]))
+    out.append(box([0, 0.5, -0.7], [COLUMNS, ROWS, 0.1], [0.07, 0.08, 0.12],
                    solid=False))
     # A cell of the well: one block an entity, shown while a piece fills the cell.
     for y in range(ROWS):

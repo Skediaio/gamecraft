@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Renders the pictures of the example over its project (so the pack's HUD, menus and language
-# are used): the start screen in English and in Flemish Dutch, a game in play, the won screen
-# and the game-over screen. Run from the root of the repository:
+# are used): the start screen in English and in Flemish Dutch, a game in play with its HUD, the
+# won screen and the game-over screen. Run from the root of the repository:
 #
 #   bash examples/stackfall/tools/shots.sh [OUT_DIR]      (default: examples/stackfall/shots)
 #

@@ -27,10 +27,9 @@ def main():
         )
 
     def picture(name, ui=None):
+        # A picture draws the HUD or a menu over the world, one of them (`view.render`).
         params = {"path": str(out / f"{name}.png"), "width": 1280, "height": 720,
-                  "hud": "stackfall"}
-        if ui:
-            params["ui"] = ui
+                  "ui" if ui else "hud": ui or "stackfall"}
         ask("view.render", params)
 
     # The start screen, with the world as the document has it, in English and in Flemish Dutch
@@ -63,9 +62,9 @@ def main():
         ask(command, params)
     ask("sim.step", {"ticks": 120})
     picture("won", "won")
-    # A new game, left alone: the stack reaches the top and the game-over screen comes up.
-    world = pathlib.Path("examples/stackfall/project/worlds/well/world.json").resolve()
-    ask("file.open", {"path": str(world)})
+    # Play again (what the button does: the simulation stops and starts from the document), and
+    # touch nothing: the stack reaches the top and the game-over screen comes up.
+    ask("sim.stop", {})
     ask("sim.start", {})
     ask("var.set", {"name": "phase", "value": 1})
     ask("sim.step", {"ticks": 7200})

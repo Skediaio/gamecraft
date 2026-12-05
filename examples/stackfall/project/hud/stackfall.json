@@ -4,19 +4,179 @@
   "name": "Stackfall",
   "inventory_rounds": false,
   "widgets": [
-    {"kind": "text", "anchor": "top_right", "offset": [-0.03, 0.05], "size": 0.05,
-     "bind": "var.score", "format": "{}", "color": [1, 1, 1, 1]},
-    {"kind": "text", "anchor": "top_right", "offset": [-0.03, 0.095], "size": 0.024,
-     "bind": "var.lines",
-     "format": {"key": "stackfall.hud_lines"}, "color": [0.85, 0.88, 0.95, 0.9]},
-    {"kind": "text", "anchor": "top_right", "offset": [-0.03, 0.125], "size": 0.024,
-     "bind": "var.level",
-     "format": {"key": "stackfall.hud_level"}, "color": [0.85, 0.88, 0.95, 0.9]},
-    {"kind": "text", "anchor": "top_left", "offset": [0.03, 0.05], "size": 0.026,
-     "bind": "var.phase", "format": {"key": "stackfall.goal", "args": {"lines": {"bind": "var.lines"}}},
-     "color": [0.85, 0.88, 0.95, 0.9]},
-    {"kind": "text", "anchor": "bottom", "offset": [0, -0.025], "size": 0.022,
-     "bind": "var.phase", "format": {"key": "stackfall.keys"},
-     "color": [0.75, 0.78, 0.88, 0.8]}
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.17,
+        0.05
+      ],
+      "size": 0.062,
+      "bind": "var.score",
+      "format": "{}",
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.17,
+        0.15
+      ],
+      "size": 0.027,
+      "bind": "var.lines",
+      "format": {
+        "key": "stackfall.hud_lines"
+      },
+      "color": [
+        0.85,
+        0.88,
+        0.95,
+        0.9
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.17,
+        0.192
+      ],
+      "size": 0.027,
+      "bind": "var.level",
+      "format": {
+        "key": "stackfall.hud_level"
+      },
+      "color": [
+        0.85,
+        0.88,
+        0.95,
+        0.9
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.05
+      ],
+      "size": 0.028,
+      "bind": "var.phase",
+      "format": {
+        "key": "stackfall.goal",
+        "args": {
+          "lines": {
+            "bind": "var.lines"
+          }
+        }
+      },
+      "color": [
+        0.85,
+        0.88,
+        0.95,
+        0.9
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.115
+      ],
+      "size": 0.022,
+      "bind": "var.phase",
+      "format": {
+        "key": "stackfall.keys_move"
+      },
+      "color": [
+        0.75,
+        0.78,
+        0.88,
+        0.8
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.15
+      ],
+      "size": 0.022,
+      "bind": "var.phase",
+      "format": {
+        "key": "stackfall.keys_turn"
+      },
+      "color": [
+        0.75,
+        0.78,
+        0.88,
+        0.8
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.185
+      ],
+      "size": 0.022,
+      "bind": "var.phase",
+      "format": {
+        "key": "stackfall.keys_drop"
+      },
+      "color": [
+        0.75,
+        0.78,
+        0.88,
+        0.8
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.22
+      ],
+      "size": 0.022,
+      "bind": "var.phase",
+      "format": {
+        "key": "stackfall.keys_drop2"
+      },
+      "color": [
+        0.75,
+        0.78,
+        0.88,
+        0.8
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.255
+      ],
+      "size": 0.022,
+      "bind": "var.phase",
+      "format": {
+        "key": "stackfall.keys_pause"
+      },
+      "color": [
+        0.75,
+        0.78,
+        0.88,
+        0.8
+      ]
+    }
   ]
 }
