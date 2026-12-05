@@ -25,7 +25,7 @@ fn labels(outcome: &Outcome) -> Vec<&str> {
 }
 
 /// `tick N` for the checkpoints of a play, by N / 60.
-const TICK_LABELS: [&str; 24] = [
+const TICK_LABELS: [&str; 28] = [
     "tick 0",
     "tick 60",
     "tick 120",
@@ -50,6 +50,10 @@ const TICK_LABELS: [&str; 24] = [
     "tick 1260",
     "tick 1320",
     "tick 1380",
+    "tick 1440",
+    "tick 1500",
+    "tick 1560",
+    "tick 1620",
 ];
 
 #[test]
@@ -81,6 +85,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "bodies-600-ticks",
             "joints-hinge-rope-chain",
             "vehicles-straight-turn-stop",
+            "vehicle-seats",
             "character-body-lanes",
             "vault-wall",
             "hurting-fall",
@@ -1109,6 +1114,91 @@ const VEHICLES_HASHES: [&str; 18] = [
     "e56180fc8027bf0c",
     "a02c1f0bc546487f",
 ];
+
+/// The seats scene's checkpoints: tick 0 and tick 60, the commands, every 60 until the order
+/// arrives (tick 660), the exit, and two seconds more.
+/// They move only when the Rapier version moves (the root `Cargo.toml`) or when seats, the
+/// order that drives, the tick or the commands change on purpose: re-pin them then, natively
+/// and in CI's `wasm-hash` job.
+const SEATS_HASHES: [&str; 19] = [
+    "468b0af5010b8b0d",
+    "839375cbecbd7efd",
+    "7c99fe32c732a6b5",
+    "ff501327f598e816",
+    "3a6ad39b239bb8b5",
+    "78898b24283aba20",
+    "3309928743c0118b",
+    "89a14eada6beb263",
+    "f28731740de3bae4",
+    "b78313766447c324",
+    "ffb35d70eb93f0c5",
+    "f75004ccc29e0fe3",
+    "f1f97f60d2319098",
+    "f97d08ca08e48cda",
+    "88f421f0d072da37",
+    "75f609916db6c88d",
+    "df137dedd182c66f",
+    "2dc9fabd0ad2e2c4",
+    "7619d5f6f826bc46",
+];
+
+#[test]
+fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
+    let o = outcome("vehicle-seats");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(SEATS_HASHES.len()),
+        [
+            "speed after three seconds of the driver's throttle, thousandths of a metre per second",
+            "distance driven straight in three seconds, thousandths of a metre",
+            "tick the order arrived at",
+            "distance left at the arrival, thousandths of a metre",
+            "exit point error, thousandths of a metre",
+            "exit height, thousandths of a metre",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    let tick_labels: Vec<&str> = TICK_LABELS.to_vec();
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "tick 60",
+            "driver seated",
+            "passenger seated",
+            "driver's throttle",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "order to drive",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "tick 660",
+            "driver out",
+            "tick 720",
+            "tick 780"
+        ],
+        "{labels:?} (tick labels {tick_labels:?})"
+    );
+    let got: Vec<&str> = o.hashes[..SEATS_HASHES.len()]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, SEATS_HASHES, "golden hash changed");
+    let straight: i64 = o.hashes[SEATS_HASHES.len()].1.parse().unwrap();
+    assert!((7_000..=7_700).contains(&straight), "{straight}");
+    let driven: i64 = o.hashes[SEATS_HASHES.len() + 1].1.parse().unwrap();
+    assert!((8_000..=14_000).contains(&driven), "{driven}");
+    let left: i64 = o.hashes[SEATS_HASHES.len() + 3].1.parse().unwrap();
+    assert!(left <= 2_000, "{left}");
+    let exit_err: i64 = o.hashes[SEATS_HASHES.len() + 4].1.parse().unwrap();
+    assert!(exit_err <= 50, "{exit_err}");
+}
 
 #[test]
 fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {

@@ -1355,6 +1355,33 @@ const VEHICLE_FIELDS: &[Field] = &[
         Some("N/(m/s)^2"),
         "What holds the vehicle back over its speed squared, 0 to 1e4. Left out: 0.5.",
     ),
+    field(
+        "seats",
+        "[{id, role, position, exit, yaw_deg, camera}]",
+        None,
+        "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
+         driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
+         drives the vehicle with its occupant's input (sim.input `throttle`, `steer`, `brake`) \
+         and takes ai.drive; `position` and `exit` are [x, y, z] in the entity's own frame \
+         (where the occupant sits and where it steps out); `yaw_deg` -180 to 180 (0) turns it \
+         from the entity's facing; `camera` is what the player seated there sees, in the world \
+         camera's format (design/camera.md), its points in the entity's frame. Left out: \
+         nobody can enter. Not written while empty.",
+    ),
+    field(
+        "enter_reach_m",
+        "number",
+        Some("m"),
+        "How far from a seat a character may be to take it, above 0 to 100. Left out: 3. \
+         Only written when set.",
+    ),
+    field(
+        "enter_prompt",
+        "string",
+        None,
+        "What a player beside the vehicle is shown for `interact`, at most 2000 characters. \
+         Left out: \"Get in\". Only written when set.",
+    ),
 ];
 
 const JOINT_FIELDS: &[Field] = &[
@@ -1766,9 +1793,10 @@ const KINDS: &[Kind] = &[
                   simulation runs: each wheel a ray below its position, a spring and a damper \
                   pushing the body, a tyre that grips for its load. The entity needs a `body`, \
                   and its shape or model is the chassis. sim.input drives it by its own id with \
-                  `throttle`, `steer` and `brake`; vehicle.add, vehicle.set, vehicle.remove and \
+                  `throttle`, `steer` and `brake`, or a character seated in a driver's seat \
+                  (vehicle.enter, vehicle.exit); vehicle.add, vehicle.set, vehicle.remove and \
                   vehicle.inspect drive it while playing. Taking the entity or its body away \
-                  takes the vehicle and its input along.",
+                  takes the vehicle, its seats and its input along.",
         fields: VEHICLE_FIELDS,
         minimal: || json!({"type": "vehicle", "wheels": [{"position": [0.0, 0.0, -1.0]}]}),
         example: || {
@@ -1777,7 +1805,10 @@ const KINDS: &[Kind] = &[
             {"position": [0.8, 0.0, -1.3], "steer": true},
             {"position": [-0.8, 0.0, 1.3], "drive": true},
             {"position": [0.8, 0.0, 1.3], "drive": true}
-        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0})
+        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "seats": [
+            {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
+            {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
+        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck"})
         },
     },
 ];

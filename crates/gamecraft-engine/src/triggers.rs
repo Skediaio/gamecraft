@@ -51,14 +51,18 @@ pub(crate) const MAX_MESSAGES: usize = 100;
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
-/// alarm music, AGENTS.md rule 6).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 6] = [
+/// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
+/// again, or orders a driver to drive (simulation state, as a world command is).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 9] = [
     "message.show",
     "timer.start",
     "timer.stop",
     "music.play",
     "music.stop",
     "sound.emit",
+    "vehicle.enter",
+    "vehicle.exit",
+    "ai.drive",
 ];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
@@ -288,6 +292,8 @@ impl Happening {
             (Happening::Sim(EventKind::Enter { .. }), When::Enter { .. })
             | (Happening::Sim(EventKind::Leave { .. }), When::Leave { .. })
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
+            | (Happening::Sim(EventKind::Entered { .. }), When::Entered { .. })
+            | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -485,6 +491,7 @@ fn run_triggers(
         .filter(|t| t.enabled && happening.same_kind(&t.when))
         .map(|t| t.id.clone())
         .collect();
+
     // Made when the first expression of this pass needs one.
     let mut evaluator: Option<Evaluator> = None;
     for id in ids {
@@ -848,6 +855,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Lamp { target, who, .. } => (target.as_ref(), who.as_ref(), "target"),
         When::Action { who, .. } | When::Weapon { who, .. } => (None, who.as_ref(), "who"),
         When::Interact { target, who }
+        | When::Entered { who, target }
+        | When::Exited { who, target }
         | When::Hit { who, target }
         | When::Down { who, target }
         | When::Died { who, target }

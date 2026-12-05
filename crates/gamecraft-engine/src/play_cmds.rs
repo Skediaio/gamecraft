@@ -99,7 +99,10 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle or \
      by `run` while it runs; `raising_s` is the time until it is up, 0 while it stays down, \
      over the whole `raise_s`; nothing fires until then; only while it is: \
-     `design/held-weapon.md`, *Lowered on a toggle*)]";
+     `design/held-weapon.md`, *Lowered on a toggle*), \
+     seated?: {vehicle, seat, role, throttle, steer, brake} (only while it sits in a seat of a \
+     vehicle: which, and what its input asks of the vehicle, which drives it from a driver's \
+     seat; `design/physics.md`, *Seats*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -264,6 +267,23 @@ fn characters(sim: &Sim) -> Vec<Value> {
             }
             if let Some(on) = sim.actions_on(id) {
                 fields.insert("actions".to_owned(), json!(on));
+            }
+            // Only while it sits in a seat: the vehicle, the seat and what it asks of it.
+            if let Some(seated) = sim.seated(id)
+                && let Some((seat, _)) = crate::seat_cmds::seated(sim, id)
+            {
+                let input = sim.input(id);
+                fields.insert(
+                    "seated".to_owned(),
+                    json!({
+                        "vehicle": seated.vehicle.0,
+                        "seat": seat.id,
+                        "role": seat.role,
+                        "throttle": input.map_or(0.0, |i| i.throttle),
+                        "steer": input.map_or(0.0, |i| i.steer),
+                        "brake": input.map_or(0.0, |i| i.brake),
+                    }),
+                );
             }
             // The weapons it carries: the slot in the hands (the simulation's word once a
             // switch moved it), the switch under way and the rounds left in each slot.
@@ -827,7 +847,10 @@ fn input_spec() -> CommandSpec {
         `treating` event, and `sim.state` lists it under the one treated and under the treater. \
         A vehicle, an entity with a `vehicle` component, takes `throttle`, `steer` and `brake` \
         instead, by its own id, and none of the character's fields: they hold until replaced, \
-        like a character's (design/physics.md, Vehicles).",
+        like a character's (design/physics.md, Vehicles). A character seated in a driver's \
+        seat (vehicle.enter) takes the three as well, beside its own fields: they drive that \
+        vehicle, added to its own input, and go when it leaves the seat; one on foot or in \
+        another seat is refused them, by name (design/physics.md, Seats).",
         vec![
             param("entity", T::Entity, "The character or the vehicle: its id or name.").required(),
             param(
@@ -838,18 +861,19 @@ fn input_spec() -> CommandSpec {
             param(
                 "throttle",
                 T::Number,
-                "Of a vehicle: the engine, -1 (reverse) to 1 (full force).",
+                "Of a vehicle, or of a character seated in a driver's seat: the engine, -1 \
+                 (reverse) to 1 (full force).",
             ),
             param(
                 "steer",
                 T::Number,
-                "Of a vehicle: the steering wheels, -1 (right) to 1 (left), times the vehicle's \
-                 `max_steer_deg`.",
+                "Of a vehicle, or of a seated driver: the steering wheels, -1 (right) to 1 \
+                 (left), times the vehicle's `max_steer_deg`.",
             ),
             param(
                 "brake",
                 T::Number,
-                "Of a vehicle: the brakes, 0 (off) to 1 (full force).",
+                "Of a vehicle, or of a seated driver: the brakes, 0 (off) to 1 (full force).",
             ),
             param(
                 "right",
@@ -1257,15 +1281,8 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             entity.name
         )));
     }
-    if let Some(field) = ["throttle", "steer", "brake"]
-        .into_iter()
-        .find(|field| p.has(field))
-    {
-        return Err(bad(format!(
-            "`{field}` is a vehicle's input, for an entity with a `vehicle` component; entity \
-             {id} takes a character's input"
-        )));
-    }
+    // A character's `throttle`, `steer` and `brake` drive the vehicle of the driver's seat it
+    // sits in: the simulation refuses them, by name, for one on foot or in another seat.
     // What is refused comes before anything changes: the input and the treatment of one
     // command are applied together or not at all. The treatment is checked against the
     // input this command is about to store (a character asked to walk here treats nobody),
@@ -1345,6 +1362,16 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             )));
         }
         record.pitch_deg = v;
+    }
+    // What a seated driver asks of its vehicle; the simulation checks it against its seat.
+    for (name, field) in [
+        ("throttle", &mut record.throttle),
+        ("steer", &mut record.steer),
+        ("brake", &mut record.brake),
+    ] {
+        if let Some(v) = p.f64(name)? {
+            *field = v;
+        }
     }
     if let Some(v) = p.bool("fire")? {
         record.fire = v;

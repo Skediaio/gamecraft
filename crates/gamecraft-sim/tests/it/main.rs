@@ -49,6 +49,7 @@ mod revive;
 mod roads;
 mod rounds;
 mod scale;
+mod seats;
 mod settings_and_care;
 mod solids;
 mod sound;

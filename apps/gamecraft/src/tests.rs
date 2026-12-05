@@ -6345,4 +6345,368 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     let refusal = state["refusal"].as_str().unwrap_or_default();
     assert!(refusal.contains("`quick_load`"), "{state}");
     assert!(game.menu_open());
+
+// ---- driving: the seat's controls, the view that turns with it, a camera per seat ----
+use gamecraft_engine::controls::DRIVING_MODE;
+use gamecraft_math::wrap_deg;
+
+/// A flat world with a vehicle of one driver's seat at (0, 20), facing north, its `camera` the
+/// seat's block when `camera` is given, and a character beside the seat.
+fn car_world(camera: Option<Value>) -> World {
+    let mut session = gamecraft_engine::Session::new(World::new("driving", 9));
+    let mut run = |command: &str, params: Value| {
+        session
+            .run(command, &params)
+            .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+    };
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+    );
+    let mut seat = json!({
+        "id": "driver", "role": "driver",
+        "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]
+    });
+    if let Some(camera) = camera {
+        seat["camera"] = camera;
+    }
+    run(
+        "entity.add",
+        json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
+            {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+            {"type": "body"},
+            {"type": "vehicle", "engine_force_n": 4000, "drag": 40, "seats": [seat],
+             "wheels": [
+                {"position": [-0.8, 0.0, -1.3], "steer": true},
+                {"position": [0.8, 0.0, -1.3], "steer": true},
+                {"position": [-0.8, 0.0, 1.3], "drive": true},
+                {"position": [0.8, 0.0, 1.3], "drive": true}
+             ]}
+        ]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Driver", "at": [-1.6, 19.5], "components": [{"type": "character"}]}),
+    );
+    session.current_world().clone()
+}
+
+/// The player's block in `sim.state`'s characters.
+fn seated(game: &mut Game) -> Value {
+    let player = game.player().unwrap();
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(player.0))
+        .map(|c| c["seated"].clone())
+        .unwrap_or(Value::Null)
+}
+
+fn car_speed(game: &mut Game) -> f64 {
+    game.session_mut()
+        .run("vehicle.inspect", &json!({"entity": "Car"}))
+        .unwrap()["speed_mps"]
+        .as_f64()
+        .unwrap()
+}
+
+#[test]
+fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat() {
+    let mut game = Game::open(
+        car_world(None),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    // On foot: no mode, the walking keys walk, and nothing of the vehicle's shares is sent.
+    assert!(game.host().controls().mode(DRIVING_MODE).is_none());
+    assert!(!game.controls().driving());
+    assert!(seated(&mut game).is_null());
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(
+        seated(&mut game)["seat"],
+        "driver",
+        "the window's own character got in"
+    );
+    assert!(game.controls().driving());
+    assert!(
+        game.host().controls().mode(DRIVING_MODE).is_some(),
+        "the driving layer is in the host's map"
+    );
+    let shares = |game: &mut Game| {
+        let s = seated(game);
+        (
+            s["throttle"].as_f64().unwrap(),
+            s["steer"].as_f64().unwrap(),
+            s["brake"].as_f64().unwrap(),
+        )
+    };
+    assert_eq!(
+        shares(&mut game),
+        (0.0, 0.0, 0.0),
+        "zeros go with every record"
+    );
+    // The walking keys drive: W the engine, A steers left (+1), Space the brakes.
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 0.0, 0.0));
+    game.input(Input::KeyA, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 1.0, 0.0));
+    game.input(Input::Space, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 1.0, 1.0));
+    game.input(Input::KeyA, false);
+    game.input(Input::Space, false);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 0.0, 0.0), "let go: back to rest");
+    game.input(Input::KeyW, false);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (0.0, 0.0, 0.0));
+    // The car moves under W.
+    game.input(Input::KeyW, true);
+    for _ in 0..120 {
+        game.frame(DT);
+    }
+    game.input(Input::KeyW, false);
+    game.frame(DT);
+    assert!(car_speed(&mut game) > 2.0, "driven by the window's keys");
+    // The view turns with the seat: the body's facing follows it, and the mouse turns the
+    // head apart from it, as far round as it likes; the tilt stays the aim's.
+    let (body, head) = (game.controls().yaw_deg(), game.controls().head_yaw_deg());
+    game.look(-100.0, -50.0);
+    let c = game.controls();
+    assert!(
+        close(c.yaw_deg(), body, 1e-9),
+        "the body faces where the seat does"
+    );
+    assert!(
+        close(c.head_yaw_deg(), wrap_deg(head + 12.0), 1e-9),
+        "{}",
+        c.head_yaw_deg()
+    );
+    assert!(close(c.view_yaw_deg(), wrap_deg(body + 12.0), 1e-9));
+    game.frame(DT);
+    assert!(
+        close(game.controls().yaw_deg(), body, 1e-9),
+        "a frame keeps the body at the seat's facing"
+    );
+    // Interact gets out: the mode goes off, the three are let go, and on foot W walks.
+    game.input(Input::KeyE, true);
+    game.frame(DT);
+    game.input(Input::KeyE, false);
+    game.frame(DT);
+    assert!(seated(&mut game).is_null());
+    assert!(!game.controls().driving());
+    assert!(game.host().controls().mode(DRIVING_MODE).is_none());
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    let stored = stored_input(&mut game);
+    assert_eq!(stored["forward"], 1.0);
+    assert!(stored.get("throttle").is_none());
+    game.input(Input::KeyW, false);
+}
+
+#[test]
+fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
+    let mut map = ActionMap::defaults();
+    // Unbound by default: a listing says so, and nothing of them is in a record on foot.
+    assert!(
+        gamecraft_engine::controls::action_of("throttle").is_some_and(|a| a.defaults.is_empty())
+    );
+    assert!(
+        map.bindings("throttle")
+            .is_none_or(|(list, _)| list.is_empty())
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map.clone()));
+    c.input(Input::KeyW, true);
+    assert!((c.record().throttle, c.record().driving) == (0.0, false));
+    assert!(
+        !c.record()
+            .params(EntityId(1))
+            .as_object()
+            .unwrap()
+            .contains_key("throttle")
+    );
+    gamecraft_engine::controls::install_driving(&mut map, true);
+    let layer = map.mode(DRIVING_MODE).expect("the mode's layer");
+    assert_eq!(layer.get("throttle").unwrap().len(), 3);
+    // A user's binding sits over the mode's, as over the defaults.
+    let mut user = Layer::new();
+    user.set(
+        "throttle",
+        vec![gamecraft_engine::controls::Binding::scaled(
+            Input::ArrowUp,
+            1.0,
+        )],
+    );
+    map.set_user(user);
+    let mut c = Controls::with_map(0.0, Arc::new(map.clone()));
+    c.input(Input::KeyW, true);
+    assert_eq!(
+        c.record().throttle,
+        0.0,
+        "on foot, and W is rebound to nothing of it"
+    );
+    c.set_driving(true, 90.0);
+    assert!(c.record().driving);
+    assert_eq!(
+        c.record().throttle,
+        0.0,
+        "W was taken from throttle by the user"
+    );
+    c.input(Input::KeyW, false);
+    c.input(Input::ArrowUp, true);
+    assert_eq!(c.record().throttle, 1.0);
+    c.input(Input::KeyD, true);
+    assert_eq!(c.record().steer, -1.0, "D steers right (-1)");
+    c.input(Input::Space, true);
+    assert_eq!(c.record().brake, 1.0);
+    let params = c.record().params(EntityId(1));
+    assert_eq!(
+        (
+            params["throttle"].as_f64(),
+            params["steer"].as_f64(),
+            params["brake"].as_f64()
+        ),
+        (Some(1.0), Some(-1.0), Some(1.0))
+    );
+    // Getting out: the head looks forward again, and nothing of the three is sent.
+    c.set_driving(false, 0.0);
+    let r = c.record();
+    assert!(!r.driving && (r.throttle, r.steer, r.brake) == (0.0, 0.0, 0.0));
+    assert!(
+        !r.params(EntityId(1))
+            .as_object()
+            .unwrap()
+            .contains_key("brake")
+    );
+    gamecraft_engine::controls::install_driving(&mut map, false);
+    assert!(map.mode(DRIVING_MODE).is_none());
+}
+
+#[test]
+fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
+    // A following block without a target follows the vehicle of the seat.
+    let mut game = Game::open(
+        car_world(Some(json!({
+            "mode": "follow", "offset": [0.0, 5.0, 9.0], "turn_with_entity": true
+        }))),
+        &Start::default(),
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    assert!(
+        matches!(game.follows(), Follows::Character { .. }),
+        "on foot: the usual camera"
+    );
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    let car = game
+        .session()
+        .current_world()
+        .entity(EntityId(1))
+        .filter(|e| e.vehicle().is_some())
+        .map(|e| e.id)
+        .expect("the vehicle");
+    assert_eq!(
+        game.follows(),
+        Follows::Configured {
+            mode: gamecraft_world::CameraMode::Follow,
+            target: Some(car)
+        }
+    );
+    // Behind and above the vehicle, looking at it.
+    let camera = game.camera(16.0 / 9.0);
+    let car_pos = game.session().current_world().entity(car).unwrap().position;
+    assert!(
+        close(camera.position[0], car_pos[0], 1e-6)
+            && close(camera.position[1], car_pos[1] + 9.0, 1e-3)
+            && close(camera.position[2], car_pos[2] + 9.0, 1e-3),
+        "the offset's 5 m and the 4 m a follow camera keeps by default: {camera:?} over \
+         {car_pos:?}"
+    );
+    // A first-person block keeps the rig at the seat with its own field of view.
+    let mut game = Game::open(
+        car_world(Some(json!({"mode": "first_person", "fov_deg": 80}))),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        game.frame(DT);
+    }
+    let camera = game.camera(16.0 / 9.0);
+    assert!(
+        close(camera.position[0], -0.4, 1e-3) && close(camera.position[2], 19.5, 1e-3),
+        "the eye at the seat: {:?}",
+        camera.position
+    );
+    assert!(close(camera.fov_y_deg, 80.0, 1e-9));
+    assert!(matches!(
+        game.follows(),
+        Follows::Configured {
+            mode: gamecraft_world::CameraMode::FirstPerson,
+            target: Some(_)
+        }
+    ));
+    // Without a block the usual camera stands at the seat.
+    let mut game = Game::open(
+        car_world(None),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        game.frame(DT);
+    }
+    assert!(matches!(game.follows(), Follows::Character { .. }));
+    let camera = game.camera(16.0 / 9.0);
+    assert!(
+        close(camera.position[0], -0.4, 1e-3) && close(camera.position[2], 19.5, 1e-3),
+        "the usual camera at the seat: {:?}",
+        camera.position
+    );
 }

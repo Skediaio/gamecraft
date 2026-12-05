@@ -1,0 +1,682 @@
+//! Seats (`docs/design/physics.md`, *Seats*): a character takes a seat of a vehicle, moves
+//! with it, drives it from a driver's seat with its own input ([`crate::Input`]), and leaves
+//! it. The seats of a vehicle, how far a seat is entered from and what the prompt says are
+//! data of the `vehicle` component ([`gamecraft_world::Vehicle`]); this module is the running
+//! world's side of it: who sits where, where the seat puts a character each tick, the ground
+//! it leaves onto, and what the drivers ask of their vehicles.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use gamecraft_math::{DQuat, DVec3, StateHasher, wrap_deg, yaw_forward};
+use gamecraft_world::{Character, Entity, EntityId, Seat, World};
+
+use crate::events::EventKind;
+use crate::motion::Surroundings;
+use crate::physics::VehicleInput;
+use crate::{Body, FALL_FLOOR_M, Input, Posture, STEP_HEIGHT_M, Seated, Sim, SimError};
+
+/// Most a character leaving a seat drops from its exit point to the ground it lands on,
+/// metres.
+pub const EXIT_DROP_MAX_M: f64 = 3.0;
+/// How far from a seat's exit point the nearest free ground is looked for, metres.
+pub const EXIT_SEARCH_MAX_M: f64 = 2.5;
+/// The step between the rings of that search, metres.
+const EXIT_SEARCH_STEP_M: f64 = 0.5;
+
+/// The seats in use in the state hash: written only while anybody sits in one.
+pub const HASH_MARK_SEATS: u64 = 0x5EA7_5EA7_0000_0001;
+
+/// A point of the vehicle's own frame, in the world at the entity's pose.
+pub(crate) fn in_world(entity: &Entity, local: [f64; 3]) -> [f64; 3] {
+    let q: DQuat = entity.orientation().quaternion();
+    let v: DVec3 = q * DVec3::from_array(local);
+    [
+        entity.position[0] + v.x,
+        entity.position[1] + v.y,
+        entity.position[2] + v.z,
+    ]
+}
+
+/// The facing of a character in `seat` of `entity`: the vehicle's yaw and the seat's own.
+pub(crate) fn seat_yaw(entity: &Entity, seat: &Seat) -> f64 {
+    wrap_deg(entity.rotation_y_deg + seat.yaw_deg)
+}
+
+/// The horizontal distance between two points, metres.
+pub(crate) fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// The ids of a list, quoted and comma-separated.
+fn quoted(ids: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    ids.into_iter()
+        .map(|id| format!("{:?}", id.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The step of the way out of a seat, metres: the path to a place is walked in these.
+const EXIT_PATH_STEP_M: f64 = 0.1;
+/// The sideways offset of a place tried on each ring, metres.
+const EXIT_SIDE_M: f64 = 0.5;
+
+/// The nearest place a character stands on, leaving a seat at the exit point `exit`: the point
+/// itself when the ground under it is a step up or a bounded drop, no solid is in the way and
+/// there is room to stand; else the first such place on the way out from the vehicle
+/// ([`outward`]), in rings of [`EXIT_SEARCH_STEP_M`] out to [`EXIT_SEARCH_MAX_M`], straight
+/// on and half a metre to either side, and only where the path from the exit point is clear.
+/// North round with the clock when the exit point is over the vehicle's base. The same on
+/// every run.
+fn free_ground(
+    around: &Surroundings<'_>,
+    exit: [f64; 3],
+    outward: [f64; 2],
+    character: &Character,
+    posture: &Posture,
+) -> Option<[f64; 3]> {
+    // The path is walked by a slimmer character than the one that stands: the exit point may
+    // lie within its reach of the vehicle's own body, which is no wall between it and the
+    // ground beside.
+    let slim = Character {
+        radius_m: EXIT_PATH_STEP_M,
+        ..character.clone()
+    };
+    let stands = |x: f64, z: f64| -> Option<[f64; 3]> {
+        let p = [x, z];
+        let ground = around.ground(x, z, exit[1] + STEP_HEIGHT_M);
+        let bounded = ground.is_finite()
+            && ground > 0.5 * FALL_FLOOR_M
+            && ground >= exit[1] - EXIT_DROP_MAX_M
+            && ground <= exit[1] + STEP_HEIGHT_M;
+        if !bounded {
+            return None;
+        }
+        let clear = around.push_out(p, ground, character, posture) == p
+            && around
+                .room(p, ground, character, character.height_m, character.height_m)
+                .is_none();
+        clear.then_some([x, ground, z])
+    };
+    let path_clear = |to: [f64; 2]| -> bool {
+        let (dx, dz) = (to[0] - exit[0], to[1] - exit[2]);
+        let steps = ((dx * dx + dz * dz).sqrt() / EXIT_PATH_STEP_M).ceil();
+        for n in 1..=steps as u64 {
+            let share = n as f64 / steps;
+            let (x, z) = (exit[0] + dx * share, exit[2] + dz * share);
+            let ground = around.ground(x, z, exit[1] + STEP_HEIGHT_M);
+            if !ground.is_finite() || around.push_out([x, z], ground, &slim, posture) != [x, z] {
+                return false;
+            }
+        }
+        true
+    };
+    if let Some(at) = stands(exit[0], exit[2]) {
+        return Some(at);
+    }
+    let side = [-outward[1], outward[0]];
+    let mut radius = EXIT_SEARCH_STEP_M;
+    while radius <= EXIT_SEARCH_MAX_M + 1e-9 {
+        for lateral in [0.0, -EXIT_SIDE_M, EXIT_SIDE_M] {
+            let to = [
+                exit[0] + outward[0] * radius + side[0] * lateral,
+                exit[2] + outward[1] * radius + side[1] * lateral,
+            ];
+            if let Some(at) = stands(to[0], to[1])
+                && path_clear(to)
+            {
+                return Some(at);
+            }
+        }
+        radius += EXIT_SEARCH_STEP_M;
+    }
+    None
+}
+
+/// The way out of a seat at `exit` of the vehicle whose base is at `base`: from the base
+/// through the exit point, as a unit vector; the vehicle's own backward when the exit point is
+/// over the base.
+pub(crate) fn outward(base: [f64; 3], exit: [f64; 3], yaw_deg: f64) -> [f64; 2] {
+    let (dx, dz) = (exit[0] - base[0], exit[2] - base[2]);
+    let length = (dx * dx + dz * dz).sqrt();
+    if length < 1e-6 {
+        let f = yaw_forward(yaw_deg);
+        [-f.x, -f.z]
+    } else {
+        [dx / length, dz / length]
+    }
+}
+
+/// The character's input as the vehicle's own input: what a driver asks of it.
+pub(crate) fn asked(input: &Input) -> VehicleInput {
+    VehicleInput {
+        throttle: input.throttle,
+        steer: input.steer,
+        brake: input.brake,
+    }
+}
+
+/// Whether `who` may sit down: a character of the running world that is up and on foot. The
+/// reason it may not, as a sentence.
+fn on_foot(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    who: EntityId,
+) -> Result<(), SimError> {
+    let Some(me) = world.entity(who) else {
+        return Err(SimError::NoEntity(who));
+    };
+    if me.character().is_none() {
+        return Err(SimError::NotACharacter(who));
+    }
+    if me.is_down() {
+        return Err(SimError::BadInput(format!(
+            "entity {who} is down and takes no seat; revive it first"
+        )));
+    }
+    if let Some(now) = bodies.get(&who).and_then(|b| b.seated)
+        && let Some(entity) = world.entity(now.vehicle)
+        && let Some(seat) = entity.vehicle().and_then(|v| v.seats.get(now.index))
+    {
+        return Err(SimError::BadInput(format!(
+            "entity {who} already sits in seat \"{}\" of entity {}; vehicle.exit lets it leave first",
+            seat.id, now.vehicle
+        )));
+    }
+    Ok(())
+}
+
+impl Sim {
+    /// The seat the character `id` sits in, `None` on foot.
+    pub fn seated(&self, id: EntityId) -> Option<Seated> {
+        self.bodies.get(&id)?.seated
+    }
+
+    /// The vehicle and the seat that `seated` names, as the running world holds them: `None`
+    /// once the vehicle, its component or the seat is gone.
+    pub fn seat_of(&self, seated: Seated) -> Option<(&Entity, &Seat)> {
+        let entity = self.world.entity(seated.vehicle)?;
+        let seat = entity.vehicle()?.seats.get(seated.index)?;
+        Some((entity, seat))
+    }
+
+    /// Who sits in each seat of the `vehicle`: one entity per seat, `None` for a free one.
+    pub fn seat_occupants(&self, vehicle: EntityId) -> Vec<Option<EntityId>> {
+        let seats = self
+            .world
+            .entity(vehicle)
+            .and_then(|e| e.vehicle())
+            .map_or(0, |v| v.seats.len());
+        let mut out = vec![None; seats];
+        for (id, body) in &self.bodies {
+            if let Some(seated) = body.seated
+                && seated.vehicle == vehicle
+                && let Some(slot) = out.get_mut(seated.index)
+            {
+                *slot = Some(*id);
+            }
+        }
+        out
+    }
+
+    /// Who sits in the seat of index `index` of the `vehicle`: `None` when it is free. The
+    /// lowest id when there would be more than one (there never is).
+    pub fn occupant_of(&self, vehicle: EntityId, index: usize) -> Option<EntityId> {
+        self.bodies
+            .iter()
+            .find(|(_, body)| body.seated == Some(Seated { vehicle, index }))
+            .map(|(id, _)| *id)
+    }
+
+    /// Puts the character `who` in a seat of `vehicle`: the seat of id `seat`, or the nearest
+    /// free one within the vehicle's `enter_reach_m` when it is left out. The seat's index.
+    pub fn enter(
+        &mut self,
+        who: EntityId,
+        vehicle: EntityId,
+        seat: Option<&str>,
+    ) -> Result<usize, SimError> {
+        let me = self.world.entity(who).ok_or(SimError::NoEntity(who))?;
+        on_foot(&self.world, &self.bodies, who)?;
+        let entity = self
+            .world
+            .entity(vehicle)
+            .ok_or(SimError::NoEntity(vehicle))?;
+        let component = entity.vehicle().ok_or(SimError::NotAVehicle(vehicle))?;
+        if component.seats.is_empty() {
+            return Err(SimError::BadInput(format!(
+                "entity {vehicle} has no seats; give it some with vehicle.set {{seats: [...]}}"
+            )));
+        }
+        if self.physics.vehicle(vehicle).is_err() {
+            return Err(SimError::BadInput(format!(
+                "entity {vehicle}'s vehicle is not in the physics world (vehicle.inspect says why), so nobody sits in it"
+            )));
+        }
+        let reach = component.enter_reach_m;
+        let occupants = self.seat_occupants(vehicle);
+        let distance = |seat: &Seat| horizontal(me.position, in_world(entity, seat.position));
+        let index = match seat {
+            Some(id) => {
+                let Some((index, place)) = component.seat(id) else {
+                    return Err(SimError::BadInput(format!(
+                        "`seat` is {id:?}: entity {vehicle} has no seat with that id; its seats are {}",
+                        quoted(component.seats.iter().map(|s| &s.id))
+                    )));
+                };
+                if let Some(other) = occupants.get(index).copied().flatten() {
+                    return Err(SimError::BadInput(format!(
+                        "seat {id:?} of entity {vehicle} is taken by entity {other}; the free seats are {}",
+                        quoted(
+                            component
+                                .seats
+                                .iter()
+                                .enumerate()
+                                .filter(|(index, _)| occupants
+                                    .get(*index)
+                                    .copied()
+                                    .flatten()
+                                    .is_none())
+                                .map(|(_, s)| &s.id)
+                        )
+                    )));
+                }
+                let d = distance(place);
+                if d > reach {
+                    return Err(SimError::BadInput(format!(
+                        "seat {id:?} of entity {vehicle} is {d:.1} m from entity {who}: a seat is entered within {reach} m (entity {vehicle}'s enter_reach_m); come closer"
+                    )));
+                }
+                index
+            }
+            None => {
+                let mut free: Vec<(usize, f64)> = component
+                    .seats
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| occupants.get(*index).copied().flatten().is_none())
+                    .map(|(index, seat)| (index, distance(seat)))
+                    .collect();
+                if free.is_empty() {
+                    let taken: Vec<String> = occupants
+                        .iter()
+                        .flatten()
+                        .map(|id| format!("{id}"))
+                        .collect();
+                    return Err(SimError::BadInput(format!(
+                        "entity {vehicle} has {} seats and all are taken (by entities {})",
+                        component.seats.len(),
+                        taken.join(", ")
+                    )));
+                }
+                free.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                let Some((index, d)) = free.first().copied() else {
+                    return Err(SimError::NoVehicle(vehicle));
+                };
+                if d > reach {
+                    return Err(SimError::BadInput(format!(
+                        "the nearest free seat {:?} of entity {vehicle} is {d:.1} m from entity {who}: a seat is entered within {reach} m (entity {vehicle}'s enter_reach_m); come closer",
+                        component.seats.get(index).map_or("", |seat| &seat.id)
+                    )));
+                }
+                index
+            }
+        };
+        self.sit(who, vehicle, index)?;
+        Ok(index)
+    }
+
+    /// Seats `who` in the vehicle's `index`th seat: its body, its place, its treatment and
+    /// its event.
+    fn sit(&mut self, who: EntityId, vehicle: EntityId, index: usize) -> Result<(), SimError> {
+        let (position, yaw, id) = {
+            let (entity, seat) = self
+                .seat_of(Seated { vehicle, index })
+                .ok_or(SimError::NotAVehicle(vehicle))?;
+            (
+                in_world(entity, seat.position),
+                seat_yaw(entity, seat),
+                seat.id.clone(),
+            )
+        };
+        let velocity = self
+            .physics
+            .velocity(vehicle)
+            .map_or([0.0; 3], |v| v.linear);
+        let Some(body) = self.bodies.get_mut(&who) else {
+            return Err(SimError::NotACharacter(who));
+        };
+        body.seated = Some(Seated { vehicle, index });
+        body.posture = Posture::default();
+        body.vaulting = None;
+        body.climbing = None;
+        body.velocity = velocity;
+        body.grounded = false;
+        if let Some(entity) = self.world.entity_mut(who) {
+            entity.position = position;
+            entity.rotation_y_deg = yaw;
+        }
+        let tick = self.tick;
+        if let Some(kind) = self.interrupt_for_a_seat(who, tick) {
+            self.push_event(tick, kind);
+        }
+        self.push_event(
+            tick,
+            EventKind::Entered {
+                who,
+                target: vehicle,
+                seat: id,
+            },
+        );
+        Ok(())
+    }
+
+    /// Takes the character `who` out of its seat: onto its seat's exit point when the
+    /// character stands there, else the nearest free ground beside it. Where it stands now.
+    pub fn exit(&mut self, who: EntityId) -> Result<[f64; 3], SimError> {
+        let seated = self
+            .bodies
+            .get(&who)
+            .and_then(|b| b.seated)
+            .ok_or_else(|| {
+                SimError::BadInput(format!(
+                    "entity {who} sits in no seat; there is nothing to leave"
+                ))
+            })?;
+        let Some((entity, seat)) = self.seat_of(seated) else {
+            self.stand_where_it_is(who);
+            return Err(SimError::BadInput(format!(
+                "entity {who}'s seat is gone; it stands where it was"
+            )));
+        };
+        let (exit, id) = (in_world(entity, seat.exit), seat.id.clone());
+        let (at, tests) = self.exit_place(who, entity, seat);
+        self.solid_tests = self.solid_tests.saturating_add(tests);
+        let Some(at) = at else {
+            return Err(SimError::BadInput(format!(
+                "entity {who} cannot leave seat {id:?} of entity {}: no free ground within {EXIT_SEARCH_MAX_M} m of its exit point [{}, {}, {}] (a solid stands there, the ground is more than {EXIT_DROP_MAX_M} m below, or there is none)",
+                seated.vehicle, exit[0], exit[1], exit[2]
+            )));
+        };
+        self.unseat_at(who, at);
+        Ok(at)
+    }
+
+    /// The ground the character `who` leaves onto from `seat` of `vehicle`, `None` when there
+    /// is none within [`EXIT_SEARCH_MAX_M`] of the exit point.
+    fn exit_place(&self, who: EntityId, vehicle: &Entity, seat: &Seat) -> (Option<[f64; 3]>, u64) {
+        let (character, posture) = {
+            let found = self
+                .world
+                .entity(who)
+                .and_then(|entity| entity.character())
+                .zip(self.bodies.get(&who).map(|body| body.posture));
+            let Some(found) = found else {
+                return (None, 0);
+            };
+            found
+        };
+        let exit = in_world(vehicle, seat.exit);
+        let outward = outward(vehicle.position, exit, vehicle.rotation_y_deg);
+        let tests = Cell::new(0);
+        let around = Surroundings {
+            heights: self.heights.as_deref(),
+            solids: &self.solids,
+            index: &self.index,
+            tests: &tests,
+            water: &self.water,
+        };
+        (
+            free_ground(&around, exit, outward, character, &posture),
+            tests.get(),
+        )
+    }
+
+    /// Takes `who` out of its seat and stands it at `at`: the vehicle's controls go with the
+    /// seat, its treatment is dropped, and the event says where it stands.
+    fn unseat_at(&mut self, who: EntityId, at: [f64; 3]) {
+        let Some(seated) = self.bodies.get(&who).and_then(|b| b.seated) else {
+            return;
+        };
+        let id = self
+            .seat_of(seated)
+            .map_or(String::new(), |(_, seat)| seat.id.clone());
+        self.release_controls(who);
+        if let Some(body) = self.bodies.get_mut(&who) {
+            body.seated = None;
+            body.grounded = false;
+        }
+        if let Some(entity) = self.world.entity_mut(who) {
+            entity.position = at;
+        }
+        let tick = self.tick;
+        if let Some(kind) = self.interrupt_for_a_seat(who, tick) {
+            self.push_event(tick, kind);
+        }
+        self.push_event(
+            tick,
+            EventKind::Exited {
+                who,
+                target: seated.vehicle,
+                seat: id,
+                at,
+            },
+        );
+    }
+
+    /// Lets the vehicle's controls go with the seat `who` left: its input no longer asks
+    /// anything of a vehicle and its drive ends.
+    fn release_controls(&mut self, who: EntityId) {
+        if let Some(input) = self.inputs.get_mut(&who) {
+            input.throttle = 0.0;
+            input.steer = 0.0;
+            input.brake = 0.0;
+        }
+        self.drives.remove(&who);
+    }
+
+    /// Takes every character seated in `vehicle` out of its seat where it sits (the vehicle
+    /// or its body went): it stands where the seat put it and the ground has it from the next
+    /// tick. No event: the vehicle is gone.
+    pub(crate) fn unseat_riders_of(&mut self, vehicle: EntityId) {
+        let riders: Vec<EntityId> = self
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.seated.is_some_and(|s| s.vehicle == vehicle))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in riders {
+            self.stand_where_it_is(id);
+        }
+    }
+
+    /// A character sits in the seat it took: when the vehicle's list of seats no longer has
+    /// at its place a seat of the id it took (the component was changed under it), it stands
+    /// where it was. `before` is the world the take-over started from.
+    pub(crate) fn keep_seats(&mut self, before: &World) {
+        let riders: Vec<(EntityId, Seated)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.seated.map(|seated| (*id, seated)))
+            .collect();
+        for (id, seated) in riders {
+            let taken = before
+                .entity(seated.vehicle)
+                .and_then(|entity| entity.vehicle())
+                .and_then(|vehicle| vehicle.seats.get(seated.index));
+            let Some(taken) = taken else {
+                continue;
+            };
+            let still = self
+                .seat_of(seated)
+                .is_some_and(|(_, seat)| seat.id == taken.id);
+            if !still {
+                self.stand_where_it_is(id);
+            }
+        }
+    }
+
+    /// The character `id` stands where the seat put it last: its seat is gone.
+    pub(crate) fn stand_where_it_is(&mut self, id: EntityId) {
+        self.release_controls(id);
+        if let Some(body) = self.bodies.get_mut(&id) {
+            body.seated = None;
+            body.grounded = false;
+        }
+    }
+
+    /// Every seated character follows its seat: where the vehicle's pose puts it, facing the
+    /// vehicle's way, with the vehicle's velocity. A character whose vehicle or seat is gone
+    /// stands where it was. After the vehicles moved ([`Sim::step_rigids`]).
+    pub(crate) fn seat_riders(&mut self) {
+        let riders: Vec<(EntityId, Seated)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.seated.map(|seated| (*id, seated)))
+            .collect();
+        if riders.is_empty() {
+            return;
+        }
+        for (id, seated) in riders {
+            let Some((entity, seat)) = self.seat_of(seated) else {
+                self.stand_where_it_is(id);
+                continue;
+            };
+            let (position, yaw) = (in_world(entity, seat.position), seat_yaw(entity, seat));
+            let velocity = self
+                .physics
+                .velocity(seated.vehicle)
+                .map_or([0.0; 3], |v| v.linear);
+            if let Some(body) = self.bodies.get_mut(&id) {
+                body.velocity = velocity;
+                body.grounded = false;
+                body.vaulting = None;
+                body.climbing = None;
+            }
+            if let Some(entity) = self.world.entity_mut(id) {
+                entity.position = position;
+                entity.rotation_y_deg = yaw;
+            }
+        }
+    }
+
+    /// The drivers seated in `vehicle`'s driver's seats, in id order.
+    fn drivers_of(&self, vehicle: EntityId) -> Vec<EntityId> {
+        self.bodies
+            .iter()
+            .filter(|(_, body)| {
+                body.seated.is_some_and(|seated| {
+                    seated.vehicle == vehicle
+                        && self
+                            .seat_of(seated)
+                            .is_some_and(|(_, seat)| seat.is_driver())
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// What the drivers ask of their vehicles: each seated driver's `throttle`, `steer` and
+    /// `brake`, summed over the drivers of a vehicle and clamped, per vehicle in id order.
+    /// A driver that asks nothing is not in it.
+    pub(crate) fn driver_inputs(&self) -> BTreeMap<EntityId, VehicleInput> {
+        let mut out = BTreeMap::new();
+        let vehicles: BTreeSet<EntityId> = self
+            .bodies
+            .values()
+            .filter_map(|body| body.seated)
+            .filter(|seated| {
+                self.seat_of(*seated)
+                    .is_some_and(|(_, seat)| seat.is_driver())
+            })
+            .map(|seated| seated.vehicle)
+            .collect();
+        for vehicle in vehicles {
+            let mut sum = VehicleInput::ZERO;
+            for driver in self.drivers_of(vehicle) {
+                if let Some(ask) = self.inputs.get(&driver).map(asked)
+                    && ask != VehicleInput::ZERO
+                {
+                    sum = VehicleInput {
+                        throttle: sum.throttle + ask.throttle,
+                        steer: sum.steer + ask.steer,
+                        brake: sum.brake + ask.brake,
+                    };
+                }
+            }
+            if sum != VehicleInput::ZERO {
+                out.insert(vehicle, sum.clamped());
+            }
+        }
+        out
+    }
+
+    /// Whether the input may carry `throttle`, `steer` and `brake`: only a character seated
+    /// in a driver's seat may, each finite and within its range.
+    pub(crate) fn check_seat_input(&self, id: EntityId, input: &Input) -> Result<(), SimError> {
+        if input.throttle == 0.0 && input.steer == 0.0 && input.brake == 0.0 {
+            return Ok(());
+        }
+        let seated = self.bodies.get(&id).and_then(|b| b.seated);
+        let driver = seated.is_some_and(|seated| {
+            self.seat_of(seated)
+                .is_some_and(|(_, seat)| seat.is_driver())
+        });
+        if !driver {
+            let where_ = match seated {
+                Some(seated) => match self.seat_of(seated) {
+                    Some((_, seat)) => format!(
+                        "it sits in seat {:?} of entity {}, which is no driver's seat",
+                        seat.id, seated.vehicle
+                    ),
+                    None => "its seat is gone".to_string(),
+                },
+                None => "it sits in no seat".to_string(),
+            };
+            return Err(SimError::BadInput(format!(
+                "`throttle`, `steer` and `brake` drive a vehicle from a driver's seat; entity {id} takes none in its input: {where_}"
+            )));
+        }
+        for (field, value, min, max) in [
+            ("throttle", input.throttle, -1.0, 1.0),
+            ("steer", input.steer, -1.0, 1.0),
+            ("brake", input.brake, 0.0, 1.0),
+        ] {
+            if !value.is_finite() || value < min || value > max {
+                return Err(SimError::BadInput(format!(
+                    "`{field}` of the input for entity {id} is {value}; it is a number from {min} to {max}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The seats in use: who sits where and what it asks of the vehicle, in id order; nothing
+    /// while nobody sits.
+    pub(crate) fn hash_seats(&self, hasher: &mut StateHasher) {
+        let riders: Vec<(EntityId, Seated)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.seated.map(|seated| (*id, seated)))
+            .collect();
+        if riders.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_SEATS);
+        for (id, seated) in riders {
+            hasher.write_u64(id.0);
+            hasher.write_u64(seated.vehicle.0);
+            hasher.write_u64(seated.index as u64);
+            match self.inputs.get(&id) {
+                Some(input) => {
+                    hasher.write_bool(true);
+                    hasher.write_f64(input.throttle);
+                    hasher.write_f64(input.steer);
+                    hasher.write_f64(input.brake);
+                }
+                None => hasher.write_bool(false),
+            }
+        }
+    }
+}

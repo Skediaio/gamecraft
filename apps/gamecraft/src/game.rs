@@ -24,7 +24,7 @@ use crate::pose::{Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::{Input, Layer};
+use gamecraft_engine::controls::{Input, Layer, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::Settings;
 use gamecraft_render::WorldRenderer;
@@ -46,7 +46,8 @@ use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
-    CameraMode, Character, Entity, EntityId, FireMode, HeightField, World, WorldCamera,
+    CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField, World,
+    WorldCamera,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -527,6 +528,8 @@ pub struct Game {
     paused: bool,
     /// The input record last stored for the player: a record is sent only when it changes.
     sent: Option<(EntityId, InputRecord)>,
+    /// The player sat in a driver's seat at the last look ([`Game::driving_sync`]).
+    driving: bool,
     notices: Notices,
     /// Whether the notices were read at least once since the start.
     noticed: bool,
@@ -917,6 +920,7 @@ impl Game {
             follow,
             paused: false,
             sent: None,
+            driving: false,
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
@@ -2710,6 +2714,9 @@ impl Game {
                 Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
             };
         }
+        if let Some(sight) = self.seat_camera(kick_deg) {
+            return sight;
+        }
         let heights = session.current_heights();
         let Some((entity, character)) = self
             .player()
@@ -2761,6 +2768,74 @@ impl Game {
                 why: why.to_string(),
             }),
         }
+    }
+
+    /// The player's camera from the camera block of the seat it sits in, when the seat has one
+    /// (`docs/design/camera.md`, *A camera per seat*); `None` on foot or in a seat without a
+    /// block, where the player's usual camera stands at the seat. A first- or third-person
+    /// block keeps the player's rig where the seat is and gives it its field of view,
+    /// projection and clipping; a fixed block is as it stands; a following or top-down block
+    /// follows the entity it names, else the vehicle of the seat, at its interpolated pose.
+    fn seat_camera(&self, kick_deg: f64) -> Option<Sight> {
+        let session = self.session();
+        let sim = session.live()?;
+        let player = self.player()?;
+        let seated = sim.seated(player)?;
+        let (_, seat) = sim.seat_of(seated)?;
+        let settings = seat.camera.as_ref()?;
+        let world = session.current_world();
+        let fov_deg = world.view.fov_y_deg;
+        let followed = settings
+            .resolve_target(world)
+            .map_or(seated.vehicle, |e| e.id);
+        let view = match settings.mode {
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => {
+                let (entity, character) = world
+                    .entity(player)
+                    .and_then(|e| e.character().map(|c| (e, c)))?;
+                let rig = self.rig_for(entity, character, session.current_heights(), kick_deg);
+                CameraView::with_settings(
+                    Camera {
+                        fov_y_deg: settings.fov_deg(fov_deg, None),
+                        ..rig
+                    },
+                    settings,
+                )
+            }
+            CameraMode::Fixed => CameraView::fixed(settings, fov_deg),
+            CameraMode::Follow | CameraMode::TopDown => {
+                let (position, yaw_deg) = self
+                    .poses
+                    .at(followed, self.step.alpha())
+                    .map(|pose| (pose.position, pose.yaw_deg))
+                    .or_else(|| {
+                        world
+                            .entity(followed)
+                            .map(|e| (e.position, e.rotation_y_deg))
+                    })
+                    .unwrap_or(([0.0; 3], 0.0));
+                // A block without a target follows the vehicle: given it here, as the view
+                // insists on one.
+                let aimed = WorldCamera {
+                    target: settings.target.clone().or(Some(CameraTarget::Id(followed))),
+                    ..settings.clone()
+                };
+                CameraView::follow(&aimed, position, yaw_deg, fov_deg)
+            }
+        };
+        let target = match settings.mode {
+            CameraMode::Fixed => None,
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => Some(player),
+            CameraMode::Follow | CameraMode::TopDown => Some(followed),
+        };
+        Some(match view {
+            Ok(camera) => Sight::Configured {
+                camera,
+                mode: settings.mode,
+                target,
+            },
+            Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
+        })
     }
 
     /// Why there is nobody to follow: the world has no character, or the one `--follow` named
@@ -3158,6 +3233,7 @@ impl Game {
     /// (standing still while the game master's camera is up: the keys fly it then), or when
     /// a press the simulation spends was made again since the last tick.
     fn send_input(&mut self) {
+        self.driving_sync();
         let Some(player) = self.player() else {
             return;
         };
@@ -3198,12 +3274,12 @@ impl Game {
             record.extra.insert("raise_held", Value::Bool(true));
         }
         if self.map_typing() {
-            record = InputRecord::still(self.controls.yaw_deg());
+            record = InputRecord::parked(self.controls.yaw_deg(), self.controls.driving());
         }
         // Over the inventory screen or a menu the character stands still and does not fire;
         // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
         if self.inventory_open() || self.menu_open() {
-            record = InputRecord::still(self.controls.yaw_deg());
+            record = InputRecord::parked(self.controls.yaw_deg(), self.controls.driving());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
         // again when its button was pressed again since the last tick, though the record is
@@ -3232,6 +3308,42 @@ impl Game {
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// Whether the player sits in a driver's seat, and keeping the controls and the host's map
+    /// in step with it (`docs/design/controls.md`, *Driving*): the driving mode's layer goes
+    /// into the map when it does and comes out when it does not, and while it drives the body's
+    /// facing is the seat's (the pose the simulation keeps the character at), so the mouse
+    /// turns the head apart from it.
+    fn driving_sync(&mut self) {
+        let driving = self.player().is_some_and(|id| self.drives(id));
+        if driving != self.driving {
+            self.driving = driving;
+            install_driving(self.host.controls_mut(), driving);
+            let facing = self
+                .player()
+                .and_then(|id| self.poses.at(id, self.step.alpha()))
+                .map_or(self.controls.yaw_deg(), |pose| pose.yaw_deg);
+            self.controls.set_driving(driving, facing);
+            self.refresh_controls();
+        }
+        if driving
+            && let Some(pose) = self
+                .player()
+                .and_then(|id| self.poses.at(id, self.step.alpha()))
+        {
+            self.controls.face(pose.yaw_deg);
+        }
+    }
+
+    /// Whether `id` sits in a driver's seat of the running world.
+    fn drives(&self, id: EntityId) -> bool {
+        self.host.session().live().is_some_and(|sim| {
+            sim.seated(id).is_some_and(|seated| {
+                sim.seat_of(seated)
+                    .is_some_and(|(_, seat)| seat.is_driver())
+            })
+        })
     }
 
     /// Reads `sim.state` and the objectives for new things to tell: only the messages addressed

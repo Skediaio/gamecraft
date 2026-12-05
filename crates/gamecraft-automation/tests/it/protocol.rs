@@ -520,9 +520,64 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }
+        // The seat commands' examples need that vehicle with seats, beside Scout, and
+        // `vehicle.exit` and `ai.drive` Scout seated in it already.
+        if id == "vehicle.enter" || id == "vehicle.exit" || id == "ai.drive" {
+            let mut world = fresh.session().document().clone();
+            let ground = world
+                .build_ground()
+                .unwrap()
+                .unwrap()
+                .field
+                .height_at(-2.0, 1.0)
+                .unwrap();
+            let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+            crate_.position = [-2.0, ground, 1.0];
+            crate_.set_component(gamecraft_world::Component::Body(
+                gamecraft_world::Body::default(),
+            ));
+            let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+                drive: z > 0.0,
+                steer: z < 0.0,
+                ..gamecraft_world::Wheel::at([x, 0.0, z])
+            };
+            let seat = |id: &str, role: &str, x: f64| gamecraft_world::Seat {
+                id: id.into(),
+                role: role.into(),
+                position: [x, 0.1, -0.5],
+                exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
+                yaw_deg: 0.0,
+                camera: None,
+            };
+            crate_.set_component(gamecraft_world::Component::Vehicle(
+                gamecraft_world::Vehicle {
+                    wheels: vec![
+                        wheel(-0.8, -1.3),
+                        wheel(0.8, -1.3),
+                        wheel(-0.8, 1.3),
+                        wheel(0.8, 1.3),
+                    ],
+                    seats: vec![
+                        seat("driver", "driver", -0.4),
+                        seat("passenger", "passenger", 0.4),
+                    ],
+                    ..gamecraft_world::Vehicle::default()
+                },
+            ));
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+            if id != "vehicle.enter" {
+                ok(
+                    &mut fresh,
+                    "vehicle.enter",
+                    json!({"entity": "Scout", "vehicle": "Crate", "seat": "driver"}),
+                );
+            }
+        }
         // The vehicle commands' examples need a vehicle on that body, given to the document
-        // the same way; `vehicle.inspect` a running simulation.
-        if id.starts_with("vehicle.") {
+        // the same way; `vehicle.inspect` a running simulation. (The seat commands above
+        // bring their own, with seats.)
+        if id.starts_with("vehicle.") && !matches!(id, "vehicle.enter" | "vehicle.exit") {
             let mut world = fresh.session().document().clone();
             let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
             crate_.set_component(gamecraft_world::Component::Body(

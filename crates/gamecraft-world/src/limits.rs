@@ -501,6 +501,22 @@ pub const VEHICLE_ROLLING_RESISTANCE_DEFAULT: f64 = 0.015;
 pub const VEHICLE_DRAG_DEFAULT: f64 = 0.5;
 /// Largest drag of a vehicle, the same units.
 pub const VEHICLE_DRAG_MAX: f64 = 1.0e4;
+/// Most seats a vehicle has (`docs/design/physics.md`, *Seats*): each is a place a character
+/// sits while the vehicle moves.
+pub const VEHICLE_SEATS_MAX: usize = 16;
+/// How far from a seat a character enters it, metres, when the vehicle's component gives no
+/// reach: the distance from the character to the seat's place.
+pub const VEHICLE_ENTER_REACH_DEFAULT_M: f64 = 3.0;
+/// Largest reach of a vehicle's seats, metres (as far as an interactable's).
+pub const VEHICLE_ENTER_REACH_MAX_M: f64 = INTERACT_REACH_MAX_M;
+/// The prompt a vehicle shows when its component gives none, while a character reaches a
+/// free seat of it.
+pub const VEHICLE_ENTER_PROMPT_DEFAULT: &str = "Get in";
+/// The role of a seat the component gives none: a passenger's. `driver` and `gunner` are the
+/// other two the engine understands; any other text is a pack's own.
+pub const SEAT_ROLE_DEFAULT: &str = "passenger";
+/// Most characters in the role of a seat.
+pub const SEAT_ROLE_MAX_CHARS: usize = 32;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

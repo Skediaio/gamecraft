@@ -3,6 +3,7 @@
   "lang": "en",
   "messages": {
     "action.aim": "Aim down the sights",
+    "action.brake": "Drive: the brakes, 0 (off) to 1 (full force)",
     "action.check_magazine": "Check the magazine",
     "action.crouch": "Crouch",
     "action.fire": "Fire",
@@ -56,6 +57,8 @@
     "action.stance_cycle": "Cycle stance by tap or hold",
     "action.stance_down": "Lower the stance one step",
     "action.stance_up": "Raise the stance one step",
+    "action.steer": "Drive: the steering wheels, -1 (right) to 1 (left)",
+    "action.throttle": "Drive: the engine, -1 (reverse) to 1 (full force)",
     "action.toggle_view": "First or third person",
     "action.vault": "Vault over or climb onto the obstacle ahead",
     "action.weapon_previous": "Draw the weapon carried before this one",

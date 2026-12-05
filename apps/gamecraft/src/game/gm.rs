@@ -207,7 +207,8 @@ impl Game {
     /// The record the window's own character is given instead of the controls' while the free
     /// camera is up and the keys fly it: standing still.
     pub(super) fn gm_record(&self) -> Option<InputRecord> {
-        (self.gm.gm.state() == State::Camera).then(|| InputRecord::still(self.controls.yaw_deg()))
+        (self.gm.gm.state() == State::Camera)
+            .then(|| InputRecord::parked(self.controls.yaw_deg(), self.controls.driving()))
     }
 
     /// Whether the mode's search is typed into: the keys are the search's then, and the
@@ -263,7 +264,9 @@ impl Game {
         let Some(yaw_deg) = still else {
             return;
         };
-        if let Err(e) = InputRecord::still(yaw_deg).send(self.host.session_mut(), id) {
+        // One taken over in a driver's seat drives on at rest: the vehicle's shares go with it.
+        let driving = self.drives(id);
+        if let Err(e) = InputRecord::parked(yaw_deg, driving).send(self.host.session_mut(), id) {
             self.error(e);
         }
     }
