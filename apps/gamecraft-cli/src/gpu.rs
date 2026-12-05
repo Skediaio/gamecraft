@@ -191,6 +191,20 @@ impl Pictures for GpuPictures {
                 })
                 .collect(),
         );
+        // What the simulation has of the vehicles' wheels: where each is drawn, steered and
+        // spun (the window hands the same over every frame).
+        gpu.renderer.set_wheels(
+            request
+                .wheels
+                .iter()
+                .map(|(id, wheels)| {
+                    (
+                        *id,
+                        wheels.iter().map(gamecraft_render::WheelPose::of).collect(),
+                    )
+                })
+                .collect(),
+        );
         let rehidden = gpu.hidden != request.hidden;
         gpu.hidden = request.hidden;
         if rehidden {

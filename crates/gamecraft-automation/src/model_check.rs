@@ -397,6 +397,7 @@ impl Host {
             reloads: Vec::new(),
             downs: Vec::new(),
             bodies: Vec::new(),
+            wheels: Vec::new(),
             hands: Default::default(),
             lamps: Default::default(),
             lamp_look: None,

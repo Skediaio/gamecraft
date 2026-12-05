@@ -33,6 +33,7 @@ use crate::scope::ScopeFrame;
 use crate::shadows::{self, ShadowFilter};
 use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
+use crate::wheels::WheelPose;
 use crate::{
     Camera, CameraView, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError,
     WaterStats,
@@ -47,7 +48,7 @@ use gamecraft_world::Emissive;
 use gamecraft_world::attachments::{DrawDistance, Sockets, hidden_nodes, shown};
 use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Entity, EntityId, Environment, HeightField, Model, Plant,
-    Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Water, WeaponSlot, World,
+    Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Vehicle, Water, WeaponSlot, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -152,6 +153,20 @@ impl MarkItems {
     }
 }
 
+/// The item that draws every wheel that has no node of its own, and the instances it had at
+/// the last frame.
+struct WheelItem {
+    item: vc::ItemId,
+    instances: Vec<Mat4>,
+}
+
+/// The unit wheel on the GPU: its tyre and what shows its rolling ([`mesh::wheel`]).
+#[derive(Clone, Copy)]
+struct WheelUnit {
+    tyre: vc::MeshId,
+    spokes: vc::MeshId,
+}
+
 /// The unit meshes every shape and cable is drawn with.
 #[derive(Clone, Copy)]
 struct UnitMeshes {
@@ -187,6 +202,14 @@ struct Built {
     /// The cable items, whose instances follow the entities the cables hang between without a
     /// rebuild ([`crate::cables`]).
     cables: Vec<CableItem>,
+    /// The one item that draws the wheels of the vehicles that have no node of their own as
+    /// plain cylinders ([`crate::wheels`]), when the world has any: its instances are placed
+    /// again before every frame and picture ([`WorldRenderer::place_wheels`]).
+    wheel_cylinders: Option<WheelItem>,
+    /// The items that draw the nodes `wheel_<i>` and `hub_<i>` of the models of vehicles,
+    /// where the files have them, as the simulation has those wheels
+    /// ([`WorldRenderer::place_wheels`]).
+    wheel_nodes: Vec<NodeItem>,
     /// The model items, for the count of what a frame drew ([`WorldRenderer::render`]).
     models: Vec<ModelItem>,
     /// The rows among [`Built::models`] whose asset declares reticles
@@ -1638,6 +1661,9 @@ struct DrawnEntity {
     water: Option<Water>,
     cable: Option<Cable>,
     decal: Option<Decal>,
+    /// Its `vehicle`: its wheels are drawn where the simulation has them
+    /// ([`crate::wheels`]), and a vehicle added to an entity is a rebuild.
+    vehicle: Option<Vehicle>,
 }
 
 /// What the picture takes from a slot of a `weapons` component: its model and the sockets of
@@ -1681,6 +1707,8 @@ fn draws(e: &Entity) -> bool {
         || e.water().is_some()
         || e.cable().is_some()
         || e.decal().is_some()
+        // The wheels of a vehicle are drawn whatever else of it is.
+        || e.vehicle().is_some_and(|v| !v.wheels.is_empty())
 }
 
 impl DrawnEntity {
@@ -1715,6 +1743,7 @@ impl DrawnEntity {
             water: e.water().cloned(),
             cable: cable.cloned(),
             decal: e.decal().cloned(),
+            vehicle: e.vehicle().cloned(),
         })
     }
 
@@ -1732,6 +1761,7 @@ impl DrawnEntity {
             && self.water.as_ref() == e.water()
             && self.cable.as_ref() == e.cable()
             && self.decal.as_ref() == e.decal()
+            && self.vehicle.as_ref() == e.vehicle()
             && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
@@ -2021,6 +2051,13 @@ pub struct WorldRenderer {
     /// How many times the scene's geometry was built.
     rebuilds: u64,
     units: Option<UnitMeshes>,
+    /// The unit wheel ([`mesh::wheel`]) on the GPU, when it could be uploaded: without it the
+    /// wheels of a vehicle that have no node of their own are not drawn.
+    wheel_meshes: Option<WheelUnit>,
+    /// What the simulation says of the wheels of each vehicle, set by the host
+    /// ([`WorldRenderer::set_wheels`]); a vehicle not in it shows its wheels as the document
+    /// has them, at rest.
+    wheels: BTreeMap<EntityId, Vec<WheelPose>>,
     /// Terrain chunks are shaded by the layers; the renderer still wants a material per item.
     terrain_material: vc::MaterialId,
     /// The material of every pond ([`crate::water::pond_material`]), kept for the renderer's life.
@@ -2123,7 +2160,7 @@ pub struct WorldRenderer {
     /// The item that draws the loose parts of one node of a model, per (asset, node): made
     /// the first time a part of it is loose, freed with the scene at the next build
     /// ([`Self::place_loose`]).
-    loose_items: Vec<LooseItem>,
+    loose_items: Vec<NodeItem>,
     /// The clock of the picture before, for how far a character's clips ran.
     last_time_s: Option<f64>,
     /// The moon of the last environment set ([`light::moon_light`]): `None` below the horizon.
@@ -2206,16 +2243,20 @@ pub struct WorldRenderer {
     flash_instances: Vec<Mat4>,
 }
 
-/// The item that draws the loose parts of one node of a model ([`crate::parts::LoosePart`]),
-/// and the instances it had at the last frame: made the first time a part of that node is
-/// loose, with the node's mesh at every level of detail the model draws, and freed with the
-/// scene at the next build.
-struct LooseItem {
+/// The item that draws one node of a model apart from its row, and the instances it had at
+/// the last frame: the loose parts of the node ([`crate::parts::LoosePart`]), or a wheel of a
+/// vehicle as the simulation has it ([`WorldRenderer::place_wheels`]). Made the first time it
+/// is needed, with the node's mesh at every level of detail the model draws, and freed with
+/// the scene at the next build ([`WorldRenderer::node_item`]).
+struct NodeItem {
     asset: String,
     node: String,
     /// World space from the node's own axes, as the model rests: an instance is the loose
     /// part's frame ([`crate::parts::LoosePart::frame`]) after it.
     from_node: DMat4,
+    /// The node's rest turn: its rest matrix with its place left out. A wheel's node is drawn
+    /// scaled and turned by it after the wheel's frame ([`crate::wheels::node_frame`]).
+    axes: DMat4,
     item: vc::ItemId,
     instances: Vec<Mat4>,
 }
@@ -2514,6 +2555,19 @@ impl WorldRenderer {
                 None
             }
         };
+        let wheel = mesh::wheel();
+        let wheel_meshes = match (unit(wheel.tyre), unit(wheel.spokes)) {
+            (Ok(tyre), Ok(spokes)) => Some(WheelUnit { tyre, spokes }),
+            (a, b) => {
+                let why: Vec<String> = [a, b].into_iter().filter_map(Result::err).collect();
+                setup_problems.push(format!(
+                    "The wheel meshes could not be uploaded, so the wheels of a vehicle that \
+                     have no node of their own are not drawn: {}.",
+                    why.join("; ")
+                ));
+                None
+            }
+        };
         let terrain_material = renderer.add_material(&vc::Material::default());
         let pond_material = renderer.add_material(&crate::water::pond_material());
         let puffs = units.map(|u| {
@@ -2629,6 +2683,8 @@ impl WorldRenderer {
             quality: Quality::Low,
             shadow_filter: None,
             units,
+            wheel_meshes,
+            wheels: BTreeMap::new(),
             terrain_material,
             pond_material,
             sea_of: None,
@@ -3339,6 +3395,24 @@ impl WorldRenderer {
             self.move_characters(&world);
             self.last_world = Some(world);
         }
+    }
+
+    /// Says how the simulation has each vehicle's wheels, for the next frame or picture: per
+    /// entity, one [`WheelPose`] per wheel of its `vehicle` component, in its order (the
+    /// simulation's `vehicle.inspect` gives them). A vehicle left out, or a wheel beyond
+    /// what was given for it, shows as the document has it: its spring at its rest length,
+    /// straight, unrolled. Nothing is rebuilt: the wheels follow between syncs, as a cable's
+    /// ends do ([`Self::place_wheels`]).
+    pub fn set_wheels(&mut self, wheels: BTreeMap<EntityId, Vec<WheelPose>>) {
+        if self.wheels != wheels {
+            self.wheels = wheels;
+        }
+    }
+
+    /// What was last said of the vehicles' wheels ([`Self::set_wheels`]); empty before a host
+    /// said anything.
+    pub fn wheel_poses(&self) -> &BTreeMap<EntityId, Vec<WheelPose>> {
+        &self.wheels
     }
 
     /// The muzzle of the held weapon in the world at the last frame one was placed: where
@@ -5446,6 +5520,153 @@ impl WorldRenderer {
         self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
+        self.place_wheels();
+    }
+
+    /// Places the wheels of every vehicle before the frame or the picture: as the simulation
+    /// last said of them ([`Self::set_wheels`]), else as the document has them. A wheel whose
+    /// model has the node for it (`wheel_<i>`) is that node, drawn where the wheel is, turned
+    /// by its steer and spun by its rolling; its hub (`hub_<i>`) is turned with it; in the
+    /// entity's own row both are left out for it, as a loose part's node is, until the next
+    /// frame puts them back ([`Self::restore_poses`]). A wheel without a node is a plain
+    /// cylinder, unless the model has the node and cannot part with it: then what it draws at
+    /// rest stays. An unchanged set uploads nothing.
+    fn place_wheels(&mut self) {
+        let Some(world) = self.last_world.take() else {
+            return;
+        };
+        let Self {
+            renderer,
+            built,
+            models,
+            wheels,
+            posed,
+            hands,
+            ..
+        } = self;
+        let mut cylinders: Vec<Mat4> = Vec::new();
+        let mut groups: BTreeMap<(String, String), Vec<Mat4>> = BTreeMap::new();
+        let mut left_out: Vec<(EntityId, Vec<String>)> = Vec::new();
+        for vehicle in crate::wheels::vehicles_of(&world) {
+            let Some(e) = world.entity(vehicle.entity) else {
+                continue;
+            };
+            let poses = wheels.get(&vehicle.entity);
+            let mut hidden = Vec::new();
+            let model = vehicle.model.as_ref().and_then(|m| {
+                models
+                    .get(&m.asset)
+                    .and_then(|m| m.as_ref().ok())
+                    .map(|resident| (m, resident))
+            });
+            for (index, wheel) in vehicle.wheels.iter().enumerate() {
+                let pose = poses
+                    .and_then(|p| p.get(index).copied())
+                    .unwrap_or_else(|| WheelPose::at_rest(wheel))
+                    .settled(wheel);
+                let wheel_node = gamecraft_world::vehicle_nodes::wheel_node(index);
+                let hub_node = gamecraft_world::vehicle_nodes::hub_node(index);
+                let mut drawn = false;
+                let mut stuck = false;
+                if let Some((m, resident)) = &model {
+                    for (frame, node) in [
+                        (crate::wheels::wheel_frame(wheel, &pose), &wheel_node),
+                        (crate::wheels::hub_frame(wheel, &pose), &hub_node),
+                    ] {
+                        if let Some(item) = built
+                            .wheel_nodes
+                            .iter()
+                            .find(|i| i.asset == m.asset && i.node == *node)
+                        {
+                            groups
+                                .entry((m.asset.clone(), node.clone()))
+                                .or_default()
+                                .push(
+                                    crate::wheels::node_frame(
+                                        e,
+                                        frame,
+                                        model_size(e, m),
+                                        item.from_node,
+                                        item.axes,
+                                    )
+                                    .as_mat4(),
+                                );
+                            hidden.push(node.clone());
+                            drawn |= *node == wheel_node;
+                        }
+                    }
+                    // The file has the wheel's node but the model cannot part with it (it was
+                    // in the world as a plain model before it was a vehicle's): what it draws
+                    // at rest stays, and no cylinder is put over it.
+                    stuck = !drawn
+                        && resident
+                            .animation
+                            .as_ref()
+                            .is_some_and(|a| node_of(a, &wheel_node).is_some());
+                }
+                if !drawn && !stuck {
+                    cylinders.push(crate::wheels::cylinder_frame(e, wheel, &pose).as_mat4());
+                }
+            }
+            if !hidden.is_empty() {
+                left_out.push((vehicle.entity, hidden));
+            }
+        }
+        // The wheels' nodes out of the entities' own rows.
+        for (entity, nodes) in &left_out {
+            for row in built.rows_of(
+                *entity,
+                true,
+                true,
+                picture_slot(Some(&world), hands, *entity),
+            ) {
+                let Some(Ok(m)) = models.get(row.asset) else {
+                    continue;
+                };
+                for item in row.items {
+                    let Some(mover) = mover_of(m, item) else {
+                        continue;
+                    };
+                    if !mover_is(m, mover, nodes) {
+                        continue;
+                    }
+                    let (Some(&index), Some(&rest)) =
+                        (item.order.get(row.at), row.instances.get(row.at))
+                    else {
+                        continue;
+                    };
+                    renderer.set_instance(
+                        item.item,
+                        index as usize,
+                        rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)),
+                    );
+                    posed.push((item.item, index, rest));
+                }
+            }
+        }
+        // The cylinders: one item, every wheel without a node.
+        let wanted = if cylinders.is_empty() {
+            &[][..]
+        } else {
+            &cylinders
+        };
+        if let Some(item) = &mut built.wheel_cylinders
+            && item.instances != wanted
+        {
+            renderer.set_instances(item.item, wanted);
+            item.instances = wanted.to_vec();
+        }
+        // The nodes' items: one per (asset, node), made at the build.
+        for item in &mut built.wheel_nodes {
+            let now = groups
+                .get(&(item.asset.clone(), item.node.clone()))
+                .map_or(&[][..], Vec::as_slice);
+            if item.instances != now {
+                renderer.set_instances(item.item, now);
+                item.instances = now.to_vec();
+            }
+        }
+        self.last_world = Some(world);
     }
 
     /// Plays the reloads under way ([`Self::set_reloads`]) on the weapon's own model: a file
@@ -5749,7 +5970,7 @@ impl WorldRenderer {
                 .loose_items
                 .iter()
                 .any(|i| &i.asset == asset && &i.node == node);
-            if !made && let Some(item) = self.loose_item(asset, node) {
+            if !made && let Some(item) = self.node_item(asset, node) {
                 self.loose_items.push(item);
             }
         }
@@ -5847,7 +6068,7 @@ impl WorldRenderer {
     /// The item that draws a loose part of `node` (by base name) of the resident model
     /// `asset`, with no instance: `None` when the model is not resident or has no animation
     /// (a model without clips has no parts apart), or names no such node with triangles.
-    fn loose_item(&mut self, asset: &str, node: &str) -> Option<LooseItem> {
+    fn node_item(&mut self, asset: &str, node: &str) -> Option<NodeItem> {
         let m = self.models.get(asset)?.as_ref().ok()?;
         let animation = m.animation.as_ref()?;
         let index = node_of(animation, node)?;
@@ -5870,17 +6091,19 @@ impl WorldRenderer {
             .get(index)
             .copied()
             .unwrap_or(Mat4::IDENTITY);
-        let from_node = DMat4::from_cols_array(&rest.to_cols_array().map(f64::from)).inverse();
+        let rest = DMat4::from_cols_array(&rest.to_cols_array().map(f64::from));
+        let from_node = rest.inverse();
         if !from_node.is_finite() {
             return None;
         }
         let item = self.renderer.add_lod_item(&drawn, &[]);
         self.renderer.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
-        Some(LooseItem {
+        Some(NodeItem {
             asset: asset.to_string(),
             node: node.to_string(),
             from_node,
+            axes: rest_axes(rest),
             item,
             instances: Vec::new(),
         })
@@ -6432,6 +6655,27 @@ impl WorldRenderer {
 
     /// Frees the previous build and adds terrain, ground, shapes, characters and plants.
     fn rebuild(&mut self, world: &World, heights: Option<&HeightField>) {
+        // A model that is resident without a node that is a part now ([`separable_of`]: the
+        // wheel of a vehicle the model was made for, a held item's node) is read and uploaded
+        // again with it: a model becomes a vehicle's, or a weapon's, after it was a plain
+        // model in the world.
+        let separable = separable_of(world, &self.held_separable);
+        let stale: Vec<String> = self
+            .models
+            .iter()
+            .filter(|(asset, m)| {
+                let Ok(m) = m else { return false };
+                separable
+                    .get(*asset)
+                    .is_some_and(|nodes| nodes.iter().any(|n| !m.separable.contains(n)))
+            })
+            .map(|(asset, _)| asset.clone())
+            .collect();
+        for asset in stale {
+            if let Some(Ok(m)) = self.models.remove(&asset) {
+                m.free(&mut self.renderer, &mut self.model_textures);
+            }
+        }
         // The models are uploaded before the far levels are planned: a cell's plan needs each
         // model's levels and coarsest geometry.
         let hidden_problems = upload_missing(
@@ -6538,6 +6782,9 @@ impl WorldRenderer {
             scene.shapes(world, units, &plan);
             scene.cables(world, units.tube);
         }
+        if let Some(wheel) = self.wheel_meshes {
+            scene.wheels(world, wheel);
+        }
         scene.models(world, &self.models, self.units, self.followed, &plan);
         scene.ponds(world, self.pond_material);
         scene.characters(world);
@@ -6599,7 +6846,36 @@ impl WorldRenderer {
             self.colour_materials.remove(&color);
             self.renderer.remove_material(id);
         }
+        self.wheel_nodes(world);
         self.problems = problems;
+    }
+
+    /// The items that draw the wheels of the vehicles' models as the simulation has them
+    /// ([`Self::place_wheels`]): for every wheel of every vehicle with a model, the item of
+    /// its `wheel_<i>` and of its `hub_<i>` where the file has the node (a part of the model
+    /// since the upload read it so, [`separable_of`]), each made once. A wheel without its
+    /// node is drawn as a plain cylinder.
+    fn wheel_nodes(&mut self, world: &World) {
+        for vehicle in crate::wheels::vehicles_of(world) {
+            let Some(model) = &vehicle.model else {
+                continue;
+            };
+            for index in 0..vehicle.wheels.len() {
+                for node in [
+                    gamecraft_world::vehicle_nodes::wheel_node(index),
+                    gamecraft_world::vehicle_nodes::hub_node(index),
+                ] {
+                    let had = self
+                        .built
+                        .wheel_nodes
+                        .iter()
+                        .any(|i| i.asset == model.asset && i.node == node);
+                    if !had && let Some(item) = self.node_item(&model.asset, &node) {
+                        self.built.wheel_nodes.push(item);
+                    }
+                }
+            }
+        }
     }
 
     /// How many far levels were built since the renderer was made, one per cell: a cell's
@@ -6805,6 +7081,15 @@ fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<Strin
             continue;
         };
         let mut assets = Vec::new();
+        // The wheels of a vehicle are drawn where the simulation has them, node by node
+        // (`crate::wheels`): the file's `wheel_<i>` and `hub_<i>` are parts too.
+        if let Some(vehicle) = e.vehicle() {
+            let nodes = out.entry(model.asset.clone()).or_default();
+            for index in 0..vehicle.wheels.len() {
+                nodes.push(gamecraft_world::vehicle_nodes::wheel_node(index));
+                nodes.push(gamecraft_world::vehicle_nodes::hub_node(index));
+            }
+        }
         if let Some(launcher) = e.launcher() {
             out.entry(model.asset.clone())
                 .or_default()
@@ -7500,6 +7785,11 @@ pub(crate) fn playing_node(
 
 /// The mover an item's parts move with, among the model's; `None` for the parts at rest, a
 /// skinned prim, or a mover the model has not (a variant that leaves its node out).
+/// A node's rest turn: its rest matrix with its place left out ([`WorldRenderer::node_item`]).
+fn rest_axes(rest: DMat4) -> DMat4 {
+    DMat4::from_cols(rest.x_axis, rest.y_axis, rest.z_axis, glam::DVec4::W)
+}
+
 fn mover_of<'a>(m: &'a ResidentModel, item: &RowItem) -> Option<&'a Mover> {
     let node = item.mover?;
     m.movers.iter().find(|mover| mover.node == node)
@@ -7697,6 +7987,8 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
     built.ponds.clear();
     built.characters.clear();
     built.cables.clear();
+    built.wheel_cylinders = None;
+    built.wheel_nodes.clear();
     built.models.clear();
     // The rows that declared reticles are gone with the rows: kept, each rebuild would count
     // a red dot once more (its dot drawn as many times, `tests/slots.rs`).
@@ -8675,6 +8967,33 @@ impl Scene<'_> {
                 instances: group.instances,
             });
         }
+    }
+
+    /// The one item that draws the wheels of the vehicles that have no node of their own as
+    /// plain cylinders ([`crate::wheels`]), when the world has a vehicle with a wheel: one
+    /// item for all of them, its instances placed again before every frame and picture
+    /// ([`WorldRenderer::place_wheels`]). The tyre is dark rubber, what shows the rolling is
+    /// a light metal.
+    fn wheels(&mut self, world: &World, unit: WheelUnit) {
+        if crate::wheels::vehicles_of(world).is_empty() {
+            return;
+        }
+        let tyre = self.add_material(&vc::Material {
+            base_color: [0.02, 0.02, 0.022, 1.0],
+            roughness: 0.9,
+            ..Default::default()
+        });
+        let spokes = self.add_material(&vc::Material {
+            base_color: [0.55, 0.56, 0.58, 1.0],
+            roughness: 0.45,
+            metallic: 0.4,
+            ..Default::default()
+        });
+        let item = self.add_item(&[(unit.tyre, tyre), (unit.spokes, spokes)], &[]);
+        self.built.wheel_cylinders = Some(WheelItem {
+            item,
+            instances: Vec::new(),
+        });
     }
 
     /// The far levels of the cells, or the blocks of the horizon level: each one's merged
