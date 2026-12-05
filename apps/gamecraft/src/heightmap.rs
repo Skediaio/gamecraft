@@ -510,9 +510,15 @@ mod tests {
         use crate::game::{Game, Start};
         let map = Heightmap::from_samples(COLS, ROWS, sample).unwrap();
         let export = exported("window", &map);
-        let mut game =
-            Game::from_world_file(&export.0.join("map.gamecraft"), None, &Start::default())
-                .unwrap();
+        let mut game = Game::from_world_file(
+            &export.0.join("map.gamecraft"),
+            None,
+            &Start {
+                menu: false,
+                ..Start::default()
+            },
+        )
+        .unwrap();
         assert!(
             game.session().live().is_some(),
             "sim.start ran; the window told: {:?}",
@@ -532,9 +538,15 @@ mod tests {
         // Without the tiles beside the file: the world is shown, nothing plays, and the
         // missing tile is told with the reason there is no simulation.
         std::fs::remove_dir_all(export.0.join("terrain")).unwrap();
-        let mut game =
-            Game::from_world_file(&export.0.join("map.gamecraft"), None, &Start::default())
-                .unwrap();
+        let mut game = Game::from_world_file(
+            &export.0.join("map.gamecraft"),
+            None,
+            &Start {
+                menu: false,
+                ..Start::default()
+            },
+        )
+        .unwrap();
         assert!(game.session().live().is_none(), "no ground, no simulation");
         let lines = game.take_notices();
         assert!(

@@ -20,6 +20,11 @@
 //! at a text size of 200 %, where they do not all fit). Every one of these is sent as `ui.act`
 //! to the host: a profile is `hud.set`, a setting is `ui.setting`, a rebind is `input.bind` and
 //! a volume is `audio.player.set`, as an agent would send them. The menu has no other door.
+//!
+//! **The start menu.** A window opens on the engine's `start` menu and the simulation waits
+//! for Play ([`super::Start::menu`], `gamecraft --play` to start at once): Play is `resume`, which
+//! closes the menu and starts the simulation; Escape and the keys of the other screens leave
+//! the start menu where it is while nothing plays; Quit closes the window. F5 plays too.
 
 use super::Game;
 use gamecraft_engine::controls::Input;
@@ -30,6 +35,10 @@ use std::sync::Arc;
 
 /// How far one notch of the wheel scrolls the bindings list, in rows.
 pub const WHEEL_ROWS: i64 = 3;
+
+/// The engine's start menu (`docs/design/ui.md`, *The engine's menus*): a window opens on it
+/// and the simulation waits for Play.
+pub const START_ID: &str = "start";
 
 /// The window's state of the menu: where the pointer is. Whether a menu is open, what it
 /// shows and whether a rebind waits are the session's (`ui.open`, `ui.state`).
@@ -54,8 +63,28 @@ impl Game {
         self.session().menu_rebinding().map(|s| s.to_string())
     }
 
-    /// Escape: closes the open menu, or opens the pause menu.
+    /// Whether the start menu is open over a game that does not play yet: the simulation
+    /// waits for Play, and no other screen replaces it ([`Game::at_start_menu`]).
+    pub(super) fn showing_start(&self) -> bool {
+        !self.session().is_playing()
+            && self
+                .session()
+                .open_menu()
+                .is_some_and(|(menu, _)| menu == START_ID)
+    }
+
+    /// Shows the start menu where the simulation would start ([`Start::menu`]). Whether it
+    /// opened: a project without a menu `start` cannot have it open, and starts at once.
+    pub(super) fn show_start_menu(&mut self) -> bool {
+        self.session_mut().ui_open_menu(START_ID, None).is_ok()
+    }
+
+    /// Escape: closes the open menu, or opens the pause menu. The start menu stays while
+    /// nothing plays: Play or Quit ends it.
     pub(super) fn menu_pressed(&mut self) {
+        if self.showing_start() {
+            return;
+        }
         if self.menu_open() {
             self.menu_op(&MenuOp::Resume).ok();
             return;
@@ -196,6 +225,13 @@ impl Game {
         let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
         if let Err(why) = &answer {
             self.told.push(format!("The menu: {why}"));
+        }
+        // Play on the start menu is `resume`: the menu closes and the game begins.
+        if act.get("op").and_then(Value::as_str) == Some("resume")
+            && !self.menu_open()
+            && !self.session().is_playing()
+        {
+            self.start();
         }
         self.refresh_controls();
         self.player_stale = true;

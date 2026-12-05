@@ -164,7 +164,14 @@ fn a_project_the_window_opened_keeps_its_far_levels_and_loads_them_at_the_next_o
 
     // The first open: the window owns the folder, and the first frame merges every far level
     // and keeps it there.
-    let mut game = Game::from_project(&project, &Start::default()).unwrap();
+    let mut game = Game::from_project(
+        &project,
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
     assert_eq!(
         game.far_level_cache(),
         Some((cache.clone(), true)),
@@ -203,7 +210,14 @@ fn a_project_the_window_opened_keeps_its_far_levels_and_loads_them_at_the_next_o
     drop(game);
 
     // The next open: every far level is loaded, none is merged, and the frame is the same.
-    let mut game = Game::from_project(&project, &Start::default()).unwrap();
+    let mut game = Game::from_project(
+        &project,
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
     let mut warm = GameView::new(
         device.clone(),
         queue.clone(),

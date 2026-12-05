@@ -250,6 +250,17 @@ with that menu over it, open or not.
 the pause menu below, at its screen `pause`. `settings`: the pause menu's settings column and
 Back.
 
+## The start menu
+
+Built 2026-12-05: a window opens a game **on the start menu**, over the world shown from its
+starting view, and the simulation waits for **Play** (`resume`: the menu closes and the
+simulation starts). While nothing plays, Escape and the keys of the inventory screen and the
+map leave the start menu where it is (a game that does not play has no other screen), the
+title does not say the game stopped, and **F5 plays** too. Settings opens from it and comes
+back to it; Quit closes the window. `gamecraft --play` (and the page's `?play=`) starts at
+once, over the menu: what tests and automation ask for. A pack replaces the menu with its own
+`menus/start.json` (the title, the rows and their words), as any menu.
+
 ## The pause menu
 
 The engine's `pause` menu: a panel in the middle of the picture (8 % in from each side, 6 %
