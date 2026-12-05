@@ -104,6 +104,20 @@ impl UtmZone {
         UtmZone::new((epsg - first + 1) as u8, south)
     }
 
+    /// The zone of a projection method's EPSG code, as a user-defined GeoTIFF names it in
+    /// its ProjectionGeoKey: 16001 to 16060 are the northern zones, 16101 to 16160 the
+    /// southern. `None` for any other code.
+    pub fn from_method(code: u16) -> Option<UtmZone> {
+        let (first, south) = if (16001..=16060).contains(&code) {
+            (16001, false)
+        } else if (16101..=16160).contains(&code) {
+            (16101, true)
+        } else {
+            return None;
+        };
+        UtmZone::new((code - first + 1) as u8, south)
+    }
+
     /// Its central meridian, degrees east: 6 x number - 183.
     pub fn central_meridian_deg(&self) -> f64 {
         f64::from(self.number) * ZONE_WIDTH_DEG - 183.0

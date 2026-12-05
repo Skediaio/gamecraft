@@ -18,6 +18,7 @@
 mod inflate;
 mod lzw;
 
+use gamecraft_math::utm::{UtmError, UtmZone, WGS84};
 use gamecraft_world::{
     Heightmap,
     heightmap::HEIGHTMAP_SIDE_MAX,
@@ -118,6 +119,16 @@ impl GeoCrs {
     }
 }
 
+/// Where a sample of a GeoTIFF lies in its CRS (ModelTiepointTag): the sample at `column`,
+/// `row` lies at `easting`, `northing` (metres, in a projected CRS).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeoTie {
+    pub column: f64,
+    pub row: f64,
+    pub easting: f64,
+    pub northing: f64,
+}
+
 /// What a GeoTIFF says of itself that the terrain needs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeoTiff {
@@ -135,6 +146,19 @@ pub struct GeoTiff {
     /// GDAL_NODATA: the number that marks a sample without a height.
     pub nodata: Option<f64>,
     pub crs: GeoCrs,
+    /// ModelPixelScale's second number: the distance between two samples along the northing.
+    pub spacing_northing_m: Option<f64>,
+    /// ModelTiepointTag: where a sample lies in the CRS.
+    pub tie: Option<GeoTie>,
+    /// RasterTypeGeoKey is 2 (PixelIsPoint): a sample lies on its pixel's corner; the default
+    /// (PixelIsArea, 1) puts it at the pixel's centre.
+    pub point_samples: bool,
+    /// ProjectionGeoKey: the EPSG method code of a user-defined projected CRS.
+    pub projection: Option<u16>,
+    /// GeographicTypeGeoKey: the EPSG code of the geographic CRS.
+    pub geographic: Option<u16>,
+    /// A ModelTransformationTag is present: a 4 x 4 matrix, not read.
+    pub matrix: bool,
 }
 
 impl GeoTiff {
@@ -746,17 +770,24 @@ impl Parsed {
         };
 
         // The georeference.
-        let spacing_m = entry(33550)
+        let scale = entry(33550)
             .map(|e| e.numbers(&tiff))
             .transpose()?
-            .and_then(|v| v.into_iter().next())
-            .filter(|v| v.is_finite() && *v > 0.0);
+            .unwrap_or_default();
+        let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
+        let spacing_m = positive(scale.first().copied());
+        let spacing_northing_m = positive(scale.get(1).copied());
         let nodata = entry(42113)
             .map(|e| e.text(&tiff))
             .transpose()?
             .flatten()
             .and_then(|text| text.trim().parse::<f64>().ok());
-        let crs = crs_of(entry(34735), &tiff)?;
+        let keys = GeoKeys::read(entry(34735), &tiff)?;
+        let crs = keys.crs()?;
+        let tie = match entry(33922) {
+            Some(e) => tie_of(&e.numbers(&tiff)?)?,
+            None => None,
+        };
 
         Ok(Parsed {
             info: GeoTiff {
@@ -768,6 +799,12 @@ impl Parsed {
                 spacing_m,
                 nodata,
                 crs,
+                spacing_northing_m,
+                tie,
+                point_samples: keys.value(1025) == Some(2),
+                projection: keys.value(3074),
+                geographic: keys.epsg(2048).or_else(|| keys.epsg(2049)),
+                matrix: entry(34264).is_some(),
             },
             bits: bits as u16,
             predictor: predictor as u16,
@@ -912,77 +949,394 @@ fn places(
 
 /// The CRS the GeoKeyDirectoryTag names, with its refusals: geographic and geocentric
 /// coordinates are not the metres of a plane, and neither is a projected CRS in feet.
-fn crs_of(keys: Option<&Entry>, tiff: &Tiff) -> Result<GeoCrs, String> {
-    let Some(entry) = keys else {
-        return Ok(GeoCrs::None);
-    };
-    let numbers = entry.numbers(tiff)?;
-    let mut shorts = Vec::with_capacity(numbers.len());
-    for v in &numbers {
-        if !(v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= 65535.0) {
+/// The GeoKeyDirectoryTag (34735) read into 16-bit numbers: its header of four and its
+/// keys of four each (id, location, count, value). Only values that stand in the entry
+/// itself (location 0) are read.
+#[derive(Clone, Debug, Default)]
+struct GeoKeys {
+    shorts: Vec<u16>,
+}
+
+impl GeoKeys {
+    /// The tag's numbers, checked: whole 16-bit numbers, a header of four and as many keys
+    /// of four as the header's count names.
+    fn read(entry: Option<&Entry>, tiff: &Tiff) -> Result<GeoKeys, String> {
+        let Some(entry) = entry else {
+            return Ok(GeoKeys::default());
+        };
+        let numbers = entry.numbers(tiff)?;
+        let mut shorts = Vec::with_capacity(numbers.len());
+        for v in &numbers {
+            if !(v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= 65535.0) {
+                return Err(format!(
+                    "the GeoTIFF's GeoKeyDirectoryTag holds {v}, not a whole number of 16 bits"
+                ));
+            }
+            shorts.push(*v as u16);
+        }
+        let keys = GeoKeys { shorts };
+        let header = keys
+            .shorts
+            .first_chunk::<4>()
+            .ok_or_else(|| CUT.to_string())?;
+        let count = usize::from(header.get(3).copied().unwrap_or(0));
+        if keys.body().len() < count.saturating_mul(4) {
             return Err(format!(
-                "the GeoTIFF's GeoKeyDirectoryTag holds {v}, not a whole number of 16 bits"
+                "the GeoTIFF's GeoKeyDirectoryTag names {count} keys and holds fewer: it is cut \
+                 short"
             ));
         }
-        shorts.push(*v as u16);
+        Ok(keys)
     }
-    let cut = || "the GeoTIFF's GeoKeyDirectoryTag is cut short".to_string();
-    let count = usize::from(*shorts.get(3).ok_or_else(cut)?);
-    let body = shorts.get(4..).ok_or_else(cut)?;
-    if body.len() < count.saturating_mul(4) {
-        return Err(format!(
-            "the GeoTIFF's GeoKeyDirectoryTag names {count} keys and holds fewer: it is cut \
-             short"
-        ));
+
+    /// The numbers after the header.
+    fn body(&self) -> &[u16] {
+        self.shorts.get(4..).unwrap_or(&[])
     }
-    // A key's value, when it stands in the entry itself (location 0).
-    let value = |key: u16| -> Option<u16> {
-        body.as_chunks::<4>()
+
+    /// A key's value, when it stands in the entry itself (location 0).
+    fn value(&self, key: u16) -> Option<u16> {
+        self.body()
+            .as_chunks::<4>()
             .0
             .iter()
             .find(|c| c.first() == Some(&key))
             .filter(|c| c.get(1) == Some(&0))
             .and_then(|c| c.get(3).copied())
+    }
+
+    /// An EPSG code, when the key names one (32767 is a user-defined CRS).
+    fn epsg(&self, key: u16) -> Option<u16> {
+        self.value(key).filter(|v| *v != 32767 && *v != 0)
+    }
+}
+
+/// The ModelTiepointTag (33922) as the first of its points: three or six numbers, `I`, `J`,
+/// `K`, `X`, `Y`, `Z`, of which the raster's height is dropped. All finite, or an error.
+fn tie_of(numbers: &[f64]) -> Result<Option<GeoTie>, String> {
+    if numbers.is_empty() {
+        return Ok(None);
+    }
+    if numbers.len() != 3 && !numbers.len().is_multiple_of(6) {
+        return Err(format!(
+            "the GeoTIFF's ModelTiepointTag holds {} numbers; a tie point is 3 (I, J, X) or 6 \
+             (I, J, K, X, Y, Z), and the tag holds whole ones",
+            numbers.len()
+        ));
+    }
+    let bad = |v: f64, name: &str| {
+        format!("the GeoTIFF's ModelTiepointTag holds {v} for {name}, not a finite number")
     };
-    // An EPSG code, when the key names one (32767 is a user-defined CRS).
-    let epsg = |key: u16| value(key).filter(|v| *v != 32767 && *v != 0);
-    let geographic = || GeoCrs::Geographic(epsg(2048).or_else(|| epsg(2049)));
-    let crs = match value(1024) {
-        Some(2) => geographic(),
-        Some(3) => {
+    let get = |index: usize, name: &str| -> Result<f64, String> {
+        numbers
+            .get(index)
+            .copied()
+            .ok_or_else(|| format!("the GeoTIFF's ModelTiepointTag is cut short before {name}"))
+    };
+    let (i, j) = (get(0, "I")?, get(1, "J")?);
+    let (x, y) = if numbers.len() >= 6 {
+        (get(3, "X")?, get(4, "Y")?)
+    } else {
+        (get(2, "X")?, f64::NAN)
+    };
+    if !i.is_finite() {
+        return Err(bad(i, "I"));
+    }
+    if !j.is_finite() {
+        return Err(bad(j, "J"));
+    }
+    if !x.is_finite() {
+        return Err(bad(x, "X"));
+    }
+    if !y.is_finite() {
+        return Err(
+            "the GeoTIFF's ModelTiepointTag holds three numbers (I, J, X) with no northing Y; \
+             the frame of a raster needs both"
+                .into(),
+        );
+    }
+    Ok(Some(GeoTie {
+        column: i,
+        row: j,
+        easting: x,
+        northing: y,
+    }))
+}
+
+impl GeoKeys {
+    /// The CRS the GeoKeyDirectoryTag names, with its refusals: geographic and geocentric
+    /// coordinates are not the metres of a plane, and neither is a projected CRS in feet.
+    fn crs(&self) -> Result<GeoCrs, String> {
+        if self.shorts.is_empty() {
+            return Ok(GeoCrs::None);
+        }
+        // An EPSG code, when the key names one (32767 is a user-defined CRS).
+        let epsg = |key: u16| self.epsg(key);
+        let geographic = || GeoCrs::Geographic(epsg(2048).or_else(|| epsg(2049)));
+        let crs = match self.value(1024) {
+            Some(2) => geographic(),
+            Some(3) => {
+                return Err(
+                    "the GeoTIFF is in a geocentric coordinate system (ModelType 3): metres from \
+                     the centre of the earth, not of a plane; reproject it to a projected CRS \
+                     first"
+                        .into(),
+                );
+            }
+            Some(1) => GeoCrs::Projected(epsg(3072)),
+            _ if self.value(2048).is_some() || self.value(2049).is_some() => geographic(),
+            _ if self.value(3072).is_some() => GeoCrs::Projected(epsg(3072)),
+            _ => GeoCrs::None,
+        };
+        match crs {
+            GeoCrs::Geographic(epsg) => {
+                let code = epsg.map_or_else(String::new, |code| format!(" (EPSG:{code})"));
+                Err(format!(
+                    "the GeoTIFF is in a geographic coordinate system{code}: its units are \
+                     degrees, not metres; reproject it to a projected CRS first (for example with \
+                     gdalwarp -t_srs and the EPSG code of a UTM zone or the local projected CRS)"
+                ))
+            }
+            GeoCrs::Projected(_) if self.value(9098).is_some_and(|unit| unit != 9001) => {
+                let unit = match self.value(9098) {
+                    Some(9002) => "feet".to_string(),
+                    Some(9003) => "US survey feet".to_string(),
+                    Some(other) => format!("GeoKey 9098's unit {other}"),
+                    None => String::new(),
+                };
+                Err(format!(
+                    "the GeoTIFF's projected CRS measures in {unit}, not metres; convert the \
+                     raster to metres first"
+                ))
+            }
+            _ => Ok(crs),
+        }
+    }
+}
+
+/// The most a raster's two spacings may differ, in proportion, for its cells to be square.
+const SQUARE: f64 = 1e-4;
+
+/// The frame of a UTM GeoTIFF in the world: where its samples lie, so that a position in the
+/// raster's UTM zone becomes a world position. The world's origin is the centre sample of the
+/// raster (or of the window of it that was imported), x is east and z south, as the engine's
+/// axes say (Y up, north -z), in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeoFrame {
+    /// The WGS 84 / UTM zone of the raster's coordinates.
+    pub zone: UtmZone,
+    /// The UTM position of the world's origin: easting and northing.
+    pub origin: [f64; 2],
+    /// The UTM position of sample (0, 0) of the imported window, its north-west corner.
+    pub first: [f64; 2],
+    /// The distance between two samples, metres, the same along both axes.
+    pub spacing_m: f64,
+    /// Samples along x of the window.
+    pub cols: u32,
+    /// Samples along z of the window.
+    pub rows: u32,
+}
+
+impl GeoFrame {
+    /// The EPSG code of the raster's CRS.
+    pub fn epsg(&self) -> u16 {
+        self.zone.epsg()
+    }
+
+    /// The UTM position of sample (`column`, `row`) of the window: easting and northing.
+    pub fn sample(&self, column: u32, row: u32) -> [f64; 2] {
+        [
+            self.first[0] + f64::from(column) * self.spacing_m,
+            self.first[1] - f64::from(row) * self.spacing_m,
+        ]
+    }
+
+    /// The world position `[x, z]` of a UTM position: metres east and south of the origin.
+    pub fn to_world(&self, easting: f64, northing: f64) -> [f64; 2] {
+        [easting - self.origin[0], self.origin[1] - northing]
+    }
+
+    /// The UTM position of a world position `[x, z]`.
+    pub fn to_utm(&self, x: f64, z: f64) -> [f64; 2] {
+        [self.origin[0] + x, self.origin[1] - z]
+    }
+
+    /// The UTM position of WGS 84 longitude and latitude in degrees: the point projected
+    /// into the raster's zone (Karney's series, [`WGS84`]). An error for a coordinate
+    /// outside its range or not finite.
+    pub fn lon_lat_to_utm(&self, lon_deg: f64, lat_deg: f64) -> Result<[f64; 2], UtmError> {
+        let (easting, northing) = WGS84.forward(self.zone, lon_deg, lat_deg)?;
+        Ok([easting, northing])
+    }
+
+    /// The world position `[x, z]` of WGS 84 longitude and latitude in degrees
+    /// ([`Self::lon_lat_to_utm`], then into the world).
+    pub fn lon_lat_to_world(&self, lon_deg: f64, lat_deg: f64) -> Result<[f64; 2], UtmError> {
+        let [easting, northing] = self.lon_lat_to_utm(lon_deg, lat_deg)?;
+        Ok(self.to_world(easting, northing))
+    }
+
+    /// The window's extent in world coordinates, to the outer edge of its outer samples (half
+    /// a spacing beyond them): `[x_min, x_max, z_min, z_max]`.
+    pub fn extent(&self) -> [f64; 4] {
+        let half = self.spacing_m / 2.0;
+        let [x0, z0] = self.to_world(self.first[0], self.first[1]);
+        let [x1, z1] = self.to_world(
+            self.first[0] + f64::from(self.cols.saturating_sub(1)) * self.spacing_m,
+            self.first[1] - f64::from(self.rows.saturating_sub(1)) * self.spacing_m,
+        );
+        [x0 - half, x1 + half, z1 - half, z0 + half]
+    }
+
+    /// Whether a world position `[x, z]` lies over the window.
+    pub fn contains(&self, x: f64, z: f64) -> bool {
+        let [x_min, x_max, z_min, z_max] = self.extent();
+        x >= x_min && x <= x_max && z >= z_min && z <= z_max
+    }
+}
+
+impl GeoTiff {
+    /// The UTM zone of the raster's CRS: WGS 84 / UTM by its EPSG code (32601 to 32660 and
+    /// 32701 to 32760), or a user-defined CRS that says it is WGS 84 / UTM (GeographicTypeGeoKey
+    /// 4326 and a ProjectionGeoKey of 16001 to 16060 or 16101 to 16160). Any other CRS, none
+    /// at all, or one that says less, is an error that names the EPSG code.
+    pub fn utm_zone(&self) -> Result<UtmZone, String> {
+        let unsupported = |code: u16| {
+            format!(
+                "the GeoTIFF is in EPSG:{code}, which the geodata importer does not support: it \
+                 reads WGS 84 / UTM only (EPSG 32601 to 32660 in the north and 32701 to 32760 \
+                 in the south); reproject the raster first (for example gdalwarp -t_srs \
+                 EPSG:32631)"
+            )
+        };
+        match self.crs {
+            GeoCrs::Projected(Some(code)) => {
+                UtmZone::from_epsg(code).ok_or_else(|| unsupported(code))
+            }
+            GeoCrs::Projected(None) => {
+                let zone = match (self.geographic, self.projection) {
+                    (Some(4326), Some(method)) => UtmZone::from_method(method),
+                    _ => None,
+                };
+                zone.ok_or_else(|| {
+                    format!(
+                        "the GeoTIFF's projected CRS is user-defined (ProjectedCSTypeGeoKey \
+                         32767): the geodata importer reads such a CRS only as WGS 84 / UTM, \
+                         with GeographicTypeGeoKey 4326 and a ProjectionGeoKey of 16001 to \
+                         16060 or 16101 to 16160; this one names geographic EPSG {} and \
+                         projection EPSG {}. Reproject the raster to an EPSG code first (for \
+                         example gdalwarp -t_srs EPSG:32631)",
+                        self.geographic.map_or("none".into(), |c| c.to_string()),
+                        self.projection.map_or("none".into(), |c| c.to_string()),
+                    )
+                })
+            }
+            GeoCrs::Geographic(code) => Err(code.map_or_else(
+                || {
+                    "the GeoTIFF is in a geographic coordinate system (degrees, not metres): \
+                     reproject it to WGS 84 / UTM first (for example gdalwarp -t_srs EPSG:32631)"
+                        .to_string()
+                },
+                unsupported,
+            )),
+            GeoCrs::None => Err(
+                "the GeoTIFF states no coordinate reference system (it has no \
+                 GeoKeyDirectoryTag): the geodata importer needs WGS 84 / UTM (EPSG 32601 to \
+                 32660 and 32701 to 32760); georeference the raster first (for example \
+                 gdal_edit.py -a_srs EPSG:32631)"
+                    .into(),
+            ),
+        }
+    }
+
+    /// The frame of the whole raster, its centre sample the world's origin: what
+    /// [`Self::frame_of`] makes for all of it.
+    pub fn frame(&self) -> Result<GeoFrame, String> {
+        let zone = self.utm_zone()?;
+        self.frame_of(zone, self.cols, self.rows, 0, 0)
+    }
+
+    /// The frame of a window of the raster: `cols` by `rows` samples from sample (`column`,
+    /// `row`) on, the centre sample of the window the world's origin. The raster must say
+    /// where it lies (ModelTiepointTag), how far apart its samples are (ModelPixelScaleTag)
+    /// with square cells, and not place them by a matrix (ModelTransformationTag, not read);
+    /// the window must lie inside the raster; both must be odd. An error names what is
+    /// missing or wrong.
+    pub fn frame_of(
+        &self,
+        zone: UtmZone,
+        cols: u32,
+        rows: u32,
+        column: u32,
+        row: u32,
+    ) -> Result<GeoFrame, String> {
+        if self.matrix {
             return Err(
-                "the GeoTIFF is in a geocentric coordinate system (ModelType 3): metres from \
-                 the centre of the earth, not of a plane; reproject it to a projected CRS \
-                 first"
+                "the GeoTIFF places its raster with a ModelTransformationTag (34264), a 4 x 4 \
+                 matrix; the geodata importer reads a ModelTiepointTag (33922) with a \
+                 ModelPixelScaleTag (33550) instead. Rewrite the raster's georeference (for \
+                 example gdal_translate -a_ullr with its corner coordinates)"
                     .into(),
             );
         }
-        Some(1) => GeoCrs::Projected(epsg(3072)),
-        _ if value(2048).is_some() || value(2049).is_some() => geographic(),
-        _ if value(3072).is_some() => GeoCrs::Projected(epsg(3072)),
-        _ => GeoCrs::None,
-    };
-    match crs {
-        GeoCrs::Geographic(epsg) => {
-            let code = epsg.map_or_else(String::new, |code| format!(" (EPSG:{code})"));
-            Err(format!(
-                "the GeoTIFF is in a geographic coordinate system{code}: its units are \
-                 degrees, not metres; reproject it to a projected CRS first (for example with \
-                 gdalwarp -t_srs and the EPSG code of a UTM zone or the local projected CRS)"
-            ))
+        let Some(tie) = self.tie else {
+            return Err(
+                "the GeoTIFF states no ModelTiepointTag (33922): it may say how far apart its \
+                 samples are, but not where they lie; the geodata importer needs both (for \
+                 example gdal_edit.py -a_ullr with the raster's corner coordinates)"
+                    .into(),
+            );
+        };
+        let (Some(sx), Some(sy)) = (self.spacing_m, self.spacing_northing_m) else {
+            return Err(
+                "the GeoTIFF states no ModelPixelScaleTag (33550) with two spacings: it does \
+                 not say how far apart its samples are; the geodata importer needs it (for \
+                 example gdal_edit.py -a_ullr with the raster's corner coordinates)"
+                    .into(),
+            );
+        };
+        if (sx - sy).abs() > SQUARE * sx {
+            return Err(format!(
+                "the GeoTIFF's samples are {sx} m apart along x and {sy} m along z \
+                 (ModelPixelScaleTag): not square; resample the raster first (for example \
+                 gdalwarp -tr {sx} {sx})"
+            ));
         }
-        GeoCrs::Projected(_) if value(9098).is_some_and(|unit| unit != 9001) => {
-            let unit = match value(9098) {
-                Some(9002) => "feet".to_string(),
-                Some(9003) => "US survey feet".to_string(),
-                Some(other) => format!("GeoKey 9098's unit {other}"),
-                None => String::new(),
-            };
-            Err(format!(
-                "the GeoTIFF's projected CRS measures in {unit}, not metres; convert the \
-                 raster to metres first"
-            ))
+        if cols % 2 != 1 || rows % 2 != 1 {
+            return Err(format!(
+                "a window of the raster is {cols} by {rows} samples; both must be odd, so \
+                 that its centre is a sample"
+            ));
         }
-        _ => Ok(crs),
+        let last = column.checked_add(cols).zip(row.checked_add(rows));
+        if last.is_none_or(|(c, r)| c > self.cols || r > self.rows) {
+            return Err(format!(
+                "the window of {cols} by {rows} samples from sample ({column}, {row}) does \
+                 not fit in the raster's {} by {} samples",
+                self.cols, self.rows
+            ));
+        }
+        // PixelIsArea, the default, puts a sample at its pixel's centre; PixelIsPoint at its
+        // corner.
+        let half = if self.point_samples { 0.0 } else { 0.5 };
+        let position = |c: f64, r: f64| {
+            [
+                tie.easting + (c - tie.column + half) * sx,
+                tie.northing - (r - tie.row + half) * sx,
+            ]
+        };
+        let first = position(f64::from(column), f64::from(row));
+        let centre = position(
+            f64::from(column + (cols - 1) / 2),
+            f64::from(row + (rows - 1) / 2),
+        );
+        Ok(GeoFrame {
+            zone,
+            origin: centre,
+            first,
+            spacing_m: sx,
+            cols,
+            rows,
+        })
     }
 }

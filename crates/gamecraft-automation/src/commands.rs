@@ -341,6 +341,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         specs.extend(crate::reimport::specs());
         specs.extend(crate::map::specs());
         specs.extend(crate::model_check::specs());
+        specs.extend(crate::geodata::specs());
         specs.push(crate::heightmap::spec());
         specs
     };
@@ -569,6 +570,7 @@ impl Host {
             }
             "file.save"
             | "project.new"
+            | "geodata.import"
             | "project.save"
             | "pack.add_dependency"
             | "project.export"
@@ -576,7 +578,9 @@ impl Host {
             {
                 Err("no write root is set (--automation-write-root DIR)".into())
             }
-            "project.open" | "terrain.import" if self.access.read_root.is_none() => {
+            "project.open" | "terrain.import" | "geodata.import"
+                if self.access.read_root.is_none() =>
+            {
                 Err("no read root is set (--automation-read-root DIR)".into())
             }
             "project.save"
@@ -768,6 +772,10 @@ impl Host {
             "asset.credits" => self.asset_credits(),
             #[cfg(not(target_arch = "wasm32"))]
             "terrain.import" => self.terrain_import(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "geodata.import" => self.geodata_import(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "geodata.to_world" => self.geodata_to_world(p),
             #[cfg(target_arch = "wasm32")]
             "project.query" => Err(
                 "the project index is native only: the browser has no files and no database; \

@@ -44,6 +44,10 @@ fn error(p: &Point) -> f64 {
 fn the_zones_are_numbered_and_their_central_meridians_are_six_degrees_apart() {
     assert_eq!(UtmZone::new(0, false), None);
     assert_eq!(UtmZone::new(61, false), None);
+    let (north31, south31) = (
+        UtmZone::new(31, false).unwrap(),
+        UtmZone::new(31, true).unwrap(),
+    );
     for number in 1..=60 {
         let north = UtmZone::new(number, false).unwrap();
         let south = UtmZone::new(number, true).unwrap();
@@ -60,6 +64,9 @@ fn the_zones_are_numbered_and_their_central_meridians_are_six_degrees_apart() {
         assert_eq!(north.name(), format!("{number}N"));
         assert_eq!(south.name(), format!("{number}S"));
     }
+    assert_eq!(UtmZone::from_method(16031), Some(north31));
+    assert_eq!(UtmZone::from_method(16131), Some(south31));
+    assert_eq!(UtmZone::from_method(32631), None);
     assert_eq!(UtmZone::from_epsg(4326), None);
     assert_eq!(UtmZone::from_epsg(32661), None);
     assert_eq!(UtmZone::from_epsg(32700), None);
@@ -95,16 +102,16 @@ fn published_points_project_within_a_millimetre() {
             -0.000_001,
             -3.000_000_1,
             499_999.988_872_504,
-            9_999_999.889_469_954,
+            9_999_999.889_469_953,
         ),
         n(31, 40.5, 0.0, 245_780.040_056_517, 4_487_579.255_488_162),
         s(31, -80.0, 6.0, 558_132.215_132_799, 1_116_915.044_051_695),
         n(18, 40.5, -75.0, 500_000.0, 4_483_254.731_816_707),
-        n(31, 0.0, 0.0, 166_021.443_080_540, 0.0),
+        n(31, 0.0, 0.0, 166_021.443_080_54, 0.0),
         s(31, -45.0, -3.0, 27_108.208_730_847, 4_999_508.994_538_561),
         n(31, 0.5, 3.0, 500_000.0, 55_265.037_142_649),
-        n(1, 84.0, -177.0, 500_000.0, 9_328_093.830_560_510),
-        n(31, 70.0, -9.0, 44_517.171_795_343, 7_810_897.730_920_660),
+        n(1, 84.0, -177.0, 500_000.0, 9_328_093.830_560_51),
+        n(31, 70.0, -9.0, 44_517.171_795_343, 7_810_897.730_920_66),
         s(
             60,
             -80.0,

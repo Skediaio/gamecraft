@@ -39,6 +39,8 @@ mod fields;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
+mod geodata;
+#[cfg(not(target_arch = "wasm32"))]
 mod heightmap;
 mod host;
 mod lines;

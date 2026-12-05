@@ -49,6 +49,7 @@ pub mod canonical;
 pub mod cells;
 mod error;
 mod fields;
+pub mod geodata;
 pub mod geotiff;
 pub mod graphs;
 pub mod heightmap;
