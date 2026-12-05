@@ -42,6 +42,11 @@ the same time; `export-games` when the binaries are there, whatever the gate is 
 last, when the gate passed too. A release is as long as the longer of the gate and of `build`
 then `export-games`, plus the minute of `publish`: not the sum of them.
 
+The `ci` workflow runs one run at a time for a ref that is pushed to: a push to main cancels the
+run of the push before it, which it supersedes. The gate of a release is called by the `release`
+workflow and has a concurrency group of its own, named after the tag; it is never cancelled, so
+no push to main can cancel a release.
+
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out. The `gpu-build`

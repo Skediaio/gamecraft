@@ -20,6 +20,15 @@ on:
 permissions:
   contents: read
 
+# One run at a time for a ref that is pushed to: a push to main cancels the run of the push
+# before it, which it supersedes. The gate the release pipeline calls is not such a run: it is
+# known by the ref the release passed in (only a workflow_call sets it), it has a group of its
+# own, named after the tag, and it is never cancelled, so no push to main can cancel a release.
+# The runs of a pull request are not grouped.
+concurrency:
+  group: ci-${{ (inputs.ref || '') != '' && format('release-{0}', inputs.ref) || github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ (inputs.ref || '') == '' && github.event_name == 'push' }}
+
 env:
   CARGO_TERM_COLOR: always
 

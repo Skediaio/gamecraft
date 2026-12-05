@@ -1,7 +1,8 @@
 //! What CI must keep true of the workflow files in `.github/workflows`, read as text (xtask has
 //! no YAML parser, and the files are small and written by hand): a release publishes only after
-//! its gate passed.
+//! its gate passed, and no push cancels a run of the gate the release pipeline calls.
 
+const CI: &str = include_str!("../../.github/workflows/ci.yml");
 const RELEASE: &str = include_str!("../../.github/workflows/release.yml");
 
 /// The block of `key` in a workflow file, the key indented by `indent` spaces: from the line
@@ -88,4 +89,22 @@ fn a_release_publishes_only_after_the_gate() {
         );
     }
     assert!(publish.contains("contents: write"));
+}
+
+#[test]
+fn a_push_cancels_the_run_it_supersedes_and_never_a_release() {
+    let concurrency = block(CI, 0, "concurrency");
+    // The gate the release pipeline calls is known by the ref the release passed in (only a
+    // workflow_call sets `inputs`): a group of its own, named after the tag, so no push to main
+    // is in it.
+    assert!(concurrency.contains("(inputs.ref || '') != '' && format('release-{0}', inputs.ref)"));
+    // Only a push to main cancels the run before it; a called run never does, whatever its
+    // event.
+    assert!(concurrency.contains(
+        "cancel-in-progress: ${{ (inputs.ref || '') == '' && github.event_name == 'push' }}"
+    ));
+    // Workflow level, so the group is the run's, not each job's: the shards still run at once.
+    assert!(block_of(CI, 4, "concurrency").is_none());
+    // The release workflow itself has no group: nothing cancels a release run.
+    assert!(!RELEASE.contains("\nconcurrency:"));
 }
