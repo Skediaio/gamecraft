@@ -1100,6 +1100,13 @@ fn skill_numbers_round_trip_and_the_defaults_are_not_written() {
         "cover_search_m",
         "calm_s",
         "alertness",
+        "concealment_weight",
+        "concealed_fire_range_m",
+        "wary_at",
+        "alert_at",
+        "wary_pace",
+        "wary_pause_s",
+        "wary_s",
     ] {
         assert!(
             !text.contains(&format!("\"{key}\"")),
@@ -1256,6 +1263,155 @@ fn skill_numbers_round_trip_and_the_defaults_are_not_written() {
         aim_error_floor_mrad: 1000.0,
         cover_search_m: 100.0,
         calm_s: 0.0,
+        ..d
+    });
+    edges.validate().unwrap();
+}
+
+/// The numbers of concealment and of a wary patrol (2026-12-04) are optional fields like the
+/// others: left out of the file at their defaults, read back as written, refused out of range
+/// naming the field, and each on its own makes the behaviour one that uses the AI numbers.
+#[test]
+fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
+    use crate::{Alertness, DEFAULT_CONCEALED_FIRE_RANGE_M, DEFAULT_WARY_S};
+    let id = armed_world().entities().next().unwrap().id;
+    let had = with_behaviour(Behaviour::default())
+        .entity(id)
+        .unwrap()
+        .behaviour()
+        .unwrap()
+        .clone();
+    for alone in [
+        Behaviour {
+            concealment_weight: 0.0,
+            ..had.clone()
+        },
+        Behaviour {
+            concealed_fire_range_m: 5.0,
+            ..had.clone()
+        },
+        Behaviour {
+            wary_at: Alertness::Safe,
+            ..had.clone()
+        },
+        Behaviour {
+            alert_at: Alertness::Aware,
+            ..had.clone()
+        },
+        Behaviour {
+            wary_pace: 0.75,
+            ..had.clone()
+        },
+        Behaviour {
+            wary_pause_s: 4.0,
+            ..had.clone()
+        },
+        Behaviour {
+            wary_s: 40.0,
+            ..had.clone()
+        },
+    ] {
+        let w = with_behaviour(alone.clone());
+        assert!(w.entity(id).unwrap().behaviour().unwrap().uses_ai_numbers());
+        assert_eq!(w.entity(id).unwrap().behaviour(), Some(&alone));
+    }
+    let all = Behaviour {
+        concealment_weight: 0.25,
+        concealed_fire_range_m: 35.0,
+        wary_at: Alertness::Combat,
+        alert_at: Alertness::Combat,
+        wary_pace: 0.3,
+        wary_pause_s: 3.5,
+        wary_s: 45.0,
+        ..had.clone()
+    };
+    let w = with_behaviour(all.clone());
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    for (key, value) in [
+        ("concealment_weight", Some("0.25")),
+        ("concealed_fire_range_m", Some("35.0")),
+        ("wary_at", Some("\"combat\"")),
+        ("alertness", None),
+        ("wary_pace", Some("0.3")),
+        ("wary_pause_s", Some("3.5")),
+        ("wary_s", Some("45.0")),
+    ] {
+        match value {
+            Some(value) => assert!(
+                text.contains(&format!("\"{key}\": {value}")),
+                "{key} is not written as {value}: {text}"
+            ),
+            None => assert!(!text.contains(&format!("\"{key}\"")), "{text}"),
+        }
+    }
+    // `alert_at` at its default is left out.
+    assert!(!text.contains("\"alert_at\""), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(
+        back.entity(id).unwrap().behaviour(),
+        Some(&all),
+        "every number reads back as it was written"
+    );
+    assert_eq!(DEFAULT_CONCEALED_FIRE_RANGE_M, 20.0);
+    assert_eq!(DEFAULT_WARY_S, 15.0);
+    // A wary patrol before an alert one is a contradiction: refused, naming the field.
+    let odd = with_behaviour(Behaviour {
+        wary_at: Alertness::Combat,
+        alert_at: Alertness::Aware,
+        ..had.clone()
+    });
+    let msg = invalid(&odd);
+    assert!(
+        msg.contains("behaviour.alert_at") && msg.contains("wary_at"),
+        "{msg}"
+    );
+    // The thresholds read from their names, like `alertness`.
+    let c: Component = serde_json::from_value(serde_json::json!({
+        "type": "behaviour", "wary_at": "safe", "alert_at": "aware"
+    }))
+    .unwrap();
+    assert_eq!(
+        c,
+        Component::Behaviour(Behaviour {
+            wary_at: Alertness::Safe,
+            alert_at: Alertness::Aware,
+            ..Behaviour::default()
+        })
+    );
+    assert_eq!(Alertness::Safe.rank(), 0);
+    assert_eq!(Alertness::Aware.rank(), 1);
+    assert_eq!(Alertness::Combat.rank(), 2);
+    let bad = serde_json::from_str::<Component>(r#"{"type": "behaviour", "wary_at": "x"}"#);
+    assert!(bad.is_err(), "an unknown threshold is refused");
+    // Out of range: refused, naming the field and the value. The edges are allowed.
+    let d = Behaviour::default();
+    for (field, value, shown) in [
+        ("behaviour.concealment_weight", 1.5, "1.5"),
+        ("behaviour.concealed_fire_range_m", -1.0, "-1"),
+        ("behaviour.wary_pace", 0.1, "0.1"),
+        ("behaviour.wary_pause_s", 3601.0, "3601"),
+        ("behaviour.wary_s", f64::NAN, "NaN"),
+    ] {
+        let mut b = d.clone();
+        match field {
+            "behaviour.concealment_weight" => b.concealment_weight = value,
+            "behaviour.concealed_fire_range_m" => b.concealed_fire_range_m = value,
+            "behaviour.wary_pace" => b.wary_pace = value,
+            "behaviour.wary_pause_s" => b.wary_pause_s = value,
+            "behaviour.wary_s" => b.wary_s = value,
+            _ => panic!("no field {field}"),
+        }
+        let msg = invalid(&with_behaviour(b));
+        assert!(msg.contains(field) && msg.contains(shown), "{field}: {msg}");
+    }
+    let edges = with_behaviour(Behaviour {
+        concealment_weight: 1.0,
+        concealed_fire_range_m: 0.0,
+        wary_pace: crate::limits::BEHAVIOUR_PACE_MIN,
+        wary_pause_s: 0.0,
+        wary_s: 3600.0,
         ..d
     });
     edges.validate().unwrap();

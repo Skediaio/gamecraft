@@ -6,14 +6,15 @@
 use crate::attachments::Attachment;
 use crate::error::Ctx;
 use crate::limits::{
-    AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
-    BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML, BODY_MASS_MAX_KG,
-    BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD,
-    EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG, FRAGMENTS_MAX, HEALTH_MAX,
-    LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
-    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
-    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M,
+    BEHAVIOUR_TIME_MAX_S, BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML,
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, DAMAGE_PER_JOULE_MAX,
+    DISPERSION_MAX_MRAD, EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG,
+    FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S,
+    LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS,
+    MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM,
+    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
+    TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use crate::{AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -1513,14 +1514,74 @@ pub struct Behaviour {
     /// `safe`.
     #[serde(skip_serializing_if = "Alertness::is_safe")]
     pub alertness: Alertness,
+    /// How much the leaves of the plants count against a wall in its choice of a cover, 0 to
+    /// 1: a candidate scores `protection + concealment_weight * concealment`, where
+    /// `concealment` is what the plants along the threats' lines of sight take away (0 to 1;
+    /// `query.cover`). 0.5: a bush that hides it all is worth half a wall; 0: it never hides
+    /// in vegetation. Default 0.5.
+    #[serde(skip_serializing_if = "is_half")]
+    pub concealment_weight: f64,
+    /// From how close to an enemy a behaviour hidden in vegetation (concealment, no cover)
+    /// fires anyway, metres, 0 to 10000: a shot shows the shooter for a while, so farther off
+    /// it holds its fire until the enemy fires or a round misses it close. Default 20.
+    #[serde(skip_serializing_if = "is_default_concealed_fire_range")]
+    pub concealed_fire_range_m: f64,
+    /// The alertness from which a patrol is **wary**: it walks at `wary_pace` and stands
+    /// `wary_pause_s` at each corner of its route, looking towards the last shot it heard or
+    /// the enemy it last knew. `safe`, `aware` or `combat` (never, below the level). Default
+    /// `aware`.
+    #[serde(skip_serializing_if = "Alertness::is_aware")]
+    pub wary_at: Alertness,
+    /// The alertness from which a patrol **leaves its route** to search where it last knew an
+    /// enemy or heard a shot, and returns when it has looked there for `search_s`. Default
+    /// `combat`.
+    #[serde(skip_serializing_if = "Alertness::is_combat")]
+    pub alert_at: Alertness,
+    /// The pace of a wary patrol: a share of its walking speed, 0.25 (the slowest pace) to 1.
+    /// Default 0.5.
+    #[serde(skip_serializing_if = "is_half")]
+    pub wary_pace: f64,
+    /// How long a wary patrol stands at each corner of its route, looking, seconds, 0 to
+    /// 3600. Default 2.
+    #[serde(skip_serializing_if = "is_two")]
+    pub wary_pause_s: f64,
+    /// How long a patrol remembers a shot it heard, and is wary of it, seconds, 0 to 3600. A
+    /// behaviour without the AI numbers searches towards the shot, as it always did. Default
+    /// 15.
+    #[serde(skip_serializing_if = "is_fifteen")]
+    pub wary_s: f64,
 }
 
 /// The default of [`Behaviour::calm_s`], seconds.
 pub const DEFAULT_CALM_S: f64 = 30.0;
+/// The default of [`Behaviour::concealed_fire_range_m`], metres.
+pub const DEFAULT_CONCEALED_FIRE_RANGE_M: f64 = 20.0;
+/// The default of [`Behaviour::wary_s`], seconds.
+pub const DEFAULT_WARY_S: f64 = 15.0;
 
 /// Bit equality: only the exact default is left out.
 fn is_default_calm(v: &f64) -> bool {
     v.to_bits() == DEFAULT_CALM_S.to_bits()
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_half(v: &f64) -> bool {
+    v.to_bits() == 0.5f64.to_bits()
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_two(v: &f64) -> bool {
+    v.to_bits() == 2.0f64.to_bits()
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_fifteen(v: &f64) -> bool {
+    v.to_bits() == 15.0f64.to_bits()
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_default_concealed_fire_range(v: &f64) -> bool {
+    v.to_bits() == DEFAULT_CONCEALED_FIRE_RANGE_M.to_bits()
 }
 
 /// How alert a [`Behaviour`] is: `safe` (nothing noticed), `aware` (it searches, knows an
@@ -1566,6 +1627,27 @@ impl Alertness {
     fn is_safe(&self) -> bool {
         *self == Alertness::Safe
     }
+
+    /// The order of the levels: safe 0, aware 1, combat 2.
+    pub fn rank(self) -> u8 {
+        match self {
+            Alertness::Safe => 0,
+            Alertness::Aware => 1,
+            Alertness::Combat => 2,
+        }
+    }
+
+    /// Whether it is `aware` (serde's `skip_serializing_if` passes the value): the default of
+    /// a behaviour's `wary_at`.
+    fn is_aware(&self) -> bool {
+        *self == Alertness::Aware
+    }
+
+    /// Whether it is `combat` (serde's `skip_serializing_if` passes the value): the default of
+    /// a behaviour's `alert_at`.
+    fn is_combat(&self) -> bool {
+        *self == Alertness::Combat
+    }
 }
 
 impl Default for Behaviour {
@@ -1590,6 +1672,13 @@ impl Default for Behaviour {
             cover_search_m: 0.0,
             calm_s: DEFAULT_CALM_S,
             alertness: Alertness::Safe,
+            concealment_weight: 0.5,
+            concealed_fire_range_m: DEFAULT_CONCEALED_FIRE_RANGE_M,
+            wary_at: Alertness::Aware,
+            alert_at: Alertness::Combat,
+            wary_pace: 0.5,
+            wary_pause_s: 2.0,
+            wary_s: DEFAULT_WARY_S,
         }
     }
 }
@@ -1685,12 +1774,51 @@ impl Behaviour {
             0.0,
             COVER_SEARCH_MAX_M,
             " metres",
-        )
+        )?;
+        ctx.range(
+            "behaviour.concealment_weight",
+            self.concealment_weight,
+            0.0,
+            1.0,
+            "",
+        )?;
+        ctx.range(
+            "behaviour.concealed_fire_range_m",
+            self.concealed_fire_range_m,
+            0.0,
+            BEHAVIOUR_RANGE_MAX_M,
+            " metres",
+        )?;
+        ctx.range(
+            "behaviour.wary_pace",
+            self.wary_pace,
+            BEHAVIOUR_PACE_MIN,
+            1.0,
+            "",
+        )?;
+        for (field, value) in [
+            ("behaviour.wary_pause_s", self.wary_pause_s),
+            ("behaviour.wary_s", self.wary_s),
+        ] {
+            ctx.range(field, value, 0.0, BEHAVIOUR_TIME_MAX_S, " seconds")?;
+        }
+        if self.wary_at.rank() > self.alert_at.rank() {
+            return Err(ctx.invalid(
+                "behaviour.alert_at",
+                self.alert_at.name(),
+                format!(
+                    "at least `wary_at` ({}) or higher: a patrol cannot be alert before it is wary",
+                    self.wary_at.name()
+                ),
+            ));
+        }
+        Ok(())
     }
 
-    /// Whether any of skill, precision, detection, settling, courage, cover, calm and
-    /// alertness is not at its default. A behaviour of a world that sets none of them decides
-    /// as it always did, and the simulation keeps no knowledge, stress or alertness for it.
+    /// Whether any of skill, precision, detection, settling, courage, cover, concealment,
+    /// calm, alertness and the patrol's numbers is not at its default. A behaviour of a world
+    /// that sets none of them decides as it always did, and the simulation keeps no
+    /// knowledge, stress or alertness for it.
     pub fn uses_ai_numbers(&self) -> bool {
         let d = Behaviour::default();
         self.skill != d.skill
@@ -1702,5 +1830,12 @@ impl Behaviour {
             || self.cover_search_m != d.cover_search_m
             || self.calm_s != d.calm_s
             || self.alertness != d.alertness
+            || self.concealment_weight != d.concealment_weight
+            || self.concealed_fire_range_m != d.concealed_fire_range_m
+            || self.wary_at != d.wary_at
+            || self.alert_at != d.alert_at
+            || self.wary_pace != d.wary_pace
+            || self.wary_pause_s != d.wary_pause_s
+            || self.wary_s != d.wary_s
     }
 }
