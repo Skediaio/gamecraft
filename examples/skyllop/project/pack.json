@@ -1,0 +1,122 @@
+{
+  "gamecraft_pack": 1,
+  "id": "skyllop",
+  "name": "Skyllop",
+  "version": "0.1.0",
+  "worlds": [
+    "climb"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/skyllop.json"
+    ],
+    "default": "skyllop"
+  },
+  "sounds": {
+    "events": {
+      "skyllop.token": {
+        "loudness_db": 86.0,
+        "layers": [
+          {
+            "name": "ding",
+            "files": [
+              "assets/audio/token.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      },
+      "skyllop.hurt": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "thud",
+            "files": [
+              "assets/audio/hurt.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      },
+      "skyllop.checkpoint": {
+        "loudness_db": 92.0,
+        "layers": [
+          {
+            "name": "chime",
+            "files": [
+              "assets/audio/checkpoint.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      },
+      "skyllop.lit": {
+        "loudness_db": 100.0,
+        "layers": [
+          {
+            "name": "chime",
+            "files": [
+              "assets/audio/lit.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              80,
+              120
+            ]
+          }
+        ]
+      },
+      "skyllop.won": {
+        "loudness_db": 100.0,
+        "layers": [
+          {
+            "name": "jingle",
+            "files": [
+              "assets/audio/won.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              80,
+              120
+            ]
+          }
+        ]
+      },
+      "skyllop.lost": {
+        "loudness_db": 96.0,
+        "layers": [
+          {
+            "name": "womp",
+            "files": [
+              "assets/audio/lost.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              30,
+              40
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

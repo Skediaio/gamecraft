@@ -34,6 +34,15 @@ fn close(a: f64, b: f64, tolerance: f64) -> bool {
 
 // ---- input ----
 
+/// How a test asks a game to start: playing at once, as before the start menu (which waits
+/// for Play: `a_window_opens_on_the_start_menu_and_play_starts_the_simulation`).
+fn play() -> Start {
+    Start {
+        menu: false,
+        ..Start::default()
+    }
+}
+
 #[test]
 fn keys_become_an_input_record() {
     let mut c = Controls::new(30.0);
@@ -608,6 +617,7 @@ fn the_weapon_switches_reach_the_simulation_through_the_window() {
         slotted_world(),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -691,6 +701,7 @@ fn the_engine_actions_and_a_pack_s_reach_the_simulation_through_the_window() {
         armed_world(),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -779,6 +790,7 @@ fn the_raise_key_lowers_the_weapon_on_a_toggle_through_the_simulation() {
         armed_world(),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -871,6 +883,7 @@ fn the_held_weapon_sways_with_the_breath_the_simulation_holds() {
         armed_world(),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -947,6 +960,7 @@ fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() 
         armed_world(),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -2906,8 +2920,7 @@ fn pack_with_a_world_file(tag: &str) -> std::path::PathBuf {
 fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let tmp = pack_with_a_world_file("world-file");
     // Inside the pack: its models' files go to the view and their bounds to the simulation.
-    let mut game =
-        Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None, &Start::default()).unwrap();
+    let mut game = Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None, &play()).unwrap();
     assert!(game.session().is_playing());
     assert!(
         game.session()
@@ -2922,7 +2935,7 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let mut game = Game::from_world_file(
         &tmp.join("loose.gamecraft"),
         Some(&tmp.join("demo")),
-        &Start::default(),
+        &play(),
     )
     .unwrap();
     assert!(
@@ -2933,8 +2946,7 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     );
     assert_eq!(game.take_assets().len(), 1);
     // Without a pack: the world opens, with no models to draw or collide with.
-    let mut game =
-        Game::from_world_file(&tmp.join("loose.gamecraft"), None, &Start::default()).unwrap();
+    let mut game = Game::from_world_file(&tmp.join("loose.gamecraft"), None, &play()).unwrap();
     assert!(
         game.session()
             .current_world()
@@ -2946,7 +2958,7 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let e = Game::from_world_file(
         &tmp.join("loose.gamecraft"),
         Some(&tmp.join("nowhere")),
-        &Start::default(),
+        &play(),
     )
     .err()
     .unwrap();
@@ -2957,7 +2969,7 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
 #[test]
 fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &play()).unwrap();
     assert!(game.session().is_playing());
     let mut paths: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
     paths.sort();
@@ -2970,7 +2982,7 @@ fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
             .model_bounds("models/crate.glb")
             .is_some()
     );
-    let e = Game::from_project(&dir.join("no-such-project"), &Start::default())
+    let e = Game::from_project(&dir.join("no-such-project"), &play())
         .err()
         .unwrap();
     assert!(e.contains("cannot be opened"), "{e}");
@@ -3034,7 +3046,7 @@ fn distance(a: [f64; 3], b: DVec3) -> f64 {
 #[test]
 fn a_project_folder_with_one_character_opens_with_the_camera_at_that_character() {
     let dir = cell_project("one-character", true);
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &play()).unwrap();
     assert!(game.session().is_playing(), "the simulation starts");
     let player = game
         .player()
@@ -3099,7 +3111,7 @@ fn a_project_folder_with_one_character_opens_with_the_camera_at_that_character()
 #[test]
 fn a_project_folder_with_no_character_still_frames_the_whole_world() {
     let dir = cell_project("no-character", false);
-    let game = Game::from_project(&dir, &Start::default()).unwrap();
+    let game = Game::from_project(&dir, &play()).unwrap();
     assert_eq!(game.player(), None);
     let expected = Camera::framing(
         game.session().current_world(),
@@ -3140,7 +3152,7 @@ fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the
     let written = saved["written"].as_array().unwrap().clone();
     assert_eq!(written.len(), 1, "{saved}");
     drop(host);
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &play()).unwrap();
     let player = game
         .player()
         .expect("the saved character is the player at the next open");
@@ -3164,7 +3176,7 @@ fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the
 #[test]
 fn the_window_says_whom_it_follows_and_why_it_frames() {
     let dir = cell_project("followed", true);
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &play()).unwrap();
     let player = game.player().unwrap();
     let line = game.follows().to_string();
     assert_eq!(
@@ -3200,7 +3212,7 @@ fn the_window_says_whom_it_follows_and_why_it_frames() {
     let _ = std::fs::remove_dir_all(&dir);
     // Without a character: the world is named, and so is the way out.
     let dir = cell_project("unfollowed", false);
-    let game = Game::from_project(&dir, &Start::default()).unwrap();
+    let game = Game::from_project(&dir, &play()).unwrap();
     assert_eq!(
         game.follows().to_string(),
         "The window shows the whole world from above: the world `Centre` has no character to \
@@ -3220,7 +3232,7 @@ fn the_window_says_whom_it_follows_and_why_it_frames() {
 #[test]
 fn the_player_is_searched_for_again_only_when_it_could_have_changed() {
     let dir = cell_project("searches", true);
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &play()).unwrap();
     let resident = game.player().unwrap();
     let searches = game.player_searches();
     assert!(searches >= 1, "found at the start");
@@ -3584,6 +3596,7 @@ fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
     let ask = Start {
         view: Some(ViewMode::ThirdPerson),
         follow: None,
+        menu: false,
         ..Start::default()
     };
     let e = Game::open(world, &ask).err().unwrap();
@@ -3600,6 +3613,7 @@ fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
         &Start {
             view: Some(ViewMode::FirstPerson),
             follow: None,
+            menu: false,
             ..Start::default()
         },
     )
@@ -3611,6 +3625,7 @@ fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
         &Start {
             view: Some(ViewMode::FirstPerson),
             follow: None,
+            menu: false,
             ..Start::default()
         },
     )
@@ -3631,6 +3646,7 @@ fn a_restart_goes_back_to_the_starting_view() {
         &Start {
             view: Some(ViewMode::FirstPerson),
             follow: None,
+            menu: false,
             ..Start::default()
         },
     )
@@ -3663,6 +3679,7 @@ fn the_field_of_view_is_the_worlds_in_both_views_and_the_players_own_goes_over_i
     // The player's own goes over the world's, for one run, in both views.
     let ask = Start {
         fov: Some(80.0),
+        menu: false,
         ..Start::default()
     };
     let game = Game::open(patrol(wide.clone()), &ask).unwrap();
@@ -3765,6 +3782,7 @@ fn follow_names_the_character_the_window_follows() {
     let ask = |name: &str| Start {
         view: None,
         follow: Some(name.into()),
+        menu: false,
         ..Start::default()
     };
     let mut game = Game::open(patrol(View::default()), &ask("Sentry")).unwrap();
@@ -3829,6 +3847,7 @@ fn more_than_ten_characters_are_listed_up_to_ten() {
         world,
         &Start {
             view: None,
+            menu: false,
             follow: Some("Nobody".into()),
             ..Start::default()
         },
@@ -3850,6 +3869,7 @@ fn a_followed_character_that_is_gone_is_told_and_followed_again_when_it_is_back(
         patrol(View::default()),
         &Start {
             view: None,
+            menu: false,
             follow: Some("Sentry".into()),
             ..Start::default()
         },
@@ -3903,7 +3923,7 @@ fn a_project_says_how_it_is_seen() {
         "view",
         "{\"start\": \"first_person\", \"third_person\": false, \"crosshair\": false}",
     );
-    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    let mut game = Game::from_project(&dir, &play()).unwrap();
     assert_eq!(game.view(), ViewMode::FirstPerson);
     assert!(!game.crosshair());
     game.key(Key::ToggleView, true);
@@ -3926,6 +3946,7 @@ fn a_project_says_how_it_is_seen() {
         &dir,
         &Start {
             view: None,
+            menu: false,
             follow: Some("resident".into()),
             ..Start::default()
         },
@@ -3935,7 +3956,14 @@ fn a_project_says_how_it_is_seen() {
     let _ = std::fs::remove_dir_all(&dir);
     // A project that says nothing about it opens as before: the third person, a crosshair.
     let dir = cell_project("no-view", true);
-    let game = Game::from_project(&dir, &Start::default()).unwrap();
+    let game = Game::from_project(
+        &dir,
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
     assert_eq!(game.view(), ViewMode::ThirdPerson);
     assert!(game.crosshair());
     let _ = std::fs::remove_dir_all(&dir);
@@ -4763,6 +4791,7 @@ fn ctrl_m_mutes_and_the_start_can_begin_muted_at_a_volume() {
     let start = Start {
         volume: Some(0.25),
         muted: true,
+        menu: false,
         ..Start::default()
     };
     let game = Game::open(example_world(), &start).unwrap();
@@ -4822,7 +4851,7 @@ fn game_with_a_map(tag: &str, controls: Option<&str>) -> (std::path::PathBuf, Ga
     if let Some(controls) = controls {
         std::fs::write(tmp.join("controls.json"), controls).unwrap();
     }
-    let mut game = Game::from_project(&tmp, &Start::default()).unwrap();
+    let mut game = Game::from_project(&tmp, &play()).unwrap();
     game.set_map_notes_dir(Some(tmp.join("notes")));
     (tmp, game)
 }
@@ -4921,7 +4950,7 @@ fn vector_map_opens_and_zooms_without_a_raster_asset() {
     }]);
     std::fs::write(&path, pack.to_string()).unwrap();
 
-    let mut game = Game::from_project(&tmp, &Start::default()).unwrap();
+    let mut game = Game::from_project(&tmp, &play()).unwrap();
     game.set_map_notes_dir(Some(tmp.join("notes")));
     game.key(Key::Map, true);
     game.key(Key::Map, false);
@@ -5770,6 +5799,86 @@ fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     assert_eq!(placed.hit([2.0, 2.0]), None, "outside the panel");
 }
 
+/// A window opens on the start menu and the simulation waits for Play ([`Start::menu`], the
+/// default): Escape and the keys of the other screens leave it where it is, the title does not
+/// say the game stopped, Play closes it and starts the simulation, and Escape is the pause
+/// menu again from then on.
+#[test]
+fn a_window_opens_on_the_start_menu_and_play_starts_the_simulation() {
+    let mut game = Game::open(example_world(), &Start::default()).unwrap();
+    assert!(game.menu_open());
+    assert_eq!(game.session().open_menu(), Some(("start", "start")));
+    assert!(game.at_start_menu());
+    assert!(!game.session().is_playing());
+    assert!(
+        !game.title().contains("stopped"),
+        "the start menu is not a stopped game: {}",
+        game.title()
+    );
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.screen, "start");
+    // Nothing plays meanwhile: a frame does not step the simulation.
+    let tick = game.session_mut().run("sim.state", &json!({})).unwrap()["tick"].clone();
+    game.frame(DT);
+    assert_eq!(
+        game.session_mut().run("sim.state", &json!({})).unwrap()["tick"],
+        tick
+    );
+    // Escape leaves the start menu where it is while nothing plays, and so does the key of
+    // the inventory screen: a game that does not play has no other screen.
+    escape(&mut game);
+    assert!(game.at_start_menu());
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(
+        game.at_start_menu(),
+        "the inventory does not replace the start menu"
+    );
+    assert!(!game.inventory_open());
+    // Play: the menu closes and the simulation runs.
+    let answer = game.menu_op(&MenuOp::Resume).unwrap();
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(!game.menu_open());
+    assert!(!game.at_start_menu());
+    assert!(game.session().is_playing());
+    game.frame(DT);
+    assert_ne!(
+        game.session_mut().run("sim.state", &json!({})).unwrap()["tick"],
+        tick
+    );
+    escape(&mut game);
+    assert_eq!(game.session().open_menu(), Some(("pause", "pause")));
+}
+
+/// `Start::menu` off (`--play`) starts the simulation at once, as [`Game::new`] always does.
+#[test]
+fn without_the_start_menu_the_simulation_starts_at_once() {
+    let game = Game::open(
+        example_world(),
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    assert!(!game.menu_open());
+    assert!(game.session().is_playing());
+    let game = Game::new(example_world());
+    assert!(!game.menu_open());
+    assert!(game.session().is_playing());
+}
+
+/// F6 over the start menu starts the game: the menu closes and the simulation runs from the
+/// document.
+#[test]
+fn restart_closes_the_start_menu_and_plays() {
+    let mut game = Game::open(example_world(), &Start::default()).unwrap();
+    assert!(game.at_start_menu());
+    game.restart();
+    assert!(!game.menu_open());
+    assert!(game.session().is_playing());
+}
+
 #[test]
 fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     let (mut game, _, _, _) = looting_game();
@@ -6608,6 +6717,7 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
         car_world(None),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -6795,7 +6905,10 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         car_world(Some(json!({
             "mode": "follow", "offset": [0.0, 5.0, 9.0], "turn_with_entity": true
         }))),
-        &Start::default(),
+        &Start {
+            menu: false,
+            ..Start::default()
+        },
     )
     .unwrap();
     for _ in 0..30 {
@@ -6841,6 +6954,7 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         car_world(Some(json!({"mode": "first_person", "fov_deg": 80}))),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )
@@ -6876,6 +6990,7 @@ fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
         car_world(None),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )

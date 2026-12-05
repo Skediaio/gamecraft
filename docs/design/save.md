@@ -33,7 +33,10 @@ pack data equivalent throughout the run. A changed ammunition catalog prevents s
 
 The file excludes derived terrain, meshes, navigation and physics data. The host
 provides the original external heightmap samples and measured model assets when the
-world needs them. Editor history and window settings are outside the checkpoint. The journal includes
+world needs them. The session's cache of the navigation mesh is not in the file either,
+and not started over: the replay is play, so the session keeps the cache the replay
+built (its tiles, the edits it counted, when each walk was planned), and a walk is
+planned again after a load exactly when the uninterrupted play would plan it again. Editor history and window settings are outside the checkpoint. The journal includes
 the host's listening position because it shares the sound arrival queue.
 
 Use `gamecraft-cli replay JOURNAL --from SAVE --check` to verify the entries after

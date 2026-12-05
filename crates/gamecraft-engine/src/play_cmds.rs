@@ -17,7 +17,7 @@ use gamecraft_sim::{
     EventKind, Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim,
     Stance, TICK_HZ, Treat, TreatKind, Treating,
 };
-use gamecraft_world::{EntityId, Terrain, World};
+use gamecraft_world::{Entity, EntityId, Terrain, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -117,7 +117,7 @@ const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wh
 
 /// The notation of a door in `sim.state`, as `door.inspect` shows one.
 const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, \
-    asked_by, held_by}";
+    asked_by, held_by, close_after_s, closes_in_s, closes_by}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \
@@ -193,11 +193,24 @@ fn hash(sim: &Sim) -> String {
 }
 
 /// Every character of the running world, in id order. They come from the simulation's bodies,
+/// `Some(count)` for an entity whose character has a jump with a grace after an edge
+/// (`gamecraft_world::Jump::coyote_ticks` above 0): the ticks its feet have been off the
+/// ground since they left it by walking off an edge. `None` for every other entity: its
+/// report has no such field, so a report pinned before a grace existed reads as it did.
+pub(crate) fn grace_ticks(entity: &Entity, count: u32) -> Option<u32> {
+    entity
+        .character()
+        .and_then(|c| c.jump.as_ref())
+        .filter(|jump| jump.coyote_ticks > 0)
+        .map(|_| count)
+}
+
 /// one per character, so the work follows the number of characters, not of entities.
 fn characters(sim: &Sim) -> Vec<Value> {
     sim.bodies()
         .filter_map(|(id, body)| {
             let e = sim.world().entity(id).filter(|e| e.character().is_some())?;
+            let grace = grace_ticks(e, body.off_ground_ticks);
             let mut listed = json!({
                 "id": e.id.0,
                 "name": e.name,
@@ -222,6 +235,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "vault": vault_json(body.vaulting),
                 "load": sim.world().load_report(e.id),
             });
+            // Only a character whose jump has a grace after an edge lists how long its feet
+            // have been off it: every other report reads as it did before the grace existed.
+            if let (Some(ticks), Value::Object(fields)) = (grace, &mut listed) {
+                fields.insert("off_ground_ticks".to_owned(), json!(ticks));
+            }
             // Only while a limb is wounded: a sound body lists none.
             if body.limbs.wounded()
                 && let Value::Object(fields) = &mut listed

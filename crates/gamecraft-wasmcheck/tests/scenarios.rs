@@ -66,8 +66,10 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "lantern-playthrough",
             "skirmish-playthrough",
             "hollow-bell-playthrough",
+            "courier-playthrough",
             "tumble-playthrough",
             "stackfall-playthrough",
+            "skyllop-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -88,9 +90,11 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicles-straight-turn-stop",
             "vehicle-suspension-drop",
             "vehicle-seats",
+            "vehicle-slope",
             "character-body-lanes",
             "vault-wall",
             "door-patrol",
+            "door-close",
             "hurting-fall",
             "swim-across",
             "expressions",
@@ -529,6 +533,73 @@ fn the_door_scenario_hashes_its_swings_its_events_its_refusals_and_the_patrol() 
     );
 }
 
+/// The doors that close (`door-close`): the doors at rest; the self-closing door's opening
+/// every ten ticks and as `door.inspect` reads it open; every ten ticks until it closed by
+/// itself, two seconds and a swing after it stood open (at tick 31 and at 181); the same door
+/// held by a character in its sweep when due, and its closing once the character left; the
+/// patrol with `close_behind` until the hatch closed behind it; and the key holder's order
+/// through the locked gate, unlocked 18 ticks before it stood open. The labels carry the
+/// ticks of the events: the closed forms, checked natively; the hashes are the same bits in
+/// wasm.
+#[test]
+fn the_door_close_scenario_hashes_its_closings_its_holds_and_its_key_holder() {
+    let o = outcome("door-close");
+    let labels = labels(&o);
+    let at = |needle: &str| {
+        labels
+            .iter()
+            .copied()
+            .find(|l| l.starts_with(needle))
+            .unwrap_or_else(|| panic!("no label starts with {needle:?}: {labels:?}"))
+    };
+    assert_eq!(labels[0], "doors at rest");
+    assert_eq!(labels[1], "open 0 tick 11");
+    assert_eq!(labels[5], "Door open");
+    assert_eq!(labels[6], "self 0 tick 51");
+    assert_eq!(labels[20], "self 14 tick 191");
+    assert_eq!(
+        labels[21], "Door closed by itself at tick 181",
+        "open at 31, due at 151, the swing back 30 ticks after"
+    );
+    assert_eq!(labels[22], "Door closed");
+    let held = at("held 0 ");
+    // Four swings of ten ticks after the door closed by itself, the opening asked at 191.
+    assert_eq!(held, "held 0 tick 241");
+    let held_count = labels.iter().filter(|l| l.starts_with("held ")).count();
+    assert_eq!(held_count, 12);
+    let i = labels.iter().position(|l| *l == "Door held").unwrap();
+    assert_eq!(labels[i + 1], "shut 0 tick 361");
+    // Held from tick 342 (open at 221, due at 341); Blocker gone at 351; shut 30 ticks after.
+    assert_eq!(
+        labels[i + 5],
+        "Door shut at tick 381",
+        "due at 341, the character gone by 351, the swing back from 352"
+    );
+    assert_eq!(labels[i + 6], "Door shut");
+    let behind = at("Hatch opened at ");
+    let numbers: Vec<u64> = behind
+        .trim_start_matches("Hatch opened at ")
+        .split(" and closed behind the patrol at ")
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 2);
+    // One swing of 30 ticks from the ask; closed once the patrol is through and clear.
+    assert!(numbers[1] > numbers[0] + 29, "{behind}");
+    assert_eq!(*labels.last().unwrap(), "Gate unlocked");
+    let gate = at("Gate unlocked at ");
+    let numbers: Vec<u64> = gate
+        .trim_start_matches("Gate unlocked at ")
+        .split([',', ' '])
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    assert_eq!(numbers.len(), 3, "{gate}");
+    // The ask, the unlock and the first turn are one tick; the gate stands open 18 ticks
+    // later (open_s 0.3).
+    assert_eq!(numbers[1], numbers[0] + 17, "{gate}");
+    assert!(numbers[2] > numbers[1], "{gate}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
 #[test]
 fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
     let o = outcome("hurting-fall");
@@ -716,6 +787,21 @@ fn the_tumble_playthrough_is_won() {
     assert_eq!(o.hashes[30].1, TUMBLE_END_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective clear");
+    assert_eq!(won, "done");
+}
+
+/// The state hash after the Skyllop playthrough and 35 s in all, as the CLI test of the
+/// example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world.
+const SKYLLOP_END_HASH: &str = "01c5e01a243f0687";
+
+#[test]
+fn the_skyllop_playthrough_is_won() {
+    let o = outcome("skyllop-playthrough");
+    assert_eq!(o.hashes.len(), 35 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[35].0, "tick 2100");
+    assert_eq!(o.hashes[35].1, SKYLLOP_END_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective run");
     assert_eq!(won, "done");
 }
 
@@ -1433,6 +1519,132 @@ fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     assert_eq!(o.hashes[23].1, "", "{:?}", o.hashes[23]);
 }
 
+/// The slope scene's checkpoints: each car's tick 0, tick 60, the throttle, and every 60 of
+/// the twelve seconds it drives (the climb, then the fail). They move only when the Rapier
+/// version moves (the root `Cargo.toml`) or when vehicles, the terrain's height field, the
+/// tick or the commands change on purpose: re-pin them then, natively and in CI's
+/// `wasm-hash` job.
+const SLOPE_HASHES: [&str; 30] = [
+    "f3b4b5b38bdeaffc",
+    "7b2521d4905c2e2c",
+    "3e1eaa0778b6076c",
+    "01203be463b6a2a3",
+    "936fcf40b0fff2de",
+    "ccf228a05e3d1b94",
+    "109dbaaa59167c27",
+    "40d9ee40926660c5",
+    "68058a1d589c7e5d",
+    "7d3aa9d89728edb3",
+    "af0763d4e57cd4dd",
+    "0b7a19cbe3ca4d9a",
+    "c2b9f3fd7409c411",
+    "179768de3afd34b6",
+    "2ad541e1059f1e25",
+    "56e19241f92dd22a",
+    "e6d156b1a1f8c8bd",
+    "be75ea5f8b9747fd",
+    "bce1e8dd9e0bb959",
+    "8eec0c964720ba59",
+    "128c35f019cc6c38",
+    "31bf9cc2f7a8cd27",
+    "c00b70af5781d694",
+    "48be741da0f8ab95",
+    "88538108073a216f",
+    "2a656df72cbfbeb3",
+    "752c2f5adf540863",
+    "a50a5f095fab8d6e",
+    "d5c1f2ca84e05bb5",
+    "8c3fc059fdceae65",
+];
+
+/// The slope scene (`vehicle-slope`) hashes each car's settle, the throttle and twelve
+/// seconds of driving, and reads each at the end: the climb comes past the top edge and
+/// rests on the plateau, the fail never comes near the top. The closed form of the limit
+/// is written out in the scene ([`gamecraft_wasmcheck::slope_limit_deg`]).
+#[test]
+fn the_slope_scene_hashes_are_pinned_and_the_car_climbed_the_one_and_not_the_other() {
+    let o = outcome("vehicle-slope");
+    let mut labels = labels(&o);
+    let readings = labels.split_off(SLOPE_HASHES.len());
+    assert_eq!(
+        readings,
+        [
+            "climb: the furthest the base came up the ramp, thousandths of a metre in z",
+            "climb: the tick the base passed the top edge by 4 m, from the throttle",
+            "climb: the base's z at the end, thousandths of a metre",
+            "climb: the base's height at the end, thousandths of a metre",
+            "climb: the speed at the end, thousandths of a metre per second",
+            "climb: problems",
+            "fail: the furthest the base came up the ramp, thousandths of a metre in z",
+            "fail: the tick the base passed the top edge by 4 m, from the throttle",
+            "fail: the base's z at the end, thousandths of a metre",
+            "fail: the base's height at the end, thousandths of a metre",
+            "fail: the speed at the end, thousandths of a metre per second",
+            "fail: problems"
+        ],
+        "{readings:?}"
+    );
+    let mut expected: Vec<String> = Vec::new();
+    for name in ["climb", "fail"] {
+        expected.extend(
+            [
+                "tick 0",
+                "tick 60",
+                "full throttle",
+                "tick 120",
+                "tick 180",
+                "tick 240",
+                "tick 300",
+                "tick 360",
+                "tick 420",
+                "tick 480",
+                "tick 540",
+                "tick 600",
+                "tick 660",
+                "tick 720",
+                "tick 780",
+            ]
+            .iter()
+            .map(|label| format!("{name}: {label}")),
+        );
+    }
+    assert_eq!(labels, expected, "{labels:?}");
+    let got: Vec<&str> = o.hashes[..SLOPE_HASHES.len()]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, SLOPE_HASHES, "golden hash changed: {got:#?}");
+    // The limit in closed form: the engine's 4000 N against 1200 kg, g, the rolling
+    // resistance 0.015 and the grip 10.5, which is no limit here (18.96 degrees); the two
+    // ramps are 12 and 25 degrees.
+    let limit = gamecraft_wasmcheck::slope_limit_deg();
+    assert!((18.9..=19.0).contains(&limit), "{limit}");
+    let climb: i64 = o.hashes[30].1.parse().unwrap();
+    // Past the top edge (z -20) by 4 m or more, and on the plateau at the end.
+    assert!(climb <= -24_000, "{climb}");
+    assert_ne!(o.hashes[31].1, "never", "{:?}", o.hashes[31]);
+    let climb_tick: i64 = o.hashes[31].1.parse().unwrap();
+    assert!((300..=660).contains(&climb_tick), "{climb_tick}");
+    let climb_end: i64 = o.hashes[32].1.parse().unwrap();
+    assert!(climb_end <= -24_000, "{climb_end}");
+    let climb_height: i64 = o.hashes[33].1.parse().unwrap();
+    // 40 m of run at 12 degrees rise 8.51 m; the base a wheel's reach over it, less the sag.
+    assert!((8_990..=9_160).contains(&climb_height), "{climb_height}");
+    let climb_speed: i64 = o.hashes[34].1.parse().unwrap();
+    assert!(climb_speed > 1_000, "{climb_speed}");
+    assert_eq!(o.hashes[35].1, "", "{:?}", o.hashes[35]);
+    let fail: i64 = o.hashes[36].1.parse().unwrap();
+    // Never within 4 m of the top edge.
+    assert!(fail >= -16_000, "{fail}");
+    assert_eq!(o.hashes[37].1, "never", "{:?}", o.hashes[37]);
+    let fail_end: i64 = o.hashes[38].1.parse().unwrap();
+    assert!(fail_end >= -16_000, "{fail_end}");
+    let fail_height: i64 = o.hashes[39].1.parse().unwrap();
+    // The plateau rises 18.65 m at 25 degrees: the car is far below it.
+    assert!(fail_height <= 9_000, "{fail_height}");
+    assert_eq!(o.hashes[41].1, "", "{:?}", o.hashes[41]);
+}
+
 /// The guards on their graphs (`behaviour-graph`) hash the problems of the start, every ten
 /// ticks for six seconds, and at tick 30 what `ai.inspect` says of each one's graph.
 #[test]
@@ -1450,6 +1662,16 @@ fn the_behaviour_graph_scenario_hashes_the_start_the_ticks_and_the_graphs() {
         ],
     );
     assert_eq!(labels(&outcome("behaviour-graph")), expected);
+}
+
+#[test]
+fn the_courier_playthrough_wins_and_hashes_every_second_to_280_s() {
+    let o = outcome("courier-playthrough");
+    assert_eq!(o.hashes.len(), 280 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[279].0, "tick 16740");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective parcels");
+    assert_eq!(won, "done");
 }
 
 #[test]

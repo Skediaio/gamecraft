@@ -423,8 +423,10 @@ its thickness, y its height), standing upright, and the entity's pose is the pan
 pose**. Its data: `open`, `locked`, `open_s` (the time the swing takes, 0.05 to 60 s, 1),
 `swing_deg` (how far the panel turns from the closed pose, -180 to 180 and never 0; positive
 into the entity's front, -z; 90), `hinge` (the vertical edge that stays: `left`, the panel's -x
-edge seen from its own front, or `right`) and `key` (the item that unlocks it: an entity with
-an `item` component, which a character holds when the item is inside a container it holds). It
+edge seen from its own front, or `right`), `key` (the item that unlocks it: an entity with
+an `item` component, which a character holds when the item is inside a container it holds) and
+`close_after_s` (how long after it stood open it closes by itself, 0.05 to 3600 s; left out, it
+stays open until somebody closes it). It
 is a component of its own, not an extension of `nav_link` or `interactable`: a door is a
 thing an entity *is* (a panel that blocks and swings), and the link and the interaction follow
 from it. An entity with a `body`, a `joint`, a `vehicle` or a `character` is refused as a door.
@@ -443,16 +445,42 @@ the whole sector its swing can cover, so the index needs no update while it turn
 is *moved* (`physics::move_fixed`), never remade, so a listed take-over and a whole one hash
 the same. `Sim::door_move` checks the ask as `gamecraft_world::check_move` says (the door
 exists, the character reaches it within `DOOR_REACH_M` 2 m, a locked door opens only for the
-holder of its key) and sets the swing's target; `swing_doors` turns every door each tick after
+holder of its key) and sets the swing's target; a key holder that opens a locked door
+unlocks it as it does (`locked` is cleared in the running world, `door_unlocked` is raised
+before the swing's `door_opened`, and from then on it is a door like any other until
+`door.lock`). `swing_doors` turns every door each tick after
 the brains. **A door never closes on a character:** when the panel's next turn would meet a
 character's disc it stops there, `door.inspect` says who holds it (`held_by`), and it goes on
 when the way is free. An opening panel pushes, as any solid does. Each arrival raises an
 event: `door_opened`, `door_closed` (who asked: a character's id, or none for the game
-master), and a character's try of a locked door raises `door_locked_refused` (from `interact`,
+master), and a character's try of a locked door without the key raises `door_locked_refused` (from `interact`,
 from a behaviour at the door, or from `door.open` with a `who`, even though that command
 fails). The swing's state is hashed under `HASH_MARK_DOORS`, apart from the static hash, which
 sees a door where the document puts it. `interact` within reach toggles a door; the HUD's
 prompt says `Open door`, `Close door` or `Locked`.
+
+**Closing by itself** (2026-12-04). A door with `close_after_s` closes by itself that long
+after it stood open: the countdown starts when the panel arrives open (a door the document
+puts open, or a play starts with open, counts from the first tick), and `close_after_s` is
+rounded up to whole ticks, so the close is the same tick on every target. The close is the
+same swing back, asked by nobody (`door_closed` with no `who`). It never comes on a
+character: due, the door waits and says who keeps it (`held_by`, with `closes_in_s` 0) until
+nobody stands where the panel sweeps. It also waits for a behaviour that opened the door on
+its way: the door remembers the character and the side it is headed for (`DoorMind::pass`)
+and does not close before its disc is wholly on that side of the closed panel's plane and out
+of the sweep, or the character is gone, down, or went away from the door (farther than `DOOR_REACH_M`
+2 m from its closed pose). A character that merely stands in an open
+doorway is not waited for: the time is up, the panel is held, and closes once the character
+steps out. `door.inspect` and `sim.state` show `close_after_s`, `closes_in_s` and `closes_by`;
+the countdown, the opener waited for and who will close are in the state hash, in a block
+that is written only when a door has one of them, so a world without keeps its hashes.
+
+**Closing behind** (2026-12-04, `docs/decisions.md`). A behaviour with `close_behind` closes
+the door it opened on its way once it is through it and clear of the sweep: the door names it
+(`closes_by`) from the ask, the `door_closed` event names it, and no time is set for that
+door. The habit is a field of the behaviour, not of the door: it is who walks through, not the
+door, that decides, and the same door is left open by a character without it. A patrol that
+opens the same door again sets it again.
 
 **On the mesh.** The panel blocks the raster's columns it crosses, though it be thinner than a
 voxel, so no way is planned straight through a closed door. A door is an off-mesh link of the
@@ -466,9 +494,13 @@ tile's border gives the tile before it one way and the tile behind it the other.
 not one a character *can* cross (`Can` never lists it, `nav_link.kind` and `character.can`
 refuse it): a path takes a door when the planner's `opens` predicate says so for the door it
 names, at `COST_DOOR` 2 m of walking besides the walk to where its link starts (several doors
-in one wall join the same two polygons: the nearer is taken); the engine's planner passes
-*not locked*. So a patrol's way runs through a closed, unlocked door, and a locked door is
-planned around or has no way (`gm.order` says which).
+in one wall join the same two polygons: the nearer is taken); the engine's planner passes the
+character the way is for, and a door is a way when it is not locked or that character holds
+its key (as `check_move` lets it open it at the door). So a patrol's way runs through a closed,
+unlocked door, a key holder's through its locked door, and a locked door is
+planned around or has no way for everybody else (`gm.order` says which). The `nav.path`
+command and the link list are asked for an agent without a character: there a locked door is
+no way.
 
 **Walked.** The link starts at the corner *before* the door. There the behaviour turns to the
 door, asks it open (`door_move`) and waits, facing it, until the swing has turned 70 % of its
@@ -477,15 +509,20 @@ time the crossing may take grows by the door's `open_s` (`walk::try_ticks_waitin
 that does not open, a locked one the planner did not know to be locked, blocks the stretch
 with the reason once that time is up, as a link that is not crossed does.
 
-**Commands.** `door.add`, `door.set`, `door.remove`, `door.open`, `door.close`, `door.lock`,
-`door.unlock` (World commands: the document while editing, the running world while playing,
-where the panel follows from the next tick) and `door.inspect` (Play); `sim.state` lists the
-doors. The errors name the parameter, the door and why (`door.open` on a locked door names the
-key and `door.unlock`). A trigger hears the three events with `$who` and `$target`, and may
+**Commands.** `door.add`, `door.set` (with `close_after_s`; `null` takes the time off, and a
+door that stands open counts from the change), `door.remove`, `door.open`, `door.close`,
+`door.lock`, `door.unlock` (World commands: the document while editing, the running world
+while playing, where the panel follows from the next tick) and `door.inspect` (Play);
+`sim.state` lists the doors. `door.open` with a `who` that holds the key of a locked door
+unlocks it, as a behaviour does; the game master alone opens it and leaves it locked. The
+errors name the parameter, the door and why (`door.open` on a locked door names the
+key and `door.unlock`). A trigger hears the four events with `$who` and `$target`, and may
 run the door commands in its `do`.
 
 `gamecraft-wasmcheck`'s `door-patrol` scenario pins the swings every ten ticks, the refusals,
-the events and a patrol through a locked and an unlocked gate, natively and in the browser.
+the events and a patrol through a locked and an unlocked gate, and `door-close` a door that
+closes by itself (held by a character in its sweep until it left), a patrol that closes a door
+behind itself and a key holder through a locked gate, natively and in the browser.
 
 ## What is not here yet
 
@@ -495,9 +532,6 @@ the events and a patrol through a locked and an unlocked gate, natively and in t
   reached by walking, by a jump down, a ladder and a vault.
 - Swimming, climbing over a wall without a link, a jump up: a surface is reached by walking,
   by a jump down, a ladder, a vault and a door.
-- A key the planner knows of: a character that holds a door's key is planned around its
-  locked door like everybody else (the planner passes *not locked*); a locked door opened
-  with the key works for `interact`, `door.open` and a behaviour that reaches it.
 - A door found by the mesh from the world's shapes (a `door` component is declared), and a
   double door: two leaves are two doors.
 - A thin solid that is no door (a plank of 4 cm) still hides from the raster between two column

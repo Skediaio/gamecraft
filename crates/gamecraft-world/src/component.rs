@@ -518,6 +518,11 @@ pub struct Character {
     /// than it wades is refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swim: Option<crate::swim::Swim>,
+    /// How its jump feels, for a platformer: a grace after an edge, and the gravities of a
+    /// rise let go and of a fall (`crate::jump`, `docs/design/falls.md`, *A platformer's
+    /// jump*). Left out: it jumps while grounded, under the world's gravity, as it always did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump: Option<crate::jump::Jump>,
 }
 
 impl Default for Character {
@@ -536,6 +541,7 @@ impl Default for Character {
             can: None,
             max_drop_m: None,
             swim: None,
+            jump: None,
         }
     }
 }
@@ -625,6 +631,9 @@ impl Character {
         }
         if let Some(swim) = &self.swim {
             swim.validate(ctx, self.eye_height_m)?;
+        }
+        if let Some(jump) = &self.jump {
+            jump.validate(ctx)?;
         }
         if let Some(load) = &self.load {
             load.validate(ctx)?;

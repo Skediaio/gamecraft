@@ -1182,16 +1182,34 @@ impl Surroundings<'_> {
         let mut vy = state.body.velocity[1];
         let mut y = y0;
         let mut landing_mps = None;
+        // The jump's tuning (`gamecraft_world::Jump`): a grace after an edge and the gravities
+        // of a rise let go and of a fall. The grace is counted only for a character that has
+        // one, so every other moves and hashes as it did, to the bit.
+        let tuning = character.jump.as_ref();
+        let grace = tuning.map_or(0, |jump| jump.coyote_ticks);
+        let mut off_ground = if grace > 0 {
+            state.body.off_ground_ticks
+        } else {
+            0
+        };
+        let button = input.is_some_and(|i| i.jump);
 
-        // Vertical: jump, then gravity with semi-implicit Euler (velocity first).
-        if grounded && jump {
+        // Vertical: jump, then gravity with semi-implicit Euler (velocity first). A jump is
+        // asked while grounded, or within the grace after the feet left the ground by walking
+        // off; a jump spends the grace, so it is never a second one in the air.
+        let in_grace = !grounded && grace > 0 && off_ground <= grace;
+        if (grounded || in_grace) && jump {
             vy = character.jump_speed_mps;
             grounded = false;
+            off_ground = grace.saturating_add(1);
         }
         if grounded {
             vy = 0.0;
         } else {
-            vy -= GRAVITY_MPS2 * DT;
+            let g = tuning.map_or(GRAVITY_MPS2, |jump| {
+                jump.gravity_mps2(vy > 0.0, button, GRAVITY_MPS2)
+            });
+            vy -= g * DT;
             y = y0 + vy * DT;
         }
 
@@ -1295,6 +1313,14 @@ impl Surroundings<'_> {
             }
         }
 
+        // The grace's count, after the ground has had its word: 0 on the ground, one more
+        // than last tick off it (so the tick the feet leave an edge counts 1).
+        if grounded || grace == 0 {
+            off_ground = 0;
+        } else {
+            off_ground = off_ground.saturating_add(1);
+        }
+
         // The document's limits.
         if y > MAX_COORDINATE_M {
             y = MAX_COORDINATE_M;
@@ -1313,6 +1339,7 @@ impl Surroundings<'_> {
                 limbs: body.limbs,
                 vaulting: None,
                 climbing: None,
+                off_ground_ticks: off_ground,
                 seated: None,
             },
         };

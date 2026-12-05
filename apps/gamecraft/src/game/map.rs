@@ -271,7 +271,8 @@ impl Game {
     /// or closes. Without a sheet it is said once per press. The game master's camera
     /// quietly takes precedence over the map.
     pub(super) fn map_pressed(&mut self) {
-        if self.gm_camera().is_some() {
+        // The start menu stays while nothing plays (`game/menu.rs`).
+        if self.gm_camera().is_some() || self.showing_start() {
             return;
         }
         if self.map_open() {

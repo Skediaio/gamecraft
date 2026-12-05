@@ -1,0 +1,29 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "courier.title": "Courier",
+    "courier.hud_name": "Courier",
+    "courier.how.1": "Carry six parcels to their doors in time.",
+    "courier.how.2": "The red watch comes for what it sees or hears.",
+    "courier.how.3": "Crouch (C): quiet, and harder to see.",
+    "courier.how.4": "Hide in an alley until a patrol has passed.",
+    "courier.how.5": "Caught three times and the shift is over.",
+    "courier.intro": "Fetch the parcel at the yellow marker and carry it to its door before its timer runs out.",
+    "courier.picked": "Picked up. Take it to the {door} before its timer runs out.",
+    "courier.delivered": "Delivered. The next parcel waits at the marker.",
+    "courier.won": "Every parcel delivered: you win. Press F6 to run again.",
+    "courier.last_lost": "The last parcel is lost: the shift is over. Press F6 to run again.",
+    "courier.lost_one": "Too late: the parcel is lost. The next one waits at the marker.",
+    "courier.caught_three": "Caught three times: the shift is over. Press F6 to run again.",
+    "courier.caught": "Caught! The watch brings you back to the depot.",
+    "courier.time_up": "The shift is over. Press F6 to run again.",
+    "hud.score": "Score {value}",
+    "hud.lives": "{value, plural, one {# life} other {# lives}}",
+    "hud.shift": "{value} s left in the shift",
+    "hud.parcel_timer": "Parcel: {value} s",
+    "hud.carrying": "Deliver parcel {value} of 6",
+    "hud.fetching": "Fetch parcel {value} of 6",
+    "hud.crouched": "Crouched"
+  }
+}

@@ -261,6 +261,48 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
     }
 }
 
+/// The state hash after the Courier playthrough and 290 s in all (it ends at 277 s). A change
+/// means the simulation, the triggers or the example changed. The project folder numbers its
+/// entities by layer (a project's entities have string ids), so it has a hash of its own
+/// (`tests/projects.rs`).
+const COURIER_HASH: &str = "7e4e2abb3a90e1a3";
+
+#[test]
+fn courier_world_is_what_its_build_script_builds() {
+    assert_build_matches("courier", r#"{"name": "Courier", "seed": 5}"#);
+}
+
+#[test]
+fn courier_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("courier").join("playthrough.json"));
+    let first = play("courier", Some(&script), "290");
+    for id in ["shift", "parcels"] {
+        assert_eq!(status(&first, id), "done", "{id}: {first}");
+    }
+    assert_eq!(first["trigger_errors"], json!([]));
+    assert!(
+        !first["messages"].to_string().contains("caught"),
+        "the watch never caught the courier: {}",
+        first["messages"]
+    );
+    assert_eq!(first["hash"], COURIER_HASH, "golden hash changed");
+    let second = play("courier", Some(&script), "290");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn courier_is_lost_by_standing_in_the_street_until_caught_three_times() {
+    let script = text(&game("courier").join("lose.json"));
+    let state = play("courier", Some(&script), "120");
+    assert_eq!(status(&state, "shift"), "failed", "{state}");
+    assert_eq!(status(&state, "parcels"), "failed", "{state}");
+    assert_eq!(state["hash"], COURIER_LOST_HASH, "golden hash changed");
+}
+
+/// The state hash after Courier's losing script and 120 s in all (the watch has caught the
+/// courier three times by 37 s).
+const COURIER_LOST_HASH: &str = "b6af6f420842bedd";
+
 /// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
 /// 6 s). A change means the simulation, the scripts or the example changed.
 const STACKFALL_HASH: &str = "55b18497a7b429ce";
@@ -289,4 +331,57 @@ fn stackfall_is_lost_by_starting_and_doing_nothing() {
     let state = play("stackfall", Some(&script), "120");
     assert_eq!(status(&state, "five"), "failed", "{state}");
     assert_eq!(state["trigger_errors"], json!([]), "{state}");
+}
+
+/// The state hash after the Skyllop playthrough and 35 s in all (its playthrough wins at
+/// 34.4 s with every token and three lives). A change means the simulation, the scripts, the
+/// triggers or the example changed.
+const SKYLLOP_HASH: &str = "01c5e01a243f0687";
+/// After the script that runs east and never jumps: three falls, three lives lost, the game
+/// over at 5.8 s, and the hopper back on the pad; the script steps 7.5 s in all.
+const SKYLLOP_LOST_HASH: &str = "2e906f1aadf95301";
+/// After the script that stands still until the clock runs out (150 s) and 152 s in all.
+const SKYLLOP_TIMED_OUT_HASH: &str = "d729bd89e8c69674";
+
+#[test]
+fn skyllop_world_is_what_its_build_script_builds() {
+    assert_build_matches("skyllop", r#"{"name": "Skyllop", "seed": 11}"#);
+}
+
+#[test]
+fn skyllop_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("skyllop").join("playthrough.json"));
+    let first = play("skyllop", Some(&script), "35");
+    assert_eq!(status(&first, "run"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], SKYLLOP_HASH, "golden hash changed");
+    // The hopper stands on the beacon's slab, on the ground, and the clock is stopped.
+    let x = first["characters"][0]["position"][0].as_f64().unwrap();
+    assert!(x > 144.0 && x < 148.0, "not at the beacon: {x}");
+    assert_eq!(first["characters"][0]["grounded"], json!(true), "{first}");
+    assert_eq!(first["timers"][0]["state"], json!("idle"), "{first}");
+    let second = play("skyllop", Some(&script), "35");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn skyllop_is_lost_by_three_falls() {
+    let script = text(&game("skyllop").join("lose.json"));
+    let state = play("skyllop", Some(&script), "7");
+    assert_eq!(status(&state, "run"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], SKYLLOP_LOST_HASH, "golden hash changed");
+    // The last fall brings the hopper back to the pad, where the game-over screen leaves it.
+    let x = state["characters"][0]["position"][0].as_f64().unwrap();
+    assert!(x > 2.0 && x < 6.0, "not on the start pad: {x}");
+}
+
+#[test]
+fn skyllop_is_lost_when_the_clock_runs_out() {
+    let script = text(&game("skyllop").join("lose-time.json"));
+    let state = play("skyllop", Some(&script), "152");
+    assert_eq!(status(&state, "run"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], SKYLLOP_TIMED_OUT_HASH, "golden hash changed");
 }

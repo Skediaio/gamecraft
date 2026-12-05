@@ -1,0 +1,75 @@
+{
+  "gamecraft_menu": 1,
+  "id": "gameover",
+  "pause": true,
+  "opens": {
+    "all": [
+      {
+        "var": "phase",
+        "op": "==",
+        "value": 2
+      },
+      {
+        "var": "over_reason",
+        "op": "==",
+        "value": 1
+      }
+    ]
+  },
+  "screens": [
+    {
+      "id": "gameover",
+      "title": {
+        "key": "skyllop.over"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "why",
+              "text": {
+                "key": "skyllop.over_lives"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "score",
+              "text": {
+                "key": "skyllop.over_score",
+                "args": {
+                  "score": {
+                    "bind": "var.score"
+                  },
+                  "tokens": {
+                    "bind": "var.tokens"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "button",
+              "id": "again",
+              "text": {
+                "key": "skyllop.again"
+              },
+              "act": {
+                "op": "restart"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "quit",
+              "text": {
+                "key": "menu.quit"
+              },
+              "act": {
+                "op": "quit"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

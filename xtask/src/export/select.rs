@@ -29,6 +29,14 @@ const CACHES: [[&str; 2]; 2] = [["terrain", "cache"], ["far-levels", "cache"]];
 /// (`docs/design/projects.md`).
 const PACK_FILES: [&str; 3] = ["ammo.json", "controls.json", "ui/inventory.json"];
 
+/// The folders of a pack that hold its JSON files by name: the language files
+/// (`lang/<bcp47>.json`, `docs/design/locale.md`), the menus (`menus/<id>.json`,
+/// `docs/design/ui.md`) and the state machine graphs (`graphs/<id>.json`,
+/// `docs/design/state-machines.md`). Until 2026-12-05 an export left them home, so a bundled
+/// game opened on the engine's start menu with the keys of its words for text (the Courier
+/// example).
+const PACK_DIRS: [&str; 3] = ["lang", "menus", "graphs"];
+
 /// One pack of a project: its id, its folder and its manifest.
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -282,9 +290,11 @@ pub fn named_files(manifest: &Value, shown: &str) -> Result<BTreeSet<String>, St
 /// Whether the file at `path` (relative to a pack, `/` between its parts) is copied for the
 /// world `world` (`None`: the pack's worlds are not this world's, as for a dependency that
 /// brings none of it... still its world folders are never copied then): the manifest, the
-/// prefab files, the files under `assets/` (the licence records with them), the pack's own
-/// small files, the files its manifest names, and the world's folder without its derived
-/// caches. Everything else stays home: another world, notes and tools.
+/// prefab files, the menus, languages and graphs (`menus/<id>.json`, `lang/<tag>.json`,
+/// `graphs/<id>.json`, found by their folders as `project.open` finds them), the files under
+/// `assets/` (the licence records with them), the pack's own small files, the files its
+/// manifest names, and the world's folder without its derived caches. Everything else stays
+/// home: another world, notes and tools.
 pub fn wanted(world: Option<&str>, named: &BTreeSet<String>, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
@@ -295,6 +305,7 @@ pub fn wanted(world: Option<&str>, named: &BTreeSet<String>, path: &str) -> bool
             !CACHES.iter().any(|cache| rest.starts_with(cache))
         }
         _ if PACK_FILES.contains(&path) => true,
+        [dir, file] if PACK_DIRS.contains(dir) => file.ends_with(".json"),
         _ => named.contains(path),
     }
 }
@@ -498,6 +509,10 @@ mod tests {
             "hud/sparse.json",
             "maps/roads.json",
             "prefabs/soldier.json",
+            "menus/start.json",
+            "menus/won.json",
+            "lang/en.json",
+            "lang/nl-BE.json",
             "assets/models/crate.glb",
             "assets/models/crate.glb.license.json",
             "assets/textures/ab12.png",
@@ -508,6 +523,10 @@ mod tests {
             "worlds/village/terrain/heightmap/tile_0_0.bin",
             "worlds/village/bake.json",
             "worlds/village/terrain/other.json",
+            "lang/en.json",
+            "lang/nl-BE.json",
+            "menus/start.json",
+            "graphs/look.json",
         ] {
             assert!(wanted(world, &named, path), "{path} is not copied");
         }
@@ -519,12 +538,19 @@ mod tests {
             "hud/other.json",
             "prefabs/notes.txt",
             "prefabs/nested/soldier.json",
+            "menus/notes.txt",
+            "menus/nested/start.json",
+            "lang/README.md",
             "worlds/city/world.json",
             "worlds/city/layers/main.json",
             "worlds/village/terrain/cache/tile_0_0.bin",
             "worlds/village/terrain/cache/.gitignore",
             "worlds/village/far-levels/cache/cell_0_0.bin",
             "worlds.txt",
+            "lang/notes.txt",
+            "lang/nested/en.json",
+            "menus/notes.txt",
+            "graphs/loop.txt",
         ] {
             assert!(!wanted(world, &named, path), "{path} is copied");
         }

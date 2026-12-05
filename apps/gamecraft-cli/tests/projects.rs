@@ -151,6 +151,126 @@ fn the_skirmish_project_resolves_to_the_committed_world() {
     assert_eq!(layer_of("Patrol Alpha").as_deref(), Some("enemies"));
 }
 
+/// A world as JSON without what layering changes: the entities (compared by name apart), the
+/// next id, and the camera's target as the name of its entity (a project writes the target by
+/// name, because it numbers its entities by layer).
+fn the_game(world: &World) -> serde_json::Value {
+    let mut json: serde_json::Value = serde_json::from_str(&world.to_json().unwrap()).unwrap();
+    let object = json.as_object_mut().unwrap();
+    for key in ["entities", "next_entity_id"] {
+        object.remove(key);
+    }
+    let target = world
+        .view
+        .camera
+        .as_ref()
+        .and_then(|c| c.target.as_ref())
+        .and_then(|t| match t {
+            gamecraft_world::CameraTarget::Id(id) => world.entity(*id).map(|e| e.name.clone()),
+            gamecraft_world::CameraTarget::Reference(name) => Some(name.clone()),
+        });
+    if let Some(target) = target
+        && let Some(camera) = object
+            .get_mut("view")
+            .and_then(|v| v.get_mut("camera"))
+            .and_then(|c| c.as_object_mut())
+    {
+        camera.insert("target".into(), serde_json::Value::String(target));
+    }
+    json
+}
+
+/// The entities of a world by name, without their ids and layers, those of one name sorted by
+/// their text (a name is not unique: the doorsteps are all called Doorstep).
+fn entities_by_name(world: &World) -> std::collections::BTreeMap<String, Vec<serde_json::Value>> {
+    let mut by_name: std::collections::BTreeMap<String, Vec<serde_json::Value>> =
+        std::collections::BTreeMap::new();
+    for e in world.entities() {
+        let mut json = serde_json::to_value(e).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for key in ["id", "layer"] {
+            object.remove(key);
+        }
+        by_name.entry(e.name.clone()).or_default().push(json);
+    }
+    for list in by_name.values_mut() {
+        list.sort_by_key(|entity| entity.to_string());
+    }
+    by_name
+}
+
+/// Courier as a project: its pack's sounds, HUD, menus and controls aside, it is the committed
+/// world. Its entities lie on twelve layers, and a project gives them string ids and numbers
+/// them in the order of its layers, so the world and the project are compared apart from ids,
+/// and the project's state hash is its own (pinned here). It plays the same game: the
+/// playthrough wins with the same objectives, and its camera follows the courier.
+#[test]
+fn the_courier_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("courier-project");
+    let dir = examples().join("courier");
+    let project = exported(&dir.join("project"), &temp);
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    assert!(
+        project.sound.is_some(),
+        "the project keeps the sound settings"
+    );
+    assert_eq!(the_game(&project), the_game(&committed));
+    assert_eq!(entities_by_name(&project), entities_by_name(&committed));
+    assert_eq!(project.entities().count(), 110);
+    assert_eq!(
+        project.view.camera.as_ref().and_then(|c| c.target.as_ref()),
+        Some(&gamecraft_world::CameraTarget::Reference("Player".into())),
+        "the project's camera follows the courier by name"
+    );
+    let played = json_of(&[
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "290",
+    ]);
+    let lone = json_of(&[
+        "play",
+        &text(&dir.join("world.gamecraft")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "290",
+    ]);
+    assert_eq!(played["hash"], json!("6daf4f5883b45b5e"), "{played}");
+    assert_eq!(
+        played["objectives"], lone["objectives"],
+        "the same game: {played}"
+    );
+    let won = |state: &serde_json::Value| {
+        state["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["key"] == "courier.won")
+            .map(|m| m["text"].clone())
+    };
+    assert_eq!(
+        won(&played),
+        Some(json!(
+            "Every parcel delivered: you win. Press F6 to run again."
+        )),
+        "the project's words are in its language"
+    );
+    assert_eq!(
+        won(&lone),
+        Some(json!("courier.won")),
+        "a world file alone has no language: the key is shown"
+    );
+    assert!(
+        played["messages"].to_string().contains("you win"),
+        "the message is in the language of the project: {}",
+        played["messages"]
+    );
+}
+
 /// Stackfall as a project: its pack's HUD, menus and keys aside, it is the committed world,
 /// its camera included, and it plays the same.
 #[test]
@@ -809,4 +929,44 @@ fn town(houses: usize) -> World {
             .unwrap();
     }
     world
+}
+
+/// Skyllop as a project: its pack's HUD, menus and keys aside, it is the committed world, its
+/// camera included, and it plays the same.
+#[test]
+fn the_skyllop_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("skyllop-project");
+    let dir = examples().join("skyllop");
+    let project = exported(&dir.join("project"), &temp);
+    let camera = project
+        .view
+        .camera
+        .clone()
+        .expect("the project keeps its camera");
+    assert_eq!(
+        camera.mode,
+        gamecraft_world::CameraMode::Follow,
+        "the project keeps the side-on follow camera"
+    );
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    assert_eq!(without_layers(project.clone()), without_layers(committed));
+    let played = json_of(&[
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "35",
+    ]);
+    let lone = json_of(&[
+        "play",
+        &text(&dir.join("world.gamecraft")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "35",
+    ]);
+    assert_eq!(played["hash"], lone["hash"], "{played}");
+    assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
 }

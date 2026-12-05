@@ -608,7 +608,11 @@ fn a_squad_follows_its_leader_round_a_wall_over_the_navigation_mesh() {
     // The leader walked on north; the file closed up behind it, each at its place by id.
     let leader = ok(&mut s, "entity.get", json!({"id": GUARD}));
     let lz = leader["position"][2].as_f64().unwrap();
-    assert!((-62.0..-52.0).contains(&lz), "{leader:?}");
+    // 32 to 50 m on: round the east end of the wall by the shortest way. The lower end of
+    // the window moved with the path search of 2026-12-05 (a portal is crossed where the walk
+    // comes nearest to it, not at its midpoint): the way round the wall is a few metres
+    // shorter than before, and the leader is at -66 after 30 s, past the old -62.
+    assert!((-70.0..-52.0).contains(&lz), "{leader:?}");
     let ahead = gamecraft_math::yaw_forward(leader["rotation_y_deg"].as_f64().unwrap());
     for (rank, id) in [(1.0, PATROL), (2.0, WALL + 2)] {
         let e = ok(&mut s, "entity.get", json!({"id": id}));

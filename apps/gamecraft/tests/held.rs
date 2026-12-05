@@ -50,6 +50,7 @@ fn first_person() -> Game {
         walker(),
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )

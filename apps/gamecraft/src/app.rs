@@ -658,10 +658,16 @@ impl ApplicationHandler for App {
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
-                    // A bundled game (`web::bundled_world`): the page is titled with its name.
+                    // The start menu first, the simulation waiting for Play; `?play=` starts
+                    // at once. A bundled game (`web::bundled_world`): the page is titled with
+                    // its name.
+                    let start = crate::game::Start {
+                        menu: crate::web::query("play").is_none(),
+                        ..crate::game::Start::default()
+                    };
                     let mut game = match game_name {
-                        Some(name) => Game::new(world).titled(name),
-                        None => Game::new(world),
+                        Some(name) => Game::open(world, &start)?.titled(name),
+                        None => Game::open(world, &start)?,
                     };
                     // `?fov=<degrees>`: the player's own field of view, over the world's. A value
                     // that is not one from 30 to 120 is told on the console; the world's is

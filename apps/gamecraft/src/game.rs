@@ -271,10 +271,13 @@ pub struct Start {
     pub volume: Option<f32>,
     /// Whether nothing sounds. Default false.
     pub muted: bool,
+    /// Whether the window opens on the start menu, the simulation waiting for Play
+    /// (`game/menu.rs`). Default true; `--play` and [`Game::new`] start at once.
+    pub menu: bool,
 }
 
 impl Default for Start {
-    /// The world's own view and character, sound at full volume.
+    /// The world's own view and character, sound at full volume, the start menu first.
     fn default() -> Start {
         Start {
             view: None,
@@ -282,6 +285,7 @@ impl Default for Start {
             fov: None,
             volume: None,
             muted: false,
+            menu: true,
         }
     }
 }
@@ -664,13 +668,17 @@ impl Game {
             0.0,
             Follow::First,
             None,
-            &Start::default(),
+            &Start {
+                menu: false,
+                ..Start::default()
+            },
         )
     }
 
     /// A game of `world` as a window asks to start it ([`Start`]): `--follow` names the
     /// character the camera follows and `--view` the view to start in, whatever the world
     /// says. A name no character has, or a view the world forbids, is an error naming the flag.
+    /// The start menu is shown first unless `Start::menu` is off.
     pub fn open(world: World, start: &Start) -> Result<Game, String> {
         let (follow, asked) = resolve(start, &world)?;
         Ok(Game::with_host(
@@ -976,7 +984,13 @@ impl Game {
         // The window steps every frame and replays nothing: the journal's hash after each tick
         // would walk every entity of the world, so it records ticks only.
         game.session_mut().set_journal_hashes(false);
-        game.start();
+        // The start menu first over the starting view, the simulation waiting for Play; a
+        // project without that menu (the engine's own is always there) starts at once.
+        if start.menu && game.show_start_menu() {
+            game.starting_view();
+        } else {
+            game.start();
+        }
         game
     }
 
@@ -1162,6 +1176,13 @@ impl Game {
     }
 
     /// Whether the simulation is paused (P).
+    /// Whether the start menu is open over a game that does not play yet: the simulation
+    /// waits for Play, and neither Escape nor the keys of the other screens replace it
+    /// (`game/menu.rs`).
+    pub fn at_start_menu(&self) -> bool {
+        self.showing_start()
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused
     }
@@ -2606,8 +2627,12 @@ impl Game {
         reply
     }
 
-    /// Stops the simulation if it runs and starts it again from the document (F6).
+    /// Stops the simulation if it runs and starts it again from the document (F6). A menu
+    /// that is open closes first: the start menu too, so F6 plays.
     pub fn restart(&mut self) {
+        if self.menu_open() {
+            self.session_mut().ui_close();
+        }
         if self.session().is_playing()
             && let Err(e) = self.session_mut().run("sim.stop", &json!({}))
         {
@@ -3035,7 +3060,7 @@ impl Game {
             .title
             .clone()
             .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
-        if !self.session().is_playing() {
+        if !self.session().is_playing() && !self.at_start_menu() {
             title.push_str(" (stopped; F6 starts)");
         } else if self.paused {
             title.push_str(" (paused)");
@@ -3164,6 +3189,38 @@ impl Game {
         self.own_shots.retain(|s| now - s.at_s < 1.0);
     }
 
+    /// The view every start begins in, the one asked for else the document's, and the camera
+    /// on the player: at Play ([`Game::start`]) and already under the start menu, so the
+    /// world is shown as it will be played while nothing plays. The game master's mode is
+    /// not touched here: [`Game::reset_presentation`] starts it again after a start.
+    fn starting_view(&mut self) {
+        // Every start begins in the starting view: the one asked for, else the document's.
+        self.view = self
+            .asked_view
+            .unwrap_or(self.host.session().current_world().view.start);
+        self.camera_on_player();
+    }
+
+    /// The window's camera on the player under the world's camera rule.
+    fn camera_on_player(&mut self) {
+        self.camera_mode = None;
+        if self.session().current_world().view.camera.is_some() {
+            self.honour_the_view_rule();
+        }
+        self.seek_player();
+    }
+
+    /// Rebuilds the window's transient presentation after a start, restart or quick load.
+    fn reset_presentation(&mut self) {
+        // Every start begins in the starting view: the one asked for, else the document's.
+        self.view = self
+            .asked_view
+            .unwrap_or(self.host.session().current_world().view.start);
+        // The game master's mode plays again, and the rule is honoured as it stands.
+        self.gm_restart();
+        self.camera_on_player();
+    }
+
     /// The launcher on `entity` of the world being played, as the fit rule takes it: its own,
     /// else that of the item it holds ([`gamecraft_render::held_item::launcher_of`]); `None`
     /// without one.
@@ -3181,21 +3238,6 @@ impl Game {
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.reset_presentation();
-    }
-
-    /// Rebuilds the window's transient presentation after a start, restart or quick load.
-    fn reset_presentation(&mut self) {
-        // Every start begins in the starting view: the one asked for, else the document's.
-        self.view = self
-            .asked_view
-            .unwrap_or(self.host.session().current_world().view.start);
-        // The game master's mode plays again, and the rule is honoured as it stands.
-        self.gm_restart();
-        self.camera_mode = None;
-        if self.session().current_world().view.camera.is_some() {
-            self.honour_the_view_rule();
-        }
-        self.seek_player();
         let yaw = self
             .player()
             .and_then(|id| self.session().current_world().entity(id))

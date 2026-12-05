@@ -299,6 +299,7 @@ fn third_person_at(world_fov_deg: f64, own: Option<f64>, name: &str) -> Option<(
         world,
         &gamecraft::game::Start {
             fov: own,
+            menu: false,
             ..gamecraft::game::Start::default()
         },
     )
@@ -507,7 +508,14 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
         None,
         (WIDTH, HEIGHT),
     );
-    let mut game = Game::from_project(&path, &gamecraft::game::Start::default()).unwrap();
+    let mut game = Game::from_project(
+        &path,
+        &gamecraft::game::Start {
+            menu: false,
+            ..gamecraft::game::Start::default()
+        },
+    )
+    .unwrap();
     game.key(Key::ToggleView, true);
     game.key(Key::ToggleView, false);
     assert_eq!(game.view(), ViewMode::FirstPerson);
@@ -600,6 +608,7 @@ fn live_window_draws_the_switched_slot_and_an_unmodelled_slot() {
         world,
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Default::default()
         },
     )

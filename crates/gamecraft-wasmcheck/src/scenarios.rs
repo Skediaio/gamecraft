@@ -2,7 +2,7 @@
 
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad};
+use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
@@ -43,6 +43,14 @@ const HOLLOW_BELL_PLAYTHROUGH: &str =
 /// 48 s; the tide comes at 600 s).
 const HOLLOW_BELL_END_S: u64 = 50;
 
+/// The Courier example, as committed.
+const COURIER_WORLD: &str = include_str!("../../../examples/courier/world.gamecraft");
+/// The playthrough that wins the Courier example.
+const COURIER_PLAYTHROUGH: &str = include_str!("../../../examples/courier/playthrough.json");
+/// The Courier example is played to 280 s (its playthrough wins at 277 s; the shift lasts
+/// 360 s): five patrols on the navigation mesh for that long, the same natively and as wasm.
+const COURIER_END_S: u64 = 280;
+
 /// The Tumble example, as committed.
 const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
 /// The playthrough that wins Tumble: three balls thrown at the stack.
@@ -57,6 +65,12 @@ const STACKFALL_PLAYTHROUGH: &str = include_str!("../../../examples/stackfall/pl
 /// The Stackfall example is played to 10 s, as its CLI test does (its playthrough wins at
 /// 6 s).
 const STACKFALL_END_S: u64 = 10;
+/// The Skyllop example, as committed, and the playthrough that wins it: twelve tokens, the
+/// lift, the ferry, two bars, the beacon.
+const SKYLLOP_WORLD: &str = include_str!("../../../examples/skyllop/world.gamecraft");
+const SKYLLOP_PLAYTHROUGH: &str = include_str!("../../../examples/skyllop/playthrough.json");
+/// Skyllop is played to 35 s, as its CLI test does (its playthrough wins at 34.4 s).
+const SKYLLOP_END_S: u64 = 35;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -268,6 +282,18 @@ pub fn hollow_bell(hashes: &mut Hashes) -> Result<(), String> {
     )
 }
 
+/// The Courier example won by its playthrough: six parcels at their doors, the watch never
+/// catching the courier, five patrols walking the navigation mesh for 280 s.
+pub fn courier(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        COURIER_WORLD,
+        COURIER_PLAYTHROUGH,
+        COURIER_END_S,
+        "parcels",
+    )
+}
+
 /// Tumble won by its playthrough: three balls thrown at a stack of crates on a plinth.
 pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
     prototype(
@@ -288,6 +314,17 @@ pub fn stackfall(hashes: &mut Hashes) -> Result<(), String> {
         STACKFALL_PLAYTHROUGH,
         STACKFALL_END_S,
         "five",
+    )
+}
+
+/// Skyllop won by its playthrough: a hopper's run east over the slabs, the lift and the ferry.
+pub fn skyllop(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        SKYLLOP_WORLD,
+        SKYLLOP_PLAYTHROUGH,
+        SKYLLOP_END_S,
+        "run",
     )
 }
 
@@ -2154,6 +2191,323 @@ pub fn door_patrol(hashes: &mut Hashes) -> Result<(), String> {
     let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
     let doors = state.get("doors").map_or(Value::Null, Value::clone);
     hashes.push(("doors".to_owned(), hash_text(&doors.to_string())));
+    Ok(())
+}
+
+/// The door events of `answer` (a `sim.step`'s) about door `target`, as `event tick who`.
+fn door_events(answer: &Value, target: u64) -> Vec<String> {
+    answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e.get("event")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.starts_with("door_"))
+                && e.get("target").and_then(Value::as_u64) == Some(target)
+        })
+        .map(|e| {
+            format!(
+                "{} {} {:?}",
+                e.get("event").and_then(Value::as_str).unwrap_or_default(),
+                e.get("tick").and_then(Value::as_u64).unwrap_or(0),
+                e.get("who").and_then(Value::as_u64),
+            )
+        })
+        .collect()
+}
+
+/// Where the character `name` stands, its z.
+fn z_of(state: &Value, name: &str) -> Option<f64> {
+    state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|all| {
+            all.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some(name))
+        })
+        .and_then(|c| c.get("position"))
+        .and_then(Value::as_array)
+        .and_then(|p| p.get(2))
+        .and_then(Value::as_f64)
+}
+
+/// Steps ten ticks, recording the state hash under `label tick N` (`tick` counts along) and
+/// handing out the door events about `target`.
+fn step_doors(
+    play: &mut Session,
+    hashes: &mut Hashes,
+    label: &str,
+    index: usize,
+    tick: &mut u64,
+    target: u64,
+) -> Result<Vec<String>, String> {
+    let answer = run(play, "sim.step", &json!({"ticks": 10}))?;
+    *tick += 10;
+    if let Some(hash) = answer.get("hash").and_then(Value::as_str) {
+        hashes.push((format!("{label} {index} tick {tick}"), hash.to_owned()));
+    }
+    Ok(door_events(&answer, target))
+}
+
+/// The tick of the first event of `kind` in the door events.
+fn event_tick(events: &[String], kind: &str) -> Option<u64> {
+    events
+        .iter()
+        .find(|e| e.starts_with(&format!("{kind} ")))
+        .and_then(|e| e.split(' ').nth(1).and_then(|t| t.parse().ok()))
+}
+
+/// Doors that close (`docs/design/navigation.md`, *Doors*): a door with `close_after_s`
+/// opened by a character closes by itself two seconds after it stood open, hashed every ten
+/// ticks, its events and as `door.inspect` reads it open (the countdown) and closed; the
+/// same door due while a character stands where its panel sweeps waits for it (held by it,
+/// its time up) and closes once the character left; a patrol with `close_behind` opens a
+/// door on its way and closes it behind it; and a character that holds the key of a locked
+/// gate is ordered through it: the way is planned through the gate, which it unlocks and
+/// opens. The labels name the ticks of the events, so the closed forms are checked natively
+/// (`tests/scenarios.rs`) while the hashes are the same bits natively and in wasm.
+pub fn door_close(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("doors-close", 48));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 4}),
+    )?;
+    // A wall across the world with three doorways: the hatch, the door and the gate.
+    for (name, x, width) in [
+        ("WallA", -21.3, 21.4),
+        ("WallB", -4.925, 8.95),
+        ("WallC", 4.925, 8.95),
+        ("WallD", 21.3, 21.4),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [x, 0, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [width, 3.0, 0.3], "solid": true}]}),
+        )?;
+    }
+    let hatch = run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Hatch", "at": [-10, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [1.0, 2.0, 0.04]},
+            {"type": "door", "open_s": 0.5}]}),
+    )?
+    .get("id")
+    .and_then(Value::as_u64)
+    .ok_or("the hatch has no id")?;
+    let door = run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Door", "at": [0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]},
+            {"type": "door", "open_s": 0.5, "close_after_s": 2}]}),
+    )?
+    .get("id")
+    .and_then(Value::as_u64)
+    .ok_or("the door has no id")?;
+    let gate = run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gate", "at": [10, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [1.2, 2.2, 0.05]},
+            {"type": "door", "open_s": 0.3, "swing_deg": -120, "hinge": "right", "locked": true}]}),
+    )?
+    .get("id")
+    .and_then(Value::as_u64)
+    .ok_or("the gate has no id")?;
+    for (name, at) in [("Scout", json!([0, -1.5])), ("Blocker", json!([14, 2]))] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [{"type": "character"}]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Porter", "at": [10, 1.5], "components": [
+            {"type": "character"}, {"type": "behaviour", "path": "nav"}]}),
+    )?;
+    let key = run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Brass key", "at": [5, 5], "components": [{"type": "item"}]}),
+    )?
+    .get("id")
+    .and_then(Value::as_u64)
+    .ok_or("the key has no id")?;
+    run(
+        &mut session,
+        "door.set",
+        &json!({"entity": "Gate", "key": "Brass key"}),
+    )?;
+    // Porter holds the key of the gate, in a pocket.
+    run(
+        &mut session,
+        "entity.set_component",
+        &json!({"id": "Porter", "component": {"type": "container", "slots": [
+            {"name": "hands", "items": [key]}]}}),
+    )?;
+
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    let mut tick = 1u64;
+    let at_rest = play
+        .live()
+        .map(|sim| hex(sim.state_hash()))
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    hashes.push(("doors at rest".to_owned(), at_rest));
+
+    // A door with `close_after_s` 2, opened by Scout: it stands open at tick 31 and closes
+    // by itself at 151, arrived closed at 181.
+    run(
+        &mut play,
+        "door.open",
+        &json!({"entity": "Door", "who": "Scout"}),
+    )?;
+    swing(&mut play, hashes, "open", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door open".to_owned(), hash_text(&inspect.to_string())));
+    let mut events = Vec::new();
+    for i in 0..15 {
+        events.extend(step_doors(&mut play, hashes, "self", i, &mut tick, door)?);
+    }
+    let closed = event_tick(&events, "door_closed").ok_or("the door never closed by itself")?;
+    hashes.push((
+        format!("Door closed by itself at tick {closed}"),
+        hash_text(&events.join("; ")),
+    ));
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door closed".to_owned(), hash_text(&inspect.to_string())));
+
+    // Opened again, with a character in its sweep by the time it is due: it waits, held by
+    // it, and closes once the character is gone.
+    run(
+        &mut play,
+        "door.open",
+        &json!({"entity": "Door", "who": "Scout"}),
+    )?;
+    swing(&mut play, hashes, "opened", 4, &mut tick)?;
+    run(
+        &mut play,
+        "entity.set",
+        &json!({"id": "Blocker", "at": [0.25, -0.7]}),
+    )?;
+    for i in 0..12 {
+        step_doors(&mut play, hashes, "held", i, &mut tick, door)?;
+    }
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door held".to_owned(), hash_text(&inspect.to_string())));
+    run(
+        &mut play,
+        "entity.set",
+        &json!({"id": "Blocker", "at": [14, 2]}),
+    )?;
+    let mut events = Vec::new();
+    for i in 0..4 {
+        events.extend(step_doors(&mut play, hashes, "shut", i, &mut tick, door)?);
+    }
+    let shut = event_tick(&events, "door_closed").ok_or("the held door never shut")?;
+    hashes.push((
+        format!("Door shut at tick {shut}"),
+        hash_text(&events.join("; ")),
+    ));
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door shut".to_owned(), hash_text(&inspect.to_string())));
+
+    // A patrol with `close_behind` through the hatch: it opens it on its way and closes it
+    // behind itself once it is through and clear.
+    let walker = run(
+        &mut play,
+        "entity.add",
+        &json!({"name": "Walker", "at": [-10, -3], "components": [
+            {"type": "character"},
+            {"type": "behaviour", "mode": "patrol", "route": [[-10, 3]], "path": "nav", "close_behind": true}]}),
+    )?
+    .get("id")
+    .and_then(Value::as_u64)
+    .ok_or("the walker has no id")?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    tick += 1;
+    let mut events = Vec::new();
+    for i in 0..30 {
+        events.extend(step_doors(
+            &mut play, hashes, "behind", i, &mut tick, hatch,
+        )?);
+        if event_tick(&events, "door_closed").is_some() {
+            break;
+        }
+    }
+    let opened = event_tick(&events, "door_opened").ok_or("the patrol never opened the hatch")?;
+    let closed = event_tick(&events, "door_closed").ok_or("the patrol never closed the hatch")?;
+    if !events
+        .iter()
+        .any(|e| e == &format!("door_closed {closed} Some({walker})"))
+    {
+        return Err(format!(
+            "the hatch was not closed behind the patrol: {}",
+            events.join("; ")
+        ));
+    }
+    hashes.push((
+        format!("Hatch opened at {opened} and closed behind the patrol at {closed}"),
+        hash_text(&events.join("; ")),
+    ));
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Hatch"}))?;
+    hashes.push(("Hatch closed".to_owned(), hash_text(&inspect.to_string())));
+
+    // The key holder, ordered through the locked gate: planned through it, unlocked and
+    // opened at the gate, and through.
+    let order = run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Porter", "order": "move", "point": [10, -1.5], "path": "nav"}),
+    )?;
+    let length = order
+        .pointer("/ordered/0/walk/length_m")
+        .and_then(Value::as_f64)
+        .ok_or("the order has no walk")?;
+    if length >= 4.0 {
+        return Err(format!(
+            "the key holder's way was not planned through the locked gate: {length} m"
+        ));
+    }
+    hashes.push((
+        "key: through the gate".to_owned(),
+        hash_text(&order.to_string()),
+    ));
+    let mut events = Vec::new();
+    let mut through = None;
+    for i in 0..20 {
+        events.extend(step_doors(&mut play, hashes, "key", i, &mut tick, gate)?);
+        let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+        if z_of(&state, "Porter").is_some_and(|z| z < -1.0) {
+            through = Some(tick);
+            break;
+        }
+    }
+    let unlocked =
+        event_tick(&events, "door_unlocked").ok_or("the key holder never unlocked the gate")?;
+    let opened =
+        event_tick(&events, "door_opened").ok_or("the key holder never opened the gate")?;
+    if event_tick(&events, "door_locked_refused").is_some() {
+        return Err(format!(
+            "the key holder was refused the gate: {}",
+            events.join("; ")
+        ));
+    }
+    let through = through.ok_or("the key holder never passed the gate")?;
+    hashes.push((
+        format!("Gate unlocked at {unlocked}, opened at {opened}, Porter through at {through}"),
+        hash_text(&events.join("; ")),
+    ));
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Gate"}))?;
+    hashes.push(("Gate unlocked".to_owned(), hash_text(&inspect.to_string())));
     Ok(())
 }
 
@@ -6475,6 +6829,382 @@ pub fn behaviour_graph(hashes: &mut Hashes) -> Result<(), String> {
                     hash_text(&v.get("graph").unwrap_or(&Value::Null).to_string()),
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// The seed of the slope scenes.
+const SLOPE_SEED: u64 = 0x5be0_cd19_1f37_a6c4;
+/// The angle the car climbs, degrees: the closed-form limit of the vehicles scene's car is
+/// 18.96 degrees ([`slope_limit_deg`]), so this is 7 degrees under it.
+const SLOPE_CLIMB_DEG: f64 = 12.0;
+/// The angle it does not climb, degrees: 6 degrees over the limit.
+const SLOPE_FAIL_DEG: f64 = 25.0;
+/// The least a chosen angle is from the limit, degrees, for the scene to mean anything.
+const SLOPE_MARGIN_DEG: f64 = 3.0;
+/// How far past the top edge the car's base must come to have reached the plateau: the car
+/// is 4 m long, so its rear wheels are on the plateau too.
+const SLOPE_PAST_TOP_M: f64 = 4.0;
+/// The ramp's foot and top, in world z: it rises towards -z, the way the car faces, over
+/// 40 m of ground.
+const SLOPE_FOOT_Z_M: f64 = 20.0;
+const SLOPE_TOP_Z_M: f64 = -20.0;
+/// Where the car starts, in world z: 8 m up the ramp from its foot.
+const SLOPE_START_Z_M: f64 = 12.0;
+/// The mass, the engine's force, the drag and the rolling resistance of the oracle car, the
+/// vehicles scene's numbers (`vehicles`).
+const SLOPE_MASS_KG: f64 = 1200.0;
+const SLOPE_ENGINE_FORCE_N: f64 = 4000.0;
+const SLOPE_DRAG: f64 = 40.0;
+/// The rolling resistance of the scene's car: the component's default.
+const SLOPE_ROLLING_RESISTANCE: f64 = gamecraft_world::limits::VEHICLE_ROLLING_RESISTANCE_DEFAULT;
+/// The tyre's grip of the scene's wheels: the component's default.
+const SLOPE_FRICTION_SLIP: f64 = gamecraft_world::limits::WHEEL_FRICTION_SLIP_DEFAULT;
+/// The axle base of the car, metres, and the height of its centre of mass over the wheels'
+/// contact points when it rests: half the body (0.3 m) over the wheel's `position`, the
+/// radius (0.35 m) and the sag (`g / (wheels x stiffness)`, 0.082 m) below it.
+const SLOPE_AXLE_BASE_M: f64 = 2.6;
+const SLOPE_COM_HEIGHT_M: f64 = 0.3
+    + gamecraft_world::limits::WHEEL_RADIUS_DEFAULT_M
+    + gamecraft_sim::GRAVITY_MPS2 / (4.0 * gamecraft_world::limits::WHEEL_STIFFNESS_DEFAULT);
+/// The ticks the car is held on its brakes to settle, then the ticks it drives (twelve
+/// seconds: the car on the 12-degree ramp reaches the plateau at about nine).
+const SLOPE_SETTLE_TICKS: u64 = 60;
+const SLOPE_DRIVE_TICKS: u64 = 720;
+
+/// The steepest ramp the oracle car climbs from a standing start, in closed form, degrees.
+///
+/// Along the ramp, at a standing start, what pushes the car up is its engine force `F`, cut
+/// to what the tyres of its two driven wheels hold. The library compares a wheel's forward
+/// impulse, halved (`fwd_factor` 0.5), with its friction circle of `mu` (`friction_slip`)
+/// times its suspension impulse, so one driven wheel holds `2 mu N` newtons, `N` the load
+/// on it. On a ramp of `theta` the load of the rear axle is `m g (cos theta / 2 + sin theta
+/// h / L)`, the centre of mass `h` over the contact points and `L` the axle base, so the
+/// two hold `2 mu m g (cos theta / 2 + sin theta h / L)` together. What holds the car back
+/// is the share of its weight along the ramp, `m g sin theta`, and the rolling resistance,
+/// `c m g` (the weight, not the load on the slope, in this model); the drag is nothing at a
+/// standing start. It climbs while
+///
+/// ```text
+///     min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
+/// ```
+///
+/// Two closed forms come out, and the limit is the smaller. The engine's force meets the
+/// weight and the rolling resistance where `sin theta = F / (m g) - c`. The grip meets them
+/// where `mu cos theta + (2 mu h / L - 1) sin theta = c`: a cosine of amplitude
+/// `r = sqrt(mu^2 + (2 mu h / L - 1)^2)` and phase `phi = atan2(2 mu h / L - 1, mu)` equals
+/// `c`, whose upper root is `theta = acos(c / r) - phi`. With the default grip of 10.5 that
+/// root lies past the vertical (over 100 degrees: the tyres hold over 100 kN against the
+/// engine's 4 kN), so the engine's force is the limit: 18.96 degrees.
+pub fn slope_limit_deg() -> f64 {
+    let m = SLOPE_MASS_KG;
+    let g = gamecraft_sim::GRAVITY_MPS2;
+    let c = SLOPE_ROLLING_RESISTANCE;
+    let mu = SLOPE_FRICTION_SLIP;
+    let engine = (SLOPE_ENGINE_FORCE_N / (m * g) - c).pasin();
+    // `a cos theta + b sin theta = r cos(theta - phi)` with `a = r cos phi`, `b = r sin phi`.
+    let a = mu;
+    let b = 2.0 * mu * SLOPE_COM_HEIGHT_M / SLOPE_AXLE_BASE_M - 1.0;
+    let r = (a * a + b * b).sqrt();
+    let phi = b.patan2(a);
+    // The roots are `± acos(c / r) + phi`; the climb is between them, so the upper one is
+    // the limit. None within the quadrant: the grip is no limit.
+    let grip = (c / r).pacos() + phi;
+    let limit = if grip >= std::f64::consts::FRAC_PI_2 || engine < grip {
+        engine
+    } else {
+        grip
+    };
+    rad_to_deg(limit)
+}
+
+/// What the slope scene reads of the car.
+#[derive(Clone, Debug, PartialEq)]
+struct SlopeReadings {
+    /// The furthest up the ramp the car's base came, in world z (the ramp rises towards -z).
+    pub least_z_m: f64,
+    /// The tick the car's base passed the top edge by [`SLOPE_PAST_TOP_M`], counted from the
+    /// throttle; `None` when it never did.
+    pub past_top_tick: Option<u64>,
+    /// Where its base ended, in world z.
+    pub end_z_m: f64,
+    /// Its base's height at the end, metres.
+    pub end_height_m: f64,
+    /// Its speed along its facing at the end, metres per second.
+    pub end_speed_mps: f64,
+    /// What the simulation said was wrong.
+    pub problems: Vec<String>,
+}
+
+/// Plays the slope scene of a ramp of `deg` on its own: the vehicles scene's car on a
+/// terrain ramp of that angle, held on its brakes for a second, then at full throttle for
+/// ten. The hashes go to `hashes` with the label prefix `name`, and the readings come back.
+fn slope(name: &str, deg: f64, hashes: &mut Hashes) -> Result<SlopeReadings, String> {
+    let (world, car) = slope_world(deg)?;
+    let mut own: Hashes = Vec::new();
+    let mut play = Play::start(world, &mut own)?;
+    let speed = |play: &mut Play<'_>| -> Result<f64, String> {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        number(&answer, "speed_mps")
+    };
+    // Held on its brakes while it settles, so it starts standing on the slope.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.step(SLOPE_SETTLE_TICKS)?;
+    let standing = speed(&mut play)?;
+    // Held on its brakes it creeps a few centimetres while the springs settle (the design's
+    // *What the controller does to a car*): a standing start all the same.
+    if standing.abs() > 0.1 {
+        return Err(format!(
+            "the car did not stand on the {deg}-degree ramp under its brakes: {standing} m/s"
+        ));
+    }
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 1.0, "steer": 0.0, "brake": 0.0}),
+    )?;
+    play.mark("full throttle")?;
+    let mut least_z = f64::INFINITY;
+    let mut past_top_tick = None;
+    let mut at = [0.0; 3];
+    for second in 1..=SLOPE_DRIVE_TICKS / CHECKPOINT_TICKS {
+        play.step(CHECKPOINT_TICKS)?;
+        at = car_position(&mut play, car)?;
+        least_z = least_z.min(at[2]);
+        if past_top_tick.is_none() && least_z <= SLOPE_TOP_Z_M - SLOPE_PAST_TOP_M {
+            past_top_tick = Some(second * CHECKPOINT_TICKS);
+        }
+    }
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    let readings = SlopeReadings {
+        least_z_m: least_z,
+        past_top_tick,
+        end_z_m: at[2],
+        end_height_m: at[1],
+        end_speed_mps: speed(&mut play)?,
+        problems,
+    };
+    hashes.extend(
+        own.into_iter()
+            .map(|(label, hash)| (format!("{name}: {label}"), hash)),
+    );
+    Ok(readings)
+}
+
+/// The car's base in the world, from `sim.state`.
+fn car_position(play: &mut Play<'_>, car: EntityId) -> Result<[f64; 3], String> {
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let body = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .and_then(|bodies| {
+            bodies
+                .iter()
+                .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+        })
+        .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+    let position = body
+        .get("position")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("the car has no position: {body}"))?;
+    let mut at = [0.0; 3];
+    for (axis, value) in at.iter_mut().zip(position.iter()) {
+        *axis = value
+            .as_f64()
+            .ok_or_else(|| format!("the car's position is not numbers: {body}"))?;
+    }
+    Ok(at)
+}
+
+/// How far the ramp rises over its run at `deg`, metres.
+fn slope_rise_m(deg: f64) -> f64 {
+    (SLOPE_FOOT_Z_M - SLOPE_TOP_Z_M) * deg_to_rad(deg).ptan()
+}
+
+/// The slope world: level ground, a ramp of `deg` rising towards -z from `SLOPE_FOOT_Z_M`
+/// to `SLOPE_TOP_Z_M` and a plateau beyond it, cut on a 2 m grid so every quad of the ramp
+/// is one plane; and the oracle car on the ramp at `SLOPE_START_Z_M`, facing up it, its
+/// wheels just touching the ground.
+fn slope_world(deg: f64) -> Result<(World, EntityId), String> {
+    let size_m = 256.0;
+    let cell_m = 2.0;
+    let cells = (size_m / cell_m) as usize;
+    // One node further than cells, so every node is a corner of the built field.
+    let side = cells + 1;
+    let run_m = SLOPE_FOOT_Z_M - SLOPE_TOP_Z_M;
+    let rise_m = slope_rise_m(deg);
+    let height = |z: f64| {
+        if z <= SLOPE_TOP_Z_M {
+            rise_m
+        } else if z >= SLOPE_FOOT_Z_M {
+            0.0
+        } else {
+            rise_m * (SLOPE_FOOT_Z_M - z) / run_m
+        }
+    };
+    let mut heights = Vec::with_capacity(side * side);
+    for row in 0..side {
+        let z = -size_m / 2.0 + row as f64 * cell_m;
+        for _ in 0..side {
+            heights.push(height(z));
+        }
+    }
+    let mut world = World::new("vehicle-slope", SLOPE_SEED);
+    world.terrain = Some(Terrain {
+        size_m,
+        cell_m,
+        source: TerrainSource::Grid {
+            cols: side as u32,
+            rows: side as u32,
+            heights: heights.into(),
+        },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = SLOPE_ENGINE_FORCE_N;
+    vehicle.drag = SLOPE_DRAG;
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, height(SLOPE_START_Z_M) + 0.65, SLOPE_START_Z_M],
+            // Nose up: a positive pitch turns the facing (-z) towards +y.
+            pitch_deg: deg,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(SLOPE_MASS_KG)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the slope scene is not a valid world: {e}"))?;
+    Ok((world, car))
+}
+
+/// The slope scene (`docs/design/physics.md`, *Vehicles*, *A slope*): the vehicles scene's
+/// car twice, each on a terrain ramp of a stated angle, facing up it: on a ramp of
+/// [`SLOPE_CLIMB_DEG`] degrees it climbs from a standing start at full throttle and reaches
+/// the plateau at the top; on one of [`SLOPE_FAIL_DEG`] degrees, steeper than its engine's
+/// force and the rolling resistance allow ([`slope_limit_deg`]), it does not reach the top.
+/// Each car is held on its brakes for a second to settle, then drives for ten; the state
+/// hash is recorded every 60 ticks and when the throttle comes; the furthest the base came
+/// up the ramp, its place, height and speed at the end, and the problems are recorded in
+/// thousandths at the end of each.
+///
+/// This is the oracle that a vehicle's climb is the same bits on every target: the rays
+/// meet the ramp at the same places and the impulses are the same sums. `cargo xtask
+/// wasm-hash` and CI compare these hashes natively and in wasm; the native ones are pinned
+/// by the test of this crate.
+pub fn vehicle_slope(hashes: &mut Hashes) -> Result<(), String> {
+    let limit = slope_limit_deg();
+    if !(0.0..90.0).contains(&limit) {
+        return Err(format!(
+            "the closed-form limit of the ramp is not an angle: {limit}"
+        ));
+    }
+    let mut found = Vec::new();
+    for (name, deg) in [("climb", SLOPE_CLIMB_DEG), ("fail", SLOPE_FAIL_DEG)] {
+        if (deg - limit).abs() < SLOPE_MARGIN_DEG {
+            return Err(format!(
+                "the ramp of {deg} degrees is within {SLOPE_MARGIN_DEG} degrees of the limit \
+                 {limit}: pick two angles with a margin either side"
+            ));
+        }
+        found.push((name, deg, slope(name, deg, hashes)?));
+    }
+    for (name, _, found) in &found {
+        hashes.push((
+            format!("{name}: the furthest the base came up the ramp, thousandths of a metre in z"),
+            thousandths(found.least_z_m),
+        ));
+        hashes.push((
+            format!("{name}: the tick the base passed the top edge by 4 m, from the throttle"),
+            found
+                .past_top_tick
+                .map_or_else(|| "never".to_owned(), |tick| tick.to_string()),
+        ));
+        hashes.push((
+            format!("{name}: the base's z at the end, thousandths of a metre"),
+            thousandths(found.end_z_m),
+        ));
+        hashes.push((
+            format!("{name}: the base's height at the end, thousandths of a metre"),
+            thousandths(found.end_height_m),
+        ));
+        hashes.push((
+            format!("{name}: the speed at the end, thousandths of a metre per second"),
+            thousandths(found.end_speed_mps),
+        ));
+        hashes.push((format!("{name}: problems"), found.problems.join(" | ")));
+    }
+    // What the scene promises, or the hashes say nothing: the closed form says which ramp
+    // is climbed, and the car did that.
+    for (name, deg, found) in &found {
+        if !found.problems.is_empty() {
+            return Err(format!(
+                "the slope scene of {deg} degrees has problems: {:?}",
+                found.problems
+            ));
+        }
+        if (*deg < limit) != (*name == "climb") {
+            return Err(format!(
+                "the ramp of {deg} degrees is not on the side of the limit {limit} its name \
+                 says"
+            ));
+        }
+        let top = SLOPE_TOP_Z_M - SLOPE_PAST_TOP_M;
+        if *name == "climb" {
+            if found.past_top_tick.is_none() || found.end_z_m > top {
+                return Err(format!(
+                    "the car did not reach the plateau over the {deg}-degree ramp: it came to \
+                     z {} and ended at z {}",
+                    found.least_z_m, found.end_z_m
+                ));
+            }
+            // On the plateau: its base a wheel's reach (less the sag) over its height.
+            let plateau = found.end_height_m - slope_rise_m(*deg) - 0.65;
+            if !(-0.2..=0.0).contains(&plateau) {
+                return Err(format!(
+                    "the car is not on the plateau at the end of the {deg}-degree ramp: its base \
+                     is {plateau} m over where its wheels put it"
+                ));
+            }
+        } else if found.past_top_tick.is_some()
+            || found.least_z_m < SLOPE_TOP_Z_M + SLOPE_PAST_TOP_M
+        {
+            return Err(format!(
+                "the car came within 4 m of the top of the {deg}-degree ramp: z {}",
+                found.least_z_m
+            ));
         }
     }
     Ok(())

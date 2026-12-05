@@ -927,7 +927,12 @@ impl Session {
         self.play = restored.play;
         self.resume_revision = self.resume_revision.saturating_add(1);
         self.view_revision = self.view_revision.saturating_add(1);
-        *self.nav.get_mut() = None;
+        // The navigation slot of the replay stays: it is what the uninterrupted play has at
+        // this tick (the tiles it built, the edits it counted, when each walk was planned),
+        // built with this session's measured ground. A slot started empty here finds no tile
+        // stale at the next edit, keeps the walks the uninterrupted play plans again, and the
+        // two part on the state hash.
+        *self.nav.get_mut() = restored.nav.take();
         self.set_resumed_journal(journal);
     }
 

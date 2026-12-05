@@ -684,17 +684,18 @@ impl Tiles for Source<'_> {
     }
 }
 
-/// The `agent` parameter as an agent.
-/// Whether a path may go through door `door` of `world`: when it is not locked. Whether a
-/// character holds its key is not the planner's to know yet (`design/navigation.md`,
+/// Whether a path may go through door `door` of `world`: when it is not locked, or when
+/// `who` (a character the path is for; `None` for an agent without one) holds its key, as
+/// [`gamecraft_world::check_move`] lets it open it at the door (`design/navigation.md`,
 /// *Doors*).
-pub(crate) fn opens(world: &World, door: EntityId) -> bool {
+pub(crate) fn opens(world: &World, who: Option<EntityId>, door: EntityId) -> bool {
     world
         .entity(door)
         .and_then(|e| e.door())
-        .is_none_or(|d| !d.locked)
+        .is_none_or(|d| !d.locked || d.key.is_some_and(|key| Some(world.holder_of(key)) == who))
 }
 
+/// The `agent` parameter as an agent.
 fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
     let mut agent = Agent::new();
     match p.value("agent") {
@@ -1152,7 +1153,7 @@ fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         src.key = Some(key);
         let world = src.world;
         let result =
-            path::find_path_opening(src, key, from, to, snap_m, &|door| opens(world, door));
+            path::find_path_opening(src, key, from, to, snap_m, &|door| opens(world, None, door));
         let ms = Session::elapsed_ms(src.clock, src.started);
         let agent = agent_json(agent);
         Ok(match result {
@@ -1402,9 +1403,10 @@ fn links(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                             .then_some((tile, rect))
                     }),
                 };
-                // A door is crossed when it is not locked, whatever the agent `can`.
+                // A door is crossed when it is not locked, whatever the agent `can`. An
+                // agent of the `path` command holds no key: a locked door is not crossed.
                 let can_cross = match (link.kind, link.entity) {
-                    (LinkKind::Door, Some(door)) => opens(world, door),
+                    (LinkKind::Door, Some(door)) => opens(world, None, door),
                     _ => key.can().has(link.kind),
                 };
                 out.push(link_json(link, mesh, landing, can_cross));

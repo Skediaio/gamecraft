@@ -340,6 +340,11 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// What the simulation has of each vehicle's wheels ([`gamecraft_sim::WheelState`]), in
+    /// the order of its `vehicle` component; empty when nothing plays. A renderer applies
+    /// them as `gamecraft_render::WorldRenderer::set_wheels`; a vehicle left out shows its
+    /// wheels as the document has them, at rest.
+    pub wheels: Vec<(EntityId, Vec<gamecraft_sim::WheelState>)>,
     /// Each character's selected weapon and its current switch, if any.
     pub hands: BTreeMap<EntityId, HandsState>,
     /// The lamps the running simulation switched on or off against the document's word, by

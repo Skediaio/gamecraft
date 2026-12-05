@@ -1018,3 +1018,65 @@ fn a_tipped_box_is_the_prism_around_where_it_lies() {
     );
     assert!((solid.bottom - 0.0).abs() < 1e-12 && (solid.top - 4.0).abs() < 1e-12);
 }
+
+#[test]
+fn a_straight_street_between_two_houses_is_not_swapped_for_a_detour() {
+    // Two houses leave a 5 m street between them on the line from south to north. The open
+    // ground south of them meets the street's rectangle over a portal that runs on to the
+    // rim of the terrain, and north of the street the ground opens again the same way. A
+    // search that costs a walk from one portal's middle to the next one's reads that as a
+    // detour to the rim and back, and until 2026-12-05 it took the way round the west house
+    // (51.7 m for 48 m): the Courier example's patrols walked it. The cost is the closest
+    // distance between the portals crossed, which no walk undercuts, so the street is taken.
+    let (mut world, field) = flat(96.0);
+    box_(
+        &mut world,
+        "West house",
+        -5.0,
+        0.0,
+        10.5,
+        [5.0, 4.0, 6.0],
+        0.0,
+    );
+    box_(
+        &mut world,
+        "South house",
+        5.5,
+        0.0,
+        5.0,
+        [6.0, 4.0, 5.0],
+        0.0,
+    );
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let found = path(&mut set, agent, place(0.0, -24.0), place(0.0, 24.0));
+    let pts = corners(&found);
+    assert!(
+        pts.len() == 2 && near(found.length_m, 48.0),
+        "the street is the shortest way: {} {:?}",
+        found.length_m,
+        pts
+    );
+    assert!(at(&pts[0], 0.0, -24.0) && at(&pts[1], 0.0, 24.0), "{pts:?}");
+    // The other way round the west house is a way too, when it is the only one.
+    box_(&mut world, "Blocked", 0.0, 0.0, 10.5, [5.0, 4.0, 6.0], 0.0);
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let round = path(&mut set, agent, place(0.0, -24.0), place(0.0, 24.0));
+    let pts = corners(&round);
+    assert!(round.length_m > 50.0, "{} {pts:?}", round.length_m);
+    let west = pts.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+    assert!(
+        (-8.6..=-7.8).contains(&west),
+        "round the west house: {pts:?}"
+    );
+    for p in &pts {
+        let in_house =
+            |x0: f64, x1: f64, z0: f64, z1: f64| p[0] > x0 && p[0] < x1 && p[2] > z0 && p[2] < z1;
+        assert!(
+            !in_house(-7.5, -2.5, 7.5, 13.5)
+                && !in_house(-2.5, 2.5, 7.5, 13.5)
+                && !in_house(2.5, 8.5, 2.5, 7.5),
+            "through a house: {p:?}"
+        );
+    }
+}

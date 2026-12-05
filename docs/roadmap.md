@@ -45,10 +45,10 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive` (2026-12-05) | the rest of step 8 (a slope, the glTF conventions, wheels drawn), vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.96 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming and doors that open (2026-12-05) built | doors that close behind a character, a key holder that unlocks |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05) done | pack fonts |
@@ -1659,17 +1659,24 @@ understandable first 30 seconds. It is done only when it is exported, its export
 its own world, and at least three stills of actual play (start, mid-game, win or lose) were
 rendered from that bundle and looked at by a reviewer; a passing bundle check is not enough.
 Besides the list below, two or three more small original games in other genres are wanted (a
-top-down arcade game, a racer on the vehicles, a short platformer).
+top-down arcade game, a racer on the vehicles, a short platformer). The platformer is
+**Skyllop**, done 2026-12-05 (`examples/skyllop`): a side-on hop over floating slabs to a
+beacon, with a platformer's jump (`design/falls.md`) and menus that pause and open by a
+condition.
 
 1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
    **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
-   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
-   (`examples/tumble`).
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). Built 2026-12-05
+   (`examples/tumble`), but not done: a person cannot throw in the window (only `body.impulse`
+   throws), and it has no menus. In progress: picking up and throwing a body as an engine
+   capability, with aim and power, and Tumble's menus.
 3. **Courier**, a top-down game: carry parcels across a small town past patrols that
    search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
+   **Done 2026-12-05** (`examples/courier`); open: a won and a lost screen, the controls list
+   without the mouse look.
 4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests
    vehicles, seats and the vehicle's camera (M4 step 8).
 5. **Relay**, a networked game: two players in browsers and a game master in one world,

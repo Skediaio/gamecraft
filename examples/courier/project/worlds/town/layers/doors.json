@@ -1,0 +1,29 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"door-wn-r2","name":"Door wn r2","position":[-28.95,-2.53,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-wn-r3","name":"Door wn r3","position":[-20.45,-2.53,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-inn","name":"Door Inn","position":[-16.53,-11.2,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.12,2.3,1.4],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"doorstep-inn","name":"Doorstep Inn","position":[-15.7,0.0,-10.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"zone","shape":"box","radius_m":2.0,"size":[1.4,2.2],"height_m":2.5},{"type":"shape","kind":"box","size":[1.4,0.04,2.2],"color":[0.62,0.58,0.5],"solid":false},{"type":"tags","tags":["doorstep"]}]},
+    {"id":"door-cn-r2","name":"Door cn r2","position":[-0.7,-2.53,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-bakery","name":"Door Bakery","position":[-9.2,-2.53,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"doorstep-bakery","name":"Doorstep Bakery","position":[-8.5,0.0,-1.7],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"zone","shape":"box","radius_m":2.0,"size":[2.2,1.4],"height_m":2.5},{"type":"shape","kind":"box","size":[2.2,0.04,1.4],"color":[0.62,0.58,0.5],"solid":false},{"type":"tags","tags":["doorstep"]}]},
+    {"id":"door-cn-c1","name":"Door cn c1","position":[-12.09,-11.2,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.12,2.3,1.4],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-en-r2","name":"Door en r2","position":[27.55,-2.53,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-en-r3","name":"Door en r3","position":[19.05,-2.53,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-chandlery","name":"Door Chandlery","position":[16.41,-11.2,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.12,2.3,1.4],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"doorstep-chandlery","name":"Doorstep Chandlery","position":[15.7,0.0,-10.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"zone","shape":"box","radius_m":2.0,"size":[1.4,2.2],"height_m":2.5},{"type":"shape","kind":"box","size":[1.4,0.04,2.2],"color":[0.62,0.58,0.5],"solid":false},{"type":"tags","tags":["doorstep"]}]},
+    {"id":"door-mill","name":"Door Mill","position":[-28.95,2.41,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"doorstep-mill","name":"Doorstep Mill","position":[-28.25,0.0,1.7],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"zone","shape":"box","radius_m":2.0,"size":[2.2,1.4],"height_m":2.5},{"type":"shape","kind":"box","size":[2.2,0.04,1.4],"color":[0.62,0.58,0.5],"solid":false},{"type":"tags","tags":["doorstep"]}]},
+    {"id":"door-ws-r3","name":"Door ws r3","position":[-20.45,2.41,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-ws-c1","name":"Door ws c1","position":[-16.53,9.8,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.12,2.3,1.4],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-forge","name":"Door Forge","position":[-0.7,2.41,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"doorstep-forge","name":"Doorstep Forge","position":[0.0,0.0,1.7],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"zone","shape":"box","radius_m":2.0,"size":[2.2,1.4],"height_m":2.5},{"type":"shape","kind":"box","size":[2.2,0.04,1.4],"color":[0.62,0.58,0.5],"solid":false},{"type":"tags","tags":["doorstep"]}]},
+    {"id":"door-cs-r3","name":"Door cs r3","position":[7.8,2.41,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-cs-c1","name":"Door cs c1","position":[11.97,9.8,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.12,2.3,1.4],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-es-r2","name":"Door es r2","position":[27.55,2.41,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-es-r3","name":"Door es r3","position":[19.05,2.41,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.4,2.3,0.12],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"door-school","name":"Door School","position":[16.41,9.8,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.12,2.3,1.4],"color":[0.14,0.09,0.05],"solid":false}]},
+    {"id":"doorstep-school","name":"Doorstep School","position":[15.7,0.0,10.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"zone","shape":"box","radius_m":2.0,"size":[1.4,2.2],"height_m":2.5},{"type":"shape","kind":"box","size":[1.4,0.04,2.2],"color":[0.62,0.58,0.5],"solid":false},{"type":"tags","tags":["doorstep"]}]}
+  ]
+}

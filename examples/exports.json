@@ -20,6 +20,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "courier",
+      "project": "examples/courier/project",
+      "world": "town",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "stackfall",
       "project": "examples/stackfall/project",
       "world": "well",
@@ -47,6 +53,12 @@
       "id": "tumble",
       "project": "examples/tumble",
       "world": "yard",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "skyllop",
+      "project": "examples/skyllop/project",
+      "world": "climb",
       "targets": ["web", "linux", "windows"]
     }
   ]

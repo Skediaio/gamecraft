@@ -18,6 +18,7 @@ use crate::common;
 use common::refuse;
 use gamecraft_engine::Session;
 use gamecraft_sim::Walk;
+use gamecraft_sim::climb::Climb;
 use gamecraft_world::{EntityId, WalkStyle, World};
 use serde_json::{Value, json};
 
@@ -516,6 +517,40 @@ fn the_journal_replays_a_walk_to_the_same_hash() {
     );
 }
 
+/// A patrol resumed from a save plans its walk again at the next edit, as the uninterrupted
+/// play does: the replay's navigation slot comes along with its simulation.
+#[test]
+fn a_patrol_resumed_from_a_save_replans_its_walk_at_the_next_edit() {
+    let mut s = flat(128.0);
+    soldier(&mut s, "Scout", [-10.0, 0.0]);
+    wall(&mut s, "Crate", 0.0, 20.0, [1.0, 1.0, 1.0]);
+    s.run("sim.start", &json!({})).unwrap();
+    s.run(
+        "gm.order",
+        &json!({"entity": "Scout", "order": "patrol", "route": [[-10, 0], [10, 0]], "path": "nav"}),
+    )
+    .unwrap();
+    step(&mut s, 30);
+    let planned = walk_of(&s, "Scout");
+    let save = s.run("sim.save", &json!({})).unwrap();
+    let mut resumed = Session::new(World::new("resumed", 0));
+    resumed.run("sim.load", &json!({"save": save})).unwrap();
+    assert_eq!(walk_of(&resumed, "Scout"), planned);
+    s.run("entity.remove", &json!({"id": "Crate"})).unwrap();
+    resumed
+        .run("entity.remove", &json!({"id": "Crate"}))
+        .unwrap();
+    // An entity gone marks every tile stale, and a walk over stale tiles is planned again
+    // from where the character stands.
+    assert_ne!(walk_of(&s, "Scout"), planned);
+    assert_eq!(walk_of(&resumed, "Scout"), walk_of(&s, "Scout"));
+    for _ in 0..120 {
+        let expected = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let actual = resumed.run("sim.step", &json!({"ticks": 1})).unwrap();
+        assert_eq!(expected["hash"], actual["hash"]);
+    }
+}
+
 #[test]
 fn an_order_given_before_the_start_is_walked_when_the_simulation_starts() {
     let mut s = flat(128.0);
@@ -782,7 +817,11 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
         "up"
     );
     // One lap: off the ledge, to the point, back to the ladder, up it (climbing, with a wait
-    // at the top), and home on the platform.
+    // at the top), and home on the platform. The lap is sampled every second, but the climb by
+    // the tick: its wait at the top lasts half a second, which a sample a second apart misses
+    // or sees by the phase of the walk alone (until 2026-12-05 it saw it, with the longer way
+    // to the ladder the path search took before it crossed each portal where the walk comes
+    // nearest to it).
     let mut fell = false;
     let mut climbed = false;
     let mut waited = false;
@@ -794,19 +833,34 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
             orders.push(what);
         }
     };
+    let scout = id(&s, "Scout");
     for _ in 0..240 {
         step(&mut s, 1);
         let p = position(&s, "Scout");
-        let body = s.live().unwrap().body(id(&s, "Scout")).unwrap();
+        let body = s.live().unwrap().body(scout).unwrap();
         if p[1] > 0.05 && p[1] < 1.45 && body.climbing.is_none() {
             fell = true;
             push(&mut orders, 'D');
         }
-        if let Some(climb) = body.climbing {
+        if body.climbing.is_some() {
             climbed = true;
-            if climb.at_top() {
-                waited = true;
+            let mut ticks = 0_u32;
+            let mut wait: Option<Climb> = None;
+            loop {
+                let climbing = s.live().unwrap().body(scout).unwrap().climbing;
+                let Some(climb) = climbing else {
+                    break;
+                };
+                if climb.at_top() && wait.is_none() {
+                    wait = Some(climb);
+                }
+                s.run("sim.step", &json!({"ticks": 1})).unwrap();
+                ticks += 1;
+                assert!(ticks < 600, "the climb does not end: {climb:?}");
             }
+            let wait = wait.expect("the climb waits at the top: half a second, 30 ticks");
+            assert!(wait.top_ticks > 0, "{wait:?}");
+            waited = true;
             push(&mut orders, 'L');
         }
         // The patrol turns at the route point within a metre of it, sampled every second.
@@ -819,7 +873,7 @@ fn a_patrol_jumps_down_a_ledge_and_climbs_back_up_a_ladder() {
             && point
             && p[1] == 1.5
             && far(p, [0.0, 5.5]) <= 1.0
-            && body.climbing.is_none()
+            && s.live().unwrap().body(scout).unwrap().climbing.is_none()
             && walk_of(&s, "Scout").crossing().is_none()
         {
             home = true;

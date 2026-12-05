@@ -265,6 +265,19 @@ const CHARACTER_FIELDS: &[Field] = &[
          Reported as `swimming` by sim.state and sim.step while the block is there.",
     ),
     field(
+        "jump",
+        "{coyote_ticks?, rise_gravity_mps2?, fall_gravity_mps2?}|null",
+        None,
+        "How its jump feels, for a platformer (design/falls.md, A platformer's jump): with \
+         `coyote_ticks` (0 to 60; left out: 0) a press of `jump` within that many ticks after \
+         its feet left the ground by walking off an edge still jumps, once; while it rises with \
+         the button let go it slows by `rise_gravity_mps2` (0.1 to 200; left out: the world's \
+         gravity, so a tap and a held button jump alike), and while it falls it speeds up by \
+         `fall_gravity_mps2` (the same range; left out: the world's). Left out altogether: it \
+         jumps only while grounded, under the world's gravity, as every character did before \
+         the block existed.",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -1087,6 +1100,13 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          mesh, round walls and through gates, with its own radius, height and slope.",
     ),
     field(
+        "close_behind",
+        "boolean",
+        None,
+        "Whether it closes a door it opened on its way once it is through and clear of the \
+         panel's sweep (the `door_closed` event names it). Written only when true.",
+    ),
+    field(
         "team",
         "string",
         None,
@@ -1515,6 +1535,15 @@ const DOOR_FIELDS: &[Field] = &[
         "How long the swing takes, 0.05 to 60. Left out: 1. Written only when not 1.",
     ),
     field(
+        "close_after_s",
+        "number",
+        Some("s"),
+        "How long after it stood open the door closes by itself, the same swing back: 0.05 to \
+         3600. It never closes on a character standing where the panel sweeps (it waits, and \
+         door.inspect says who holds it), nor before a behaviour that opened it on its way has \
+         passed it. Left out: it stays open until somebody closes it. Written only when set.",
+    ),
+    field(
         "swing_deg",
         "number",
         Some("deg"),
@@ -1564,7 +1593,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",
@@ -1641,7 +1670,7 @@ const KINDS: &[Kind] = &[
                   knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "concealment_weight": 0.4, "calm_s": 20, "alertness": "aware", "wary_at": "safe", "alert_at": "aware", "wary_pace": 0.6, "wary_pause_s": 3, "wary_s": 10, "concealed_fire_range_m": 12, "graph": "behaviour"}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "close_behind": true, "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "concealment_weight": 0.4, "calm_s": 20, "alertness": "aware", "wary_at": "safe", "alert_at": "aware", "wary_pace": 0.6, "wary_pause_s": 3, "wary_s": 10, "concealed_fire_range_m": 12, "graph": "behaviour"}),
     },
     Kind {
         kind: "model",
@@ -1917,7 +1946,7 @@ const KINDS: &[Kind] = &[
                   vehicle or a character cannot be a door.",
         fields: DOOR_FIELDS,
         minimal: || json!({"type": "door"}),
-        example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12}),
+        example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12, "close_after_s": 5}),
     },
 ];
 

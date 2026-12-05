@@ -4,8 +4,8 @@
 
 use crate::ProjectError;
 use crate::paths::is_plain_name;
-use gamecraft_world::World;
 use gamecraft_world::format::{Format, with_unknown_key_hint};
+use gamecraft_world::{EntityId, World};
 use serde_json::{Map, Value};
 
 /// The version of the `world.json` format (`gamecraft_world`).
@@ -175,6 +175,26 @@ pub(crate) fn diff(base: &Map<String, Value>, current: &Map<String, Value>) -> M
     patch
 }
 
+/// Writes the camera's target by name when the entity has one. A project numbers its entities
+/// when it layers them, so the id that `camera.set` resolved in the session points at another
+/// entity, or at none, after the next open; a name is resolved when the camera is used
+/// (`docs/design/camera.md`). An entity without a name keeps its id (until 2026-12-05 every
+/// target did, and a world made a project lost its top-down camera: the Courier example).
+fn name_the_camera_target(world: &World, view: &mut Value) {
+    let Some(camera) = view.get_mut("camera").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(number) = camera.get("target").and_then(Value::as_u64) else {
+        return;
+    };
+    let Some(entity) = world.entity(EntityId(number)) else {
+        return;
+    };
+    if !entity.name.trim().is_empty() {
+        camera.insert("target".into(), Value::String(entity.name.clone()));
+    }
+}
+
 /// The fields of `world` that a `world.json` holds, as the `.gamecraft` format writes them,
 /// without the terrain's edits (they have a file of their own).
 pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectError> {
@@ -197,7 +217,9 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     // The view is written only where it is not the default, so a world that says nothing
     // about it keeps its file.
     if !world.view.is_default() {
-        map.insert("view".into(), to(serde_json::to_value(&world.view))?);
+        let mut view = to(serde_json::to_value(&world.view))?;
+        name_the_camera_target(world, &mut view);
+        map.insert("view".into(), view);
     }
     map.insert("vars".into(), to(serde_json::to_value(&world.vars))?);
     map.insert(
@@ -244,4 +266,58 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         map.insert("physics".into(), to(serde_json::to_value(layers))?);
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod camera_target_tests {
+    use super::world_fields;
+    use gamecraft_world::World;
+    use serde_json::Value;
+
+    /// A world with a top-down camera on its first entity, which is called `name` (or nothing).
+    fn world(name: &str) -> World {
+        let entity = if name.is_empty() {
+            String::new()
+        } else {
+            format!(", \"name\": \"{name}\"")
+        };
+        World::from_json(&format!(
+            r#"{{"gamecraft": 1, "name": "T", "seed": 1, "next_entity_id": 2,
+                "view": {{"crosshair": false, "camera": {{"mode": "top_down",
+                    "projection": "orthographic", "height_m": 26.0, "target": 1}}}},
+                "entities": [{{"id": 1{entity}, "position": [0.0, 0.0, 0.0],
+                    "components": [{{"type": "shape", "kind": "box", "size": [1.0, 1.0, 1.0]}}]}}]}}"#
+        ))
+        .unwrap()
+    }
+
+    fn target(world: &World) -> Value {
+        world_fields(world)
+            .unwrap()
+            .get("view")
+            .and_then(|v| v.get("camera"))
+            .and_then(|c| c.get("target"))
+            .unwrap_or(&Value::Null)
+            .clone()
+    }
+
+    #[test]
+    fn the_camera_target_is_written_by_name_so_it_survives_layering() {
+        assert_eq!(target(&world("Player")), Value::String("Player".into()));
+    }
+
+    #[test]
+    fn a_camera_target_without_a_name_keeps_its_id_and_a_named_one_stays_a_name() {
+        assert_eq!(target(&world("")), Value::from(1));
+        let named: World = World::from_json(
+            r#"{"gamecraft": 1, "name": "T", "seed": 1, "view": {"camera": {"mode": "follow",
+                "target": "Courier"}}, "entities": []}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            target(&named),
+            Value::String("Courier".into()),
+            "a name in the document is kept as it is"
+        );
+    }
 }

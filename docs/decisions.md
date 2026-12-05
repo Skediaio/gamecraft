@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
+
+Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing
+behind*): `close_after_s` on the door, `close_behind` on the behaviour, the `door_unlocked`
+event, and the planner's `opens` takes the character. Decisions:
+
+- **The time is the door's, the habit is the behaviour's.** `close_after_s` is a field of the
+  door: a spring that closes it, whoever opened it. `close_behind` is a field of the behaviour:
+  the one who walks through decides, and the same door is left open by a character without the
+  habit. Chosen over `close_behind` on the door, which would make a player's character and
+  every patrol close it too, and over a time on the behaviour, which is not whose it is.
+  Both are off by default and written only when set: every hash stayed.
+- **Never on a character, and never in the face of the one who opened it on its way.** A door
+  that is due waits for a character in its sweep (`held_by`), and its time waits for a
+  behaviour that opened it on its way until it is through and clear, or gone. A character that
+  merely stands in the open doorway is not waited for by the time: the panel is held instead,
+  since a door that waited for everybody standing there would never close.
+- **The countdown is hashed only while there is one**, after a mark of its own under
+  `HASH_MARK_DOORS`: a world without a closing door keeps its hashes (`door-close` is the
+  wasmcheck oracle).
+- **A key holder unlocks as it opens**, from a behaviour at the door, `interact` or
+  `door.open` with `who`: `locked` is cleared in the running world and `door_unlocked` is
+  raised before the swing's `door_opened`. The planner's `opens` takes the character the way
+  is for and holds to the rule `check_move` holds to at the door; `nav.path` and the link list,
+  asked for an agent without a character, still pass *not locked*. Chosen over planning around
+  every locked door (a guard with a key could not walk its post) and over a `can_open` flag on
+  the agent (the key is data the world has, and the plan follows it).
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
@@ -251,7 +279,8 @@ Decisions:
   in the sweep.
 - **The planner opens what is not locked.** A path takes a door's link when the door is not
   locked, at 2 m of walking; whether a character holds the key is not the planner's to know
-  yet. A behaviour at the door asks, waits facing it until the swing is 70 % through, and
+  yet (it is since *A door closes by itself* of the same date: for the character the way is
+  for). A behaviour at the door asks, waits facing it until the swing is 70 % through, and
   walks on; a locked door on a route blocks the stretch with the reason.
 - **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
   the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
@@ -5805,6 +5834,24 @@ the drawn weapon, in the third person too, and the first person hands nothing ov
 posture: a hash change for every run with loose parts fired from a crouched or lying body
 (their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
 call. `design/clips.md`, *Open*.
+
+### 2026-12-05: Fonts committed here stay CC0 or CC-BY
+
+The developer decided that the rule for assets (AGENTS.md rule 15) holds for fonts too: no
+exception for the SIL Open Font Licence in this repository. A pack may name a font of its own
+for its interface; a pack outside this repository records whatever licence its font has. The
+examples keep the engine's font until a font with a clear CC0 or CC-BY licence is found. Why: one
+rule for every committed asset, and the licence records stay simple.
+
+### 2026-12-05: A release is made faster without being made less strict
+
+The developer chose three changes to the release workflow: the release binaries and the
+exported games are built beside the gate (nothing is published before the gate passed), the
+GPU picture shards are balanced by measured times and raised in number, and a push to a branch
+cancels the ci run of the push before it (never a release's gate). Not chosen: skipping the
+gate when main already passed the same commit (a release is checked from a clean checkout), and
+a runner with a real GPU in the workflow. Why: a release took about three hours, most of it
+waiting on two slow shards and on jobs that could run side by side.
 
 ### 2026-12-05: Every reader is on the one format framework; a typed reader refuses by version first
 

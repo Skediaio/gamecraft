@@ -703,3 +703,40 @@ fn sim_state_gives_each_character_s_heading_as_a_compass_bearing() {
         .unwrap();
     assert_eq!(scout["heading_deg"], json!(0.0));
 }
+
+/// The grace count (`off_ground_ticks`) is in a character's reports only when its jump has a
+/// grace after an edge: every other character's report reads as it did before the grace
+/// existed, so a report pinned then still is.
+#[test]
+fn the_grace_count_is_reported_only_for_a_character_with_a_grace() {
+    let mut plain = playing();
+    let state = plain.run("sim.state", &json!({})).unwrap();
+    let scout = &state["characters"][0];
+    assert_eq!(scout["name"], json!("Scout"));
+    assert_eq!(scout.get("off_ground_ticks"), None, "{scout}");
+    let got = plain.run("entity.get", &json!({"id": "Scout"})).unwrap();
+    assert!(got["body"]["grounded"].is_boolean(), "{got}");
+    assert_eq!(got["body"].get("off_ground_ticks"), None, "{got}");
+
+    let mut s = Session::new(World::new("Field", 21));
+    s.run(
+        "entity.add",
+        &json!({"name": "Hopper", "position": [0, 0, 0], "components": [{"type": "character", "height_m": 1.3,
+            "radius_m": 0.45, "eye_height_m": 1.1, "walk_speed_mps": 6.0, "run_speed_mps": 6.0,
+            "jump_speed_mps": 7.0, "max_slope_deg": 45.0,
+            "jump": {"coyote_ticks": 8}}]}),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 5})).unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["characters"][0]["name"], json!("Hopper"));
+    // The field has no ground: the hopper has been falling for the five ticks.
+    assert_eq!(
+        state["characters"][0]["off_ground_ticks"],
+        json!(5),
+        "{state}"
+    );
+    let got = s.run("entity.get", &json!({"id": "Hopper"})).unwrap();
+    assert_eq!(got["body"]["off_ground_ticks"], json!(5), "{got}");
+}
