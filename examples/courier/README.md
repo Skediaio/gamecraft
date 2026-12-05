@@ -110,7 +110,7 @@ The window opens on the start menu; **Play** starts the shift. WASD walks, Shift
 **C** or the pad's north button toggles crouch, **E** picks a parcel up at the marker (a parcel
 is delivered by walking onto its doorstep), F6 restarts, Esc is the pause menu (with the controls and their keys), P pauses, M
 opens the map, Ctrl+M mutes. The pack unbinds what a courier has no use for (the weapons and
-their slots, the light, the view toggle), so the menus list twelve actions. The HUD shows the score, the lives, the time left in the
+their slots, the light, the view toggle), so the menus list only the actions the game uses. The HUD shows the score, the lives, the time left in the
 shift, the parcel's timer while you carry one, and what to fetch or deliver.
 
 ## Finding the playthrough

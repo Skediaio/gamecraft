@@ -61,6 +61,7 @@ binary_id(=gamecraft::frame_bench) |
 binary_id(=gamecraft::gm_pictures) |
 binary_id(=gamecraft::offscreen) |
 binary_id(=gamecraft-cli::attachment_textures) |
+binary_id(=gamecraft-cli::courier_pictures) |
 binary_id(=gamecraft-cli::debug_draw) |
 binary_id(=gamecraft-cli::gpu) |
 binary_id(=gamecraft-cli::guide) |
