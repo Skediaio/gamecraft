@@ -25,7 +25,7 @@ fn labels(outcome: &Outcome) -> Vec<&str> {
 }
 
 /// `tick N` for the checkpoints of a play, by N / 60.
-const TICK_LABELS: [&str; 24] = [
+const TICK_LABELS: [&str; 28] = [
     "tick 0",
     "tick 60",
     "tick 120",
@@ -50,6 +50,10 @@ const TICK_LABELS: [&str; 24] = [
     "tick 1260",
     "tick 1320",
     "tick 1380",
+    "tick 1440",
+    "tick 1500",
+    "tick 1560",
+    "tick 1620",
 ];
 
 #[test]
@@ -63,6 +67,8 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "skirmish-playthrough",
             "hollow-bell-playthrough",
             "courier-playthrough",
+            "tumble-playthrough",
+            "stackfall-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -81,9 +87,12 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "bodies-600-ticks",
             "joints-hinge-rope-chain",
             "vehicles-straight-turn-stop",
+            "vehicle-seats",
             "character-body-lanes",
             "vault-wall",
+            "door-patrol",
             "hurting-fall",
+            "swim-across",
             "expressions",
             "tick-scripts",
             "sound-crack",
@@ -96,8 +105,10 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-skill",
             "treat-wounds",
             "ai-teams",
+            "ai-vegetation",
             "revive-downed",
             "behaviour-graph",
+            "save-resume",
         ]
     );
 }
@@ -137,6 +148,32 @@ fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
         "blue led by at the end".to_owned(),
     ]);
     assert_eq!(labels, expected);
+}
+
+/// Concealment and a patrol's alertness (`ai-vegetation`) hash every 30 ticks for 15 s; the
+/// patrol's mode, shot and pause come after the checkpoint of tick 60, the hider's cover after
+/// that of tick 300, the patrol's mode again after that of tick 660, and the blue soldiers'
+/// knowledge at the end.
+#[test]
+fn the_ai_vegetation_scenario_hashes_each_thirty_ticks_the_patrol_the_cover_and_the_knowledge() {
+    let mut expected: Vec<String> = (0..=30).map(|i| format!("tick {}", i * 30)).collect();
+    expected.splice(
+        3..3,
+        [
+            "patrol mode at tick 60".to_owned(),
+            "patrol's shot at tick 60".to_owned(),
+            "patrol pause left at tick 60".to_owned(),
+        ],
+    );
+    // After the three labels above, the checkpoint of tick 300 is the 14th entry.
+    expected.splice(14..14, ["hider's cover at tick 300".to_owned()]);
+    // After four more labels, the checkpoint of tick 660 is the 27th entry.
+    expected.splice(27..27, ["patrol mode at tick 660".to_owned()]);
+    expected.extend([
+        "blue's best knowledge of the hider".to_owned(),
+        "the tick blue reacted to the exposed guard".to_owned(),
+    ]);
+    assert_eq!(labels(&outcome("ai-vegetation")), expected);
 }
 
 /// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what
@@ -442,6 +479,56 @@ fn the_vault_scenario_hashes_its_presses_its_ticks_and_its_landings() {
     assert_eq!(labels(&o), expected);
 }
 
+/// The doors (`door-patrol`) hash the door at rest, each swing every ten ticks and as
+/// `door.inspect` reads it at each end, the refusal of a locked gate and the event of the try,
+/// the refusal of a closing on a character, the orders of a patrol through the locked and the
+/// unlocked gate, the patrol every ten ticks, the door it opened, where it arrived and every
+/// door at the end.
+#[test]
+fn the_door_scenario_hashes_its_swings_its_events_its_refusals_and_the_patrol() {
+    let o = outcome("door-patrol");
+    let expected: Vec<String> = ["Door at rest"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain((0..4).map(|i| format!("open {i} tick {}", 11 + i * 10)))
+        .chain(["Door open".to_owned()])
+        .chain((0..4).map(|i| format!("close {i} tick {}", 51 + i * 10)))
+        .chain([
+            "Door closed".to_owned(),
+            "refused".to_owned(),
+            "locked tried".to_owned(),
+        ])
+        .chain((0..4).map(|i| format!("gate {i} tick {}", 92 + i * 10)))
+        .chain(["Gate open".to_owned(), "blocked".to_owned()])
+        .chain((0..4).map(|i| format!("shut {i} tick {}", 133 + i * 10)))
+        .chain([
+            "Gate closed".to_owned(),
+            "locked: round through the door".to_owned(),
+            "unlocked: through the gate".to_owned(),
+        ])
+        .chain((0..30).map(|i| format!("patrol {i} tick {}", 174 + i * 10)))
+        .chain([
+            "patrol opened".to_owned(),
+            "Keeper arrived".to_owned(),
+            "doors".to_owned(),
+        ])
+        .collect();
+    assert_eq!(labels(&o), expected);
+    // The locked gate is no way on the mesh: the order goes round through the door; the
+    // unlocked gate is the way.
+    let hash_of = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_default()
+    };
+    assert_ne!(
+        hash_of("locked: round through the door"),
+        hash_of("unlocked: through the gate")
+    );
+}
+
 #[test]
 fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
     let o = outcome("hurting-fall");
@@ -451,6 +538,18 @@ fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
             "tick 0", "tick 60", "tick 120", "tick 180", "landings", "health"
         ]
     );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The `swim-across` scenario (`docs/design/water.md`, *Swimming*): the three ways over the
+/// pond, tick 0 and every second for 20 s, and where the two ended.
+#[test]
+fn the_swim_across_scenario_hashes_its_ways_its_ticks_and_its_end() {
+    let o = outcome("swim-across");
+    let mut expected: Vec<String> = vec!["ways".to_owned()];
+    expected.extend((0..=20).map(|i| format!("tick {}", i * 60)));
+    expected.push("ended".to_owned());
+    assert_eq!(labels(&o), expected);
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
@@ -605,6 +704,21 @@ fn the_skirmish_playthrough_is_won() {
     assert_eq!(won, "done");
 }
 
+/// The state hash after the Tumble playthrough and 30 s in all, as the CLI test of the
+/// example pins it (`apps/gamecraft-cli/tests/tumble.rs`): both hosts step the same world.
+const TUMBLE_END_HASH: &str = "a02146b404e4b4e6";
+
+#[test]
+fn the_tumble_playthrough_is_won() {
+    let o = outcome("tumble-playthrough");
+    assert_eq!(o.hashes.len(), 30 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[30].0, "tick 1800");
+    assert_eq!(o.hashes[30].1, TUMBLE_END_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective clear");
+    assert_eq!(won, "done");
+}
+
 #[test]
 fn the_hollow_bell_playthrough_is_won() {
     let o = outcome("hollow-bell-playthrough");
@@ -612,6 +726,16 @@ fn the_hollow_bell_playthrough_is_won() {
     assert_eq!(o.hashes[48].0, "tick 2880");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective escape");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_stackfall_playthrough_is_won() {
+    let o = outcome("stackfall-playthrough");
+    assert_eq!(o.hashes.len(), 10 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[10].0, "tick 600");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective five");
     assert_eq!(won, "done");
 }
 
@@ -1054,6 +1178,91 @@ const VEHICLES_HASHES: [&str; 18] = [
     "a02c1f0bc546487f",
 ];
 
+/// The seats scene's checkpoints: tick 0 and tick 60, the commands, every 60 until the order
+/// arrives (tick 660), the exit, and two seconds more.
+/// They move only when the Rapier version moves (the root `Cargo.toml`) or when seats, the
+/// order that drives, the tick or the commands change on purpose: re-pin them then, natively
+/// and in CI's `wasm-hash` job.
+const SEATS_HASHES: [&str; 19] = [
+    "468b0af5010b8b0d",
+    "839375cbecbd7efd",
+    "7c99fe32c732a6b5",
+    "ff501327f598e816",
+    "3a6ad39b239bb8b5",
+    "78898b24283aba20",
+    "3309928743c0118b",
+    "89a14eada6beb263",
+    "f28731740de3bae4",
+    "b78313766447c324",
+    "ffb35d70eb93f0c5",
+    "f75004ccc29e0fe3",
+    "f1f97f60d2319098",
+    "f97d08ca08e48cda",
+    "88f421f0d072da37",
+    "75f609916db6c88d",
+    "df137dedd182c66f",
+    "2dc9fabd0ad2e2c4",
+    "7619d5f6f826bc46",
+];
+
+#[test]
+fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
+    let o = outcome("vehicle-seats");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(SEATS_HASHES.len()),
+        [
+            "speed after three seconds of the driver's throttle, thousandths of a metre per second",
+            "distance driven straight in three seconds, thousandths of a metre",
+            "tick the order arrived at",
+            "distance left at the arrival, thousandths of a metre",
+            "exit point error, thousandths of a metre",
+            "exit height, thousandths of a metre",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    let tick_labels: Vec<&str> = TICK_LABELS.to_vec();
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "tick 60",
+            "driver seated",
+            "passenger seated",
+            "driver's throttle",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "order to drive",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "tick 660",
+            "driver out",
+            "tick 720",
+            "tick 780"
+        ],
+        "{labels:?} (tick labels {tick_labels:?})"
+    );
+    let got: Vec<&str> = o.hashes[..SEATS_HASHES.len()]
+        .iter()
+        .map(|(_, h)| h.as_str())
+        .collect();
+    assert_eq!(got, SEATS_HASHES, "golden hash changed");
+    let straight: i64 = o.hashes[SEATS_HASHES.len()].1.parse().unwrap();
+    assert!((7_000..=7_700).contains(&straight), "{straight}");
+    let driven: i64 = o.hashes[SEATS_HASHES.len() + 1].1.parse().unwrap();
+    assert!((8_000..=14_000).contains(&driven), "{driven}");
+    let left: i64 = o.hashes[SEATS_HASHES.len() + 3].1.parse().unwrap();
+    assert!(left <= 2_000, "{left}");
+    let exit_err: i64 = o.hashes[SEATS_HASHES.len() + 4].1.parse().unwrap();
+    assert!(exit_err <= 50, "{exit_err}");
+}
+
 #[test]
 fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     let o = outcome("vehicles-straight-turn-stop");
@@ -1140,4 +1349,12 @@ fn the_courier_playthrough_wins_and_hashes_every_second_to_280_s() {
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective parcels");
     assert_eq!(won, "done");
+}
+
+#[test]
+fn the_save_resume_scenario_compares_each_tick() {
+    let save_resume = outcome("save-resume");
+    assert_eq!(save_resume.hashes.len(), 121);
+    assert_eq!(save_resume.hashes.first().unwrap().0, "saved at tick 15");
+    assert_eq!(save_resume.hashes.last().unwrap().0, "tick 135");
 }

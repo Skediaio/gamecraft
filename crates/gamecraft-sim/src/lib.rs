@@ -90,7 +90,8 @@
 //! range ([`vegetation`]), a moving target is seen farther and a shot reveals its shooter for
 //! a while. Water is [`water`]: a character whose feet are under
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
-//! refused.
+//! refused, unless its `character` has a `swim` block on: then it floats at the surface and
+//! swims across ([`water`], *Swimming*).
 //!
 //! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
 //! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
@@ -136,8 +137,12 @@
 //!    (0.5 m), [`water::WADE_SLOWEST_SHARE`] (0.4) of it from [`water::WADE_MAX_DEPTH_M`]
 //!    (1.5 m), linearly in between. Water deeper than 1.5 m is refused: a character on dry or
 //!    wadeable ground does not step into it (the step is not taken); one that is in it wades
-//!    at the slowest share until it is out. Rays, lines of sight and projectiles pass through
-//!    water unchanged.
+//!    at the slowest share until it is out. A character whose `character` has a `swim` block
+//!    on swims instead ([`water`], *Swimming*): in water deeper than 1.5 m it floats, its
+//!    feet `float_depth_m` under the surface (the water is ground to it: it follows the
+//!    surface, not the bed, lands on it after a fall and stands up as it goes), moves at
+//!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. Rays,
+//!    lines of sight and projectiles pass through water unchanged.
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
 //!    its entity. A model whose asset has no bounds does not collide. A solid box, sphere or
@@ -248,6 +253,8 @@ pub mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+mod doors;
+pub mod drive;
 mod events;
 pub mod falls;
 mod incapacity;
@@ -257,11 +264,13 @@ mod lower;
 mod motion;
 pub mod pace;
 mod parts;
+pub mod patrol;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
 mod queries;
 pub mod ray;
+mod seats;
 mod solid;
 pub mod sound;
 pub mod stance;
@@ -288,18 +297,24 @@ pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use doors::DoorState;
+pub use drive::{
+    DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
+};
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
+pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
     Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link, Material, Pose,
     Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec,
     WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
+pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -426,6 +441,11 @@ const HASH_MARK_FLYBY: u64 = 0xF1B7_6B07_F1B7_6B07;
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
 /// The ladders being climbed: written only while somebody climbs.
 const HASH_MARK_CLIMB: u64 = 0xC11B_0C11_B0C1_1B0C;
+
+/// What the state hash writes before the characters that swim, and whether each does
+/// ([`Sim::hash_swim`]): only while the document has a `swim` block, so every world without
+/// one keeps its hash.
+const HASH_MARK_SWIM: u64 = 0x5D1B_5D1B_5A1B_5A1B;
 /// Marks the pace of characters whose input is not at the default pace in the state hash.
 const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
@@ -662,6 +682,24 @@ pub struct Input {
     /// of the state hash, only while a weapon is down. Default false.
     #[serde(default, skip_serializing_if = "is_off")]
     pub raise_held: bool,
+    /// Of a character seated in a driver's seat of a vehicle ([`seats`]): the share of the
+    /// vehicle's engine force, -1 (reverse) to 1, as the vehicle's own input
+    /// ([`physics::VehicleInput`]). Refused for a character in no driver's seat; it holds
+    /// until replaced and goes when the character leaves the seat. Default 0; part of the
+    /// state hash only while the character is seated.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub throttle: f64,
+    /// Of a seated driver: the share of the steering wheels' lock, -1 (right) to 1 (left).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub steer: f64,
+    /// Of a seated driver: the share of the brakes' force, 0 to 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub brake: f64,
+}
+
+/// Whether a number is 0: only another is written.
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Whether a flag is off: only an on flag is written.
@@ -724,6 +762,9 @@ impl Default for Input {
             weapon_previous: false,
             reload: false,
             raise_held: false,
+            throttle: 0.0,
+            steer: 0.0,
+            brake: 0.0,
         }
     }
 }
@@ -734,8 +775,12 @@ impl Default for Input {
 pub struct Body {
     /// Metres per second, world axes.
     pub velocity: [f64; 3],
-    /// Standing on the ground or on a solid.
+    /// Standing on the ground or on a solid, or floating in deep water ([`water`], *Swimming*).
     pub grounded: bool,
+    /// Whether the character is swimming: its feet are in water deeper than it wades and it
+    /// floats at the surface ([`water`] docs, *Swimming*). Always false for a character
+    /// without a `swim` block.
+    pub swimming: bool,
     /// How upright the body is, how far it leans and where the head looks ([`stance`] docs).
     pub posture: Posture,
     /// How well its limbs still work: a round that went through a limb's zone lowers it
@@ -748,6 +793,20 @@ pub struct Body {
     /// foot of the link to the tick the character stands at its landing ([`climb`] docs);
     /// `None` while the character walks, stands, vaults or falls.
     pub climbing: Option<Climb>,
+    /// The seat of a vehicle the character sits in, while it does ([`seats`] docs); `None`
+    /// while it is on foot.
+    pub seated: Option<Seated>,
+}
+
+/// Where a character sits: the vehicle and the place of its seat in the vehicle's list
+/// ([`seats`] docs). State of the simulation, not of the document: a kept world has nobody
+/// seated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Seated {
+    /// The vehicle.
+    pub vehicle: EntityId,
+    /// The index of the seat in the vehicle's `seats`.
+    pub index: usize,
 }
 
 /// The incapacitation a wound counts down to ([`zones`] docs, [`bleed`] docs): a hit left
@@ -837,6 +896,9 @@ pub enum SimError {
     /// The world has no `sound` settings, so a sound a command starts would not be heard
     /// ([`Sim::emit_sound`]).
     NoSound,
+    /// A door does not move as asked ([`Sim::door_move`]): the sentence says why (no door,
+    /// out of reach, locked without the key).
+    Door(String),
 }
 
 impl fmt::Display for SimError {
@@ -899,6 +961,7 @@ impl fmt::Display for SimError {
                 "the world has no sound settings, so nothing is heard by level and a sound a \
                  command starts would reach no ear; give them with sound.set"
             ),
+            Self::Door(why) => f.write_str(why),
         }
     }
 }
@@ -976,6 +1039,11 @@ pub struct Sim {
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
     slotted: Vec<EntityId>,
+    /// The characters of the running world whose `character` has a `swim` block, on or off,
+    /// in id order: the ones [`Sim::state_hash`] writes the swimming of, so it never walks the
+    /// world ([`water`], *Swimming*). Listed when the world is taken over, as [`Sim::bodies`]
+    /// names the characters.
+    swimmers: Vec<EntityId>,
     /// The characters by cell for the projectiles of a tick that flies any
     /// ([`cells`]): made again from the bodies after they moved, once per tick.
     character_cells: cells::CharacterCells,
@@ -1125,6 +1193,13 @@ pub struct Sim {
     /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
     /// itself is).
     climb_asks: BTreeMap<EntityId, [f64; 3]>,
+    /// The doors of the running world, by entity: where each panel is on its swing
+    /// ([`doors`]). In the state hash; the pose the ticks write into the entity is not in the
+    /// static text.
+    doors: BTreeMap<EntityId, doors::DoorMind>,
+    /// The characters whose behaviour asks for a door this tick, with the door it reached on
+    /// its route ([`doors`]). Decided every tick; not in the state hash (the swing is).
+    door_asks: BTreeMap<EntityId, EntityId>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, where it started), in order.
@@ -1210,6 +1285,9 @@ pub struct Sim {
     /// read by every tick's step, kept from one take-over to the next while the entity is
     /// still a vehicle.
     vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
+    /// The orders that drive, by driver ([`drive`]): read by every tick's step, gone with
+    /// the driver's seat or the driver.
+    drives: BTreeMap<EntityId, drive::DriveOrder>,
     /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
     /// made at every take-over.
     layers: LayerTable,
@@ -1435,6 +1513,7 @@ impl Sim {
             dropped: Vec::new(),
             kit_events: Vec::new(),
             slotted: Vec::new(),
+            swimmers: Vec::new(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
             graphs_handed: false,
@@ -1445,6 +1524,8 @@ impl Sim {
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
             climb_asks: BTreeMap::new(),
+            doors: BTreeMap::new(),
+            door_asks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
             strides: BTreeMap::new(),
@@ -1471,6 +1552,7 @@ impl Sim {
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
+            drives: BTreeMap::new(),
             layers: LayerTable::default(),
             touching_before: None,
             statics: Vec::new(),
@@ -2012,6 +2094,9 @@ impl Sim {
                 )));
             }
         }
+        self.check_seat_input(id, &input)?;
+        // An input of a driver's own ends its order to drive ([`drive`]): the input drives.
+        self.drives.remove(&id);
         let (forward, right) = clamp_to_disc(input.forward, input.right);
         self.inputs.insert(
             id,
@@ -2612,6 +2697,7 @@ impl Sim {
             self.heights.as_deref(),
             Some(&self.index),
             &self.solids,
+            &self.plants,
             ask,
         )
     }
@@ -2978,6 +3064,16 @@ impl Sim {
     /// Whether the running world has water ([`water`]).
     pub fn has_water(&self) -> bool {
         !self.water.is_empty()
+    }
+
+    /// Whether the character `id` is swimming: its feet are in water deeper than it wades and
+    /// it floats at the surface ([`water`] docs, *Swimming*). `None` for a character whose
+    /// `character` has no `swim` block (it never swims) and for anything that is not one.
+    pub fn swimming(&self, id: EntityId) -> Option<bool> {
+        self.swimmers
+            .binary_search(&id)
+            .is_ok()
+            .then(|| self.bodies.get(&id).is_some_and(|b| b.swimming))
     }
 
     /// The sounds of the last [`sound::AUDIBLE_TICKS`] that a listener at `at` would notice
@@ -3587,6 +3683,7 @@ impl Sim {
                 revealed: &self.revealed,
                 inputs: &self.inputs,
                 solids: &self.solids,
+                doors: &self.doors,
                 covers: &covers,
                 tick: self.tick,
                 teams: &teams,
@@ -3605,6 +3702,7 @@ impl Sim {
         self.wanted.clear();
         self.steering.clear();
         self.climb_asks.clear();
+        self.door_asks.clear();
         for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
             for said in &decision.problems {
@@ -3627,6 +3725,12 @@ impl Sim {
                 && link.kind == LinkKind::Ladder
             {
                 self.climb_asks.insert(id, link.landing);
+            }
+            if let Some(link) = decision.link
+                && link.kind == LinkKind::Door
+                && let Some(door) = link.entity
+            {
+                self.door_asks.insert(id, door);
             }
             if let Some(steer) = steer {
                 self.steers.insert(id, steer);
@@ -3718,8 +3822,12 @@ impl Sim {
             // once spent.
             let limbs = self.limbs_of(id);
             let spread = self.spread(id) * limbs.spread_share();
-            // A body on a vault fires nothing and aims at nothing.
-            let vaulting = self.bodies.get(&id).is_some_and(|b| b.vaulting.is_some());
+            // A body on a vault fires nothing and aims at nothing; nor does one in deep water:
+            // it swims, and keeps its weapon up ([`water`] docs, *Swimming*).
+            let off_hands = self
+                .bodies
+                .get(&id)
+                .is_some_and(|b| b.vaulting.is_some() || b.swimming);
             // A switch under way (a character that carries weapons) fires nothing.
             let switching = keeping != Keeping::Own
                 && self
@@ -3730,7 +3838,7 @@ impl Sim {
             let busy = self.kit_busy(id);
             let live = entity.character().is_some()
                 && !entity.is_down()
-                && !vaulting
+                && !off_hands
                 && !switching
                 && !busy
                 && !transferring
@@ -3774,7 +3882,7 @@ impl Sim {
                         number: 0,
                         id: self.next_projectile,
                         spread,
-                        aiming: i.aiming && limbs.may_aim() && !vaulting && !busy && !transferring,
+                        aiming: i.aiming && limbs.may_aim() && !off_hands && !busy && !transferring,
                         elevation_deg,
                     },
                 )
@@ -4008,6 +4116,11 @@ impl Sim {
         self.inputs.get(&id)
     }
 
+    /// Every stored input, by character: what the next tick reads, as a save keeps them.
+    pub fn inputs(&self) -> &BTreeMap<EntityId, Input> {
+        &self.inputs
+    }
+
     /// The body of a character, `None` when the entity is not one.
     pub fn body(&self, id: EntityId) -> Option<&Body> {
         self.bodies.get(&id)
@@ -4151,6 +4264,8 @@ impl Sim {
             self.count_switches();
             self.count_kits();
             self.think();
+            self.drive_all();
+            self.swing_doors();
             self.turn_all();
             self.adjust_stances();
             self.adjust_paces();
@@ -4191,6 +4306,15 @@ impl Sim {
                 let Some(character) = entity.character() else {
                     continue;
                 };
+                // A seated character does not walk: its seat moves it, after the vehicles did
+                // ([`Sim::seat_riders`]), and its input drives the vehicle.
+                if self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some())
+                {
+                    continue;
+                }
                 // The bodies the layers keep from this character are no obstacles for its
                 // walk: out of the solids until it stepped.
                 let through =
@@ -4380,7 +4504,13 @@ impl Sim {
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
-                landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
+                // A landing in deep water (the body floats from this tick on) hurts nobody:
+                // the water carried it, not the ground ([`water`], *Swimming*).
+                landings.extend(
+                    landing_mps
+                        .filter(|_| !next.body.swimming)
+                        .map(|speed_mps| (id, speed_mps)),
+                );
                 pushes.extend(push);
                 for body in &through {
                     self.solids.update_body(&self.world, *body);
@@ -4547,7 +4677,9 @@ impl Sim {
             };
             let [vx, _, vz] = body.velocity;
             let speed = (vx * vx + vz * vz).sqrt();
-            if !body.grounded {
+            // On the ground, not in the water: a swimmer's strokes are not steps (the sound
+            // of water is not built).
+            if !body.grounded || body.swimming {
                 continue;
             }
             // The pace of its input, when it gave one.
@@ -4689,7 +4821,13 @@ impl Sim {
                 }
             }
             ai.stress = ai::recover(ai.stress, stress);
-            ai.alertness = ai::alertness_of(ai.best_known(), ai.stress, false, state, floor);
+            ai.alertness = ai::alertness_of(
+                ai.best_known(),
+                ai.stress,
+                ai.patrol.noise.is_some(),
+                state,
+                floor,
+            );
             for shooter in shooters {
                 let Some(enemy) = self.world.entity(shooter) else {
                     continue;
@@ -5169,9 +5307,24 @@ impl Sim {
             let pressing = self.inputs.get(&id).is_some_and(|i| i.interact);
             if pressing {
                 held.insert(id);
-                if !self.held.contains(&id)
+                let first_press = !self.held.contains(&id);
+                let seated = self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some());
+                let character = self
+                    .world
+                    .entity(id)
+                    .is_some_and(|e| e.character().is_some());
+                if first_press && seated {
+                    // A press while seated is `vehicle.exit` ([`seats`]): it leaves, or the
+                    // problem says why not.
+                    if let Err(why) = self.exit(id) {
+                        self.problem(why.to_string());
+                    }
+                } else if first_press
+                    && character
                     && let Some(who) = self.world.entity(id)
-                    && who.character().is_some()
                     && let Some(target) = events::reached(
                         &self.world,
                         who,
@@ -5179,7 +5332,32 @@ impl Sim {
                         &self.watch.interactables,
                     )
                 {
-                    mine.push((target, 2, EventKind::Interact { who: id, target }));
+                    // A door is worked by the press: it swings open or closed from the next
+                    // tick, or the refusal is the event's to say (locked: `door_locked_refused`).
+                    if is_door(&self.world, target) {
+                        let _ = self.door_move(id, target, gamecraft_world::DoorWant::Toggle);
+                        if self
+                            .world
+                            .entity(target)
+                            .is_some_and(|e| e.interactable().is_some())
+                        {
+                            mine.push((target, 2, EventKind::Interact { who: id, target }));
+                        }
+                    } else {
+                        // A press beside a vehicle with seats is `vehicle.enter`: the nearest free
+                        // seat in reach, or the problem says why not.
+                        let vehicle = self
+                            .world
+                            .entity(target)
+                            .is_some_and(|e| events::is_a_seat_holder(&self.world, e));
+                        if vehicle {
+                            if let Err(why) = self.enter(id, target, None) {
+                                self.problem(why.to_string());
+                            }
+                        } else {
+                            mine.push((target, 2, EventKind::Interact { who: id, target }));
+                        }
+                    }
                 }
             }
             mine.sort_by_key(|(subject, order, _)| (*subject, *order));
@@ -5271,6 +5449,7 @@ impl Sim {
         changes: Option<gamecraft_world::Changes>,
         keep_ground: bool,
     ) -> Result<(), SimError> {
+        let mut world = world;
         let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
         let checked = match &changes {
             // The running world is valid, so what it validated before needs no look again.
@@ -5329,6 +5508,16 @@ impl Sim {
         }
         // The world before the take-over.
         let running = self.world.clone();
+        // The doors: where each panel is on its swing is kept, and written where the panel
+        // stands into the world taken over, before anything below reads it.
+        self.sync_doors(
+            Some(&running),
+            changes
+                .as_ref()
+                .map(gamecraft_world::Changes::touched)
+                .as_deref(),
+            &mut world,
+        );
         // The weapons a character carries go with its `weapons` component: the slot in the
         // hands and a switch under way stay where a switch put them, unless the document
         // moved `active` itself (a command set it) or no longer has that slot: then the
@@ -5383,6 +5572,7 @@ impl Sim {
                 let old_held = std::mem::take(&mut self.part_states);
                 self.characters.clear();
                 self.slotted.clear();
+                self.swimmers.clear();
                 self.rigids.clear();
                 self.joints.clear();
                 self.healths.clear();
@@ -5406,6 +5596,7 @@ impl Sim {
                         &mut self.brains,
                         &mut self.characters,
                         &mut self.slotted,
+                        &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
@@ -5451,6 +5642,7 @@ impl Sim {
                     for list in [
                         &mut self.characters,
                         &mut self.slotted,
+                        &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
@@ -5471,6 +5663,7 @@ impl Sim {
                             &mut self.brains,
                             &mut self.characters,
                             &mut self.slotted,
+                            &mut self.swimmers,
                             &mut self.rigids,
                             &mut self.healths,
                             &mut self.team_entities,
@@ -5487,6 +5680,7 @@ impl Sim {
                 touched.len().max(checked)
             }
         };
+        self.sync_door_solids(&world);
         // The index starts from the world it is as too (the simulation's while nothing was
         // derived since).
         let index_from: &World = match &changes {
@@ -5635,6 +5829,7 @@ impl Sim {
         // fixed colliders, which exist while a body does. `running` is the world before.
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
+        self.move_door_colliders();
         // Another table of layers gives every named layer another bit: every collider takes
         // the layers its entity names now.
         if running.physics != self.world.physics {
@@ -5840,22 +6035,59 @@ impl Sim {
         }
         let riders = self.place_character_colliders();
         self.physics.step();
-        self.physics.step_vehicles(&self.vehicle_inputs);
+        // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
+        let drivers = self.driver_inputs();
+        let merged;
+        let inputs = if drivers.is_empty() {
+            &self.vehicle_inputs
+        } else {
+            merged = self.merged_vehicle_inputs(&drivers);
+            &merged
+        };
+        self.physics.step_vehicles(inputs);
         self.settle_rigids();
         self.carry_characters(&riders);
+        self.seat_riders();
+    }
+
+    /// The vehicle's own input with what its drivers ask added, each share clamped.
+    fn merged_vehicle_inputs(
+        &self,
+        drivers: &BTreeMap<EntityId, VehicleInput>,
+    ) -> BTreeMap<EntityId, VehicleInput> {
+        let mut merged = self.vehicle_inputs.clone();
+        for (vehicle, ask) in drivers {
+            let own = merged.entry(*vehicle).or_insert(VehicleInput::ZERO);
+            *own = VehicleInput {
+                throttle: own.throttle + ask.throttle,
+                steer: own.steer + ask.steer,
+                brake: own.brake + ask.brake,
+            }
+            .clamped();
+        }
+        merged
     }
 
     /// Place the kinematic capsules and record the supports before the bodies move.
     fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
         let world = &self.world;
+        // A seated character has no capsule of its own: it neither collides with its
+        // vehicle nor stands on anything ([`seats`] docs).
         self.physics.retain_characters(|id| {
             world
                 .entity(id)
                 .is_some_and(|entity| entity.character().is_some())
+                && !self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some())
         });
         let tests = Cell::new(0);
         let mut riders = BTreeMap::new();
         for (&id, body) in &self.bodies {
+            if body.seated.is_some() {
+                continue;
+            }
             let Some(entity) = self.world.entity(id) else {
                 continue;
             };
@@ -5901,6 +6133,9 @@ impl Sim {
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
         let tests = Cell::new(0);
         for (&id, body) in &mut self.bodies {
+            if body.seated.is_some() {
+                continue;
+            }
             let Some((character, position)) = self.world.entity(id).and_then(|entity| {
                 entity
                     .character()
@@ -6044,6 +6279,7 @@ impl Sim {
         self.joints.retain(|joint| *joint != id);
         self.joint_frames.remove(&id);
         self.vehicle_inputs.remove(&id);
+        self.unseat_riders_of(id);
         // A joint joins two bodies: its own joint, and those that held other bodies to it,
         // go with the body, so the running world stays one a document may hold.
         let held_to_it = self.world.jointed_to(&[id]);
@@ -6093,6 +6329,7 @@ impl Sim {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
         self.sync_vehicles(touched);
+        self.keep_seats(before);
         self.solids.clear_bodies();
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
@@ -6324,6 +6561,7 @@ impl Sim {
                 .map(vehicle_spec);
             let Some(spec) = spec else {
                 self.physics.remove_vehicle(id);
+                self.unseat_riders_of(id);
                 continue;
             };
             if let Err(why) = self.physics.sync_vehicle(id, spec) {
@@ -6378,18 +6616,30 @@ impl Sim {
     /// the change touched and those that waited otherwise, which are together every solid
     /// entity without a collider, so both paths make the same colliders in the same order.
     fn sync_statics(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        // A door whose panel is the same keeps its fixed collider, wherever the panel stands
+        // on its swing: it is moved ([`Sim::move_door_colliders`]), not made again, so the
+        // order of the colliders in the library is the same after a change as after a whole
+        // take-over.
+        let same_panel = |now: &World, id: EntityId| {
+            now.entity(id).zip(before.entity(id)).is_some_and(|(a, b)| {
+                a.door().is_some()
+                    && b.door().is_some()
+                    && a.shape() == b.shape()
+                    && a.scale == b.scale
+            })
+        };
         let renewed: Vec<EntityId> = match touched {
             Some(touched) => self
                 .statics
                 .iter()
                 .copied()
-                .filter(|id| sorted_has(touched, *id))
+                .filter(|id| sorted_has(touched, *id) && !same_panel(&self.world, *id))
                 .collect(),
             None => self
                 .statics
                 .iter()
                 .copied()
-                .filter(|id| self.static_changed(before, *id))
+                .filter(|id| self.static_changed(before, *id) && !same_panel(&self.world, *id))
                 .collect(),
         };
         for id in &renewed {
@@ -6605,6 +6855,10 @@ impl Sim {
                 hasher.write_f64(input.brake);
             }
         }
+        // Written only while anybody sits in a seat, so a world where nobody does hashes as
+        // before: the vehicle's body is in the bodies' mark.
+        self.hash_seats(&mut hasher);
+        self.hash_drives(&mut hasher);
         // Written only when present, so a world without scenario state hashes as before.
         if !self.inside.is_empty() {
             hasher.write_u64(HASH_MARK_INSIDE);
@@ -6673,6 +6927,8 @@ impl Sim {
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
         self.hash_climb(&mut hasher);
+        self.hash_swim(&mut hasher);
+        self.hash_doors(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()
@@ -7014,6 +7270,23 @@ impl Sim {
             hasher.write_u64(u64::from(v.takeoff_ticks));
             hasher.write_u64(u64::from(v.ticks));
             hasher.write_u64(u64::from(v.done));
+        }
+    }
+
+    /// The characters whose `character` has a `swim` block, in id order, and whether each is
+    /// swimming, written only when the document has the block ([`water`] docs, *Swimming*):
+    /// so every world without it hashes as it did. Whether one floats follows from where it
+    /// stands, which the hash writes too, but a replay that ended with one swimming and one
+    /// wading at the same place would otherwise be the same state.
+    fn hash_swim(&self, hasher: &mut StateHasher) {
+        if self.swimmers.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_SWIM);
+        hasher.write_u64(self.swimmers.len() as u64);
+        for id in &self.swimmers {
+            hasher.write_u64(id.0);
+            hasher.write_bool(self.bodies.get(id).is_some_and(|b| b.swimming));
         }
     }
 
@@ -7624,6 +7897,22 @@ impl Sim {
                 mind.write_hash(hasher, &self.brains);
             }
         }
+        // What the patrols remember, under their own mark and only where a patrol heard a
+        // shot, paused or searched: every other world hashes as it did.
+        let patrols: Vec<(EntityId, &Patrol)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, b)| b.ai.as_ref().map(|ai| (*id, &ai.patrol)))
+            .filter(|(_, p)| !p.is_empty())
+            .collect();
+        if !patrols.is_empty() {
+            hasher.write_u64(patrol::HASH_MARK_PATROL);
+            hasher.write_u64(patrols.len() as u64);
+            for (id, p) in patrols {
+                hasher.write_u64(id.0);
+                p.write_hash(hasher);
+            }
+        }
         // Where the behaviours on a pack's graph are in it, under their own mark and only
         // where any is: the state of one on the engine's own is the doing, which the brain's
         // state already says above, so a world without a pack's graph hashes as it did.
@@ -7657,6 +7946,7 @@ fn gather(
     brains: &mut BTreeMap<EntityId, Brain>,
     characters: &mut Vec<EntityId>,
     slotted: &mut Vec<EntityId>,
+    swimmers: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
     team_entities: &mut Vec<EntityId>,
@@ -7667,7 +7957,7 @@ fn gather(
     graphs: &behaviour::Graphs,
 ) {
     let (body, input, magazine, brain) = kept;
-    if entity.character().is_some() {
+    if let Some(character) = entity.character() {
         insert_sorted(characters, entity.id);
         bodies.insert(entity.id, body.unwrap_or_default());
         if let Some(input) = input {
@@ -7675,6 +7965,9 @@ fn gather(
         }
         if entity.weapons().is_some() {
             insert_sorted(slotted, entity.id);
+        }
+        if character.swim.is_some() {
+            insert_sorted(swimmers, entity.id);
         }
     }
     if entity.body().is_some() {
@@ -8022,6 +8315,11 @@ fn radians_per_second(dps: [f64; 3]) -> [f64; 3] {
 /// Radians per second as degrees per second, axis by axis.
 fn degrees_per_second(radians: [f64; 3]) -> [f64; 3] {
     radians.map(rad_to_deg)
+}
+
+/// Whether `target` is a door of `world`: the entity has a `door` component.
+fn is_door(world: &World, target: EntityId) -> bool {
+    world.entity(target).is_some_and(|e| e.door().is_some())
 }
 
 #[cfg(test)]

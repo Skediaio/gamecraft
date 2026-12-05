@@ -3,9 +3,10 @@
 Where a character can walk, how that is worked out from the world, and how a path is found and
 answered, and who walks it. Status: built 2026-11-28 (roadmap M3 open item 4); characters
 walk it since the same day, steer towards what moves on it and give way to each other since
-2026-11-29, and jump down ledges, climb ladders and vault fences on it since 2026-12-04 (M7).
-Decisions in `decisions.md` (*A navigation mesh of integer voxels, built in the engine*,
-*Steering towards what moves* and *Off-mesh links*).
+2026-11-29, and jump down ledges, climb ladders and vault fences on it since 2026-12-04, and
+swim across deep water on it since 2026-12-05 (M7). Decisions in `decisions.md` (*A navigation
+mesh of integer voxels, built in the engine*, *Steering towards what moves*, *Off-mesh links*
+and *A `swim` block on the character, and deep water as ground to it*).
 
 ## The shape of it
 
@@ -45,8 +46,8 @@ for the agent after the erosion.
 
 ## The agent
 
-An agent is six numbers and a list, given with each command (`agent`), and nothing is
-compiled in:
+An agent is six numbers, a swim block and a list, given with each command (`agent`), and
+nothing is compiled in:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -57,11 +58,13 @@ compiled in:
 | `max_depth_m` | 1.5 | deepest water waded (`gamecraft_sim::WADE_MAX_DEPTH_M`) |
 | `max_drop_m` | 2 | deepest ledge jumped down (*Off-mesh links*), from 0.01 to 10 m |
 | `can` | `["drop"]` | the kinds of off-mesh link crossed: any of `drop`, `ladder`, `vault`; `[]` walks only |
+| `swim` | absent | swimming (*Swimming*): `{float_depth_m? = 1.5, cost? = 1.6}`, or `true` for both defaults |
 
 `agent` is an entity with a `character` component (its `radius_m`, `height_m`, `max_slope_deg`,
 `max_drop_m` and `can`, with the other defaults), or an object with any of the fields, or
-left out (the defaults, which are the default character's). The mesh is cached per tile **and
-per agent**: two agents differ only when a field differs. The links of a tile are found and
+left out (the defaults, which are the default character's). A `character` with its `swim` block
+on (*Swimming*) swims with `float_depth_m` as it says and `cost` 1.6. The mesh is cached per
+tile **and per agent**: two agents differ only when a field differs. The links of a tile are found and
 placed for every agent (a jump down is found from `max_drop_m`); whether the agent `can`
 cross a ladder or a vault is decided by the search, so the tiles of two agents that differ
 only in `can` are the same.
@@ -98,7 +101,9 @@ Per voxel column, in the order of height:
 - **Solid shapes** (`shape` with `solid: true`): a box or a cylinder is a span from the entity's
   base to its top, over its footprint (scaled and turned as the simulation turns it); a sphere
   is taken as the cylinder around it, which blocks a little more than the ball does. The top of
-  a box or cylinder is a surface to walk on; a sphere's is not.
+  a box or cylinder is a surface to walk on; a sphere's is not. A door's panel, 4 cm as a rule
+  and so thinner than a voxel, takes every column whose square it crosses, not only those whose
+  centre it holds (2026-12-04): the only way through a doorway is the door's link.
 - **Solid models** (`model` with `solid: true`): one span per box of its collider, as the
   simulation collides with them (`World::model_boxes`): the asset's bounding box, or with the
   `mesh` collider each part of its own geometry.
@@ -107,7 +112,8 @@ Per voxel column, in the order of height:
   so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
   plans round it (*What is not here yet*).
 - **Water** (`water` components): the highest surface over the column; its depth over a surface
-  decides whether that surface is walkable.
+  decides whether that surface is walkable. For an agent that swims, water deeper than
+  `max_depth_m` is itself a surface to swim on (*Swimming*).
 - **Characters** never block (they move; the simulation pushes them).
 
 A surface is walkable when the lowest span not buried under it starts at least `height_m` higher
@@ -282,9 +288,10 @@ while playing. `ms` fields are `null` until a host hands the session a clock
   grid), or every tile over the terrain; a tile that is current is not built again. Another
   `tile_m` than the mesh has drops every tile first.
 - `nav.path {from, to, agent?, snap_m? = 2}`: `from` and `to` are `[x, z]`, `[x, y, z]` or an
-  entity. `{points: [[x, y, z], ...], length_m, corners, tiles, polygons, links, ms}`: `points`
-  starts at `from` and ends at `to`, snapped to the nearest walkable point within `snap_m`; with
-  several layers there, the one nearest the given `y` (the ground without a `y`). `links` is
+  entity. `{points: [[x, y, z], ...], length_m, swim_m, corners, tiles, polygons, links, ms}`:
+  `points` starts at `from` and ends at `to`, snapped to the nearest walkable point within
+  `snap_m`; with several layers there, the one nearest the given `y` (the ground without a
+  `y`). `swim_m` is how many metres of the way are swum (0 for anyone else). `links` is
   the off-mesh links on the way (*Off-mesh links*): `[{kind, at, from, to, entity}]`, `at` the
   index of the corner where it starts in `points`, `entity` the `nav_link` (null for a jump
   down a ledge). When there is no path: `{ok: false, reason, nearest?, tiles, polygons, ms}`,
@@ -342,7 +349,8 @@ on the way, the same snapping, so a ladder may stand on a border.
 
 **Searched.** A link is a portal of no width in the A\* (`path::beside`): crossed only by an
 agent whose `can` names its kind, at the cost of its length (over the ground plane and its
-height) times `COST_DROP` 2, `COST_LADDER` 3 or `COST_VAULT` 2, in metres of walking. So a
+height) times `COST_DROP` 2, `COST_LADDER` 3 or `COST_VAULT` 2, in metres of walking; a door's
+link also costs the walk to where it starts (`path::costs_the_walk`). So a
 ledge is taken when walking round costs more, a ladder when nothing else goes up, and a
 character that cannot cross takes the long way or has no way (`nav.path` says `reason`). The
 funnel runs per stretch of walking between two links: both points of a link are corners of
@@ -370,10 +378,142 @@ The tile's bytes and hash cover its links (`GCNAV02`). `gamecraft-wasmcheck`'s `
 scenario pins the paths, the listing and a patrol over a ledge and up a ladder, natively and
 in the browser.
 
+## Swimming
+
+Built 2026-12-05 (M7). An agent that swims (`agent.swim`: a `character` whose `swim` block is
+on, or `{float_depth_m?, cost?}`) crosses water deeper than it wades; anyone else is held by it
+as before.
+
+- **The surface is a surface.** In a column with water deeper than `max_depth_m`, the raster
+  adds the level the body floats at: the surface minus `float_depth_m` (0.1 m to the agent's
+  `height_m`, 5 m at most; `raster::float_level`), as a swum polygon with room to float in
+  (nothing solid crosses that level, and the ground under the water is at least that far down;
+  otherwise it wades, or steps onto what is there). The ground under deep water stays
+  unwalkable, as it was.
+- **Getting in and out is a step** (`steppable`): between a swum polygon and the ground, the
+  ground may lie at most `max_climb_m` above the float level, either way. So a character swims
+  ashore where the bank is at most 0.35 m above the water it floats in, onto the shallows it
+  wades in, and into the water from such a bank. A bank higher than a step is a wall both
+  ways: the way goes along it to a low place, or round the water. A jump down *into* deep
+  water from a ledge above it is found as any jump down is.
+- **The cost of a stretch of water is data**, for a pack: `cost` 1.6 by default
+  (`gamecraft_nav::SWIM_COST_DEFAULT`, walk 1.6 m/s and swim 1 m/s: about the time), at least
+  1 and at most 100. The search multiplies the length of every stretch left from a swum
+  polygon by it, so a swimmer crosses a pond at 1.6 and goes round it when its water costs 5.
+  Whether a character *can* swim does not depend on the cost: the block is, the cost only
+  weighs.
+- **The walk knows.** A patrol planned over the water is walked as any way is: the character
+  walks into the pond, floats, swims at its `speed_mps` and climbs out; `sim.state` says
+  `swimming` while it does (`water.md`, *Swimming*).
+- **Tiles.** A swum rectangle carries a flag and never merges with ground; a tile with a swum
+  polygon is written in `GCNAV03` (the flag per rectangle, `float_depth_m` and the cost at
+  the end). Every other tile keeps the `GCNAV02` bytes and the hash it had: a world without
+  swimming, or with water nobody was asked to swim in, is cached as it was.
+- `swim_m` in a path's answer is measured along the way: half a voxel at a time, the share of
+  the samples over swum polygons among those the way crosses.
+
+`gamecraft-wasmcheck`'s `swim-across` scenario pins the ways over a pond and a crossing,
+natively and in the browser.
+
+## Doors
+
+Built 2026-12-04 (M7). A door is an entity with a `door` component
+(`gamecraft_world::Door`): its solid box `shape` is the panel (x its width along the wall, z
+its thickness, y its height), standing upright, and the entity's pose is the panel's **closed
+pose**. Its data: `open`, `locked`, `open_s` (the time the swing takes, 0.05 to 60 s, 1),
+`swing_deg` (how far the panel turns from the closed pose, -180 to 180 and never 0; positive
+into the entity's front, -z; 90), `hinge` (the vertical edge that stays: `left`, the panel's -x
+edge seen from its own front, or `right`) and `key` (the item that unlocks it: an entity with
+an `item` component, which a character holds when the item is inside a container it holds). It
+is a component of its own, not an extension of `nav_link` or `interactable`: a door is a
+thing an entity *is* (a panel that blocks and swings), and the link and the interaction follow
+from it. An entity with a `body`, a `joint`, a `vehicle` or a `character` is refused as a door.
+
+**The hinge is an animated angle, not a joint** (`docs/decisions.md`, 2026-12-04). The
+simulation turns the panel itself, a constant number of degrees per tick (`swing_deg / open_s`
+a second), through the maths crate's own sine and cosine, and writes the panel's pose into the
+running world every tick it moves. A rigid body on a hinge would be pushed open by a walking
+character (a pusher, a crowd), would need a motor and a limit per door, and a joint is made
+satisfied where its body stands: a door left open and taken over would be hinged there. Both
+paths are deterministic; this one is the simpler and the one a game master can rely on.
+
+**The simulation** (`gamecraft_sim::doors`). Closed, the panel is a fixed collider like any
+solid: it stops walkers, rays, lines of sight and shots, and it is in the spatial index over
+the whole sector its swing can cover, so the index needs no update while it turns. The panel
+is *moved* (`physics::move_fixed`), never remade, so a listed take-over and a whole one hash
+the same. `Sim::door_move` checks the ask as `gamecraft_world::check_move` says (the door
+exists, the character reaches it within `DOOR_REACH_M` 2 m, a locked door opens only for the
+holder of its key) and sets the swing's target; `swing_doors` turns every door each tick after
+the brains. **A door never closes on a character:** when the panel's next turn would meet a
+character's disc it stops there, `door.inspect` says who holds it (`held_by`), and it goes on
+when the way is free. An opening panel pushes, as any solid does. Each arrival raises an
+event: `door_opened`, `door_closed` (who asked: a character's id, or none for the game
+master), and a character's try of a locked door raises `door_locked_refused` (from `interact`,
+from a behaviour at the door, or from `door.open` with a `who`, even though that command
+fails). The swing's state is hashed under `HASH_MARK_DOORS`, apart from the static hash, which
+sees a door where the document puts it. `interact` within reach toggles a door; the HUD's
+prompt says `Open door`, `Close door` or `Locked`.
+
+**On the mesh.** The panel blocks the raster's columns it crosses, though it be thinner than a
+voxel, so no way is planned straight through a closed door. A door is an off-mesh link of the
+kind `door` (`LinkKind::Door`), from the walkable ground before the panel to the ground behind
+it, each a metre or so from the panel (`Door::sides`: the agent's radius,
+half the panel's thickness and two voxels). A side that is not walkable ground within 1 m
+keeps the door as a rejected link with its reason (`nav.links`: *the ground before its panel,
+at [x, y, z], is not walkable for this agent within 1 m: leave the character's width free on
+both sides of a door*). Each way is placed by the tile its start lies in, so a door on a
+tile's border gives the tile before it one way and the tile behind it the other. The kind is
+not one a character *can* cross (`Can` never lists it, `nav_link.kind` and `character.can`
+refuse it): a path takes a door when the planner's `opens` predicate says so for the door it
+names, at `COST_DOOR` 2 m of walking besides the walk to where its link starts (several doors
+in one wall join the same two polygons: the nearer is taken); the engine's planner passes
+*not locked*. So a patrol's way runs through a closed, unlocked door, and a locked door is
+planned around or has no way (`gm.order` says which).
+
+**Walked.** The link starts at the corner *before* the door. There the behaviour turns to the
+door, asks it open (`door_move`) and waits, facing it, until the swing has turned 70 % of its
+way (`DOOR_WALK_SHARE`); then it walks through, and the panel goes on swinging behind it. The
+time the crossing may take grows by the door's `open_s` (`walk::try_ticks_waiting`); a door
+that does not open, a locked one the planner did not know to be locked, blocks the stretch
+with the reason once that time is up, as a link that is not crossed does.
+
+**Commands.** `door.add`, `door.set`, `door.remove`, `door.open`, `door.close`, `door.lock`,
+`door.unlock` (World commands: the document while editing, the running world while playing,
+where the panel follows from the next tick) and `door.inspect` (Play); `sim.state` lists the
+doors. The errors name the parameter, the door and why (`door.open` on a locked door names the
+key and `door.unlock`). A trigger hears the three events with `$who` and `$target`, and may
+run the door commands in its `do`.
+
+`gamecraft-wasmcheck`'s `door-patrol` scenario pins the swings every ten ticks, the refusals,
+the events and a patrol through a locked and an unlocked gate, natively and in the browser.
+
 ## What is not here yet
 
-- Swimming, doors that open, climbing over a wall without a link, a jump up: a surface is
+- The pose of a swimming character on the mesh's ways (M6), and a stroke under water: diving,
+  and water that carries a body along (`design/water.md`, *Open*).
+- Doors that open, climbing over a wall without a link, a jump up: a surface is
   reached by walking, by a jump down, a ladder and a vault.
+- Swimming, climbing over a wall without a link, a jump up: a surface is reached by walking,
+  by a jump down, a ladder, a vault and a door.
+- A key the planner knows of: a character that holds a door's key is planned around its
+  locked door like everybody else (the planner passes *not locked*); a locked door opened
+  with the key works for `interact`, `door.open` and a behaviour that reaches it.
+- A door found by the mesh from the world's shapes (a `door` component is declared), and a
+  double door: two leaves are two doors.
+- A thin solid that is no door (a plank of 4 cm) still hides from the raster between two column
+  centres; only a door's panel takes the columns it crosses.
+- A drop's, a ladder's and a vault's link is costed by its length alone, without the walk to
+  where it starts (a door's link counts that walk): of two such links joining the same two
+  polygons the first on the mesh wins, whichever is nearer. Counting the walk for every kind
+  moves the pinned paths (the `steer-offmesh` walker would jump down at the nearest ledge
+  instead of the shortest link; found 2026-12-05 through the doors), so it is a change to
+  make on purpose, with the pins.
+- The cost of a way over a tile border is the walk to the middle of what may be crossed there,
+  and a border of two 32 m tiles is often one wide opening: a path whose way over it lies near
+  the border's end looks longer to the search than it is, so a door a metre over the border
+  may be planned round (found 2026-12-05 through a door: a patrol west of the border went
+  round the wall, one east of it through the door). The cost of the crossing by its nearest
+  point would fix it, and moves the pinned paths.
 - A squad that jumps a fence together: the landing is not checked for characters, which
   avoidance does not foresee; they land on each other and are pushed apart afterwards.
 - A ladder and a vault found by the mesh from the world's shapes (a rungs component, a fence

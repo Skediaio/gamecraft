@@ -6,7 +6,9 @@
 //! 1. [`raster`]: the ground plane in voxels of [`VOXEL_M`]; per column, the walkable surfaces
 //!    the terrain and the solids there give (the ground, the top of a box or cylinder), with
 //!    room to stand and not too deep under water; then eroded by the agent's radius (a distance
-//!    field over the columns) and grouped into regions.
+//!    field over the columns) and grouped into regions. For an agent that swims
+//!    ([`Agent::swim`]), water deeper than it wades is a surface too: the level its body hangs
+//!    at, flat, so a lake is one swimmable region ([`raster`], *Swimming*]).
 //! 2. [`tile`]: each region cut into rectangles, the polygons of one tile, linked by portals
 //!    along the lines they share; one byte layout and one hash per tile.
 //! 3. [`path`]: A\* over the polygons, tile by tile, and the funnel algorithm over the portals
@@ -28,7 +30,9 @@ pub mod tile;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad};
 use gamecraft_world::limits::{MAX_DROP_DEFAULT_M, MAX_DROP_MAX_M, MAX_DROP_MIN_M};
-use gamecraft_world::{HeightField, LinkKind, ModelBox, ShapeKind, WaterArea, World};
+use gamecraft_world::{
+    HeightField, LinkKind, ModelBox, SWIM_FLOAT_DEPTH_DEFAULT_M, ShapeKind, WaterArea, World,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -46,7 +50,7 @@ pub const FIXED: i64 = 1024;
 /// The agent the commands assume when none is given: the default character
 /// (`gamecraft_world::Character`), the simulation's step, its deepest waded water, and a jump
 /// down of at most the deepest a character drops by default (`gamecraft_world::limits::
-/// MAX_DROP_DEFAULT_M`); it climbs no ladder and vaults nothing until asked.
+/// MAX_DROP_DEFAULT_M`); it climbs no ladder, vaults nothing and swims nowhere until asked.
 pub const DEFAULT_AGENT: Agent = Agent {
     radius_m: 0.3,
     height_m: 1.8,
@@ -55,7 +59,20 @@ pub const DEFAULT_AGENT: Agent = Agent {
     max_depth_m: 1.5,
     max_drop_m: MAX_DROP_DEFAULT_M,
     can: Can::DROP,
+    swim: None,
 };
+/// What a metre of swimming costs an agent that swims, against a metre of walking, when its
+/// `swim` says nothing: the time it takes at the engine's numbers (the default character
+/// walks 1.6 m in the time it swims 1).
+pub const SWIM_COST_DEFAULT: f64 = 1.6;
+/// Most a swim cost may be.
+pub const SWIM_COST_MAX: f64 = 100.0;
+/// The smallest swim cost: a metre of swimming is never free.
+pub const SWIM_COST_MIN: f64 = 1.0;
+/// Most a float depth may be, metres: the agent's height (the eye stays over the surface).
+pub const SWIM_FLOAT_DEPTH_MAX_M: f64 = 5.0;
+/// The smallest float depth, metres.
+pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
 /// The largest radius, metres, an agent may have: the erosion is counted in voxels and the
 /// padding of a tile grows with it (4 m is a car, not a character).
 pub const MAX_RADIUS_M: f64 = 4.0;
@@ -138,7 +155,8 @@ pub fn m_to_voxel(v: f64) -> f64 {
     v / VOXEL_M
 }
 
-/// An entity that walks: five numbers that decide what is walkable for it.
+/// An entity that walks: five numbers that decide what is walkable for it, what it crosses,
+/// and whether it swims.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Agent {
     /// The radius of the disc it occupies on the ground, metres. A surface closer than this to
@@ -156,6 +174,35 @@ pub struct Agent {
     pub max_drop_m: f64,
     /// What it crosses besides walking: off-mesh links, each walkable for it or not.
     pub can: Can,
+    /// That it swims: `None` (the default), water deeper than `max_depth_m` is not walkable,
+    /// as it never was; `Some`, it is, at the surface less its float depth, for the cost
+    /// ([`Swim`]).
+    pub swim: Option<Swim>,
+}
+
+/// An agent that swims ([`Agent::swim`]): water deeper than it wades is walkable to it, at the
+/// surface less `float_depth_m` (where its body hangs: `docs/design/water.md`, *Swimming*),
+/// and a metre of it costs `cost` metres of walking in a search ([`SWIM_COST_DEFAULT`]). The
+/// numbers come from a character's `swim` block, or the command's `agent`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swim {
+    /// How deep the body hangs under the surface, metres, from [`SWIM_FLOAT_DEPTH_MIN_M`] to
+    /// [`SWIM_FLOAT_DEPTH_MAX_M`].
+    pub float_depth_m: f64,
+    /// What a metre of swimming costs against a metre of walking, from [`SWIM_COST_MIN`] to
+    /// [`SWIM_COST_MAX`].
+    pub cost: f64,
+}
+
+impl Default for Swim {
+    /// The engine's numbers: [`gamecraft_world::SWIM_FLOAT_DEPTH_DEFAULT_M`] and
+    /// [`SWIM_COST_DEFAULT`].
+    fn default() -> Self {
+        Swim {
+            float_depth_m: SWIM_FLOAT_DEPTH_DEFAULT_M,
+            cost: SWIM_COST_DEFAULT,
+        }
+    }
 }
 
 impl Default for Agent {
@@ -196,16 +243,19 @@ impl Can {
         vault: true,
     };
 
-    /// Whether the agent crosses links of `kind`.
+    /// Whether the agent crosses links of `kind`. Never a door: a door is not a capability
+    /// but a state of the world, and a search takes the doors it may open apart
+    /// ([`find_path_opening`]).
     pub fn has(self, kind: LinkKind) -> bool {
         match kind {
             LinkKind::Drop => self.drop,
             LinkKind::Ladder => self.ladder,
             LinkKind::Vault => self.vault,
+            LinkKind::Door => false,
         }
     }
 
-    /// With `kind` crossed or not.
+    /// With `kind` crossed or not. A door is nothing to say here.
     pub fn with(self, kind: LinkKind, yes: bool) -> Can {
         match kind {
             LinkKind::Drop => Can { drop: yes, ..self },
@@ -214,12 +264,15 @@ impl Can {
                 ..self
             },
             LinkKind::Vault => Can { vault: yes, ..self },
+            LinkKind::Door => self,
         }
     }
 
     /// The kinds it crosses, in the order the answers list them.
     pub fn kinds(self) -> impl Iterator<Item = LinkKind> {
-        LinkKind::ALL.into_iter().filter(move |k| self.has(*k))
+        LinkKind::ALL
+            .into_iter()
+            .filter(move |k| *k != LinkKind::Door && self.has(*k))
     }
 
     /// The kinds as three bits: drop 1, ladder 2, vault 4.
@@ -245,7 +298,7 @@ impl Agent {
 
     /// Checks the five fields: each finite and positive, `radius_m` at most [`MAX_RADIUS_M`],
     /// `height_m`, `max_climb_m` and `max_depth_m` at most [`MAX_AGENT_METRES`], and
-    /// `max_slope_deg` from 1 to 89.
+    /// `max_slope_deg` from 1 to 89; the swim block's two numbers in their ranges.
     pub fn validate(self) -> Result<(), NavError> {
         let field = |name: &str, v: f64, max: f64| {
             if !v.is_finite() || v <= 0.0 {
@@ -279,6 +332,24 @@ impl Agent {
                 self.max_slope_deg
             )));
         }
+        if let Some(swim) = self.swim {
+            let in_range = |name: &str, v: f64, lo: f64, hi: f64| {
+                if !v.is_finite() || v < lo || v > hi {
+                    Err(NavError::BadAgent(format!(
+                        "`swim.{name}` is {v}; it must be a number from {lo} to {hi}"
+                    )))
+                } else {
+                    Ok(())
+                }
+            };
+            in_range(
+                "float_depth_m",
+                swim.float_depth_m,
+                SWIM_FLOAT_DEPTH_MIN_M,
+                SWIM_FLOAT_DEPTH_MAX_M.min(self.height_m),
+            )?;
+            in_range("cost", swim.cost, SWIM_COST_MIN, SWIM_COST_MAX)?;
+        }
         Ok(())
     }
 
@@ -310,6 +381,14 @@ impl Agent {
         } else {
             0
         };
+        // An agent that does not swim keeps 0 for both: nothing of the swim is in its tiles.
+        let (float_mm, swim_cost_q) = match self.swim {
+            None => (0, 0),
+            Some(swim) => (
+                positive(mm("swim.float_depth_m", swim.float_depth_m)?),
+                ((swim.cost * 1000.0).round() as i64).clamp(0, i64::from(u32::MAX)) as u32,
+            ),
+        };
         Ok(AgentKey {
             erode_need,
             height_mm: positive(mm("height_m", self.height_m)?),
@@ -318,6 +397,8 @@ impl Agent {
             depth_mm: positive(mm("max_depth_m", self.max_depth_m)?),
             drop_mm,
             can: self.can.bits(),
+            float_mm,
+            swim_cost_q,
         })
     }
 }
@@ -341,12 +422,46 @@ pub struct AgentKey {
     pub drop_mm: u32,
     /// What it crosses besides walking, as bits ([`Can::bits`]).
     pub can: u8,
+    /// How deep the agent's body hangs under the surface it swims at, millimetres; 0 when it
+    /// does not swim, and deep water is not walkable for it.
+    pub float_mm: u32,
+    /// What a metre of swimming costs against a metre of walking, in thousandths; 0 when it
+    /// does not swim.
+    pub swim_cost_q: u32,
 }
 
 impl AgentKey {
     /// What the agent crosses besides walking.
     pub fn can(&self) -> Can {
         Can::from_bits(self.can)
+    }
+
+    /// The cost of a metre of swimming for this agent, as a multiple of a metre of walking:
+    /// [`SWIM_COST_DEFAULT`] for one that does not swim (nothing is swum then).
+    pub fn swim_cost(&self) -> f64 {
+        if self.float_mm == 0 || self.swim_cost_q == 0 {
+            SWIM_COST_DEFAULT
+        } else {
+            f64::from(self.swim_cost_q) / 1000.0
+        }
+    }
+}
+
+/// Whether a surface at `h` and a surface at `other`, in columns beside each other, are a step
+/// for an agent that steps up and down `climb` millimetres. Two shores or two swum surfaces:
+/// their heights differ by at most the climb. The water and the shore, whichever way it is
+/// looked at: the shore lies at most the climb above the level the agent floats at. So a
+/// swimmer gets out where the bank is a step up and nowhere else (a higher bank is a wall it
+/// swims along, as the simulation holds it), a lower shore is a drop onto the bed, and a bank
+/// at the water line is reached through the water it can wade. `float` is 0 for an agent that
+/// does not swim: the climb alone, whatever is swum.
+pub fn steppable(h: i32, swim: bool, other: i32, other_swim: bool, climb: i64, float: i64) -> bool {
+    let rise = i64::from(other) - i64::from(h);
+    if float <= 0 || swim == other_swim {
+        rise.abs() <= climb
+    } else {
+        let shore = if swim { rise } else { -rise };
+        shore <= climb
     }
 }
 
@@ -362,6 +477,10 @@ pub struct Solid {
     pub top: f64,
     /// Whether its top is a surface to stand on (a box or a cylinder; not a sphere).
     pub standable: bool,
+    /// A door's panel: often thinner than a voxel, it takes every column whose square it
+    /// crosses, not only those whose centre it holds, so no way is planned through a closed
+    /// door but its link (`raster`, step 2).
+    pub panel: bool,
 }
 
 /// The solids of one entity: its solid shape and the boxes of its solid model, as the
@@ -437,6 +556,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                 bottom: py,
                 top: py + height,
                 standable,
+                panel: entity.door().is_some(),
             });
         }
     }
@@ -476,6 +596,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                 bottom: cy - hy,
                 top: cy + hy,
                 standable: true,
+                panel: false,
             });
         });
     }
@@ -520,6 +641,7 @@ fn tipped_solid(
         bottom: ly,
         top: uy,
         standable: true,
+        panel: false,
     })
 }
 
@@ -773,6 +895,75 @@ pub fn water_boxes(water: &[WaterArea]) -> Vec<WaterBox> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn between_water_and_shore_the_shore_is_at_most_a_step_above_the_float_level() {
+        let (climb, float) = (350, 1500);
+        // Two shores, two swum surfaces: the climb, either way.
+        assert!(steppable(0, false, 300, false, climb, float));
+        assert!(!steppable(0, false, 400, false, climb, float));
+        assert!(steppable(500, true, 200, true, climb, float));
+        assert!(!steppable(500, true, 100, true, climb, float));
+        // Out of the water onto a shore 0.3 m above or 0.5 m below the float level: a step;
+        // onto one 0.7 m above: none. The same the other way round.
+        assert!(steppable(500, true, 800, false, climb, float));
+        assert!(steppable(800, false, 500, true, climb, float));
+        assert!(steppable(500, true, 0, false, climb, float));
+        assert!(!steppable(500, true, 1200, false, climb, float));
+        assert!(!steppable(1200, false, 500, true, climb, float));
+        // An agent that does not swim: the climb alone, whatever is swum.
+        assert!(!steppable(500, true, 900, false, climb, 0));
+        assert!(!steppable(500, false, 900, true, climb, 0));
+        assert!(steppable(500, true, 700, false, climb, 0));
+    }
+
+    #[test]
+    fn the_swim_block_is_checked_and_keyed() {
+        let mut agent = Agent::new();
+        assert_eq!(agent.validate(), Ok(()));
+        let dry = agent.key().unwrap();
+        assert_eq!((dry.float_mm, dry.swim_cost_q), (0, 0));
+        agent.swim = Some(Swim::default());
+        let wet = agent.key().unwrap();
+        assert_eq!((wet.float_mm, wet.swim_cost_q), (1500, 1600));
+        assert_eq!(wet.swim_cost(), SWIM_COST_DEFAULT);
+        assert_eq!(wet.erode_need, dry.erode_need);
+        assert_ne!(wet, dry, "another agent: its tiles are its own");
+        // A float depth that is nothing, or over the agent's height, and a cost that is not
+        // a number: errors that name the field and the range.
+        agent.swim = Some(Swim {
+            float_depth_m: 0.0,
+            ..Swim::default()
+        });
+        let e = agent.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("`swim.float_depth_m` is 0") && e.contains("0.1 to 1.8"),
+            "{e}"
+        );
+        agent.swim = Some(Swim {
+            float_depth_m: 5.0,
+            ..Swim::default()
+        });
+        let e = agent.validate().unwrap_err().to_string();
+        assert!(e.contains("swim.float_depth_m") && e.contains("1.8"), "{e}");
+        agent.swim = Some(Swim {
+            cost: f64::NAN,
+            ..Swim::default()
+        });
+        let e = agent.validate().unwrap_err().to_string();
+        assert!(e.contains("`swim.cost`") && e.contains("1 to 100"), "{e}");
+        agent.swim = Some(Swim {
+            cost: 0.5,
+            ..Swim::default()
+        });
+        assert!(agent.validate().is_err());
+        agent.swim = Some(Swim {
+            float_depth_m: 1.8,
+            cost: 2.0,
+        });
+        assert_eq!(agent.validate(), Ok(()));
+        assert_eq!(agent.key().unwrap().swim_cost(), 2.0);
+    }
+
     fn agent(radius: f64, height: f64, climb: f64, slope: f64, depth: f64) -> Agent {
         Agent {
             radius_m: radius,
@@ -782,6 +973,7 @@ mod tests {
             max_depth_m: depth,
             max_drop_m: DEFAULT_AGENT.max_drop_m,
             can: DEFAULT_AGENT.can,
+            swim: None,
         }
     }
 
@@ -840,6 +1032,8 @@ mod tests {
                 depth_mm: 1500,
                 drop_mm: 2000,
                 can: 1,
+                float_mm: 0,
+                swim_cost_q: 0,
             }
         );
         assert_eq!(a.can(), Can::DROP);
@@ -863,7 +1057,10 @@ mod tests {
         assert_eq!(all.bits(), 7);
         assert_eq!(Can::from_bits(7), all);
         assert_eq!(Can::from_bits(8), Can::NONE);
-        assert_eq!(all.kinds().collect::<Vec<_>>(), LinkKind::ALL.to_vec());
+        // A door is no capability: whoever may open it crosses it, and the kinds do not
+        // list it.
+        assert_eq!(all.kinds().collect::<Vec<_>>(), LinkKind::ALL[..3].to_vec());
+        assert!(!all.has(LinkKind::Door) && !all.with(LinkKind::Door, true).has(LinkKind::Door));
         assert!(!Can::DROP.has(LinkKind::Ladder) && Can::DROP.with(LinkKind::Ladder, true).ladder);
         // A share of a half voxel more is the same erosion; a millimetre more is another agent.
         assert_eq!(agent(0.3, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);

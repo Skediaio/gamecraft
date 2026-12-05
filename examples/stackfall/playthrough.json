@@ -1,0 +1,3757 @@
+[
+ [
+  "var.set",
+  {
+   "name": "phase",
+   "value": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 17
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 18
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 17
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": true,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": true,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": true,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": true
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "actions": {
+    "move_left": false,
+    "move_right": false,
+    "rotate": false,
+    "soft_drop": false,
+    "hard_drop": false
+   }
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 1
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 90
+  }
+ ]
+]

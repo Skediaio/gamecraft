@@ -575,8 +575,8 @@ fn bad_parameters_name_the_parameter() {
 }
 
 /// A profile whose widgets read the world's variables: a text and a bar of two number
-/// variables, a text of a variable that does not exist and one of a variable that is not a
-/// number; its format names a variable too.
+/// variables, a text of a variable that does not exist and one of a variable that is a text;
+/// its format names a variable too.
 fn var_profile(s: &mut Session) {
     let text = json!({"gamecraft_hud": 1, "id": "vars", "widgets": [
         {"kind": "text", "bind": "var.balls_left", "format": "{} left, {var.share}"},
@@ -594,11 +594,11 @@ fn var_profile(s: &mut Session) {
     });
 }
 
-/// `var.<name>` reads the number variable `<name>` of the world: the running world's while it
-/// plays, the document's otherwise; a variable that is not there or not a number reads null
-/// and its widget is not drawn.
+/// `var.<name>` reads the variable `<name>` of the world, of any kind: the running world's
+/// while it plays, the document's otherwise; a variable that is not there reads null and its
+/// widget is not drawn.
 #[test]
-fn a_var_binding_reads_a_number_variable_of_the_world() {
+fn a_var_binding_reads_a_variable_of_the_world() {
     let mut s = range();
     for (name, value) in [
         ("balls_left", json!(3)),
@@ -619,12 +619,9 @@ fn a_var_binding_reads_a_number_variable_of_the_world() {
     assert_eq!(nothing["value"], Value::Null);
     assert_eq!(nothing["drawn"], json!(false));
     let word = widget(&list, "text", "var.word");
-    assert_eq!(
-        word["value"],
-        Value::Null,
-        "a text variable is not a number"
-    );
-    assert_eq!(word["drawn"], json!(false));
+    assert_eq!(word["value"], json!("hi"), "a text variable reads as text");
+    assert_eq!(word["text"], json!("hi"));
+    assert_eq!(word["drawn"], json!(true));
     // While it plays the running world's variables are read, which a command changes.
     s.run("sim.start", &json!({})).unwrap();
     s.run("sim.step", &json!({"ticks": 1})).unwrap();

@@ -1347,6 +1347,22 @@ impl Sim {
         events
     }
 
+    /// The application `who` gives ends because it took a seat or left one, a move: the
+    /// treatment is dropped with the reason `moved`, as an input that moves ends it. Its
+    /// event, when there was one.
+    pub(crate) fn interrupt_for_a_seat(&mut self, who: EntityId, tick: u64) -> Option<EventKind> {
+        let t = self.treatments.remove(&who)?;
+        self.end_heal(&t, tick);
+        Some(EventKind::TreatmentInterrupted {
+            who,
+            target: t.target,
+            zone: t.zone,
+            kind: t.data.kind,
+            remove: t.remove,
+            reason: InterruptReason::Moved,
+        })
+    }
+
     /// Why the application of `treater` ends in this tick, if it does.
     fn interrupt_reason(
         &self,

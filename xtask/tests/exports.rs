@@ -1,6 +1,6 @@
 //! `cargo xtask export --list` and the refusals of `--zip`, through the binary: the list of a
-//! release's games, checked and printed, and what the command line refuses before it reads a
-//! file or asks cargo anything.
+//! release's games, checked and printed, what the command line refuses before it reads a
+//! file or asks cargo anything, and a `gamecraft-cli` older than the tree, refused.
 
 #![allow(
     clippy::unwrap_used,
@@ -177,7 +177,13 @@ fn the_list_is_given_alone_and_the_zip_is_for_the_web_target() {
 fn the_list_prints_the_games_of_the_repository_one_line_each() {
     let out = export(workspace().as_path(), &["--list"]);
     let stderr = said(&out);
-    assert!(out.status.success(), "{stderr}");
+    // Both streams: a failure in a full run of the workspace's tests was read from its
+    // stderr alone, and what was printed before it told which game it was.
+    assert!(
+        out.status.success(),
+        "stderr: {stderr}\nstdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let stdout = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(!lines.is_empty(), "{stdout}");
@@ -207,15 +213,60 @@ fn the_list_prints_the_games_of_the_repository_one_line_each() {
             "skirmish-night-mod",
             "hollow-bell",
             "courier",
+            "stackfall",
             "assets-demo",
             "hud-demo",
-            "inventory-demo"
+            "inventory-demo",
+            "tumble"
         ]
     );
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), ids.len(), "an id once");
+}
+
+#[test]
+fn a_cli_older_than_the_tree_is_refused_saying_so() {
+    // A build folder shared between checkouts (the warm slots of a build host) holds the CLI
+    // of whichever tree built there last. A stand-in from the epoch, where the list looks for
+    // the debug CLI: older than this tree's newest source file whatever the clock, so the list
+    // refuses it before it asks it anything, and says which binary, which file and what to
+    // build.
+    let temp = Temp::new("stale");
+    let target = temp.path();
+    put(target, "debug/gamecraft-cli", "#!/bin/sh\nexit 1\n");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(target.join("debug/gamecraft-cli"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let out = export_in(workspace().as_path(), target, &["--list"]);
+    let stderr = said(&out);
+    assert!(
+        !out.status.success(),
+        "a CLI of another tree was taken: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "nothing is printed for a list that is refused: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        stderr.contains(&target.join("debug/gamecraft-cli").display().to_string())
+            && stderr.contains("was built")
+            && stderr.contains("before the newest file it is built from"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("cargo build --locked -p gamecraft-cli"),
+        "the way out: {stderr}"
+    );
+    assert!(
+        !stderr.contains("opens, the world"),
+        "no game was opened with it: {stderr}"
+    );
 }
 
 #[test]

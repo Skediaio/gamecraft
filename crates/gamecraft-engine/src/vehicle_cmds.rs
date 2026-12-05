@@ -3,13 +3,17 @@
 //! wheels and its numbers, or take it off (World commands: the component is document data, and
 //! the running world's physics makes the vehicle again, or drops it, from the next tick), and
 //! `vehicle.inspect`, a play command that reads a vehicle as the last step left it: its speed,
-//! its yaw rate, its input and each wheel's contact, suspension, steering and impulses. Driving
-//! is input: `sim.input` with `throttle`, `steer` and `brake` names the vehicle itself.
+//! its yaw rate, its input, each wheel's contact, suspension, steering and impulses, and who
+//! sits in its seats. Driving is input: `sim.input` with `throttle`, `steer` and `brake` names
+//! the vehicle itself, or a character seated in a driver's seat (seat_cmds.rs has the commands
+//! that seat one).
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
+use crate::seat_cmds::{seats_json, seats_of, seats_param_doc};
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
+use gamecraft_world::limits::{VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M};
 use gamecraft_world::{Component, EntityId, Vehicle, Wheel};
 use serde_json::{Value, json};
 
@@ -68,22 +72,47 @@ fn wheel_json(wheel: &Wheel) -> Value {
     })
 }
 
-/// A vehicle as the answers show it: every field, its wheels in their order.
+/// A vehicle as the answers show it: every field, its wheels and its seats in their order.
 pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
     json!({
         "wheels": vehicle.wheels.iter().map(wheel_json).collect::<Vec<_>>(),
+        "seats": seats_json(vehicle),
         "max_steer_deg": vehicle.max_steer_deg,
         "engine_force_n": vehicle.engine_force_n,
         "brake_force_n": vehicle.brake_force_n,
         "rolling_resistance": vehicle.rolling_resistance,
         "drag": vehicle.drag,
+        "enter_reach_m": vehicle.enter_reach_m,
+        "enter_prompt": vehicle.enter_prompt,
     })
 }
 
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
-     friction_slip, drive, steer}], max_steer_deg, engine_force_n, brake_force_n, \
-     rolling_resistance, drag}";
+     friction_slip, drive, steer}], seats: [{id, role, position, exit, yaw_deg, camera}], \
+     max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
+     enter_prompt}";
+
+/// The parameters every vehicle command takes besides the wheels, with their docs.
+fn seat_params() -> Vec<crate::spec::ParamSpec> {
+    vec![
+        param("seats", T::Array, &seats_param_doc()),
+        param(
+            "enter_reach_m",
+            T::Number,
+            &format!(
+                "How far from a seat a character may be to take it, above 0 to \
+                 {VEHICLE_ENTER_REACH_MAX_M}. Left out, {VEHICLE_ENTER_REACH_DEFAULT_M}."
+            ),
+        )
+        .unit("m"),
+        param(
+            "enter_prompt",
+            T::String,
+            "What a player beside the vehicle is shown for `interact` (which enters it).              Left out, \"Get in\"; empty hides it.",
+        ),
+    ]
+}
 
 /// The entity `p` names, in the world of `world`.
 fn entity_of(p: &Params<'_>, world: &gamecraft_world::World) -> Result<EntityId, CommandError> {
@@ -91,7 +120,7 @@ fn entity_of(p: &Params<'_>, world: &gamecraft_world::World) -> Result<EntityId,
         .ok_or_else(|| bad("missing `entity` (id or name)"))
 }
 
-fn kind(value: &Value) -> &'static str {
+pub(crate) fn kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -231,6 +260,15 @@ fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandE
     if let Some(v) = p.f64("drag")? {
         vehicle.drag = v;
     }
+    if let Some(seats) = seats_of(p)? {
+        vehicle.seats = seats;
+    }
+    if let Some(v) = p.f64("enter_reach_m")? {
+        vehicle.enter_reach_m = v;
+    }
+    if let Some(v) = p.str("enter_prompt")? {
+        vehicle.enter_prompt = v.to_string();
+    }
     Ok(vehicle)
 }
 
@@ -251,7 +289,9 @@ fn add_spec() -> CommandSpec {
          a force that can reach the speed wanted. The entity needs a `body` (body.add), and \
          a shape or a model that is its chassis: put the wheels below it, so its collider \
          does not touch the ground first. A vehicle rests on its springs awake: it never \
-         sleeps. Every number is checked and refused by name with the nearest valid value.",
+         sleeps. Its `seats` are where characters sit (vehicle.enter, and a driver's input \
+         drives it); `enter_reach_m` and `enter_prompt` say how a player beside it gets in. \
+         Every number is checked and refused by name with the nearest valid value.",
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param("wheels", T::Array, WHEELS_PARAM_DOC).required(),
@@ -290,14 +330,21 @@ fn add_spec() -> CommandSpec {
                  force less the rolling resistance, over the drag. Left out, 0.5.",
             )
             .unit("N/(m/s)^2"),
-        ],
+        ]
+        .into_iter()
+        .chain(seat_params())
+        .collect(),
         &format!("{{entity, vehicle: {VEHICLE_SHAPE}}}"),
         json!({"entity": "Crate", "wheels": [
             {"position": [-0.8, 0.0, -1.3], "steer": true},
             {"position": [0.8, 0.0, -1.3], "steer": true},
             {"position": [-0.8, 0.0, 1.3], "drive": true},
             {"position": [0.8, 0.0, 1.3], "drive": true}
-        ], "max_steer_deg": 35, "engine_force_n": 4000, "drag": 40}),
+        ], "max_steer_deg": 35, "engine_force_n": 4000, "drag": 40, "seats": [
+            {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5],
+             "exit": [-1.6, 0.0, -0.5], "camera": {"mode": "first_person"}},
+            {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5]}
+        ]}),
     )
 }
 
@@ -316,8 +363,9 @@ fn set_spec() -> CommandSpec {
     spec(
         "vehicle.set",
         "Set Vehicle",
-        "Changes the vehicle of the entity: a field left out keeps its value. `wheels` \
-         replaces the whole list. While playing, the vehicle is made again on its body where \
+        "Changes the vehicle of the entity: a field left out keeps its value. `wheels` and \
+         `seats` replace the whole list (a seat changed or gone under whoever sits in it stands \
+         that character where it was). While playing, the vehicle is made again on its body where \
          it stands, its wheels' travel forgotten, and goes on with its input; the springs \
          start at rest, so a change of `stiffness` or of the wheels shows from the next sag. \
          Refused for an entity without a vehicle (vehicle.add gives one).",
@@ -353,7 +401,10 @@ fn set_spec() -> CommandSpec {
                 "What holds it back over its speed squared.",
             )
             .unit("N/(m/s)^2"),
-        ],
+        ]
+        .into_iter()
+        .chain(seat_params())
+        .collect(),
         &format!("{{entity, vehicle: {VEHICLE_SHAPE}}}"),
         json!({"entity": "Crate", "max_steer_deg": 30, "brake_force_n": 8000}),
     )
@@ -413,11 +464,13 @@ fn inspect_spec() -> CommandSpec {
          length less the sag), how far it steers (`steer_deg`), the force it pushes with, how \
          fast it slips sideways along its axle (`slip_mps`), how far it has spun \
          (`spin_deg`), and the impulses it gave along its rolling direction and along its \
-         axle in the last step. Before the first step the wheels are not on the ground.",
+         axle in the last step; and its `seats` with whoever sits in each (`occupant`, null \
+         when free). Before the first step the wheels are not on the ground.",
         vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
         "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, position, contact, \
          on, point, normal, suspension_m, steer_deg, force_n, slip_mps, spin_deg, \
-         forward_impulse_ns, side_impulse_ns}]}",
+         forward_impulse_ns, side_impulse_ns}], seats: [{id, role, occupant}], enter_reach_m, \
+         enter_prompt}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -468,6 +521,20 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
     let input = sim
         .vehicle_input(id)
         .map(|input| crate::play_cmds::vehicle_input_json(id.0, input));
+    let occupants = sim.seat_occupants(id);
+    let seats: Vec<Value> = component
+        .map(|v| v.seats.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(index, seat)| {
+            json!({
+                "id": seat.id,
+                "role": seat.role,
+                "occupant": occupants.get(index).copied().flatten().map(|who| who.0),
+            })
+        })
+        .collect();
     Ok(json!({
         "entity": id.0,
         "speed_mps": state.speed_mps,
@@ -475,5 +542,8 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "sleeping": state.sleeping,
         "input": input,
         "wheels": wheels,
+        "seats": seats,
+        "enter_reach_m": component.map(|v| v.enter_reach_m),
+        "enter_prompt": component.map(|v| v.enter_prompt.as_str()),
     }))
 }

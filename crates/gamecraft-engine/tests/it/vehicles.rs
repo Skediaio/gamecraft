@@ -151,6 +151,9 @@ fn vehicle_add_set_and_remove_are_edits_of_the_document() {
                 "brake_force_n": 10000.0,
                 "rolling_resistance": 0.015,
                 "drag": 40.0,
+                "seats": [],
+                "enter_reach_m": 3.0,
+                "enter_prompt": "Get in"
             })
         ),
         "{}",
@@ -241,7 +244,10 @@ fn the_catalog_documents_the_vehicle() {
             "engine_force_n",
             "brake_force_n",
             "rolling_resistance",
-            "drag"
+            "drag",
+            "seats",
+            "enter_reach_m",
+            "enter_prompt"
         ]
     );
     assert!(
@@ -596,7 +602,7 @@ fn a_vehicles_input_is_not_a_characters_and_the_other_way_round() {
         &mut s,
         "sim.input",
         json!({"entity": "Walker", "throttle": 1}),
-        &["`throttle` is a vehicle's input", "a character's input"],
+        &["`throttle`", "driver's seat", "sits in no seat"],
     );
     // An entity that is neither takes nothing.
     s.run(

@@ -472,6 +472,10 @@ impl App {
         if game.take_quit() {
             self.closing = true;
         }
+        // Play again on a menu of the game's: from the document, as its own restart (F5).
+        if game.take_restart() {
+            game.restart();
+        }
         // A screen the game opened by itself (the inventory on `interact`) wants the pointer.
         let free_now = game.pointer_is_free();
         if free_now && self.captured {
@@ -491,7 +495,7 @@ impl App {
             );
         }
         // Whom the camera follows, or why the whole world is framed: told at the first frame
-        // and whenever it changes (F1, a character added or removed, F5).
+        // and whenever it changes (F1, a character added or removed, F6 or F9).
         let follows = game.follows();
         if self.follows.as_ref() != Some(&follows) {
             tell(&follows.to_string());
@@ -683,6 +687,7 @@ impl ApplicationHandler for App {
                     ));
                     game.load_player_mix(None);
                     game.persist_controls(true);
+                    game.persist_quick_saves();
                     game.read_user_settings(crate::web::local_storage_get(
                         crate::web::SETTINGS_KEY,
                     ));
@@ -888,6 +893,7 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     game.load_user_controls();
     game.load_player_mix(args.volume);
     game.persist_controls(true);
+    game.persist_quick_saves();
     game.load_user_settings();
     game.persist_settings(true);
     match args.settings_over(game.session().settings()) {

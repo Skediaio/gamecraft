@@ -54,7 +54,9 @@ const MIN_FACE_DISTANCE_M: f64 = 1e-9;
 const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg (the same \
     facing as a compass bearing: degrees clockwise from north, 0 to 359), pitch_deg (always 0: a \
     character stands upright), roll_deg (0), velocity, grounded, \
-    water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
+    water_depth_m: number | null (the water it stands in), swimming?: true | false (only while its \
+    `character` has a `swim` block: whether it floats in deep water; `design/water.md`), \
+    health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null, parts?: {cover, bolt, selector} (its launcher's held parts; only while it declares \
     them), stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
@@ -97,7 +99,10 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      weapon_down?: {by, raising_s, raise_s} (its weapon is down: by `lowered` on a toggle or \
      by `run` while it runs; `raising_s` is the time until it is up, 0 while it stays down, \
      over the whole `raise_s`; nothing fires until then; only while it is: \
-     `design/held-weapon.md`, *Lowered on a toggle*)]";
+     `design/held-weapon.md`, *Lowered on a toggle*), \
+     seated?: {vehicle, seat, role, throttle, steer, brake} (only while it sits in a seat of a \
+     vehicle: which, and what its input asks of the vehicle, which drives it from a driver's \
+     seat; `design/physics.md`, *Seats*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -109,6 +114,10 @@ const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump,
 const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, \
     position, contact, on, point, normal, suspension_m, steer_deg, force_n, slip_mps, \
     spin_deg, forward_impulse_ns, side_impulse_ns}]}";
+
+/// The notation of a door in `sim.state`, as `door.inspect` shows one.
+const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, \
+    asked_by, held_by}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \
@@ -234,6 +243,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
             let Value::Object(fields) = &mut listed else {
                 return Some(listed);
             };
+            // Whether it swims, only while the document gives its character a `swim` block
+            // (`design/water.md`, *Swimming*).
+            if let Some(swimming) = sim.swimming(id) {
+                fields.insert("swimming".to_owned(), json!(swimming));
+            }
             // The settings of its launcher and its breath, only where there is something to
             // say (a launcher without modes has none, a breath at rest is not kept).
             if let Some(mode) = sim.fire_mode(id) {
@@ -257,6 +271,23 @@ fn characters(sim: &Sim) -> Vec<Value> {
             }
             if let Some(on) = sim.actions_on(id) {
                 fields.insert("actions".to_owned(), json!(on));
+            }
+            // Only while it sits in a seat: the vehicle, the seat and what it asks of it.
+            if let Some(seated) = sim.seated(id)
+                && let Some((seat, _)) = crate::seat_cmds::seated(sim, id)
+            {
+                let input = sim.input(id);
+                fields.insert(
+                    "seated".to_owned(),
+                    json!({
+                        "vehicle": seated.vehicle.0,
+                        "seat": seat.id,
+                        "role": seat.role,
+                        "throttle": input.map_or(0.0, |i| i.throttle),
+                        "steer": input.map_or(0.0, |i| i.steer),
+                        "brake": input.map_or(0.0, |i| i.brake),
+                    }),
+                );
             }
             // The weapons it carries: the slot in the hands (the simulation's word once a
             // switch moved it), the switch under way and the rounds left in each slot.
@@ -324,22 +355,10 @@ fn characters(sim: &Sim) -> Vec<Value> {
             }
             // Only while its `health` has an `incapacitation` block that is on and it went
             // down: since when, who downed it, how long it has (null: stabilised), and when
-            // and of what it died.
-            if let Some(downed) = sim.downed(id)
-                && let Value::Object(fields) = &mut listed
-            {
-                fields.insert("down_since_tick".to_owned(), json!(downed.since_tick));
-                fields.insert("downed_by".to_owned(), json!(downed.who));
-                if let Some((tick, cause)) = downed.death {
-                    fields.insert(
-                        "died".to_owned(),
-                        json!({"tick": tick, "cause": cause.name()}),
-                    );
-                } else {
-                    fields.insert(
-                        "down_dies_in_s".to_owned(),
-                        json!(downed.dies_in_s(sim.tick())),
-                    );
+            // and of what it died ([`downed_fields`]).
+            if let Value::Object(fields) = &mut listed {
+                for (key, value) in downed_fields(sim, id).into_iter().flatten() {
+                    fields.insert(key.to_owned(), value);
                 }
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
@@ -674,7 +693,7 @@ fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: 
     session.play_mut().marks = marks;
 }
 
-fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+pub(crate) fn step_ticks(p: Params<'_>) -> Result<u32, CommandError> {
     let max = u64::from(MAX_STEP_TICKS);
     let max_s = max / u64::from(TICK_HZ);
     let ticks = match (p.u64("ticks")?, p.f64("seconds")?) {
@@ -702,7 +721,11 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         (None, None) => 1,
     };
-    let ticks = u32::try_from(ticks).unwrap_or(MAX_STEP_TICKS);
+    Ok(u32::try_from(ticks).unwrap_or(MAX_STEP_TICKS))
+}
+
+fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let ticks = step_ticks(p)?;
     let sim = running(session)?;
     needs_ground(sim.world(), "the simulation can step")?;
     let start = sim.tick();
@@ -828,7 +851,10 @@ fn input_spec() -> CommandSpec {
         `treating` event, and `sim.state` lists it under the one treated and under the treater. \
         A vehicle, an entity with a `vehicle` component, takes `throttle`, `steer` and `brake` \
         instead, by its own id, and none of the character's fields: they hold until replaced, \
-        like a character's (design/physics.md, Vehicles).",
+        like a character's (design/physics.md, Vehicles). A character seated in a driver's \
+        seat (vehicle.enter) takes the three as well, beside its own fields: they drive that \
+        vehicle, added to its own input, and go when it leaves the seat; one on foot or in \
+        another seat is refused them, by name (design/physics.md, Seats).",
         vec![
             param("entity", T::Entity, "The character or the vehicle: its id or name.").required(),
             param(
@@ -839,18 +865,19 @@ fn input_spec() -> CommandSpec {
             param(
                 "throttle",
                 T::Number,
-                "Of a vehicle: the engine, -1 (reverse) to 1 (full force).",
+                "Of a vehicle, or of a character seated in a driver's seat: the engine, -1 \
+                 (reverse) to 1 (full force).",
             ),
             param(
                 "steer",
                 T::Number,
-                "Of a vehicle: the steering wheels, -1 (right) to 1 (left), times the vehicle's \
-                 `max_steer_deg`.",
+                "Of a vehicle, or of a seated driver: the steering wheels, -1 (right) to 1 \
+                 (left), times the vehicle's `max_steer_deg`.",
             ),
             param(
                 "brake",
                 T::Number,
-                "Of a vehicle: the brakes, 0 (off) to 1 (full force).",
+                "Of a vehicle, or of a seated driver: the brakes, 0 (off) to 1 (full force).",
             ),
             param(
                 "right",
@@ -1258,15 +1285,8 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             entity.name
         )));
     }
-    if let Some(field) = ["throttle", "steer", "brake"]
-        .into_iter()
-        .find(|field| p.has(field))
-    {
-        return Err(bad(format!(
-            "`{field}` is a vehicle's input, for an entity with a `vehicle` component; entity \
-             {id} takes a character's input"
-        )));
-    }
+    // A character's `throttle`, `steer` and `brake` drive the vehicle of the driver's seat it
+    // sits in: the simulation refuses them, by name, for one on foot or in another seat.
     // What is refused comes before anything changes: the input and the treatment of one
     // command are applied together or not at all. The treatment is checked against the
     // input this command is about to store (a character asked to walk here treats nobody),
@@ -1346,6 +1366,16 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             )));
         }
         record.pitch_deg = v;
+    }
+    // What a seated driver asks of its vehicle; the simulation checks it against its seat.
+    for (name, field) in [
+        ("throttle", &mut record.throttle),
+        ("steer", &mut record.steer),
+        ("brake", &mut record.brake),
+    ] {
+        if let Some(v) = p.f64(name)? {
+            *field = v;
+        }
     }
     if let Some(v) = p.bool("fire")? {
         record.fire = v;
@@ -1558,7 +1588,7 @@ fn listen_spec() -> CommandSpec {
          (`arrive_tick`, `arrive_offset_s`), from how far and from where. A window plays \
          what the ear hears while it follows nobody (design/sound.md). `at: null` takes the \
          ear away. The ear is nobody's: nothing sounds from it, no behaviour acts on what it \
-         hears and no trigger fires for it; it is in no state hash and no journal. In a world \
+         hears and no trigger fires for it; the journal records its position, which is outside the state hash. In a world \
          without `sound` settings it is kept and hears nothing, as everybody does.",
         vec![
             param(
@@ -1585,6 +1615,26 @@ fn listen(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(json!({ "at": at, "tick": sim.tick() }))
 }
 
+/// What `sim.state` and `gm.overview` list for a character whose `health` has an
+/// `incapacitation` block that is on and that went down: since when it is down, who downed
+/// it, and how long it has before it dies (null while it is stabilised, nothing of its wounds
+/// bleeding) or, once it died, when and of what (`design/ballistics.md`, *Down, revive and
+/// die*). `None` for a character with no such record (on its feet, or dead at once in a world
+/// without the block).
+pub(crate) fn downed_fields(sim: &Sim, id: EntityId) -> Option<Vec<(&'static str, Value)>> {
+    let downed = sim.downed(id)?;
+    let mut fields = vec![
+        ("down_since_tick", json!(downed.since_tick)),
+        ("downed_by", json!(downed.who)),
+    ];
+    if let Some((tick, cause)) = downed.death {
+        fields.push(("died", json!({"tick": tick, "cause": cause.name()})));
+    } else {
+        fields.push(("down_dies_in_s", json!(downed.dies_in_s(sim.tick()))));
+    }
+    Some(fields)
+}
+
 fn state_spec() -> CommandSpec {
     spec(
         "sim.state",
@@ -1594,7 +1644,8 @@ fn state_spec() -> CommandSpec {
          down one at while it runs, what it has bled, the zones a tourniquet is on and the \
          treatment being applied to it; a launcher's `magazine` names the round it fires next), \
          the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
-         vehicle.inspect reads one), the rigid bodies \
+         vehicle.inspect reads one), the doors (how far the panel has turned, whether it is \
+         on its way, who asked and who holds it; door.inspect reads one), the rigid bodies \
          (pose, velocity, sleeping), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
@@ -1615,7 +1666,7 @@ fn state_spec() -> CommandSpec {
         ],
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
-             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], bodies: [{BODY_DOC}], problems: \
+             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
              [sentences], problems_omitted?, \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
@@ -1656,6 +1707,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "time_s": sim.time_s(),
         "characters": characters(sim),
         "vehicles": crate::vehicle_cmds::vehicles_json(sim)?,
+        "doors": crate::door_cmds::doors_json(sim)?,
         "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
         "loose": crate::parts_cmds::loose_json(sim),

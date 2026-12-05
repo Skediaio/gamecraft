@@ -715,6 +715,120 @@ fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
     assert!(s.finish());
 }
 
+/// Whether the widget of `kind` bound to `bind` is drawn in a `hud.state` answer.
+fn drawn(state: &Value, kind: &str, bind: &str) -> bool {
+    state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == kind && w["bind"] == bind)
+        .is_some_and(|w| w["drawn"] == json!(true))
+}
+
+#[test]
+fn view_render_draws_a_score_and_a_notice_from_scripts() {
+    let dir = Temp::new("hud-scripts");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-write-root",
+            &root,
+            "--automation-read-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    // The HUD demo pack: its scripts count the hits in a variable and show a notice at the
+    // start (`examples/hud-demo/README.md`).
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-demo");
+    copy_tree(&demo, &dir.path("hud-demo"));
+    s.ok("project.open", json!({"path": "hud-demo"}));
+    let state = |s: &mut Server| s.ok("hud.state", json!({"for": "Shooter", "profile": "sparse"}));
+    // Nothing played: the score is null (not drawn) and no notice shows.
+    let before = state(&mut s);
+    assert_eq!(before["notices"], json!([]), "{before}");
+    assert!(!drawn(&before, "text", "var.hits"), "{before}");
+    // The start shows the welcome notice in the objective colour; the shots that hit the crate
+    // (aimed down at it) are counted by the `count-hits` script.
+    s.ok("sim.start", json!({}));
+    let started = state(&mut s);
+    assert_eq!(
+        started["notices"][0]["text"],
+        json!("Search the supply crate ahead of you.")
+    );
+    assert_eq!(started["notices"][0]["role"], json!("objective"));
+    assert!(!drawn(&started, "text", "var.hits"), "{started}");
+    s.ok(
+        "sim.input",
+        json!({"entity": "Shooter", "fire": true, "pitch_deg": -45}),
+    );
+    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
+    s.ok(
+        "sim.input",
+        json!({"entity": "Shooter", "fire": false, "pitch_deg": 0}),
+    );
+    s.ok("sim.step", json!({"ticks": 10, "hash": false}));
+    let played = state(&mut s);
+    let score = played["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == "var.hits")
+        .unwrap_or_else(|| panic!("no score widget in {played}"));
+    assert!(score["value"].as_f64().unwrap() >= 1.0, "{score}");
+    assert_eq!(
+        score["text"],
+        json!(format!("HITS {}", score["value"].as_f64().unwrap() as u64))
+    );
+    assert!(drawn(&played, "text", "var.hits"), "{played}");
+    let notices = played["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == "notices")
+        .unwrap();
+    assert_eq!(notices["drawn"], json!(true), "{notices}");
+    assert_eq!(
+        notices["lines"][0]["text"],
+        json!("Search the supply crate ahead of you.")
+    );
+    let params = |hud: Option<&str>, file: &str| {
+        let mut p = json!({"width": 1280, "height": 720, "path": file,
+                           "follow": {"entity": "Shooter", "view": "first_person"}});
+        if let Some(hud) = hud {
+            p["hud"] = json!(hud);
+        }
+        p
+    };
+    let plain = s.reply("view.render", params(None, "plain.png"));
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    let with = s.reply("view.render", params(Some("sparse"), "with.png"));
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (plain, with) = (pic("plain.png"), pic("with.png"));
+    // The score at the top left and the notice at the top centre are drawn over the world.
+    assert!(
+        differing(&plain, &with, (20, 15, 220, 45)) > 50,
+        "the score"
+    );
+    assert!(
+        differing(&plain, &with, (300, 62, 980, 95)) > 200,
+        "the notice"
+    );
+    // The still, for a person to look at.
+    if let Some(out) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::copy(dir.path("with.png"), out.join("hud-scripts.png")).unwrap();
+    }
+    assert!(s.finish());
+}
+
 #[test]
 fn view_render_draws_the_inventory_screen_over_the_picture() {
     let dir = Temp::new("inventory-screen");
@@ -1175,6 +1289,93 @@ fn dimmed(
         }
     }
     n
+}
+
+/// The controls in Dutch at 150 % (`design/ui.md`): the longest labels of the engine's
+/// actions with their keys, whole: on one line, or wrapped with the keys on the line below.
+/// Two stills for a person to look at: the top of the list and its end.
+#[test]
+fn view_render_draws_the_controls_in_dutch_at_150_percent_whole() {
+    let dir = Temp::new("controls-nl-150");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-write-root",
+            &root,
+            "--automation-read-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-demo");
+    copy_tree(&demo, &dir.path("hud-demo"));
+    s.ok("project.open", json!({"path": "hud-demo"}));
+    s.ok("sim.start", json!({}));
+    s.ok("ui.setting", json!({"lang": "nl-BE", "ui_scale": 1.5}));
+    let plain = s.reply(
+        "view.render",
+        json!({"width": 1280, "height": 720, "path": "plain.png"}),
+    );
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    let shown = s.ok("ui.open", json!({"screen": "pause"}));
+    assert_eq!(shown["screen"], "pause");
+    assert_eq!(shown["settings"]["lang"], json!("nl-BE"), "{shown}");
+    assert_eq!(shown["settings"]["ui_scale"], json!(1.5), "{shown}");
+    let actions = shown["actions"].as_array().unwrap().len();
+    assert!(actions >= 60, "{actions} actions");
+    // The engine's words in Dutch, nothing else.
+    for action in shown["actions"].as_array().unwrap() {
+        assert!(
+            action["label"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .all(|c| c.is_ascii() || 'ä' <= c),
+            "{}",
+            action["label"]
+        );
+    }
+    fn still(s: &mut Server, file: &str) -> serde_json::Value {
+        s.reply(
+            "view.render",
+            json!({"width": 1280, "height": 720, "path": file, "ui": "pause"}),
+        )
+    }
+    let top = still(&mut s, "top.png");
+    assert_eq!(top["ok"], true, "{top}");
+    assert_eq!(top["result"]["ui"]["screen"], json!("pause"));
+    assert_eq!(top["result"]["problems"], json!([]), "{top}");
+    // The end of the list: scrolled past its last row (the longest labels, with their keys).
+    s.ok("ui.act", json!({"op": "scroll", "by": actions as u64}));
+    let state = s.ok("ui.state", json!({}));
+    assert!(state["scroll"].as_u64().unwrap_or(0) > 0, "{state}");
+    let end = still(&mut s, "end.png");
+    assert_eq!(end["ok"], true, "{end}");
+    assert_eq!(end["result"]["problems"], json!([]), "{end}");
+    assert!(
+        end["result"]["ui"]["drawn"].as_u64().unwrap_or(0) >= 1,
+        "{end}"
+    );
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    // The controls column (the third, 8 % in from the right edge) shows other rows at the
+    // end of the list than at its top.
+    let moved = differing(&pic("top.png"), &pic("end.png"), (840, 150, 1170, 650));
+    assert!(moved > 2000, "{moved} pixels differ between the two stills");
+    assert!(s.finish());
+    // The stills, for a person to look at: in `GAMECRAFT_OUT_DIR`, else the work's evidence
+    // folder next to the checkout (outside git).
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/controls-nl-150-evidence"),
+        PathBuf::from,
+    );
+    if std::fs::create_dir_all(&out).is_ok() {
+        let _ = std::fs::copy(dir.path("top.png"), out.join("controls-nl-150-top.png"));
+        let _ = std::fs::copy(dir.path("end.png"), out.join("controls-nl-150-end.png"));
+    }
 }
 
 #[test]

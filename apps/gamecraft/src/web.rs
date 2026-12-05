@@ -34,10 +34,10 @@ pub fn local_storage_get(key: &str) -> Option<String> {
 pub fn local_storage_set(key: &str, text: &str) -> Result<(), String> {
     let storage = web_sys::window()
         .and_then(|w| w.local_storage().ok().flatten())
-        .ok_or("this page has no local storage to keep the controls in")?;
+        .ok_or("this page has no local storage")?;
     storage.set_item(key, text).map_err(|e| {
         format!(
-            "the page's local storage cannot keep the controls: {}",
+            "the page's local storage could not keep the data: {}",
             describe(&e)
         )
     })
@@ -370,10 +370,11 @@ pub async fn load_sounds() -> Option<(gamecraft_project::Sounds, Vec<(String, Ve
 }
 
 /// The world of `?world=<url>`, else the world file of the game bundled in the page's folder
-/// (the marker beside the page, as `cargo xtask export --target web` writes it: a world file
-/// with its `assets/`, which is what the page opens), else the example world. Also gives the
-/// bundled game's name, for the page's title. A bundled file becomes the page's world URL
-/// (`world_url`), so its assets and its ground are looked for beside it.
+/// (the marker the page's head names, `bundled::page_marker`, as `cargo xtask export --target
+/// web` writes it: a world file with its `assets/`, which is what the page opens), else the
+/// example world. Also gives the bundled game's name, for the page's title. A bundled file
+/// becomes the page's world URL (`world_url`), so its assets and its ground are looked for
+/// beside it.
 pub async fn load_world() -> Result<(World, Option<String>), String> {
     let Some(url) = query("world") else {
         return match bundled_world().await? {
@@ -399,13 +400,18 @@ struct Bundled {
     file: String,
 }
 
-/// The game bundled in the page's folder: its marker, fetched from beside the page
-/// (`crate::bundled::page_folder`), and the URL of the world file it names. `Ok(None)` when the
-/// folder holds no marker (an answer other than 200); a marker that is there and cannot be read
-/// or parsed is an error naming it.
+/// The game bundled in the page's folder: the marker its head names
+/// (`crate::bundled::page_marker`), beside the page. `Ok(None)` when the page names none: the
+/// window's own page bundles no game, and it asks for nothing, since a request for a marker
+/// that is not there would be a 404 in the browser's console. A marker that is named and cannot
+/// be fetched, read or parsed is an error naming it: the bundle is broken, and it is told,
+/// never skipped as if it were not a bundle.
 async fn bundled_world() -> Result<Option<Bundled>, String> {
+    let Some(marker) = crate::bundled::page_marker() else {
+        return Ok(None);
+    };
     let base = crate::bundled::page_folder();
-    let url = format!("{base}{}", crate::bundled::MARKER);
+    let url = format!("{base}{marker}");
     let window = web_sys::window().ok_or("the page has no window")?;
     let response = JsFuture::from(window.fetch_with_str(&url))
         .await
@@ -419,7 +425,12 @@ async fn bundled_world() -> Result<Option<Bundled>, String> {
         .dyn_into()
         .map_err(|_| format!("fetching {url} gave no response"))?;
     if !response.ok() {
-        return Ok(None);
+        return Err(format!(
+            "the page starts the game of the bundle {url}, which the server answered with {} \
+             {}: the bundle is incomplete; export the game again",
+            response.status(),
+            response.status_text()
+        ));
     }
     let text = response
         .text()

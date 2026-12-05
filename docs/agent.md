@@ -203,12 +203,42 @@ built, saved and changed with commands like everything else.
   `vehicle.remove {entity: "Car"}` takes the wheels away. Its speed on the straight is the
   closed form of the engine's force, the drag and the rolling resistance, and its turn the
   bicycle model's radius (`design/physics.md`, *Vehicles*). The wheels are not drawn yet.
+- **Seats** are data of the vehicle: `vehicle.set {entity: "Car", seats: [{id: "driver", role:
+  "driver", position: [-0.4, 0.1, -0.5], exit: [-1.6, 0, -0.5]}, {id: "passenger", position:
+  [0.4, 0.1, -0.5], exit: [1.6, 0, -0.5]}]}` (in the entity's own frame: where a seated
+  character's base goes and where it gets out; a seat may carry a `camera` block for the player
+  seated there). While playing, `vehicle.enter {entity: "Scout", vehicle: "Car"}` seats a
+  character within the vehicle's `enter_reach_m` (3 m) in the nearest free seat, or in the one
+  `seat` names; from then it rides with the vehicle, and in the driver's seat
+  `sim.input {entity: "Scout", throttle: 1}` drives it (added to the vehicle's own input; a
+  passenger's is refused). `vehicle.exit {entity: "Scout"}` puts it on the seat's `exit` point or
+  the nearest free ground beside it. `entered` and `exited` are events for triggers, and a seated
+  character is `seated` in `sim.state`. `ai.drive {entity: "Scout", to: [40, -60], speed_mps: 8}`
+  steers a seated driver's vehicle to a point by pure pursuit and `ai.inspect` shows the order
+  (`arrived`, `distance_m`); `to` left out ends it (`design/physics.md`, *Seats*; `design/ai.md`,
+  *Driving*).
+- **A door** is a `door` component on an entity whose solid box `shape` is the panel:
+  `door.add {entity: "Door", open_s: 0.6, key: "Brass key"}` (the entity's pose is the closed
+  pose; the key is an item). Closed, it blocks walking, sight and shots as its box does; open,
+  the way is free, and the navigation mesh places a link through it that a patrol's path
+  takes when the door is not locked (the patrol opens it and walks through). `door.open
+  {entity: "Door", who: "Scout"}` swings it open over `open_s` seconds (`who` is a character
+  within 2 m: the `door_opened` event names it), `door.close` swings it back (never on a
+  character standing in the doorway: refused, naming the character), `door.lock
+  {entity: "Door"}` and `door.unlock {entity: "Door"}` keep it, `door.inspect` reads how far
+  the panel has turned, and a character's `interact` toggles it. A locked door refuses
+  `door.open` naming its key and raises `door_locked_refused`; a trigger can hear
+  `door_opened`, `door_closed` and `door_locked_refused` (`$who`, `$target`) and run the door
+  commands (`design/navigation.md`, *Doors*).
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
-  `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?}` puts a
-  line in `sim.state` while playing; `to` is a character or `tag:<tag>` (`tag:player`), and
-  `sim.state {for: "Player"}` lists only what that player sees. In a trigger its `text` may hold `{var:name}`, `{who}` and
-  `{target}`: `"{var:enemies_left} left"`.
+  `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?, role?}` puts a
+  line in `sim.state` while playing, and a notice on the players' HUD (`hud.state {for}` lists
+  it with the time it has left; `role` `objective` or `warning` colours it); `to` is a character
+  or `tag:<tag>` (`tag:player`), and `sim.state {for: "Player"}` lists only what that player
+  sees. In a trigger its `text` may hold `{var:name}`, `{who}` and `{target}`:
+  `"{var:enemies_left} left"`. A HUD widget may bind `var.<name>`, so a variable a script sets
+  is the game's score on the screen (`design/hud.md`, *Bindings*).
 - **Timers.** `timer.add {id, duration_s}` names a countdown; `timer.start {id}` starts it while
   playing and a `timer` event happens when it runs out; `timer.stop {id}` stops it. `sim.state`
   lists each with `remaining_s`.
@@ -380,6 +410,10 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   max_depth_m}` or the id or name of a character (its radius, height and slope). Left out, it is
   the default character: stairs of 0.35 m are climbed, ground up to 45 degrees is walked, water
   up to 1.5 m is waded, the top of a wall or a table is walked on when it is wide enough.
+- A character whose `character` has `"swim": {"enabled": true}` swims: `nav.path {agent: "its
+  name"}` or `agent {swim: true}` crosses water deeper than 1.5 m, the surface is walkable to it
+  where it floats, the answer's `swim_m` says how many metres of the way are swum, and a patrol
+  walks into the water and out again by itself (`sim.state` says `swimming: true` meanwhile).
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
   touches that tile. `nav.build {cells, cell_size_m}` does the work ahead of time for cells of
   the project (`{tiles, built, kept, ms}`), `nav.info` says what is kept and each tile's hash.
@@ -516,8 +550,8 @@ uses (the packs in load order with their assets and records, `credits.txt` from
 and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
 static folder whose page opens the world file in the browser. The game's name and version are
 its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
-`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page, is what
-makes the window start the game instead of the example world
+`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page (which names it in
+its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
 
 ## Projectiles and behaviour

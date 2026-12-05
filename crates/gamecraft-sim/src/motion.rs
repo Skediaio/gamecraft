@@ -2,10 +2,19 @@
 //! limit, solids, other characters, ground, a vault in progress, and where a lean and a
 //! rise stop at what is solid. Pure functions of their arguments, so every platform gives
 //! the same bits.
+//!
+//! Water is in two places. A character whose feet are under the surface wades, slower by
+//! depth, and one without a `swim` block is refused by water deeper than it wades
+//! ([`crate::water`]). One with the block on swims instead: in water deeper than it wades the
+//! surface is ground to it, at the level its body hangs ([`Surroundings::float_level`]): it
+//! follows the surface and not the bed, lands on it after a fall, moves at its swimming
+//! speed ([`swimming_velocity`]), stands up as it goes whatever stance it asks for (as a body
+//! on a vault does: a crouch or a lie is ignored until it is out), jumps not, and is refused
+//! by no water ([`Surroundings::deep_water`]).
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Character, EntityId, HeightField};
+use gamecraft_world::{Character, EntityId, HeightField, Swim};
 use std::cell::Cell;
 
 use crate::avoid::{Disc, out_of_disc};
@@ -106,6 +115,49 @@ pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
     }
 }
 
+/// The way (x, z) an input points a character: along its facing and sideways, the
+/// `(forward, right)` pair clamped to the unit disc; or along `course` (a unit vector) when
+/// it is steered that way. Finite input stays finite; a course that is not finite is not a
+/// course.
+fn steered(input: &Input, course: Option<(f64, f64)>) -> (f64, f64) {
+    let (forward, right) = clamp_to_disc(input.forward, input.right);
+    let f = yaw_forward(input.yaw_deg);
+    // The facing turned 90 degrees clockwise seen from above.
+    let (rx, rz) = (-f.z, f.x);
+    // A unit-disc combination of two orthonormal vectors: each part is at most 1, so the
+    // product with a finite speed stays finite.
+    match course {
+        Some((cx, cz)) if cx.is_finite() && cz.is_finite() => (cx, cz),
+        _ => (f.x * forward + rx * right, f.z * forward + rz * right),
+    }
+}
+
+/// The share of its speed a character's legs still give: 1 for a share that is not a number
+/// (a sound pair of legs), at most 1.
+fn legs_share(legs: f64) -> f64 {
+    let legs = if legs.is_finite() { legs } else { 1.0 };
+    legs.clamp(0.0, 1.0)
+}
+
+/// The horizontal velocity (x, z) of a character that swims with the block `swim`: its
+/// swimming speed along the way its input points (or its course), times the share its legs
+/// still give. Running and the pace are not its while it swims: `speed_mps` is what it has.
+pub(crate) fn swimming_velocity(
+    input: &Input,
+    swim: &Swim,
+    legs: f64,
+    course: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let (dx, dz) = steered(input, course);
+    let speed = swim.speed_mps * legs_share(legs);
+    let (vx, vz) = (dx * speed, dz * speed);
+    if vx.is_finite() && vz.is_finite() {
+        (vx, vz)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 /// The horizontal velocity (x, z) an input asks of a character in the posture `posture`: its
 /// walking speed times the posture's share of it and times the input's `pace` (a share of the
 /// walking speed, [`crate::pace`]; the whole walk when it is not a number), or its running
@@ -120,16 +172,7 @@ pub(crate) fn wanted_velocity(
     legs: f64,
     course: Option<(f64, f64)>,
 ) -> (f64, f64) {
-    let (forward, right) = clamp_to_disc(input.forward, input.right);
-    let f = yaw_forward(input.yaw_deg);
-    // The facing turned 90 degrees clockwise seen from above.
-    let (rx, rz) = (-f.z, f.x);
-    // A unit-disc combination of two orthonormal vectors: each part is at most 1, so the
-    // product with a finite speed stays finite.
-    let (dx, dz) = match course {
-        Some((cx, cz)) if cx.is_finite() && cz.is_finite() => (cx, cz),
-        _ => (f.x * forward + rx * right, f.z * forward + rz * right),
-    };
+    let (dx, dz) = steered(input, course);
     let legs = if legs.is_finite() { legs } else { 1.0 };
     // As stored, the pace is within the ladder; anything else (which cannot be stored, but a
     // body is safe) is the whole walk, or the nearer end of the ladder.
@@ -265,7 +308,7 @@ impl Surroundings<'_> {
     /// The ground under `x`, `z` for feet that can reach up to `reach`: the highest of the
     /// terrain and the tops of boxes and cylinders containing the point whose top is at most
     /// `reach`; [`FALL_FLOOR_M`] when there is none.
-    fn ground(&self, x: f64, z: f64, reach: f64) -> f64 {
+    pub(crate) fn ground(&self, x: f64, z: f64, reach: f64) -> f64 {
         let mut best = self.terrain(x, z);
         for solid in self.around(x, z, 0.0) {
             if let Some(top) = solid.support_top(x, z)
@@ -285,7 +328,7 @@ impl Surroundings<'_> {
     /// stays inside the square's inner edge. A character placed deep inside something large
     /// is carried beyond it; then the pass starts again from `start` with the square grown as
     /// far as it was carried (at most [`MAX_REACHES`] times, then over every solid).
-    fn push_out(
+    pub(crate) fn push_out(
         &self,
         start: [f64; 2],
         feet: f64,
@@ -374,14 +417,39 @@ impl Surroundings<'_> {
         }
     }
 
-    /// Whether the step from (`x0`, `z0`), feet at `y0`, to (`x`, `z`) enters water too deep to
+    /// The depth of the water at (`x`, `z`) over the ground `ground` when it is deeper than a
+    /// character wades ([`refused`]): the water a character with a `swim` block floats in.
+    /// `None` on dry or wadeable ground, and in a world without water.
+    fn deep(&self, x: f64, z: f64, ground: f64) -> Option<f64> {
+        if self.water.is_empty() {
+            return None;
+        }
+        self.water
+            .depth_at(x, z, ground)
+            .filter(|d| refused(Some(*d)))
+    }
+
+    /// Where a character with the `swim` block on floats over (`x`, `z`), the ground under
+    /// which is `ground`: the surface of the water there less its `float_depth_m`, when the
+    /// water is deeper than it wades; `None` on dry or wadeable ground. The water is ground to
+    /// it at that level: higher than the bed wherever the water is deeper than it hangs.
+    fn float_level(&self, x: f64, z: f64, ground: f64, swim: &Swim) -> Option<f64> {
+        self.deep(x, z, ground)
+            .map(|depth| ground + depth - swim.float_depth_m)
+    }
+
+    /// Whether the step from `from` to `to` (positions, feet on y) enters water too deep to
     /// wade: the character was on dry or wadeable ground and the ground under the place it
     /// would step to lies more than [`crate::water::WADE_MAX_DEPTH_M`] under the surface. A
-    /// character already in deep water may move (to get out).
-    fn deep_water(&self, x0: f64, z0: f64, y0: f64, x: f64, z: f64, y: f64) -> bool {
-        if self.water.is_empty() {
+    /// character already in deep water may move (to get out). One that swims (`swim`, its
+    /// block on) is never refused: the surface takes its weight, as the ground takes a step,
+    /// and it floats up to the level its body hangs at in that tick.
+    fn deep_water(&self, from: [f64; 3], to: [f64; 3], swim: Option<&Swim>) -> bool {
+        if self.water.is_empty() || swim.is_some() {
             return false;
         }
+        let [x0, y0, z0] = from;
+        let [x, y, z] = to;
         if refused(self.water.depth_at(x0, z0, y0)) {
             return false;
         }
@@ -392,7 +460,7 @@ impl Surroundings<'_> {
     /// How far a character whose circle is at `p`, its feet at `feet` and its body `now`
     /// tall may rise on its way to `wanted` tall: the upright share the lowest ceiling its
     /// head would come under allows, `None` when nothing is in the way.
-    fn room(
+    pub(crate) fn room(
         &self,
         p: [f64; 2],
         feet: f64,
@@ -988,6 +1056,20 @@ impl Surroundings<'_> {
         discs: &[Disc],
     ) -> Stepped {
         let [x0, y0, z0] = state.position;
+        // The `swim` block of the character, on: `None` for every character without one or
+        // with it off, which never floats and is refused by deep water as it always was.
+        let swim = character.swim.as_ref().filter(|s| s.enabled);
+        // Whether the character is in deep water here, floating or about to land on it: the
+        // water over the ground under it is deeper than it wades, and its feet are within a
+        // step above the level it hangs at. A look at the ground only a swimmer in a world
+        // with water pays for.
+        let afloat = swim
+            .filter(|_| !self.water.is_empty())
+            .and_then(|swim| {
+                let ground = self.ground(x0, z0, y0 + STEP_HEIGHT_M);
+                self.float_level(x0, z0, ground, swim)
+            })
+            .is_some_and(|float| y0 <= float + STEP_HEIGHT_M);
         // The posture first: it sets this tick's height, speed and what the character may do.
         // A character without an input (one that is down) keeps the posture it has. The eye
         // the posture puts must stay out of what is solid, from where the body faces this
@@ -1013,9 +1095,11 @@ impl Surroundings<'_> {
                 (Some(room), Some(leg)) => Some(room.min(leg)),
                 (room, leg) => room.or(leg),
             };
-            // A vaulting body stands up as it goes, whatever stance it is asked for.
+            // A vaulting body stands up as it goes, whatever stance it is asked for; so does
+            // one in deep water: it cannot crouch or lie down while it swims. Ignored, as for
+            // a vault (not refused): the stance it asks for counts again on the shore.
             let over;
-            let asked: &Input = if body.vaulting.is_some() {
+            let asked: &Input = if body.vaulting.is_some() || afloat {
                 over = Input {
                     stance: Stance::Stand,
                     stance_height: 1.0,
@@ -1048,11 +1132,18 @@ impl Surroundings<'_> {
             );
         }
         let posture = body.posture;
+        // Afloat, the character swims: its swimming speed along the way it faces or is
+        // steered, whatever it asks about running or its pace; and it jumps not.
         let (rotation_y_deg, (vx, vz), jump) = match input {
             Some(i) => (
                 i.yaw_deg,
-                wanted_velocity(i, character, &posture, body.limbs.speed_share(), course),
-                i.jump && posture.may_run(),
+                match swim.filter(|_| afloat) {
+                    Some(swim) => swimming_velocity(i, swim, body.limbs.speed_share(), course),
+                    None => {
+                        wanted_velocity(i, character, &posture, body.limbs.speed_share(), course)
+                    }
+                },
+                i.jump && posture.may_run() && !afloat,
             ),
             None => (state.rotation_y_deg, (0.0, 0.0), false),
         };
@@ -1081,7 +1172,12 @@ impl Surroundings<'_> {
                 push: None,
             };
         }
-        let (vx, vz) = self.wading(x0, z0, y0, vx, vz);
+        // The water a wading character stands in slows it; a swimmer's speed is its own.
+        let (vx, vz) = if afloat {
+            (vx, vz)
+        } else {
+            self.wading(x0, z0, y0, vx, vz)
+        };
         let mut grounded = state.body.grounded;
         let mut vy = state.body.velocity[1];
         let mut y = y0;
@@ -1102,7 +1198,7 @@ impl Surroundings<'_> {
         // Horizontal: the wanted step, deep water, the slope limit, the solids, a step up onto
         // what the circle meets when a solid holds the character back, the edge of the world.
         let (mut x, mut z) = self.clamp_horizontal(x0 + vx * DT, z0 + vz * DT);
-        if self.deep_water(x0, z0, y0, x, z, y) {
+        if self.deep_water([x0, y0, z0], [x, y, z], swim) {
             (x, z) = (x0, z0);
         }
         if grounded && self.slope_blocks((x0, z0), (x, z), y, character.max_slope_deg) {
@@ -1141,7 +1237,21 @@ impl Surroundings<'_> {
         if !discs.is_empty() {
             place = self.among(place, y, character, &posture, discs);
         }
-        let (x, z) = self.clamp_horizontal(place[0], place[1]);
+        let (mut x, mut z) = self.clamp_horizontal(place[0], place[1]);
+        // A swimmer does not climb a bank: ground more than a step above the level it floats
+        // at is a wall to it, as a steep rise is to a walker. It swims on along the bank to
+        // where the shore is low enough to get out. (Deep water ahead is not a bank: it floats
+        // there, whatever the bed does.)
+        if afloat
+            && (x, z) != (x0, z0)
+            && self.ground(x, z, y0 + STEP_HEIGHT_M) > y0 + STEP_HEIGHT_M
+            && self
+                .deep(x, z, self.ground(x, z, y0 + STEP_HEIGHT_M))
+                .is_none()
+        {
+            x = x0;
+            z = z0;
+        }
 
         // Ground: follow it, land on it, or leave it. A lying body's head end is ahead of its
         // feet: the ground under it counts too, less the eye's height over the feet and the
@@ -1150,7 +1260,7 @@ impl Surroundings<'_> {
         // top its circle still rests on into what would push it below.
         let under = self.ground(x, z, y0.max(y) + STEP_HEIGHT_M);
         let reach = posture.reach(character);
-        let ground = if reach > 0.0 {
+        let mut ground = if reach > 0.0 {
             let f = yaw_forward(rotation_y_deg);
             let under_head =
                 self.ground(x + f.x * reach, z + f.z * reach, y0.max(y) + STEP_HEIGHT_M);
@@ -1158,6 +1268,16 @@ impl Surroundings<'_> {
         } else {
             under
         };
+        // A swimmer's water is ground to it: where the water is deeper than it wades, it
+        // floats at the level its body hangs at, and from this tick on it is swimming.
+        let mut swimming = false;
+        if let Some(swim) = swim
+            && let Some(float) = self.float_level(x, z, under, swim)
+            && float > ground
+        {
+            ground = float;
+            swimming = true;
+        }
         if grounded {
             if ground < y - STEP_HEIGHT_M {
                 grounded = false;
@@ -1188,10 +1308,12 @@ impl Surroundings<'_> {
             body: Body {
                 velocity: [vx, vy, vz],
                 grounded,
+                swimming,
                 posture,
                 limbs: body.limbs,
                 vaulting: None,
                 climbing: None,
+                seated: None,
             },
         };
         let finite = next.position.iter().all(|v| v.is_finite())
@@ -1220,6 +1342,61 @@ impl Surroundings<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swimmer_moves_at_its_speed_whatever_it_asks_about_running_or_its_pace() {
+        let swim = Swim {
+            speed_mps: 1.0,
+            ..Swim::on()
+        };
+        let ask = |run: bool, pace: f64, yaw_deg: f64| {
+            let input = Input {
+                forward: 1.0,
+                run,
+                pace,
+                yaw_deg,
+                ..Input::default()
+            };
+            swimming_velocity(&input, &swim, 1.0, None)
+        };
+        // North, at 1 m/s: run and pace change nothing.
+        let (vx, vz) = ask(true, pace::SLOWEST, 0.0);
+        assert!((vx - 0.0).abs() < 1e-12 && (vz + 1.0).abs() < 1e-12);
+        // East.
+        let (vx, vz) = ask(false, pace::DEFAULT, 270.0);
+        assert!((vx - 1.0).abs() < 1e-12 && vz.abs() < 1e-12);
+        // Diagonal input is on the unit disc, so still 1 m/s.
+        let input = Input {
+            forward: 1.0,
+            right: 1.0,
+            ..Input::default()
+        };
+        let (vx, vz) = swimming_velocity(&input, &swim, 1.0, None);
+        assert!(((vx * vx + vz * vz).sqrt() - 1.0).abs() < 1e-12);
+        // Legs at half speed: half; a share that is not a number is a sound pair of legs.
+        let half = swimming_velocity(&input, &swim, 0.5, None);
+        assert!((half.0 - 0.5 * vx).abs() < 1e-12);
+        let same = swimming_velocity(&input, &swim, f64::NAN, None);
+        assert_eq!(same, (vx, vz));
+        // A steered character follows its course at the same speed.
+        let (vx, vz) = swimming_velocity(&input, &swim, 1.0, Some((1.0, 0.0)));
+        assert!((vx - 1.0).abs() < 1e-12 && vz.abs() < 1e-12);
+        // A course that is not a number is not a course: the input's way.
+        let (vx2, vz2) = swimming_velocity(&input, &swim, 1.0, Some((f64::NAN, 0.0)));
+        let straight = swimming_velocity(&input, &swim, 1.0, None);
+        assert_eq!((vx2, vz2), straight);
+        // A speed that is not finite (which cannot be stored, but a body is safe) is at rest.
+        let bad = Swim {
+            speed_mps: f64::NAN,
+            ..Swim::on()
+        };
+        assert_eq!(swimming_velocity(&input, &bad, 1.0, None), (0.0, 0.0));
+        // Nothing asked, nothing moved.
+        assert_eq!(
+            swimming_velocity(&Input::default(), &swim, 1.0, None),
+            (0.0, 0.0)
+        );
+    }
 
     #[test]
     fn clamp_to_disc_keeps_short_and_scales_long() {

@@ -29,7 +29,11 @@ fn horizontal(a: [f64; 3], b: [f64; 2]) -> f64 {
 }
 
 fn start(kind: LinkKind, landing: [f64; 3]) -> Option<LinkStart> {
-    Some(LinkStart { kind, landing })
+    Some(LinkStart {
+        kind,
+        landing,
+        entity: None,
+    })
 }
 
 /// A patrol at `at` on the mesh, with `route`, over `world`.
@@ -401,6 +405,7 @@ fn a_link_needs_a_corner_to_land_on_and_a_finite_landing() {
                     Some(LinkStart {
                         kind: LinkKind::Ladder,
                         landing: [f64::NAN, 1.0, 0.0],
+                        entity: None,
                     }),
                     None,
                 ],

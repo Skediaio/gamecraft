@@ -288,6 +288,9 @@ pub const AIM_ERROR_MAX_MRAD: f64 = 1000.0;
 pub const BEHAVIOUR_TIME_MAX_S: f64 = 3600.0;
 /// Farthest a `behaviour` looks around itself for cover, metres.
 pub const COVER_SEARCH_MAX_M: f64 = 100.0;
+/// Slowest pace of a wary patrol of a `behaviour`, as a share of its walking speed: the
+/// slowest pace a character can walk at (`gamecraft_sim::pace::SLOWEST`).
+pub const BEHAVIOUR_PACE_MIN: f64 = 0.25;
 /// Most members of a `team` (a squad that acts together).
 pub const TEAM_MEMBERS_MAX: usize = 32;
 /// Closest a follower of a `team` keeps behind the one in front of it, metres (two characters'
@@ -394,6 +397,35 @@ pub const MAX_DROP_DEFAULT_M: f64 = 2.0;
 pub const MAX_DROP_MAX_M: f64 = 10.0;
 /// Smallest `character.max_drop_m`, metres (below the step it takes anyway, so nothing drops).
 pub const MAX_DROP_MIN_M: f64 = 0.01;
+/// Fastest a character swims (`character.swim.speed_mps`), metres per second: a pool
+/// sprint, faster than it runs is not.
+pub const SWIM_SPEED_MAX_MPS: f64 = 10.0;
+/// Smallest `character.swim.speed_mps`, metres per second: a float that barely moves.
+pub const SWIM_SPEED_MIN_MPS: f64 = 0.1;
+/// Deepest a character's body hangs in the water (`character.swim.float_depth_m`), metres
+/// (and less than its eye height, so the eye stays dry).
+pub const SWIM_FLOAT_DEPTH_MAX_M: f64 = 5.0;
+/// Smallest `character.swim.float_depth_m`, metres.
+pub const SWIM_FLOAT_DEPTH_MIN_M: f64 = 0.1;
+/// Longest a character holds its breath (`character.swim.breath_s`), seconds: an hour.
+pub const SWIM_BREATH_MAX_S: f64 = 3600.0;
+/// Shortest `character.swim.breath_s`, seconds.
+pub const SWIM_BREATH_MIN_S: f64 = 0.1;
+/// The time a door takes to swing when its component gives none, seconds.
+pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
+/// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes
+/// three ticks, so the panel is never in two places at once for whoever meets it.
+pub const DOOR_OPEN_S_MIN: f64 = 0.05;
+/// Most time a door takes to swing, seconds: a minute is a door that does not move.
+pub const DOOR_OPEN_S_MAX: f64 = 60.0;
+/// How far a door swings when its component gives none, degrees: a quarter turn.
+pub const DOOR_SWING_DEFAULT_DEG: f64 = 90.0;
+/// Furthest a door swings (`door.swing_deg`), degrees either way: half a turn, back into
+/// its own frame.
+pub const DOOR_SWING_MAX_DEG: f64 = 180.0;
+/// How far from a character a door is worked (its panel's nearest point), metres: as far as
+/// an `interactable`'s default reach. A door is one without the component.
+pub const DOOR_REACH_M: f64 = 2.0;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).
@@ -484,6 +516,22 @@ pub const VEHICLE_ROLLING_RESISTANCE_DEFAULT: f64 = 0.015;
 pub const VEHICLE_DRAG_DEFAULT: f64 = 0.5;
 /// Largest drag of a vehicle, the same units.
 pub const VEHICLE_DRAG_MAX: f64 = 1.0e4;
+/// Most seats a vehicle has (`docs/design/physics.md`, *Seats*): each is a place a character
+/// sits while the vehicle moves.
+pub const VEHICLE_SEATS_MAX: usize = 16;
+/// How far from a seat a character enters it, metres, when the vehicle's component gives no
+/// reach: the distance from the character to the seat's place.
+pub const VEHICLE_ENTER_REACH_DEFAULT_M: f64 = 3.0;
+/// Largest reach of a vehicle's seats, metres (as far as an interactable's).
+pub const VEHICLE_ENTER_REACH_MAX_M: f64 = INTERACT_REACH_MAX_M;
+/// The prompt a vehicle shows when its component gives none, while a character reaches a
+/// free seat of it.
+pub const VEHICLE_ENTER_PROMPT_DEFAULT: &str = "Get in";
+/// The role of a seat the component gives none: a passenger's. `driver` and `gunner` are the
+/// other two the engine understands; any other text is a pack's own.
+pub const SEAT_ROLE_DEFAULT: &str = "passenger";
+/// Most characters in the role of a seat.
+pub const SEAT_ROLE_MAX_CHARS: usize = 32;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

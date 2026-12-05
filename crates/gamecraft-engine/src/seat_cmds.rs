@@ -1,0 +1,235 @@
+//! Seats (`docs/design/physics.md`, *Seats*): `vehicle.enter` and `vehicle.exit`, play
+//! commands that seat a character in a vehicle and take it out again while the simulation
+//! runs. The seats are data of the `vehicle` component (vehicle.add and vehicle.set take
+//! them); the simulation moves a seated character with its seat and drives the vehicle from
+//! a driver's input (`sim.input` with `throttle`, `steer` and `brake`, or `ai.drive`). A press
+//! of `interact` beside a vehicle does the same, for a player.
+
+use crate::error::{CommandError, bad, failed};
+use crate::params::Params;
+use crate::session::{Handler, Registration, Session};
+use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
+use gamecraft_world::limits::VEHICLE_SEATS_MAX;
+use gamecraft_world::{EntityId, Seat, Vehicle};
+use serde_json::{Value, json};
+
+/// The commands of this module.
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: enter_spec,
+        handler: Handler::Play(enter),
+    },
+    Registration {
+        spec: exit_spec,
+        handler: Handler::Play(exit),
+    },
+];
+
+/// The notation of a seat in the parameters' documentation.
+pub(crate) const SEAT_DOC: &str = "{id, role, position, exit, yaw_deg, camera}";
+
+/// The doc of the `seats` parameter of vehicle.add and vehicle.set.
+pub(crate) fn seats_param_doc() -> String {
+    format!(
+        "The seats: an array of {SEAT_DOC}, at most {VEHICLE_SEATS_MAX}. `id` (required) names \
+         it to vehicle.enter; `role` is driver, gunner, passenger or a pack's own (passenger): \
+         only a driver's seat steers the vehicle with its occupant's input and takes ai.drive; \
+         `position` (required) is where the occupant sits, `exit` (required) where it steps \
+         out, both [x, y, z] in the entity's own frame from its base; `yaw_deg` (-180 to 180, \
+         0) turns the occupant from the entity's facing; `camera` is what the player seated \
+         there sees, a world camera block in the entity's own frame (design/camera.md). `seats` \
+         replaces the whole list; without seats nobody can enter."
+    )
+}
+
+/// A seat of the `seats` parameter at `index`: read by the component's own reader, so its
+/// refusals are the document's; a message names the seat.
+pub(crate) fn seat_of(value: &Value, index: usize) -> Result<Seat, CommandError> {
+    serde_json::from_value::<Seat>(value.clone()).map_err(|e| bad(format!("`seats[{index}]`: {e}")))
+}
+
+/// The seats of the `seats` parameter, when given: an array of seat objects.
+pub(crate) fn seats_of(p: &Params<'_>) -> Result<Option<Vec<Seat>>, CommandError> {
+    let Some(given) = p.value("seats") else {
+        return Ok(None);
+    };
+    let Some(list) = given.as_array() else {
+        return Err(bad(format!(
+            "`seats` must be an array of seats {SEAT_DOC}, got {}",
+            crate::vehicle_cmds::kind(given)
+        )));
+    };
+    let mut seats = Vec::with_capacity(list.len());
+    for (index, value) in list.iter().enumerate() {
+        seats.push(seat_of(value, index)?);
+    }
+    Ok(Some(seats))
+}
+
+/// The seats of a vehicle as the answers show them: every field, as the component writes
+/// them.
+pub(crate) fn seats_json(vehicle: &Vehicle) -> Value {
+    json!(vehicle.seats)
+}
+
+/// The ids, quoted and comma-separated.
+fn quoted(ids: &[&str]) -> String {
+    ids.iter()
+        .map(|id| format!("{id:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The running simulation, or why there is none to seat anybody in.
+fn live(session: &mut Session) -> Result<&mut gamecraft_sim::Sim, CommandError> {
+    session
+        .live_mut()
+        .ok_or_else(|| failed("no simulation is running; start one with sim.start"))
+}
+
+/// The character `p` names in the running world, and that it is one.
+fn character_of(p: &Params<'_>, sim: &gamecraft_sim::Sim) -> Result<EntityId, CommandError> {
+    let id = p
+        .entity_named("entity", sim.world())?
+        .ok_or_else(|| bad("missing `entity` (id or name)"))?;
+    if sim
+        .world()
+        .entity(id)
+        .is_none_or(|e| e.character().is_none())
+    {
+        return Err(failed(format!(
+            "`entity` names entity {id}, which is not a character; only characters sit"
+        )));
+    }
+    Ok(id)
+}
+
+/// The vehicle `p` names in the running world, with its component.
+fn vehicle_of(
+    p: &Params<'_>,
+    sim: &gamecraft_sim::Sim,
+) -> Result<(EntityId, Vehicle), CommandError> {
+    let id = p
+        .entity_named("vehicle", sim.world())?
+        .ok_or_else(|| bad("missing `vehicle` (id or name)"))?;
+    let Some(vehicle) = sim.world().entity(id).and_then(|e| e.vehicle().cloned()) else {
+        return Err(failed(format!(
+            "`vehicle` names entity {id}, which has no vehicle component; give it one with \
+             vehicle.add (with seats, or vehicle.set {{seats: [...]}})"
+        )));
+    };
+    Ok((id, vehicle))
+}
+
+/// Where the character `who` sits as the running world holds it: its seat and where the seat
+/// puts it, world metres.
+pub(crate) fn seated(sim: &gamecraft_sim::Sim, who: EntityId) -> Option<(&Seat, [f64; 3])> {
+    let seated = sim.seated(who)?;
+    let entity = sim.world().entity(seated.vehicle)?;
+    let seat = entity.vehicle()?.seats.get(seated.index)?;
+    Some((seat, sim.world().entity(who)?.position))
+}
+
+fn enter_spec() -> CommandSpec {
+    spec(
+        "vehicle.enter",
+        "Enter Vehicle",
+        "Seats the character in a seat of the vehicle, from this tick: it moves with its \
+         seat and faces the vehicle's way, cannot walk or collide (it has no capsule of its \
+         own), and from a driver's seat its input drives the vehicle (sim.input with \
+         `throttle`, `steer` and `brake`, or ai.drive). `seat` names the seat by its id; left \
+         out, the nearest free seat within the vehicle's `enter_reach_m` of the character \
+         (3 m unless set) is taken. Refused, naming what is wrong and the nearest valid \
+         value, for a seat that is taken, out of reach or unknown, a vehicle without seats \
+         or without a body in the physics, a character that is down or seated already. While \
+         playing only; the event `entered` fires for triggers. Nothing of it is in the \
+         document: a kept world has nobody seated.",
+        vec![
+            param("entity", T::Entity, "The character: its id or name.").required(),
+            param("vehicle", T::Entity, "The vehicle: its id or name.").required(),
+            param(
+                "seat",
+                T::String,
+                "The seat's id. Left out: the nearest free seat in reach.",
+            ),
+        ],
+        "{entity, vehicle, seat, index, role, position}",
+        json!({"entity": "Scout", "vehicle": "Crate"}),
+    )
+    .play()
+}
+
+fn enter(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = live(session)?;
+    let who = character_of(&p, sim)?;
+    let (vehicle, component) = vehicle_of(&p, sim)?;
+    // The seat by id: named with the nearest one when there is none such.
+    let seat = match p.str("seat")? {
+        Some(id) => {
+            if component.seat(id).is_none() {
+                let known: Vec<&str> = component.seats.iter().map(|s| s.id.as_str()).collect();
+                return Err(bad(format!(
+                    "`seat` is {id:?}: entity {vehicle} has no seat with that id; its seats \
+                     are {}{}",
+                    quoted(&known),
+                    nearest(id, known.iter().copied())
+                        .map(|n| format!(" (nearest: \"{n}\")"))
+                        .unwrap_or_default()
+                )));
+            }
+            Some(id)
+        }
+        None => None,
+    };
+    let index = sim
+        .enter(who, vehicle, seat)
+        .map_err(|why| failed(why.to_string()))?;
+    let (seat, at) = seated(sim, who).ok_or_else(|| failed("nobody sits there"))?;
+    Ok(json!({
+        "entity": who.0,
+        "vehicle": vehicle.0,
+        "seat": seat.id,
+        "index": index,
+        "role": seat.role,
+        "position": at,
+    }))
+}
+
+fn exit_spec() -> CommandSpec {
+    spec(
+        "vehicle.exit",
+        "Exit Vehicle",
+        "Takes the character out of the seat it sits in: it stands on its seat's `exit` point \
+         when the character fits there, else on the nearest clear ground on the way out of the \
+         vehicle, up to 2.5 m away and never more than 3 m below. The vehicle's controls go \
+         with the seat (its input no longer drives) and its order to drive ends. Refused, \
+         saying why, for a character on foot or one whose way out is blocked; it then stays \
+         seated. While playing only; the event `exited` fires for triggers.",
+        vec![param("entity", T::Entity, "The seated character: its id or name.").required()],
+        "{entity, vehicle, seat, at}",
+        json!({"entity": "Scout"}),
+    )
+    .play()
+}
+
+fn exit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = live(session)?;
+    let who = character_of(&p, sim)?;
+    let (seat, vehicle) = seated(sim, who)
+        .map(|(seat, _)| {
+            let vehicle = sim.seated(who).map_or(EntityId(0), |seated| seated.vehicle);
+            (seat.id.clone(), vehicle)
+        })
+        .ok_or_else(|| {
+            failed(format!(
+                "entity {who} sits in no seat; there is nothing to leave"
+            ))
+        })?;
+    let at = sim.exit(who).map_err(|why| failed(why.to_string()))?;
+    Ok(json!({
+        "entity": who.0,
+        "vehicle": vehicle.0,
+        "seat": seat,
+        "at": at,
+    }))
+}

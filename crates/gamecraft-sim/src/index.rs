@@ -150,6 +150,13 @@ fn parts_box(
             }
         };
         grow(x0, z0, x1, z1);
+        // A door's panel swings about one of its edges: the box that holds the panel wherever
+        // the swing has it, a panel's width and a half around where it stands, so the index
+        // needs no update while it moves.
+        if let (Some(_), Some(panel)) = (e.door(), gamecraft_world::Door::panel(e)) {
+            let reach = panel.width_m * 1.5 + 0.5;
+            grow(px - reach, pz - reach, px + reach, pz + reach);
+        }
     }
     // The model's collider: its bounding box, or each part of its own geometry.
     world.model_boxes(e, &mut |b| {

@@ -1,0 +1,6330 @@
+{
+  "gamecraft": 1,
+  "name": "Stackfall",
+  "seed": 8,
+  "terrain": {
+    "size_m": 64.0,
+    "cell_m": 2.0,
+    "source": {
+      "kind": "flat",
+      "height_m": 0.0
+    }
+  },
+  "environment": {
+    "time_of_day_h": 12.5,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 1.0,
+    "cloud_cover": 0.2,
+    "mist": 0.0,
+    "rain": 0.0
+  },
+  "view": {
+    "camera": {
+      "mode": "fixed",
+      "projection": "orthographic",
+      "height_m": 23.0,
+      "position": [
+        0.0,
+        10.5,
+        40.0
+      ],
+      "look_at": [
+        0.0,
+        10.5,
+        0.0
+      ]
+    }
+  },
+  "next_entity_id": 211,
+  "entities": [
+    {
+      "id": 1,
+      "name": "",
+      "position": [
+        0.0,
+        -0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            12.0,
+            1.0,
+            1.4
+          ],
+          "color": [
+            0.22,
+            0.24,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "",
+      "position": [
+        -5.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.0,
+            20.0,
+            1.4
+          ],
+          "color": [
+            0.3,
+            0.33,
+            0.42
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "",
+      "position": [
+        5.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.0,
+            20.0,
+            1.4
+          ],
+          "color": [
+            0.3,
+            0.33,
+            0.42
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "",
+      "position": [
+        0.0,
+        0.5,
+        -0.7
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            10.0,
+            20.0,
+            0.1
+          ],
+          "color": [
+            0.07,
+            0.08,
+            0.12
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "b0_0",
+      "position": [
+        -4.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "b1_0",
+      "position": [
+        -3.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "b2_0",
+      "position": [
+        -2.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "b3_0",
+      "position": [
+        -1.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "b4_0",
+      "position": [
+        -0.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "b5_0",
+      "position": [
+        0.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "b6_0",
+      "position": [
+        1.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "b7_0",
+      "position": [
+        2.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "b8_0",
+      "position": [
+        3.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "b9_0",
+      "position": [
+        4.5,
+        0.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "b0_1",
+      "position": [
+        -4.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "b1_1",
+      "position": [
+        -3.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "b2_1",
+      "position": [
+        -2.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "b3_1",
+      "position": [
+        -1.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "b4_1",
+      "position": [
+        -0.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "b5_1",
+      "position": [
+        0.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "b6_1",
+      "position": [
+        1.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "b7_1",
+      "position": [
+        2.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "b8_1",
+      "position": [
+        3.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "b9_1",
+      "position": [
+        4.5,
+        1.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "b0_2",
+      "position": [
+        -4.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "b1_2",
+      "position": [
+        -3.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "b2_2",
+      "position": [
+        -2.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "b3_2",
+      "position": [
+        -1.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "b4_2",
+      "position": [
+        -0.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "b5_2",
+      "position": [
+        0.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "b6_2",
+      "position": [
+        1.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "name": "b7_2",
+      "position": [
+        2.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "name": "b8_2",
+      "position": [
+        3.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "name": "b9_2",
+      "position": [
+        4.5,
+        2.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "name": "b0_3",
+      "position": [
+        -4.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "name": "b1_3",
+      "position": [
+        -3.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "name": "b2_3",
+      "position": [
+        -2.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "name": "b3_3",
+      "position": [
+        -1.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "name": "b4_3",
+      "position": [
+        -0.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "name": "b5_3",
+      "position": [
+        0.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "name": "b6_3",
+      "position": [
+        1.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "name": "b7_3",
+      "position": [
+        2.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "name": "b8_3",
+      "position": [
+        3.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 44,
+      "name": "b9_3",
+      "position": [
+        4.5,
+        3.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "name": "b0_4",
+      "position": [
+        -4.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "name": "b1_4",
+      "position": [
+        -3.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "name": "b2_4",
+      "position": [
+        -2.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "name": "b3_4",
+      "position": [
+        -1.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "name": "b4_4",
+      "position": [
+        -0.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "name": "b5_4",
+      "position": [
+        0.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "name": "b6_4",
+      "position": [
+        1.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "name": "b7_4",
+      "position": [
+        2.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "name": "b8_4",
+      "position": [
+        3.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 54,
+      "name": "b9_4",
+      "position": [
+        4.5,
+        4.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 55,
+      "name": "b0_5",
+      "position": [
+        -4.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "name": "b1_5",
+      "position": [
+        -3.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 57,
+      "name": "b2_5",
+      "position": [
+        -2.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "name": "b3_5",
+      "position": [
+        -1.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 59,
+      "name": "b4_5",
+      "position": [
+        -0.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "name": "b5_5",
+      "position": [
+        0.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 61,
+      "name": "b6_5",
+      "position": [
+        1.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 62,
+      "name": "b7_5",
+      "position": [
+        2.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 63,
+      "name": "b8_5",
+      "position": [
+        3.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "b9_5",
+      "position": [
+        4.5,
+        5.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 65,
+      "name": "b0_6",
+      "position": [
+        -4.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "name": "b1_6",
+      "position": [
+        -3.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 67,
+      "name": "b2_6",
+      "position": [
+        -2.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 68,
+      "name": "b3_6",
+      "position": [
+        -1.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 69,
+      "name": "b4_6",
+      "position": [
+        -0.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 70,
+      "name": "b5_6",
+      "position": [
+        0.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 71,
+      "name": "b6_6",
+      "position": [
+        1.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 72,
+      "name": "b7_6",
+      "position": [
+        2.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 73,
+      "name": "b8_6",
+      "position": [
+        3.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 74,
+      "name": "b9_6",
+      "position": [
+        4.5,
+        6.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 75,
+      "name": "b0_7",
+      "position": [
+        -4.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 76,
+      "name": "b1_7",
+      "position": [
+        -3.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 77,
+      "name": "b2_7",
+      "position": [
+        -2.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "name": "b3_7",
+      "position": [
+        -1.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 79,
+      "name": "b4_7",
+      "position": [
+        -0.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 80,
+      "name": "b5_7",
+      "position": [
+        0.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 81,
+      "name": "b6_7",
+      "position": [
+        1.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 82,
+      "name": "b7_7",
+      "position": [
+        2.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 83,
+      "name": "b8_7",
+      "position": [
+        3.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 84,
+      "name": "b9_7",
+      "position": [
+        4.5,
+        7.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 85,
+      "name": "b0_8",
+      "position": [
+        -4.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 86,
+      "name": "b1_8",
+      "position": [
+        -3.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 87,
+      "name": "b2_8",
+      "position": [
+        -2.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 88,
+      "name": "b3_8",
+      "position": [
+        -1.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 89,
+      "name": "b4_8",
+      "position": [
+        -0.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 90,
+      "name": "b5_8",
+      "position": [
+        0.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 91,
+      "name": "b6_8",
+      "position": [
+        1.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 92,
+      "name": "b7_8",
+      "position": [
+        2.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 93,
+      "name": "b8_8",
+      "position": [
+        3.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 94,
+      "name": "b9_8",
+      "position": [
+        4.5,
+        8.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 95,
+      "name": "b0_9",
+      "position": [
+        -4.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "name": "b1_9",
+      "position": [
+        -3.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 97,
+      "name": "b2_9",
+      "position": [
+        -2.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 98,
+      "name": "b3_9",
+      "position": [
+        -1.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 99,
+      "name": "b4_9",
+      "position": [
+        -0.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 100,
+      "name": "b5_9",
+      "position": [
+        0.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "name": "b6_9",
+      "position": [
+        1.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "name": "b7_9",
+      "position": [
+        2.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "name": "b8_9",
+      "position": [
+        3.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "name": "b9_9",
+      "position": [
+        4.5,
+        9.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "name": "b0_10",
+      "position": [
+        -4.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "name": "b1_10",
+      "position": [
+        -3.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "name": "b2_10",
+      "position": [
+        -2.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 108,
+      "name": "b3_10",
+      "position": [
+        -1.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 109,
+      "name": "b4_10",
+      "position": [
+        -0.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 110,
+      "name": "b5_10",
+      "position": [
+        0.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 111,
+      "name": "b6_10",
+      "position": [
+        1.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 112,
+      "name": "b7_10",
+      "position": [
+        2.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 113,
+      "name": "b8_10",
+      "position": [
+        3.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 114,
+      "name": "b9_10",
+      "position": [
+        4.5,
+        10.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "name": "b0_11",
+      "position": [
+        -4.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "name": "b1_11",
+      "position": [
+        -3.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "name": "b2_11",
+      "position": [
+        -2.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 118,
+      "name": "b3_11",
+      "position": [
+        -1.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 119,
+      "name": "b4_11",
+      "position": [
+        -0.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 120,
+      "name": "b5_11",
+      "position": [
+        0.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 121,
+      "name": "b6_11",
+      "position": [
+        1.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 122,
+      "name": "b7_11",
+      "position": [
+        2.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 123,
+      "name": "b8_11",
+      "position": [
+        3.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "name": "b9_11",
+      "position": [
+        4.5,
+        11.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 125,
+      "name": "b0_12",
+      "position": [
+        -4.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 126,
+      "name": "b1_12",
+      "position": [
+        -3.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 127,
+      "name": "b2_12",
+      "position": [
+        -2.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 128,
+      "name": "b3_12",
+      "position": [
+        -1.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 129,
+      "name": "b4_12",
+      "position": [
+        -0.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 130,
+      "name": "b5_12",
+      "position": [
+        0.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 131,
+      "name": "b6_12",
+      "position": [
+        1.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 132,
+      "name": "b7_12",
+      "position": [
+        2.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 133,
+      "name": "b8_12",
+      "position": [
+        3.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 134,
+      "name": "b9_12",
+      "position": [
+        4.5,
+        12.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 135,
+      "name": "b0_13",
+      "position": [
+        -4.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 136,
+      "name": "b1_13",
+      "position": [
+        -3.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 137,
+      "name": "b2_13",
+      "position": [
+        -2.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 138,
+      "name": "b3_13",
+      "position": [
+        -1.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 139,
+      "name": "b4_13",
+      "position": [
+        -0.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 140,
+      "name": "b5_13",
+      "position": [
+        0.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 141,
+      "name": "b6_13",
+      "position": [
+        1.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 142,
+      "name": "b7_13",
+      "position": [
+        2.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 143,
+      "name": "b8_13",
+      "position": [
+        3.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 144,
+      "name": "b9_13",
+      "position": [
+        4.5,
+        13.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 145,
+      "name": "b0_14",
+      "position": [
+        -4.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 146,
+      "name": "b1_14",
+      "position": [
+        -3.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 147,
+      "name": "b2_14",
+      "position": [
+        -2.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 148,
+      "name": "b3_14",
+      "position": [
+        -1.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 149,
+      "name": "b4_14",
+      "position": [
+        -0.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 150,
+      "name": "b5_14",
+      "position": [
+        0.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 151,
+      "name": "b6_14",
+      "position": [
+        1.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 152,
+      "name": "b7_14",
+      "position": [
+        2.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 153,
+      "name": "b8_14",
+      "position": [
+        3.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 154,
+      "name": "b9_14",
+      "position": [
+        4.5,
+        14.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 155,
+      "name": "b0_15",
+      "position": [
+        -4.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 156,
+      "name": "b1_15",
+      "position": [
+        -3.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 157,
+      "name": "b2_15",
+      "position": [
+        -2.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 158,
+      "name": "b3_15",
+      "position": [
+        -1.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 159,
+      "name": "b4_15",
+      "position": [
+        -0.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 160,
+      "name": "b5_15",
+      "position": [
+        0.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 161,
+      "name": "b6_15",
+      "position": [
+        1.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 162,
+      "name": "b7_15",
+      "position": [
+        2.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 163,
+      "name": "b8_15",
+      "position": [
+        3.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 164,
+      "name": "b9_15",
+      "position": [
+        4.5,
+        15.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 165,
+      "name": "b0_16",
+      "position": [
+        -4.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 166,
+      "name": "b1_16",
+      "position": [
+        -3.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 167,
+      "name": "b2_16",
+      "position": [
+        -2.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 168,
+      "name": "b3_16",
+      "position": [
+        -1.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 169,
+      "name": "b4_16",
+      "position": [
+        -0.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 170,
+      "name": "b5_16",
+      "position": [
+        0.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 171,
+      "name": "b6_16",
+      "position": [
+        1.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 172,
+      "name": "b7_16",
+      "position": [
+        2.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 173,
+      "name": "b8_16",
+      "position": [
+        3.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 174,
+      "name": "b9_16",
+      "position": [
+        4.5,
+        16.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 175,
+      "name": "b0_17",
+      "position": [
+        -4.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 176,
+      "name": "b1_17",
+      "position": [
+        -3.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 177,
+      "name": "b2_17",
+      "position": [
+        -2.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 178,
+      "name": "b3_17",
+      "position": [
+        -1.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 179,
+      "name": "b4_17",
+      "position": [
+        -0.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 180,
+      "name": "b5_17",
+      "position": [
+        0.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 181,
+      "name": "b6_17",
+      "position": [
+        1.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 182,
+      "name": "b7_17",
+      "position": [
+        2.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 183,
+      "name": "b8_17",
+      "position": [
+        3.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 184,
+      "name": "b9_17",
+      "position": [
+        4.5,
+        17.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 185,
+      "name": "b0_18",
+      "position": [
+        -4.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 186,
+      "name": "b1_18",
+      "position": [
+        -3.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 187,
+      "name": "b2_18",
+      "position": [
+        -2.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 188,
+      "name": "b3_18",
+      "position": [
+        -1.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 189,
+      "name": "b4_18",
+      "position": [
+        -0.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 190,
+      "name": "b5_18",
+      "position": [
+        0.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 191,
+      "name": "b6_18",
+      "position": [
+        1.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 192,
+      "name": "b7_18",
+      "position": [
+        2.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 193,
+      "name": "b8_18",
+      "position": [
+        3.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 194,
+      "name": "b9_18",
+      "position": [
+        4.5,
+        18.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 195,
+      "name": "b0_19",
+      "position": [
+        -4.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 196,
+      "name": "b1_19",
+      "position": [
+        -3.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 197,
+      "name": "b2_19",
+      "position": [
+        -2.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 198,
+      "name": "b3_19",
+      "position": [
+        -1.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 199,
+      "name": "b4_19",
+      "position": [
+        -0.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 200,
+      "name": "b5_19",
+      "position": [
+        0.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 201,
+      "name": "b6_19",
+      "position": [
+        1.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 202,
+      "name": "b7_19",
+      "position": [
+        2.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 203,
+      "name": "b8_19",
+      "position": [
+        3.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 204,
+      "name": "b9_19",
+      "position": [
+        4.5,
+        19.5,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 205,
+      "name": "p0",
+      "position": [
+        0.0,
+        -10.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 206,
+      "name": "p1",
+      "position": [
+        0.0,
+        -10.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 207,
+      "name": "p2",
+      "position": [
+        0.0,
+        -10.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 208,
+      "name": "p3",
+      "position": [
+        0.0,
+        -10.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 209,
+      "name": "p4",
+      "position": [
+        0.0,
+        -10.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.92,
+            0.92,
+            0.92
+          ],
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "solid": false,
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": 210,
+      "name": "Player",
+      "position": [
+        28.0,
+        0.0,
+        28.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.6,
+          "run_speed_mps": 5.0,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        }
+      ]
+    }
+  ],
+  "vars": {
+    "c0x": 0.0,
+    "c0y": 0.0,
+    "c1x": 0.0,
+    "c1y": 0.0,
+    "c2x": 0.0,
+    "c2y": 0.0,
+    "c3x": 0.0,
+    "c3y": 0.0,
+    "c4x": 0.0,
+    "c4y": 0.0,
+    "do_check": 0.0,
+    "do_lock": 0.0,
+    "do_spawn": 0.0,
+    "drop": 0.0,
+    "fall": 45.0,
+    "level": 1.0,
+    "lines": 0.0,
+    "pending": 0.0,
+    "phase": 0.0,
+    "pk": 0.0,
+    "px": 3.0,
+    "py": 16.0,
+    "r0": 0.0,
+    "r1": 0.0,
+    "r10": 0.0,
+    "r11": 0.0,
+    "r12": 0.0,
+    "r13": 0.0,
+    "r14": 0.0,
+    "r15": 0.0,
+    "r16": 0.0,
+    "r17": 0.0,
+    "r18": 0.0,
+    "r19": 0.0,
+    "r2": 0.0,
+    "r3": 0.0,
+    "r4": 0.0,
+    "r5": 0.0,
+    "r6": 0.0,
+    "r7": 0.0,
+    "r8": 0.0,
+    "r9": 0.0,
+    "rl": 0.0,
+    "rng": 20261205.0,
+    "rr": 0.0,
+    "score": 0.0,
+    "sd": 0.0,
+    "sf": 0.0,
+    "shifting": 0.0,
+    "st": 0.0,
+    "want_rot": 0.0
+  },
+  "objectives": [
+    {
+      "id": "five",
+      "title": "Clear 5 lines before the stack reaches the top",
+      "status": "open",
+      "hidden": false
+    }
+  ],
+  "triggers": [
+    {
+      "id": "start",
+      "when": {
+        "event": "start"
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "do_spawn",
+            "value": 1
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "won",
+      "when": {
+        "event": "var",
+        "name": "lines"
+      },
+      "if": {
+        "var": "lines",
+        "op": ">=",
+        "value": 5.0
+      },
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "five",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "lost",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      },
+      "if": {
+        "var": "phase",
+        "op": "==",
+        "value": 2.0
+      },
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "five",
+            "status": "failed"
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    }
+  ],
+  "scripts": [
+    {
+      "id": "check",
+      "when": {
+        "event": "var",
+        "name": "do_check"
+      },
+      "source": "if variable(\"do_check\") == 1 {\n  emit(\"var.set\", #{name: \"do_check\", value: 0});\n  let cnt = 0;\n  let y0 = -1;\n  for yy in 0..20 {\n    let row = whole(variable(\"r\" + text(yy)));\n    let full = 1;\n    for x in 0..10 { if (row / whole(pow(10, x))) % 10 == 0 { full = 0; } }\n    if full == 1 { cnt = cnt + 1; if y0 < 0 { y0 = yy; } }\n  }\n  if cnt > 0 {\n    if variable(\"pending\") == 1 {\n      emit(\"var.set\", #{name: \"pending\", value: 0});\n      let lines = whole(variable(\"lines\")) + cnt;\n      let level = 1 + lines / 10;\n      emit(\"var.set\", #{name: \"lines\", value: lines});\n      emit(\"var.set\", #{name: \"level\", value: level});\n      emit(\"var.set\", #{name: \"score\", value: variable(\"score\") + 100 * level * cnt * cnt});\n    }\n    for yy in y0..19 {\n      emit(\"var.set\", #{name: \"r\" + text(yy), value: variable(\"r\" + text(yy + 1))});\n    }\n    emit(\"var.set\", #{name: \"r19\", value: 0});\n    emit(\"var.set\", #{name: \"shifting\", value: 1});\n    emit(\"var.set\", #{name: \"st\", value: y0});\n    emit(\"var.set\", #{name: \"sf\", value: y0 + 1});\n  }\n}"
+    },
+    {
+      "id": "control",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      },
+      "source": "if variable(\"phase\") == 1 {\n  if action_went_on(\"Player\", \"rotate\") == 1 { emit(\"var.set\", #{name: \"want_rot\", value: 1}); }\n  if action_went_on(\"Player\", \"hard_drop\") == 1 { emit(\"var.set\", #{name: \"drop\", value: 1}); }\n  if action(\"Player\", \"soft_drop\") == 1 {\n    let sd = whole(variable(\"sd\")) + 1;\n    emit(\"var.set\", #{name: \"sd\", value: sd});\n    if sd % 6 == 0 { emit(\"var.set\", #{name: \"fall\", value: 0}); }\n  } else if variable(\"sd\") != 0 { emit(\"var.set\", #{name: \"sd\", value: 0}); }\n}"
+    },
+    {
+      "id": "gravity",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      },
+      "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let drop = whole(variable(\"drop\"));\n  let t = 45 - 5 * whole(variable(\"level\"));\n  if t < 3 { t = 3; }\n  let fall = whole(variable(\"fall\")) - 1;\n  emit(\"var.set\", #{name: \"fall\", value: fall});\n  if drop == 1 || fall <= 0 {\n    let y = py;\n    let f = 1;\n    while f == 1 {\n      f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = y - 1 + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n      if f == 1 { y = y - 1; if drop != 1 { f = 0; } }\n    }\n    let moved = py - y;\n    if moved > 0 {\n      emit(\"var.set\", #{name: \"py\", value: y});\n      emit(\"var.set\", #{name: \"fall\", value: t});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, y + c[i * 2 + 1] + 0.5, 0.0]}); }\n      if drop == 1 {\n        emit(\"var.set\", #{name: \"drop\", value: 0});\n        emit(\"var.set\", #{name: \"score\", value: variable(\"score\") + 2 * moved});\n      }\n    }\n    if moved == 0 || drop == 1 { emit(\"var.set\", #{name: \"do_lock\", value: 1}); }\n  }\n}"
+    },
+    {
+      "id": "lock",
+      "when": {
+        "event": "var",
+        "name": "do_lock"
+      },
+      "source": "if variable(\"do_lock\") == 1 {\n  emit(\"var.set\", #{name: \"do_lock\", value: 0});\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let k = whole(variable(\"pk\"));\n  for yy in 0..4 {\n    let ry = py + yy;\n    if ry >= 0 && ry < 20 {\n      let old = whole(variable(\"r\" + text(ry)));\n      let nr = old;\n      for i in 0..5 {\n        if c[i * 2 + 1] == yy {\n          let p = whole(pow(10, px + c[i * 2]));\n          nr = nr - (nr / p) % 10 * p + (k + 1) * p;\n        }\n      }\n      if nr != old { emit(\"var.set\", #{name: \"r\" + text(ry), value: nr}); }\n    }\n  }\n  for i in 0..5 {\n    let x = px + c[i * 2];\n    let y = py + c[i * 2 + 1];\n    emit(\"entity.set_component\", #{id: \"b\" + text(x) + \"_\" + text(y), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: colors[k]} });\n    emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(y), visible: true});\n  }\n  emit(\"var.set\", #{name: \"pending\", value: 1});\n  emit(\"var.set\", #{name: \"do_check\", value: 1});\n  emit(\"var.set\", #{name: \"do_spawn\", value: 1});\n}"
+    },
+    {
+      "id": "shift",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      },
+      "source": "if (variable(\"phase\") == 1 || variable(\"phase\") == 3) && variable(\"shifting\") == 1 {\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let st = whole(variable(\"st\"));\n  let row = whole(variable(\"r\" + text(st)));\n  for x in 0..10 {\n    let d = (row / whole(pow(10, x))) % 10;\n    if d != 0 {\n      emit(\"entity.set_component\", #{id: \"b\" + text(x) + \"_\" + text(st), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: colors[d - 1]} });\n      emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(st), visible: true});\n    }\n  }\n  let sf = whole(variable(\"sf\"));\n  if sf < 20 { for x in 0..10 { emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(sf), visible: false}); } }\n  if st == 19 {\n    emit(\"var.set\", #{name: \"shifting\", value: 0});\n    emit(\"var.set\", #{name: \"do_check\", value: 1});\n  } else {\n    emit(\"var.set\", #{name: \"st\", value: st + 1});\n    emit(\"var.set\", #{name: \"sf\", value: sf + 1});\n  }\n}"
+    },
+    {
+      "id": "key_left",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      },
+      "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let mv = 0;\n  if action_went_on(\"Player\", \"move_left\") == 1 { mv = 1; emit(\"var.set\", #{name: \"rl\", value: 0}); }\n  else if action(\"Player\", \"move_left\") == 1 {\n    let h = whole(variable(\"rl\")) + 1;\n    emit(\"var.set\", #{name: \"rl\", value: h});\n    if h >= 15 && h % 5 == 0 { mv = 1; }\n  }\n  if mv == 1 {\n    let px = whole(variable(\"px\")) - 1;\n    let py = whole(variable(\"py\"));\n    let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n    let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n    if f == 1 {\n      emit(\"var.set\", #{name: \"px\", value: px});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]}); }\n    }\n  }\n}"
+    },
+    {
+      "id": "key_right",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      },
+      "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let mv = 0;\n  if action_went_on(\"Player\", \"move_right\") == 1 { mv = 1; emit(\"var.set\", #{name: \"rr\", value: 0}); }\n  else if action(\"Player\", \"move_right\") == 1 {\n    let h = whole(variable(\"rr\")) + 1;\n    emit(\"var.set\", #{name: \"rr\", value: h});\n    if h >= 15 && h % 5 == 0 { mv = 1; }\n  }\n  if mv == 1 {\n    let px = whole(variable(\"px\")) - -1;\n    let py = whole(variable(\"py\"));\n    let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n    let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n    if f == 1 {\n      emit(\"var.set\", #{name: \"px\", value: px});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]}); }\n    }\n  }\n}"
+    },
+    {
+      "id": "rotate",
+      "when": {
+        "event": "var",
+        "name": "want_rot"
+      },
+      "source": "if variable(\"want_rot\") == 1 {\n  emit(\"var.set\", #{name: \"want_rot\", value: 0});\n  let sizes = [3,2,3,2,3,3,4];\n  let n = sizes[whole(variable(\"pk\"))];\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let d = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];\n  for i in 0..5 {\n    d[i * 2] = n - 1 - c[i * 2 + 1];\n    d[i * 2 + 1] = c[i * 2];\n  }\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let f = 1;\nfor i in 0..5 {\n  let x = px + d[i * 2];\n  let y = py + d[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n  if f == 1 {\n    for i in 0..5 {\n      emit(\"var.set\", #{name: \"c\" + text(i) + \"x\", value: d[i * 2]});\n      emit(\"var.set\", #{name: \"c\" + text(i) + \"y\", value: d[i * 2 + 1]});\n    }\n    for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + d[i * 2] - 4.5, py + d[i * 2 + 1] + 0.5, 0.0]}); }\n  }\n}"
+    },
+    {
+      "id": "spawn",
+      "when": {
+        "event": "var",
+        "name": "do_spawn"
+      },
+      "source": "if variable(\"do_spawn\") == 1 {\n  emit(\"var.set\", #{name: \"do_spawn\", value: 0});\n  let r = whole(variable(\"rng\"));\n  let k = r % 7;\n  r = (r * 48271) % 2147483647;\n  let table = [111212121.0, 10010101.0, 10112121.0, 10011111.0, 111211010.0, 1001112112.0, 1020313.0];\n  let t = whole(table[k]);\nlet c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];\nfor j in 0..10 { c[j] = (t / whole(pow(10, 9 - j))) % 10; }\n  let px = 3;\n  let py = 16;\n  let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n  for i in 0..5 {\n    emit(\"var.set\", #{name: \"c\" + text(i) + \"x\", value: c[i * 2]});\n    emit(\"var.set\", #{name: \"c\" + text(i) + \"y\", value: c[i * 2 + 1]});\n  }\n  emit(\"var.set\", #{name: \"pk\", value: k});\n  emit(\"var.set\", #{name: \"px\", value: px});\n  emit(\"var.set\", #{name: \"py\", value: py});\n  emit(\"var.set\", #{name: \"rng\", value: r});\n  let t = 45 - 5 * whole(variable(\"level\"));\n  if t < 3 { t = 3; }\n  emit(\"var.set\", #{name: \"fall\", value: t});\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let col = colors[k];\n  for i in 0..5 {\n    emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]});\n    emit(\"entity.set_component\", #{id: \"p\" + text(i), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: col} });\n    emit(\"entity.set\", #{id: \"p\" + text(i), visible: true});\n  }\n  if f == 0 { emit(\"var.set\", #{name: \"phase\", value: 2}); }\n}"
+    }
+  ]
+}

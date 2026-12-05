@@ -28,6 +28,7 @@ use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
 use crate::spec::Scope;
 use gamecraft_project::locale::Translate;
+use gamecraft_project::palette::Role;
 use gamecraft_sim::{Event, EventKind, Sim};
 use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
@@ -50,14 +51,18 @@ pub(crate) const MAX_MESSAGES: usize = 100;
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
-/// alarm music, AGENTS.md rule 6).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 6] = [
+/// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
+/// again, or orders a driver to drive (simulation state, as a world command is).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 9] = [
     "message.show",
     "timer.start",
     "timer.stop",
     "music.play",
     "music.stop",
     "sound.emit",
+    "vehicle.enter",
+    "vehicle.exit",
+    "ai.drive",
 ];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
@@ -113,6 +118,9 @@ pub(crate) struct Message {
     pub(crate) by_key: Option<Keyed>,
     /// Who it is for; everyone when `None`.
     pub(crate) to: Option<Recipient>,
+    /// What it is for, which colours it on the HUD (`message.show`'s `role`); `None`: the HUD's
+    /// own colour.
+    pub(crate) role: Option<Role>,
     pub(crate) shown_at_s: f64,
     pub(crate) until_s: f64,
     /// Shown while the tick is below this.
@@ -142,10 +150,11 @@ impl Message {
         }
     }
 
-    /// `{text, key?, args?, to, recipients, shown_at_s, until_s}`: `to` is an id,
-    /// `"tag:<tag>"` or null (everyone); `recipients` the characters of `world` it reaches,
-    /// null for everyone. `characters` are the ids of the world's characters, in id order.
-    /// `text` is in the language `texts` gives.
+    /// `{text, key?, args?, to, role?, recipients, shown_at_s, until_s}`: `to` is an id,
+    /// `"tag:<tag>"` or null (everyone); `role` the role it was shown with, when it named one;
+    /// `recipients` the characters of `world` it reaches, null for everyone. `characters` are
+    /// the ids of the world's characters, in id order. `text` is in the language `texts`
+    /// gives.
     pub(crate) fn to_json(
         &self,
         world: &World,
@@ -173,6 +182,10 @@ impl Message {
             let args: Map<String, Value> = keyed.args.iter().cloned().collect();
             map.insert("key".into(), json!(keyed.key));
             map.insert("args".into(), Value::Object(args));
+        }
+        // The role, when the message named one: an answer without it stays as it was.
+        if let (Some(role), Value::Object(map)) = (self.role, &mut out) {
+            map.insert("role".into(), json!(role.name()));
         }
         out
     }
@@ -279,6 +292,8 @@ impl Happening {
             (Happening::Sim(EventKind::Enter { .. }), When::Enter { .. })
             | (Happening::Sim(EventKind::Leave { .. }), When::Leave { .. })
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
+            | (Happening::Sim(EventKind::Entered { .. }), When::Entered { .. })
+            | (Happening::Sim(EventKind::Exited { .. }), When::Exited { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -299,6 +314,12 @@ impl Happening {
             | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
             | (Happening::Sim(EventKind::ItemMoved { .. }), When::ItemMoved { .. })
             | (Happening::Sim(EventKind::ItemPicked { .. }), When::ItemPicked { .. })
+            | (Happening::Sim(EventKind::DoorOpened { .. }), When::DoorOpened { .. })
+            | (Happening::Sim(EventKind::DoorClosed { .. }), When::DoorClosed { .. })
+            | (
+                Happening::Sim(EventKind::DoorLockedRefused { .. }),
+                When::DoorLockedRefused { .. },
+            )
             | (Happening::Sim(EventKind::ItemDropped { .. }), When::ItemDropped { .. })
             | (Happening::Sim(EventKind::InventoryFailed { .. }), When::InventoryFailed { .. })
             | (Happening::Start, When::Start) => true,
@@ -476,6 +497,7 @@ fn run_triggers(
         .filter(|t| t.enabled && happening.same_kind(&t.when))
         .map(|t| t.id.clone())
         .collect();
+
     // Made when the first expression of this pass needs one.
     let mut evaluator: Option<Evaluator> = None;
     for id in ids {
@@ -839,6 +861,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Lamp { target, who, .. } => (target.as_ref(), who.as_ref(), "target"),
         When::Action { who, .. } | When::Weapon { who, .. } => (None, who.as_ref(), "who"),
         When::Interact { target, who }
+        | When::Entered { who, target }
+        | When::Exited { who, target }
         | When::Hit { who, target }
         | When::Down { who, target }
         | When::Died { who, target }
@@ -848,6 +872,9 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Ricochet { who, target }
         | When::Fragment { who, target }
         | When::Vault { who, target }
+        | When::DoorOpened { who, target }
+        | When::DoorClosed { who, target }
+        | When::DoorLockedRefused { who, target }
         | When::Wounded { who, target }
         | When::Bleeding { who, target }
         | When::Treated { who, target }

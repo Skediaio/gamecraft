@@ -1,0 +1,223 @@
+//! The window's per-world quick save. The host commands encode and restore the simulation.
+
+use super::Game;
+use gamecraft_math::StateHasher;
+use serde_json::{Value, json};
+
+const NOTICE_SECONDS: f64 = 3.0;
+
+/// The saved checkpoint and the line the window shows about the last operation.
+#[derive(Default)]
+pub(super) struct QuickSave {
+    persistent: bool,
+    memory: Option<(String, Value)>,
+    notice: Option<Notice>,
+}
+
+struct Notice {
+    line: String,
+    first_frame_s: Option<f64>,
+}
+
+impl Game {
+    /// Keep quick saves when the window closes. Headless games use a session-local slot.
+    pub(crate) fn persist_quick_saves(&mut self) {
+        self.quick_save.persistent = true;
+    }
+
+    /// The project id and world id when known, the source path/URL for a loose world, or
+    /// the document's name and seed in a session without a source.
+    fn save_key(&self) -> String {
+        let mut key = StateHasher::new();
+        if let Some((project, _)) = self.host.project() {
+            key.write_str("project");
+            key.write_str(project.root());
+            key.write_str(project.world());
+        } else if let Some(path) = self.host.path() {
+            key.write_str("file");
+            key.write_str(&path.to_string_lossy());
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(source) = crate::web::query("world") {
+                key.write_str("browser");
+                key.write_str(&source);
+                return format!("{:016x}", key.finish());
+            }
+            key.write_str("document");
+            key.write_str(&self.session().document().name);
+            key.write_u64(self.session().document().seed);
+        }
+        format!("{:016x}", key.finish())
+    }
+
+    pub(super) fn quick_save(&mut self) {
+        let result = self.host.execute("sim.save", &json!({})).and_then(|save| {
+            let tick = self.session().live().map_or(0, gamecraft_sim::Sim::tick);
+            let key = self.save_key();
+            if self.quick_save.persistent {
+                store(&key, &save)?;
+            } else {
+                self.quick_save.memory = Some((key, save));
+            }
+            Ok(tick)
+        });
+        self.quick_notice(result, "Saved", "Quick save failed");
+    }
+
+    pub(super) fn quick_load(&mut self) {
+        let key = self.save_key();
+        let save = if self.quick_save.persistent {
+            read(&key)
+        } else {
+            self.quick_save
+                .memory
+                .as_ref()
+                .filter(|(id, _)| id == &key)
+                .map(|(_, save)| save.clone())
+                .ok_or_else(|| "No quick save for this world".into())
+        };
+        let result = save.and_then(|save| {
+            self.host.execute("sim.load", &json!({"save": save}))?;
+            self.present_loaded_game();
+            // Keep the saved input visible at the loaded tick. The next frame synchronizes
+            // physical controls so movement or a held button from the old run cannot stick.
+            self.sent = None;
+            Ok(self.session().live().map_or(0, gamecraft_sim::Sim::tick))
+        });
+        self.quick_notice(result, "Loaded", "Quick load failed");
+    }
+
+    pub(super) fn present_loaded_game(&mut self) {
+        self.reset_presentation();
+        self.ear = self.session().live().map(gamecraft_sim::Sim::ear);
+        if let Some(input) = self
+            .player()
+            .and_then(|id| self.session().live()?.input(id))
+        {
+            let (yaw, pitch) = (input.yaw_deg, input.pitch_deg);
+            self.controls.face_towards(yaw, pitch);
+            // A control client can keep directing the restored character until its physical
+            // controls change. F9 additionally asks those controls to take over.
+            self.sent = self.player().map(|id| (id, self.controls.record()));
+        }
+    }
+
+    fn quick_notice(&mut self, result: Result<u64, String>, success: &str, failure: &str) {
+        let line = match result {
+            Ok(tick) => {
+                let text = format!("{success} at tick {tick}");
+                self.told.push(text.clone());
+                text
+            }
+            Err(why) => {
+                self.told.push(format!("{failure}: {why}"));
+                failure.to_string()
+            }
+        };
+        self.quick_save.notice = Some(Notice {
+            line,
+            first_frame_s: None,
+        });
+    }
+
+    pub(super) fn quick_save_notice(&mut self) -> Option<&str> {
+        let notice = self.quick_save.notice.as_mut()?;
+        // A slow load can delay the first redraw. Count the time the HUD has had the line.
+        let first = *notice.first_frame_s.get_or_insert(self.clock_s);
+        (self.clock_s - first < NOTICE_SECONDS).then_some(notice.line.as_str())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_file(key: &str) -> Result<std::path::PathBuf, String> {
+    let dir = gamecraft_automation::config_dir().ok_or("no user configuration directory")?;
+    Ok(dir
+        .join("gamecraft")
+        .join("saves")
+        .join(format!("{key}.json")))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn store(key: &str, save: &Value) -> Result<(), String> {
+    let path = save_file(key)?;
+    let dir = path
+        .parent()
+        .ok_or("the save path has no parent directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create the save directory: {e}"))?;
+    gamecraft_automation::write_save_json(&path, save, true)?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read(key: &str) -> Result<Value, String> {
+    gamecraft_automation::read_save_json(
+        &save_file(key)?,
+        gamecraft_automation::DEFAULT_MAX_WORLD_BYTES,
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn store(key: &str, save: &Value) -> Result<(), String> {
+    let text = serde_json::to_string(save).map_err(|e| format!("cannot encode save: {e}"))?;
+    crate::web::local_storage_set(&format!("gamecraft.saves.{key}"), &text)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read(key: &str) -> Result<Value, String> {
+    let text = crate::web::local_storage_get(&format!("gamecraft.saves.{key}"))
+        .ok_or("No quick save for this world")?;
+    serde_json::from_str(&text).map_err(|e| format!("the quick save has invalid JSON: {e}"))
+}
+
+/// Adds the brief notice to the window's HUD, even when the world has no HUD profile.
+pub(super) fn with_notice(
+    frame: Option<gamecraft_render::hud::HudFrame>,
+    notice: &str,
+) -> gamecraft_render::hud::HudFrame {
+    use gamecraft_project::hud::{Anchor, Kind, Profile, Shown, Widget, Words};
+    use gamecraft_render::hud::HudFrame;
+    use std::sync::Arc;
+
+    let mut frame = frame.unwrap_or_else(|| HudFrame {
+        profile: Arc::new(Profile {
+            id: "quick-save".into(),
+            // The window's own words, as the notice's.
+            name: Words::Literal("Quick save".into()),
+            inventory_rounds: false,
+            widgets: Vec::new(),
+        }),
+        shown: Vec::new(),
+    });
+    let profile = Arc::make_mut(&mut frame.profile);
+    let index = profile.widgets.len();
+    profile.widgets.push(Widget {
+        kind: Kind::Text {
+            format: None,
+            bands: Vec::new(),
+            color: [1.0; 4],
+            // The window's own words, not a pack's: white under every palette.
+            role: None,
+            backing: Some([0.0, 0.0, 0.0, 0.7]),
+        },
+        anchor: Anchor::Top,
+        offset: [0.0, 0.04],
+        size: 0.022,
+        bind: None,
+        when: None,
+        views: Vec::new(),
+    });
+    frame.shown.push(Shown {
+        index,
+        kind: "text",
+        bind: None,
+        value: Value::Null,
+        text: Some(notice.into()),
+        text_key: None,
+        image: None,
+        strength: None,
+        key: None,
+        lines: Vec::new(),
+        drawn: true,
+    });
+    frame
+}

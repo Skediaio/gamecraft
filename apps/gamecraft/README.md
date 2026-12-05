@@ -56,7 +56,7 @@ draws a crosshair (`crosshair`, default true) and how wide the player's camera s
 (`fov_y_deg`, 30 to 120, default 70). The window starts in that view, F1 and the pad's
 select do nothing where the third person is forbidden (one line says why), and a `view.set` over
 `--stdin` while it plays applies at once. `--view first|third` starts in that view instead, at
-every start (F5 too), and is refused with a sentence where the world forbids it.
+every start (F6 too), and is refused with a sentence where the world forbids it.
 `--fov DEG` (natively) or `?fov=DEG` (browser) is the player's own field of view, in both views,
 over the world's for one run; a value outside 30 to 120 is refused. A picture (`view.render`,
 `gamecraft-cli render`) is taken from anywhere, with the field of view it is given: the rule
@@ -98,7 +98,9 @@ storage. The default map:
 | `toggle_view` | F1, select | first or third person (nothing where the world forbids the third person) |
 | `interact` | E, west button | interact (`sim.input`'s `interact`) |
 | `pause` | P, start | pause |
-| `restart` | F5 | restart the simulation from the document, in the starting view again |
+| `quick_save` | F5 | save the running game for the open world |
+| `quick_load` | F9 | load the running game from that save |
+| `restart` | F6 | restart the simulation from the document, in the starting view again |
 | `release` | Esc | release the pointer |
 
 A binding may carry modifiers (`ctrl+WheelUp`), a trigger (`press`, `release`, `hold`,
@@ -262,8 +264,9 @@ It serves the build, opens it in headless Chromium on WebGPU (`--enable-unsafe-w
 --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist`, and flags that keep a
 background page's frames running), waits for 60 frames, holds W for two seconds, and fails on
 console errors, WebGPU validation messages, a panic, the page's error card, a canvas that is
-not the window's size, or a walk that changes nothing. It writes `out/window-browser.png` and
-`out/window-browser-walked.png`.
+not the window's size, or a walk that changes nothing. A file the page asked for and the build
+has not is a console error too (a 404), and the check names the file. It writes
+`out/window-browser.png` and `out/window-browser-walked.png`.
 
 `--software-gpu` is for a machine without a GPU, as in CI (the `browser-smoke` job of
 `.github/workflows/ci.yml`): Chromium then draws everything with SwiftShader, a frame every

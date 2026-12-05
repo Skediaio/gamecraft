@@ -2,7 +2,7 @@
 
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_math::{Rng, StateHasher};
+use gamecraft_math::{Portable, Rng, StateHasher, deg_to_rad};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
@@ -10,8 +10,8 @@ use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Body, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Shape, ShapeKind,
-    Terrain, TerrainSource, Vehicle, Wheel, World,
+    Body, Character, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Seat,
+    Shape, ShapeKind, Terrain, TerrainSource, Vehicle, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -51,6 +51,21 @@ const COURIER_PLAYTHROUGH: &str = include_str!("../../../examples/courier/playth
 /// 360 s): five patrols on the navigation mesh for that long, the same natively and as wasm.
 const COURIER_END_S: u64 = 280;
 
+/// The Tumble example, as committed.
+const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
+/// The playthrough that wins Tumble: three balls thrown at the stack.
+const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
+/// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
+const TUMBLE_END_S: u64 = 30;
+/// The Stackfall example, as committed.
+const STACKFALL_WORLD: &str = include_str!("../../../examples/stackfall/world.gamecraft");
+/// The playthrough that wins the Stackfall example: its scripts read the keys, pack the well
+/// into variables and name what they show by index.
+const STACKFALL_PLAYTHROUGH: &str = include_str!("../../../examples/stackfall/playthrough.json");
+/// The Stackfall example is played to 10 s, as its CLI test does (its playthrough wins at
+/// 6 s).
+const STACKFALL_END_S: u64 = 10;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -59,9 +74,12 @@ pub type Hashes = Vec<(String, String)>;
 
 /// Runs one command, its error as a sentence that names the scenario's step.
 fn run(session: &mut Session, command: &str, params: &Value) -> Result<Value, String> {
-    session
+    let answer = session
         .run(command, params)
-        .map_err(|e| format!("`{command}` with {params} failed: {e}"))
+        .map_err(|e| format!("`{command}` with {params} failed: {e}"))?;
+    #[cfg(test)]
+    crate::save_resume::tests::capture(session, command, params);
+    Ok(answer)
 }
 
 /// A playing session: the hash recorder of a play.
@@ -267,6 +285,29 @@ pub fn courier(hashes: &mut Hashes) -> Result<(), String> {
         COURIER_PLAYTHROUGH,
         COURIER_END_S,
         "parcels",
+    )
+}
+
+/// Tumble won by its playthrough: three balls thrown at a stack of crates on a plinth.
+pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        TUMBLE_WORLD,
+        TUMBLE_PLAYTHROUGH,
+        TUMBLE_END_S,
+        "clear",
+    )
+}
+
+/// The Stackfall example won by its playthrough: five lines, the scripts' texts joined,
+/// variables named by index and whole numbers divided, the same natively and as wasm.
+pub fn stackfall(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        STACKFALL_WORLD,
+        STACKFALL_PLAYTHROUGH,
+        STACKFALL_END_S,
+        "five",
     )
 }
 
@@ -1907,6 +1948,235 @@ pub fn vault(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Steps `swings` times ten ticks of `play`, recording the state hash of each under
+/// `label i tick N`; `tick` is the tick the play is at and counts along.
+fn swing(
+    play: &mut Session,
+    hashes: &mut Hashes,
+    label: &str,
+    swings: usize,
+    tick: &mut u64,
+) -> Result<(), String> {
+    for i in 0..swings {
+        let answer = run(play, "sim.step", &json!({"ticks": 10}))?;
+        *tick += 10;
+        if let Some(hash) = answer.get("hash").and_then(Value::as_str) {
+            hashes.push((format!("{label} {i} tick {tick}"), hash.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// Doors (`docs/design/navigation.md`, *Doors*): a door opened and closed through the
+/// commands, the state hash every ten ticks of each swing and the door as `door.inspect`
+/// reads it at each end; a locked gate a character tries without its key (the command's
+/// refusal and the `door_locked_refused` event, hashed), opened by the character once
+/// unlocked; a closing refused while a character stands in the doorway; and a patrol ordered
+/// through the gate: with the gate locked its way over the mesh is round through the door,
+/// unlocked it is through the gate, which the patrol opens and walks through, hashed every
+/// ten ticks. The panel's pose is the maths crate's own sine and cosine of the swing, so
+/// this is the oracle that a door is the same bits natively and in wasm.
+pub fn door_patrol(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("doors", 47));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Door", "at": [0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]},
+            {"type": "door", "open_s": 0.5}]}),
+    )?;
+    // A wall across the world with two doorways, the door and the gate: the only ways
+    // through it.
+    for (name, x, width) in [
+        ("WallA", -16.225, 31.55),
+        ("WallB", 4.925, 8.95),
+        ("WallC", 21.3, 21.4),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": [x, 0, 0], "components": [
+                {"type": "shape", "kind": "box", "size": [width, 3.0, 0.3], "solid": true}]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gate", "at": [10, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [1.2, 2.2, 0.05]},
+            {"type": "door", "open_s": 0.3, "swing_deg": -120, "hinge": "right", "locked": true}]}),
+    )?;
+    for (name, at) in [
+        ("Scout", json!([0, -1.5])),
+        ("Porter", json!([10, -1.5])),
+        ("Blocker", json!([14, 2])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [{"type": "character"}]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Brass key", "at": [5, 5], "components": [{"type": "item"}]}),
+    )?;
+    run(
+        &mut session,
+        "door.set",
+        &json!({"entity": "Gate", "key": "Brass key"}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    // The tick the play is at, for the labels of the swings.
+    let mut tick = 1u64;
+    let at_rest = play
+        .live()
+        .map(|sim| hex(sim.state_hash()))
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    hashes.push(("Door at rest".to_owned(), at_rest));
+    run(&mut play, "door.open", &json!({"entity": "Door"}))?;
+    swing(&mut play, hashes, "open", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door open".to_owned(), hash_text(&inspect.to_string())));
+    run(&mut play, "door.close", &json!({"entity": "Door"}))?;
+    swing(&mut play, hashes, "close", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Door"}))?;
+    hashes.push(("Door closed".to_owned(), hash_text(&inspect.to_string())));
+    // The locked gate: the character's try is refused and heard of.
+    let refused = match play.run("door.open", &json!({"entity": "Gate", "who": "Porter"})) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err("the locked gate opened for a character without its key".to_owned()),
+    };
+    hashes.push(("refused".to_owned(), hash_text(&refused)));
+    let answer = run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    tick += 1;
+    let heard: Vec<String> = answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e.get("event")
+                .is_some_and(|kind| kind == "door_locked_refused")
+        })
+        .map(|e| format!("{:?}", (e.get("who"), e.get("target"))))
+        .collect();
+    hashes.push(("locked tried".to_owned(), hash_text(&heard.join("; "))));
+    run(&mut play, "door.unlock", &json!({"entity": "Gate"}))?;
+    run(
+        &mut play,
+        "door.open",
+        &json!({"entity": "Gate", "who": "Porter"}),
+    )?;
+    swing(&mut play, hashes, "gate", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Gate"}))?;
+    hashes.push(("Gate open".to_owned(), hash_text(&inspect.to_string())));
+    // A character in the open gateway: the gate cannot close on it.
+    run(
+        &mut play,
+        "entity.set",
+        &json!({"id": "Blocker", "at": [10, 0]}),
+    )?;
+    run(&mut play, "sim.step", &json!({"ticks": 1}))?;
+    tick += 1;
+    let blocked = match play.run("door.close", &json!({"entity": "Gate"})) {
+        Err(e) => e.to_string(),
+        Ok(_) => return Err("the gate closed on a character in its gateway".to_owned()),
+    };
+    hashes.push(("blocked".to_owned(), hash_text(&blocked)));
+    run(
+        &mut play,
+        "entity.set",
+        &json!({"id": "Blocker", "at": [16, -8]}),
+    )?;
+    run(&mut play, "door.close", &json!({"entity": "Gate"}))?;
+    swing(&mut play, hashes, "shut", 4, &mut tick)?;
+    let inspect = run(&mut play, "door.inspect", &json!({"entity": "Gate"}))?;
+    hashes.push(("Gate closed".to_owned(), hash_text(&inspect.to_string())));
+    // The patrol: a behaviour that walks the mesh, ordered beyond the gate. Locked, its way
+    // is round through the door (the order says how long); unlocked, through the gate.
+    run(&mut play, "door.lock", &json!({"entity": "Gate"}))?;
+    run(
+        &mut play,
+        "entity.add",
+        &json!({"name": "Keeper", "at": [10, 1.5], "components": [
+            {"type": "character"}, {"type": "behaviour", "path": "nav"}]}),
+    )?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    tick += 1;
+    let order = run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Keeper", "order": "move", "point": [10, -3], "path": "nav"}),
+    )?;
+    hashes.push((
+        "locked: round through the door".to_owned(),
+        hash_text(&order.to_string()),
+    ));
+    run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Keeper", "order": "hold"}),
+    )?;
+    run(&mut play, "door.unlock", &json!({"entity": "Gate"}))?;
+    let order = run(
+        &mut play,
+        "gm.order",
+        &json!({"entity": "Keeper", "order": "move", "point": [10, -3], "path": "nav"}),
+    )?;
+    hashes.push((
+        "unlocked: through the gate".to_owned(),
+        hash_text(&order.to_string()),
+    ));
+    let mut opened: Vec<String> = Vec::new();
+    for i in 0..30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        tick += 10;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.get("event").is_some_and(|kind| kind == "door_opened"))
+        {
+            opened.push(format!(
+                "{} {:?}",
+                event.get("who").and_then(Value::as_u64).unwrap_or(0),
+                event.get("target").and_then(Value::as_u64),
+            ));
+        }
+        if let Some(hash) = answer.get("hash").and_then(Value::as_str) {
+            hashes.push((format!("patrol {i} tick {tick}"), hash.to_owned()));
+        }
+    }
+    hashes.push(("patrol opened".to_owned(), hash_text(&opened.join("; "))));
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    let keeper = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|all| {
+            all.iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some("Keeper"))
+        })
+        .map(|c| format!("{:?}", c.get("position")));
+    hashes.push((
+        "Keeper arrived".to_owned(),
+        hash_text(&keeper.unwrap_or_default()),
+    ));
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    let doors = state.get("doors").map_or(Value::Null, Value::clone);
+    hashes.push(("doors".to_owned(), hash_text(&doors.to_string())));
+    Ok(())
+}
+
 /// Falls (`docs/design/falls.md`): four soldiers dropped from 1.5 m, 4 m, 8 m and 20 m onto
 /// flat ground, hashed every second for three seconds, then the `fall` and `down` events of
 /// their landings and their health at the end, as JSON (so every bit of the damage counts).
@@ -1977,6 +2247,138 @@ pub fn hurting_fall(hashes: &mut Hashes) -> Result<(), String> {
         "health".to_owned(),
         hash_text(&Value::Array(health).to_string()),
     ));
+    Ok(())
+}
+
+/// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
+/// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
+/// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where
+/// each ended, and the path from shore to shore for anyone (round), for a swimmer (across, and
+/// how many metres of it are swum) and for the frogman itself.
+pub fn swim_across(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("swim", 31));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({"name": "Pond", "level_m": 3, "outline": [[2, -20], [12, -20], [12, 20], [2, 20]]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Frogman",
+            "position": [-3, 0, 0],
+            "components": [{"type": "character", "swim": {"enabled": true}}],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Walker",
+            "position": [-3, 0, 3],
+            "components": [{"type": "character"}],
+        }),
+    )?;
+    // The way over the mesh: anyone goes round, a swimmer crosses.
+    run(&mut session, "nav.build", &json!({}))?;
+    let round = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-8, 0], "to": [18, 0]}),
+    )?;
+    let across = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-8, 0], "to": [18, 0], "agent": {"swim": true}}),
+    )?;
+    let mine = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-8, 0], "to": [18, 0], "agent": "Frogman"}),
+    )?;
+    let way_of = |way: &Value| -> Option<(bool, f64, f64)> {
+        Some((
+            way.get("ok")?.as_bool()?,
+            way.get("length_m")?.as_f64()?,
+            way.get("swim_m")?.as_f64()?,
+        ))
+    };
+    let (round, across, mine) = (way_of(&round), way_of(&across), way_of(&mine));
+    let ways = json!([round, across, mine]);
+    let good = |way: Option<(bool, f64, f64)>| way.is_some_and(|w| w.0);
+    if !good(round)
+        || !good(across)
+        || !good(mine)
+        || round.is_some_and(|r| r.1 <= across.map_or(0.0, |a| a.1))
+        || across.is_none_or(|a| a.2 < 9.0)
+        || mine.is_none_or(|m| m.2 < 9.0)
+    {
+        return Err(format!(
+            "the ways over the pond are not as designed: {ways}"
+        ));
+    }
+    hashes.push(("ways".to_owned(), hash_text(&ways.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    for name in ["Frogman", "Walker"] {
+        run(
+            &mut play,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": -90}),
+        )?;
+    }
+    checkpoint(&play, hashes)?;
+    for _ in 0..20 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    let state = run(&mut play, "sim.state", &json!({}))?;
+    let said = Value::Array(
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .ok_or("the state lists no characters")?
+            .iter()
+            .map(|c| {
+                json!([
+                    c.get("name"),
+                    c.get("position"),
+                    c.get("swimming"),
+                    c.get("water_depth_m")
+                ])
+            })
+            .collect::<Vec<_>>(),
+    );
+    // Each one's x and `swimming`.
+    let of = |who: usize| -> Result<(f64, Option<bool>), String> {
+        let c = said
+            .get(who)
+            .ok_or_else(|| format!("the state lists no character {who}"))?;
+        let x = c
+            .get(1)
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {c}"))?;
+        let swimming = match c.get(2) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(other) => return Err(format!("`swimming` is {other}")),
+        };
+        Ok((x, swimming))
+    };
+    let (frogman, walker) = (of(0)?, of(1)?);
+    if frogman.1 != Some(false) || frogman.0 <= 12.0 || walker.1.is_some() || walker.0 >= 2.0 {
+        return Err(format!(
+            "the frogman did not cross and the walker was not stopped: {said}"
+        ));
+    }
+    hashes.push(("ended".to_owned(), hash_text(&said.to_string())));
     Ok(())
 }
 
@@ -4948,6 +5350,226 @@ pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Concealment as cover and a patrol's alertness (`docs/design/ai.md`, *Concealment* and *A
+/// patrol and its alertness*): a red patrol 100 m east and 120 m north of the origin walking
+/// north and south (behind every blue soldier's back), a gun on a post that fires east at tick
+/// 20, a red guard at the origin with a 10 m search for cover and a bush 3 m east of it, a
+/// second red guard 20 m west of it with nothing to hide behind, and a blue soldier 60 m north
+/// of each that sees well but never reacts. The hash every 30 ticks for 15 s; at tick 60 the
+/// patrol's mode, the shot it remembers and the seconds left of its pause (wary, on its
+/// route, or the scenario stops); at tick 300 the
+/// cover of the first guard (hidden in the bush, concealed, or it stops); at tick 660 the
+/// patrol's mode again (calm); at the end the best the blue soldier north of the bush ever
+/// knew of the guard in it (never a quarter, or it stops) and the tick the other blue soldier
+/// first reacted to the guard in the open (never, and it stops).
+pub fn ai_vegetation(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("ai-vegetation", 23));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let tough = json!({"type": "health", "max": 1000000, "current": 1000000});
+    let watcher = json!({"type": "behaviour", "mode": "guard", "team": "blue", "spot_time_s": 30,
+                         "reaction_s": 100, "calm_s": 10});
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gun", "at": [100, -140], "components": [
+            {"type": "launcher", "sound_range_m": 30}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Patrol", "at": [100, -120], "components": [
+            {"type": "character"}, tough.clone(),
+            {"type": "behaviour", "mode": "patrol", "team": "red", "route": [[100, -120], [100, -130]],
+             "spot_time_s": 1, "wary_s": 10},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Bush", "at": [3, 0], "components": [
+            {"type": "plant", "species": "cornus-alba"}]}),
+    )?;
+    for (name, x, calm_s) in [("Hider", 0.0, 60), ("Exposed", -20.0, 30)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, 0], "components": [
+                {"type": "character"}, tough.clone(),
+                {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0,
+                 "spot_time_s": 0.5, "cover_search_m": 10, "calm_s": calm_s},
+                {"type": "tags", "tags": ["team:red"]}]}),
+        )?;
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Blue {name}"), "at": [x, -60], "rotation_y_deg": 180,
+                    "components": [
+                        {"type": "character"}, tough.clone(), watcher.clone(),
+                        {"type": "tags", "tags": ["team:blue"]}]}),
+        )?;
+    }
+    let id = |session: &Session, name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let hider = id(&session, "Hider")?;
+    let exposed = id(&session, "Exposed")?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    // What `who` knows of the entity `of`, 0 without an entry for it.
+    let known = |play: &mut Session, who: &str, of: u64| -> Result<f64, String> {
+        let v = run(play, "ai.inspect", &json!({"entity": who}))?;
+        Ok(v.get("knowledge")
+            .and_then(Value::as_array)
+            .and_then(|known| {
+                known
+                    .iter()
+                    .find(|k| k.get("entity").and_then(Value::as_u64) == Some(of))
+            })
+            .and_then(|k| k.get("knowledge"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0))
+    };
+    // Three decimals of a number, as text.
+    let millis = |v: f64| format!("{:.3}", (v * 1000.0).round() / 1000.0);
+    let mut best_known: f64 = 0.0;
+    let mut reacted = None;
+    for step in 1..=30_u64 {
+        if step == 1 {
+            run(&mut play, "sim.step", &json!({"ticks": 20}))?;
+            run(
+                &mut play,
+                "sim.fire",
+                &json!({"entity": "Gun", "yaw_deg": -90}),
+            )?;
+            run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        } else {
+            run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        }
+        let tick = step * 30;
+        checkpoint(&play, hashes)?;
+        best_known = best_known.max(known(&mut play, "Blue Hider", hider)?);
+        if reacted.is_none() && known(&mut play, "Blue Exposed", exposed)? >= 0.25 {
+            reacted = Some(tick);
+        }
+        if tick == 60 || tick == 660 {
+            let v = run(&mut play, "ai.inspect", &json!({"entity": "Patrol"}))?;
+            let patrol = v
+                .get("patrol")
+                .cloned()
+                .ok_or_else(|| "the patrol reports no patrol state".to_owned())?;
+            let mode = patrol
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let state = v
+                .get("state")
+                .and_then(|s| s.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let wanted = if tick == 60 { "wary" } else { "calm" };
+            if mode != wanted || state != "patrol" {
+                return Err(format!(
+                    "tick {tick}: the patrol is {state}, {mode}, not {wanted} on its route: {patrol}"
+                ));
+            }
+            hashes.push((format!("patrol mode at tick {tick}"), hash_text(&mode)));
+            if tick == 60 {
+                let noise = patrol
+                    .get("noise")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "tick 60: the patrol remembers no shot".to_owned())?;
+                let at: Vec<String> = noise.iter().filter_map(Value::as_f64).map(millis).collect();
+                let pause = patrol
+                    .get("pause_left_s")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                hashes.push((
+                    "patrol's shot at tick 60".to_owned(),
+                    hash_text(&at.join(",")),
+                ));
+                hashes.push((
+                    "patrol pause left at tick 60".to_owned(),
+                    hash_text(&millis(pause)),
+                ));
+            }
+        }
+        if tick == 300 {
+            let v = run(&mut play, "ai.inspect", &json!({"entity": "Hider"}))?;
+            let cover = v
+                .get("cover")
+                .cloned()
+                .filter(|c| !c.is_null())
+                .ok_or_else(|| format!("tick 300: the guard chose no cover: {v}"))?;
+            let phase = cover.get("phase").and_then(Value::as_str).unwrap_or("");
+            let protection = cover
+                .get("protection")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0);
+            let concealment = cover
+                .get("concealment")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let point = cover
+                .get("point")
+                .and_then(Value::as_array)
+                .map(|p| {
+                    p.iter()
+                        .filter_map(Value::as_f64)
+                        .map(millis)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if phase != "hide" || protection > 0.0 || concealment < 0.5 {
+                return Err(format!(
+                    "tick 300: the guard is not hidden in the bush: {cover}"
+                ));
+            }
+            hashes.push((
+                "hider's cover at tick 300".to_owned(),
+                hash_text(&format!(
+                    "{phase},{},{},{}",
+                    millis(protection),
+                    millis(concealment),
+                    point.join(",")
+                )),
+            ));
+        }
+    }
+    hashes.push((
+        "blue's best knowledge of the hider".to_owned(),
+        hash_text(&millis(best_known)),
+    ));
+    hashes.push((
+        "the tick blue reacted to the exposed guard".to_owned(),
+        hash_text(&reacted.map_or_else(|| "never".to_owned(), |t| t.to_string())),
+    ));
+    if best_known >= 0.25 {
+        return Err(format!(
+            "the blue soldier north of the bush knows the hidden guard well enough to react to \
+             it: {best_known}"
+        ));
+    }
+    reacted.ok_or_else(|| "the blue soldier never reacted to the guard in the open".to_owned())?;
+    Ok(())
+}
+
 /// The seed of the vehicles scene.
 const VEHICLES_SEED: u64 = 0xbb67_ae85_84ca_a73b;
 /// Ticks of the vehicles scene: twelve seconds.
@@ -5148,6 +5770,287 @@ pub fn vehicles(hashes: &mut Hashes) -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!("the vehicles scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
+/// The seed of the seats scene.
+const SEATS_SEED: u64 = 0x3a7f_2c51_9e4b_6d08;
+/// The ticks the seats scene runs on after the order arrived: two seconds.
+const SEATS_AFTER_ARRIVAL_TICKS: u64 = 120;
+/// The latest tick the order may arrive at: from tick 240, thirty seconds of driving.
+const SEATS_ARRIVAL_DEADLINE: u64 = 1500;
+/// The point the order drives to: 50 m north of where the car stands.
+const SEATS_GOAL: [f64; 2] = [0.0, 50.0];
+
+/// The seats scene (`docs/design/physics.md`, *Seats*): the vehicles scene's car with two
+/// seats, a driver and a passenger beside it. It settles for a second; the driver and the
+/// passenger enter (`vehicle.enter`), the driver gives the throttle through its own
+/// `sim.input` and drives straight for three seconds; the passenger's throttle is refused; an order
+/// (`ai.drive`, pure pursuit at 8 m/s) brings the car to a point 50 m north, where the driver
+/// gets out (`vehicle.exit`) onto the seat's exit point. The state hash is recorded every 60
+/// ticks and after each command; the speed, the distance driven, the tick of arrival, the
+/// distance left, the exit point's error and height, and the problems are recorded at the end.
+///
+/// This is the oracle that seats give the same bits on every target: who sits where and what
+/// they ask are hashed only while anybody sits, the controller's goal and its steering are
+/// sums, square roots and a portable arc tangent, and the commands reach them. `cargo xtask
+/// wasm-hash` and CI compare these hashes natively and in wasm; the native ones are pinned by
+/// the test of this crate.
+pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("seats", SEATS_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    vehicle.seats = vec![
+        Seat {
+            id: "driver".to_owned(),
+            role: "driver".to_owned(),
+            position: [-0.4, 0.1, -0.5],
+            exit: [-1.6, 0.0, -0.5],
+            yaw_deg: 0.0,
+            camera: None,
+        },
+        Seat {
+            id: "passenger".to_owned(),
+            role: "passenger".to_owned(),
+            position: [0.4, 0.1, -0.5],
+            exit: [1.6, 0.0, -0.5],
+            yaw_deg: 0.0,
+            camera: None,
+        },
+    ];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    let mut character = |name: &str, at: [f64; 3]| {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: at,
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not a valid entity: {e}"))
+    };
+    let driver = character("Driver", [-1.6, 0.0, 99.5])?;
+    let passenger = character("Passenger", [1.6, 0.0, 99.5])?;
+    world
+        .validate()
+        .map_err(|e| format!("the seats scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // The car's pose in the state.
+    let car_pose = |play: &mut Play<'_>| -> Result<([f64; 3], f64), String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let body = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+        let position: [f64; 3] = body
+            .get("position")
+            .and_then(Value::as_array)
+            .and_then(|p| {
+                Some([
+                    p.first()?.as_f64()?,
+                    p.get(1)?.as_f64()?,
+                    p.get(2)?.as_f64()?,
+                ])
+            })
+            .ok_or_else(|| format!("the car has no position: {body}"))?;
+        let yaw_deg = body
+            .get("rotation_y_deg")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no heading: {body}"))?;
+        Ok((position, yaw_deg))
+    };
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": driver, "vehicle": car, "seat": "driver"}),
+    )?;
+    play.mark("driver seated")?;
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": passenger, "vehicle": car, "seat": "passenger"}),
+    )?;
+    play.mark("passenger seated")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": driver, "throttle": 1.0}),
+    )?;
+    play.mark("driver's throttle")?;
+    play.step(180)?;
+    let answer = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": car}),
+    )?;
+    let straight_mps = number(&answer, "speed_mps")?;
+    let [_, _, z_after] = car_pose(&mut play)?.0;
+    let driven_m = 100.0 - z_after;
+    // A passenger's input does not drive: refused, by name, and nothing changes.
+    let refused = play
+        .session
+        .run("sim.input", &json!({"entity": passenger, "throttle": 1.0}))
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    if !refused.contains("driver") {
+        return Err(format!(
+            "the passenger's throttle was not refused by name: {refused}"
+        ));
+    }
+    run(
+        &mut play.session,
+        "ai.drive",
+        &json!({"entity": driver, "to": SEATS_GOAL, "speed_mps": 8.0}),
+    )?;
+    play.mark("order to drive")?;
+    let (arrived_tick, left_m) = loop {
+        play.step(60)?;
+        let answer = run(&mut play.session, "ai.inspect", &json!({"entity": driver}))?;
+        let drive = answer
+            .get("drive")
+            .ok_or_else(|| format!("the driver has no order: {answer}"))?;
+        if drive.get("arrived").and_then(Value::as_bool) == Some(true) {
+            let left_m = drive
+                .get("distance_m")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("the order has no distance: {drive}"))?;
+            break (play.state()?.0, left_m);
+        }
+        if drive.get("gave_up").and_then(Value::as_bool) == Some(true)
+            || play.state()?.0 >= SEATS_ARRIVAL_DEADLINE
+        {
+            return Err(format!("the order did not arrive: {drive}"));
+        }
+    };
+    let (car_at, car_yaw_deg) = car_pose(&mut play)?;
+    let exit = run(
+        &mut play.session,
+        "vehicle.exit",
+        &json!({"entity": driver}),
+    )?;
+    play.mark("driver out")?;
+    let at: [f64; 3] = exit
+        .get("at")
+        .and_then(Value::as_array)
+        .and_then(|p| {
+            Some([
+                p.first()?.as_f64()?,
+                p.get(1)?.as_f64()?,
+                p.get(2)?.as_f64()?,
+            ])
+        })
+        .ok_or_else(|| format!("the exit says not where: {exit}"))?;
+    // The seat's exit point in the world at the car's heading: 1.6 m to its left and 0.5 m
+    // ahead of its centre (the vehicle's frame has x to the right and -z forward; a yaw turns
+    // counter-clockwise seen from above).
+    let (sin, cos) = deg_to_rad(car_yaw_deg).psin_cos();
+    let expected = [
+        car_at[0] + (-1.6) * cos + (-0.5) * sin,
+        car_at[2] - (-1.6) * sin + (-0.5) * cos,
+    ];
+    let (dx, dz) = (at[0] - expected[0], at[2] - expected[1]);
+    let exit_err_m = (dx * dx + dz * dz).sqrt();
+    play.play_to(arrived_tick + SEATS_AFTER_ARRIVAL_TICKS)?;
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "speed after three seconds of the driver's throttle, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(straight_mps),
+    ));
+    hashes.push((
+        "distance driven straight in three seconds, thousandths of a metre".to_owned(),
+        thousandths(driven_m),
+    ));
+    hashes.push((
+        "tick the order arrived at".to_owned(),
+        arrived_tick.to_string(),
+    ));
+    hashes.push((
+        "distance left at the arrival, thousandths of a metre".to_owned(),
+        thousandths(left_m),
+    ));
+    hashes.push((
+        "exit point error, thousandths of a metre".to_owned(),
+        thousandths(exit_err_m),
+    ));
+    hashes.push((
+        "exit height, thousandths of a metre".to_owned(),
+        thousandths(at[1]),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the closed form of the car's engine
+    // force, drag and rolling resistance (7.3 m/s after three seconds, as when the vehicle
+    // itself is asked), between 8 and 14 m in that time, an arrival within the order's
+    // tolerance, the driver on its exit point on the ground, and nothing gone wrong.
+    if !(7.0..=7.7).contains(&straight_mps) {
+        return Err(format!(
+            "the car did not reach the speed its forces predict: {straight_mps}"
+        ));
+    }
+    if !(8.0..=14.0).contains(&driven_m) {
+        return Err(format!("the car drove {driven_m} m in three seconds"));
+    }
+    if left_m > 2.0 {
+        return Err(format!("the order stopped {left_m} m from its point"));
+    }
+    if exit_err_m > 0.05 {
+        return Err(format!(
+            "the driver did not get out at the seat's exit point: {exit_err_m} m off, at \
+             {at:?}, the car at {car_at:?} heading {car_yaw_deg}"
+        ));
+    }
+    if at[1].abs() > 0.02 {
+        return Err(format!(
+            "the driver did not get out on the ground: {}",
+            at[1]
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the seats scene has problems: {problems:?}"));
     }
     Ok(())
 }

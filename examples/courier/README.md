@@ -24,7 +24,7 @@ controls by hand as JSON, the words in `en` and `nl-BE`.
 | `world.gamecraft` | The result of that script (a test checks that building it again gives the same world) |
 | `project/` | The same world as a project: `worlds/town/` (one layer per part of the town), `pack.json` (the sound events, the ambience), `controls.json` (C toggles crouch), `hud/courier.json` (score, lives, the shift's and the parcel's timers, the parcel's number, the crouch, the interact prompt, every word a key), `menus/start.json` (the start menu: the rules in three lines, Play, Settings and the controls list), `lang/en.json` and `lang/nl-BE.json`, and `assets/audio/` (8 WAV files with their CC0 licence records). `worlds/` is written by `tools/make_project.sh`; the rest by hand |
 | `playthrough.json` | A `gamecraft-cli play` script that wins: all six parcels at 277 s, the watch never seeing, hearing or catching the courier. Found by `tools/plan_search.py` and verified in the engine |
-| `lose.json` | A `gamecraft-cli play` script that loses: the courier picks up the first parcel, stands in the west street and is caught three times |
+| `lose.json` | A `gamecraft-cli play` script that loses: the courier picks up the first parcel, walks into the west street, and after each catch (which brings them to the depot) walks back into it, until the watch has caught them three times |
 | `tools/generate.py` | Writes `build.json` and `lose.json` from a seed (the seed moves the colours of the houses and the roofs; the streets, the pick-up points, the doors and the patrols' routes are fixed, so a playthrough can walk every leg in a straight line) |
 | `tools/plan_search.py` | Searches the winning playthrough: Dijkstra over (way-point, second, parcel) with the patrols where the idle timetable has them |
 | `tools/timetable.py`, `tools/plan_check.py` | The timetable of the patrols of the idle world (per second), and the rules of sight, hearing and catching the search checks every second with |
@@ -93,7 +93,8 @@ gamecraft-cli play examples/courier/world.gamecraft \
 # (its entities are numbered by layer there, so its hash is its own: 6daf4f5883b45b5e).
 gamecraft-cli play examples/courier/project \
     --script examples/courier/playthrough.json --seconds 290
-# Caught three times: the hash 7d77bd038feaad49 at 120 s, both objectives "failed".
+# Caught three times (at 29 s, 35 s and 36 s: the watch comes for the courier again as they
+# walk back into the street): the hash b6af6f420842bedd at 120 s, both objectives "failed".
 gamecraft-cli play examples/courier/world.gamecraft --script examples/courier/lose.json --seconds 120
 # The pictures, over the control protocol (a GPU).
 bash examples/courier/tools/shots.sh
@@ -107,7 +108,7 @@ gamecraft examples/courier/project
 
 The window opens on the start menu; **Play** starts the shift. WASD walks, Shift runs (loud),
 **C** or the pad's north button toggles crouch, **E** picks a parcel up at the marker (a parcel
-is delivered by walking onto its doorstep), F5 restarts, Esc is the pause menu (with the controls and their keys), P pauses, M
+is delivered by walking onto its doorstep), F6 restarts, Esc is the pause menu (with the controls and their keys), P pauses, M
 opens the map, Ctrl+M mutes. The pack unbinds what a courier has no use for (the weapons and
 their slots, the light, the view toggle), so the menus list twelve actions. The HUD shows the score, the lives, the time left in the
 shift, the parcel's timer while you carry one, and what to fetch or deliver.
@@ -132,7 +133,7 @@ crosses town once per area; the shift is six minutes for a playthrough of 277 s;
 
 - `apps/gamecraft-cli/tests/prototypes.rs`: the world is what `build.json` builds, the
   playthrough wins with hash `7e4e2abb3a90e1a3` and repeats it, the losing script loses with
-  `7d77bd038feaad49`.
+  `b6af6f420842bedd`.
 - `apps/gamecraft-cli/tests/projects.rs`: the project is the committed world and plays the same
   game, with its own hash.
 - `apps/gamecraft-cli/tests/courier_pictures.rs`: three pictures of the project over the

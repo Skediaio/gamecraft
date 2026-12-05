@@ -26,6 +26,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "stackfall",
+      "project": "examples/stackfall/project",
+      "world": "well",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "assets-demo",
       "project": "examples/assets-demo",
       "world": "yard",
@@ -41,6 +47,12 @@
       "id": "inventory-demo",
       "project": "examples/inventory-demo",
       "world": "loot",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "tumble",
+      "project": "examples/tumble",
+      "world": "yard",
       "targets": ["web", "linux", "windows"]
     }
   ]

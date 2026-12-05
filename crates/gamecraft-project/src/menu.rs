@@ -12,6 +12,13 @@
 //! `settings` ([`Catalog::engine`]); a pack's file of the same id replaces the engine's, as a
 //! HUD profile does.
 //!
+//! A game's own screens are menus too: a file says with `pause` that the game waits while the
+//! menu is open ([`Menu::pause`]), with `opens` that the menu shows itself while a condition
+//! over the world's variables holds ([`Menu::opens`]: a game-over screen a script brings up
+//! with `var.set`), and its text may show a world variable (`{"bind": "var.score"}`). Its
+//! buttons play again (`restart`: the simulation stops and starts from the document) or send
+//! any command (`command`: `var.set` starts the game).
+//!
 //! **What a menu shows** ([`MenuView`]) is worked out from the menu and the session's values
 //! ([`Values`]): every element with its rows, and for each the `ui.act` a click sends, so a
 //! window and a headless picture draw the same menu and an agent can do what a click does.
@@ -21,10 +28,11 @@
 //! in the world, the state hash or the journal. Pure: no files, no clock, no pixels.
 
 use crate::ProjectError;
-use crate::hud::{Arg, Where, Words, shown};
+use crate::hud::{Arg, VAR_BINDING, Where, Words, is_var_binding, shown};
 use crate::locale::{self, Translate};
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
+use gamecraft_world::Condition;
 use gamecraft_world::format::Format;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -351,6 +359,16 @@ pub struct Menu {
     pub id: String,
     /// Its screens; the first is the one `ui.open` shows.
     pub screens: Vec<Screen>,
+    /// While this menu is open the game waits: a window that has a pause of its own holds its
+    /// ticks until it closes (the session itself has no pause). For a game's own start,
+    /// pause and game-over screens; off for the engine's own menus, which lie over a world
+    /// that runs on.
+    pub pause: bool,
+    /// The host opens this menu while the condition holds over the world (`{"var": "phase",
+    /// "op": "==", "value": 2}`: a scenario's condition, read as a trigger reads it) and
+    /// closes it when it stops holding: a game-over screen a pack's script brings up with a
+    /// variable. `None`: opened by hand (`ui.open`, a button, Escape).
+    pub opens: Option<Condition>,
 }
 
 impl Menu {
@@ -380,13 +398,32 @@ impl Menu {
         MENU_FORMAT
             .read(map)
             .map_err(|e| ProjectError::in_file(file, e))?;
-        const FIELDS: [&str; 3] = [MENU_KEY, "id", "screens"];
+        const FIELDS: [&str; 5] = [MENU_KEY, "id", "screens", "pause", "opens"];
         if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
             return Err(at.fail(
                 unknown,
-                "is not a field of a menu; the fields are gamecraft_menu, id and screens",
+                "is not a field of a menu; the fields are gamecraft_menu, id, screens, pause \
+                 and opens",
             ));
         }
+        let pause = match map.get("pause") {
+            None => false,
+            Some(Value::Bool(pause)) => *pause,
+            Some(other) => {
+                return Err(at.fail(
+                    "pause",
+                    format!("must be true or false, got {}", shown(other)),
+                ));
+            }
+        };
+        let opens = match map.get("opens") {
+            None => None,
+            Some(v) => Some(
+                v.clone()
+                    .try_into()
+                    .map_err(|why: String| at.fail("opens", why))?,
+            ),
+        };
         let id = match map.get("id").and_then(Value::as_str) {
             Some(id) if is_plain_name(id) => id.to_string(),
             Some(id) => {
@@ -442,7 +479,12 @@ impl Menu {
             }
             out.push(screen);
         }
-        Ok(Menu { id, screens: out })
+        Ok(Menu {
+            id,
+            screens: out,
+            pause,
+            opens,
+        })
     }
 
     /// The screen `id`, or the first when none is given; `None` for a screen it has not.
@@ -455,10 +497,28 @@ impl Menu {
 
     /// The menu as `menu.get` answers it: as a file writes it.
     pub fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "screens": self.screens.iter().map(Screen::to_json).collect::<Vec<_>>(),
-        })
+        let mut map = Map::new();
+        map.insert("id".into(), json!(self.id));
+        map.insert(
+            "screens".into(),
+            Value::Array(self.screens.iter().map(Screen::to_json).collect::<Vec<_>>()),
+        );
+        if self.pause {
+            map.insert("pause".into(), json!(true));
+        }
+        if self.opens.is_some() {
+            map.insert("opens".into(), self.opens_json());
+        }
+        Value::Object(map)
+    }
+
+    /// The condition that shows the menu by itself, as JSON (what `menu.list` and `menu.get`
+    /// answer beside `pause`); null when none.
+    pub fn opens_json(&self) -> Value {
+        self.opens
+            .as_ref()
+            .and_then(|opens| serde_json::to_value(opens).ok())
+            .unwrap_or(Value::Null)
     }
 
     /// The ids of its screens, in order.
@@ -567,7 +627,13 @@ impl Menu {
         actions: Option<&[ActionRow]>,
         texts: &dyn Translate,
     ) -> MenuView {
-        let resolve = |words: &Words| words.resolve(&Value::Null, &|_| Value::Null, texts);
+        let variable = |name: &str| {
+            is_var_binding(name)
+                .and_then(|name| values.vars.get(name))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let resolve = |words: &Words| words.resolve(&Value::Null, &variable, texts);
         let mut columns = Vec::new();
         for column in &screen.columns {
             columns.push(
@@ -602,6 +668,8 @@ impl Menu {
             refusal: values.refusal.clone(),
             scroll: values.scroll,
             quit: values.quit,
+            restart: values.restart,
+            pause: self.pause,
             texts: BTreeMap::new(),
             mixer: values.mixer.clone(),
         }
@@ -882,6 +950,15 @@ impl Catalog {
             out.extend(entry.menu.keys());
         }
         out
+    }
+
+    /// The menus a condition opens while it holds ([`Menu::opens`]), in order: the first
+    /// whose condition holds is the one a host opens when no menu is open.
+    pub fn opening(&self) -> impl Iterator<Item = &Menu> {
+        self.menus
+            .iter()
+            .filter(|entry| entry.menu.opens.is_some())
+            .map(|entry| &*entry.menu)
     }
 
     /// Whether every menu's buttons open menus and screens the catalog has; the error names
@@ -1357,16 +1434,21 @@ fn parse_item(
     Ok(item)
 }
 
-/// Words of a menu: as a HUD profile's ([`Words::parse`]), but an argument is a plain value:
-/// a menu has no bindings to read.
+/// Words of a menu: as a HUD profile's ([`Words::parse`]), but an argument is a plain value
+/// or a world variable's (`{"bind": "var.score"}`): a menu is not a character's, so it reads
+/// no binding of one.
 fn menu_words(at: &Where<'_>, path: &str, value: &Value) -> Result<Words, ProjectError> {
     let words = Words::parse(at, path, value)?;
     if let Words::Key { args, .. } = &words
-        && let Some((name, _)) = args.iter().find(|(_, a)| matches!(a, Arg::Bind(_)))
+        && let Some((name, Arg::Bind(bind))) = args.iter().find(|(_, a)| matches!(a, Arg::Bind(_)))
+        && is_var_binding(bind).is_none()
     {
         return Err(at.fail(
             &format!("{path}.args.{name}"),
-            "is a binding; a menu's text takes plain values only",
+            format!(
+                "binds {bind:?}, a character's; a menu's text takes plain values and a world \
+                 variable's ({{\"bind\": \"{VAR_BINDING}<name>\"}})"
+            ),
         ));
     }
     Ok(words)
@@ -1402,6 +1484,10 @@ pub struct Values {
     pub scroll: u32,
     /// Quit was asked and not yet taken.
     pub quit: bool,
+    /// Restart was asked (`ui.act` with `restart`) and not yet taken.
+    pub restart: bool,
+    /// The world's variables, as JSON: what a menu's words may show (`{"bind": "var.score"}`).
+    pub vars: BTreeMap<String, Value>,
 }
 
 impl Values {
@@ -1601,6 +1687,10 @@ pub struct MenuView {
     pub scroll: u32,
     /// Quit was asked and not yet taken.
     pub quit: bool,
+    /// Restart was asked (`ui.act` with `restart`) and not yet taken.
+    pub restart: bool,
+    /// While this menu is open the game waits: a window holds its ticks (`pause` of its file).
+    pub pause: bool,
     /// The engine's own words for the menus, by key of the language files, in the language in
     /// use (`menu.paused`, `palette.deuteranopia`, ...): the renderer's for what depends on
     /// the layout (the rows shown).
@@ -1781,6 +1871,9 @@ pub enum MenuOp {
     },
     /// Leave the game: the window closes.
     Quit,
+    /// Play again from the document: the simulation stops and starts again, as the window's
+    /// own restart does.
+    Restart,
     /// Open another menu in place of this one (a button of a menu).
     Open {
         /// The menu's id.
@@ -1801,7 +1894,7 @@ pub enum MenuOp {
 
 impl MenuOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 14] = [
+    pub const OPS: [&'static str; 15] = [
         "resume",
         "hud",
         "language",
@@ -1813,6 +1906,7 @@ impl MenuOp {
         "scroll",
         "volume",
         "quit",
+        "restart",
         "open",
         "command",
         "back",
@@ -1852,6 +1946,7 @@ impl MenuOp {
                 json!({"op": "volume", "bus": bus, "volume": volume})
             }
             MenuOp::Quit => json!({"op": "quit"}),
+            MenuOp::Restart => json!({"op": "restart"}),
             MenuOp::Open { menu, screen } => {
                 json!({"op": "open", "menu": menu, "screen": screen})
             }
@@ -1962,6 +2057,7 @@ impl MenuOp {
                 Ok(MenuOp::Volume { bus, volume })
             }
             "quit" => Ok(MenuOp::Quit),
+            "restart" => Ok(MenuOp::Restart),
             "open" => {
                 let menu = text("menu")?;
                 if !is_plain_name(&menu) {
@@ -2066,6 +2162,8 @@ mod tests {
             refusal: None,
             scroll: 0,
             quit: false,
+            restart: false,
+            vars: BTreeMap::new(),
         }
     }
 
@@ -2326,7 +2424,7 @@ mod tests {
                 item(
                     json!({"kind": "text", "text": {"key": "a", "args": {"n": {"bind": "stance"}}}}),
                 ),
-                "screens[0].columns[0].items[0].text.args.n: is a binding",
+                "screens[0].columns[0].items[0].text.args.n: binds \"stance\", a character's",
             ),
             (
                 item(json!({"kind": "text", "text": "x", "space": 9})),
@@ -2769,7 +2867,7 @@ mod tests {
         ] {
             assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
         }
-        assert_eq!(MenuOp::OPS.len(), 14);
+        assert_eq!(MenuOp::OPS.len(), 15);
         for (params, field) in [
             (json!({}), "op"),
             (json!({"op": "nope"}), "op"),
@@ -2803,5 +2901,100 @@ mod tests {
             let error = read(params).unwrap_err();
             assert!(error.contains(&format!("`{field}`")), "{error}");
         }
+    }
+
+    #[test]
+    fn a_game_s_menu_says_whether_the_game_waits_and_when_it_opens_itself() {
+        // The engine's own menus lie over a world that runs on, and open by hand.
+        let engine = Catalog::engine();
+        assert!(engine.opening().next().is_none());
+        assert!(engine.menus.iter().all(|entry| !entry.menu.pause));
+        let menu = parse(json!({
+            "gamecraft_menu": 1, "id": "gameover", "pause": true,
+            "opens": {"var": "phase", "op": "==", "value": 2},
+            "screens": [{"title": "Full", "columns": [{"items": [
+                {"kind": "text", "id": "score",
+                 "text": {"key": "stackfall.over", "args": {"score": {"bind": "var.score"}}}},
+                {"kind": "button", "id": "again", "text": "Play again", "act": {"op": "restart"}}
+            ]}]}]
+        }))
+        .unwrap();
+        assert!(menu.pause);
+        assert_eq!(
+            serde_json::to_value(menu.opens.as_ref().unwrap()).unwrap(),
+            json!({"var": "phase", "op": "==", "value": 2.0})
+        );
+        // Written as read, and read back as the same menu.
+        let written = menu.to_json();
+        assert_eq!(written["pause"], json!(true));
+        assert_eq!(
+            written["opens"],
+            json!({"var": "phase", "op": "==", "value": 2.0})
+        );
+        assert_eq!(parse(written).unwrap(), menu);
+        // The menus a condition opens, in order, and only those.
+        let mut catalog = Catalog::engine();
+        catalog.add_pack("pack", &[Arc::new(menu)]);
+        assert_eq!(
+            catalog.opening().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["gameover"]
+        );
+        // A menu's text shows a world variable; a character's binding it may not read.
+        let mut vars = BTreeMap::new();
+        vars.insert("score".to_string(), json!(1200.0));
+        let mut shown = values();
+        shown.vars = vars;
+        let mut en = crate::locale::Table::new();
+        en.insert(
+            "stackfall.over".into(),
+            "The stack is full. Score {score}".into(),
+        );
+        let mut tables = BTreeMap::new();
+        tables.insert("en".into(), en);
+        let texts = crate::locale::Catalog::of_packs(&[tables]);
+        let menu = &catalog.get("gameover").unwrap().menu;
+        let view = menu.view(
+            menu.screen(None).unwrap(),
+            &shown,
+            None,
+            &(&texts, "en".to_string()),
+        );
+        assert!(view.pause);
+        assert!(!view.restart);
+        assert_eq!(view.columns[0][0].text, "The stack is full. Score 1200");
+        let e = parse(json!({"gamecraft_menu": 1, "id": "x", "screens": [{"title": "T", "columns": [
+            {"items": [{"kind": "text", "text": {"key": "k", "args": {"x": {"bind": "health.share"}}}}]}
+        ]}]}))
+        .unwrap_err();
+        assert!(e.contains("a character's") && e.contains("args.x"), "{e}");
+        // What is wrong names the field.
+        let screens =
+            json!([{"title": "T", "columns": [{"items": [{"kind": "text", "text": "t"}]}]}]);
+        for (field, bad) in [
+            ("pause", json!("yes")),
+            ("pause", json!(1)),
+            ("opens", json!({"var": 5})),
+            ("opens", json!("phase == 2")),
+        ] {
+            let mut v = json!({"gamecraft_menu": 1, "id": "x", "screens": screens});
+            v[field] = bad;
+            let error = parse(v).unwrap_err();
+            assert!(error.contains(&format!("{field}: ")), "{field}: {error}");
+        }
+        let error =
+            parse(json!({"gamecraft_menu": 1, "id": "x", "pauses": true, "screens": screens}))
+                .unwrap_err();
+        assert!(
+            error.contains("pauses:") && error.contains("the fields are"),
+            "{error}"
+        );
+        // `restart` is an op that takes nothing, as `resume` does.
+        assert_eq!(MenuOp::Restart.to_value(), json!({"op": "restart"}));
+        let params = |v: Value| v.as_object().cloned().unwrap();
+        assert_eq!(
+            MenuOp::from_params(&params(json!({"op": "restart"}))).unwrap(),
+            MenuOp::Restart
+        );
+        assert!(MenuOp::OPS.contains(&"restart"));
     }
 }

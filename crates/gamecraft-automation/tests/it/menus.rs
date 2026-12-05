@@ -423,3 +423,87 @@ fn a_key_another_action_has_is_refused_in_the_menu_with_a_sentence() {
         json!("KeyW")
     );
 }
+
+/// A game-over screen a condition opens: on a host no window draws, `restart` plays again at
+/// once, and the screen follows the world after every command.
+#[test]
+fn a_restart_button_plays_again_at_once_on_a_host_without_a_window() {
+    let catalog = gameover_screen_menu();
+    let mut h = host();
+    h.session_mut().set_menus(catalog);
+    let mut en = gamecraft_project::locale::Table::new();
+    en.insert("again.over".into(), "Over. {score}".into());
+    let mut tables = std::collections::BTreeMap::new();
+    tables.insert("en".into(), en);
+    h.session_mut().set_locale_tables(&[tables]);
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.step", json!({"ticks": 60}));
+    assert_eq!(h.session().open_menu(), None);
+    ok(&mut h, "var.set", json!({"name": "score", "value": 1200}));
+    ok(&mut h, "var.set", json!({"name": "phase", "value": 2}));
+    assert_eq!(h.session().open_menu(), Some(("gameover", "main")));
+    let shown = state(&mut h);
+    assert_eq!(shown["pause"], json!(true));
+    assert_eq!(shown["columns"][0][0]["text"], json!("Over. 1200"));
+    // Play again: the simulation stops and starts, both sent as an agent would.
+    let answer = act(&mut h, json!({"op": "restart"}));
+    assert_eq!(
+        answer["sent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["command"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("sim.stop"), json!("sim.start")],
+        "{answer}"
+    );
+    assert!(
+        answer["sent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["ok"] == json!(true))
+    );
+    assert_eq!(
+        state(&mut h)["open"],
+        json!(false),
+        "taken: the screen is gone"
+    );
+    assert_eq!(
+        ok(&mut h, "sim.state", json!({}))["tick"],
+        json!(0),
+        "from the first tick"
+    );
+    assert!(h.session().is_playing());
+    // The phase is the document's again: no screen opens until the game ends once more.
+    assert_eq!(h.session().open_menu(), None);
+    // A host a window draws leaves the request to the window.
+    let mut w = common::host_with_frame(host(), json!({}));
+    w.session_mut().set_menus(gameover_screen_menu());
+    ok(&mut w, "sim.start", json!({}));
+    ok(&mut w, "var.set", json!({"name": "phase", "value": 2}));
+    let answer = act(&mut w, json!({"op": "restart"}));
+    assert_eq!(answer["sent"], json!([]), "{answer}");
+    assert_eq!(state(&mut w)["restart"], json!(true));
+}
+
+/// The game-over screen of a game: it shows itself when `phase` is 2, makes the game wait,
+/// shows the score and offers Play again.
+fn gameover_screen_menu() -> gamecraft_project::menu::Catalog {
+    let text = json!({"gamecraft_menu": 1, "id": "gameover", "pause": true,
+        "opens": {"var": "phase", "op": "==", "value": 2},
+        "screens": [{"id": "main", "title": "Full", "columns": [{"items": [
+            {"kind": "text", "id": "score",
+             "text": {"key": "again.over", "args": {"score": {"bind": "var.score"}}}},
+            {"kind": "button", "id": "again", "text": "Play again", "act": {"op": "restart"}}
+        ]}], "foot": {"refusal": true, "items": []}}]})
+    .to_string();
+    let mut catalog = gamecraft_project::menu::Catalog::engine();
+    catalog.add_pack(
+        "pack",
+        &[std::sync::Arc::new(
+            gamecraft_project::menu::Menu::parse(&text, "pack/menus/gameover.json").unwrap(),
+        )],
+    );
+    catalog
+}

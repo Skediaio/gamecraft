@@ -1,5 +1,5 @@
 //! The HUD as data, on the engine's side: the bindings (the player character's state by name,
-//! worked out headless and pure from the session, and a number variable of the world by
+//! worked out headless and pure from the session, and a variable of the world by
 //! `var.<name>`), the profiles a host handed over, the choice
 //! of one, and the commands `hud.list`, `hud.set`, `hud.state` and `hud.check`
 //! (`docs/design/hud.md`).
@@ -15,7 +15,8 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::hud::{
-    BINDINGS, BUILTIN_ID, HudCatalog, HudEntry, Profile, Shown, ViewKind, builtin, evaluate,
+    BINDINGS, BUILTIN_ID, HudCatalog, HudEntry, Notice, Profile, Shown, ViewKind, builtin,
+    evaluate, is_var_binding,
 };
 use gamecraft_project::locale::Fallback;
 use gamecraft_sim::{Event, EventKind, Shots, TICK_HZ};
@@ -251,6 +252,10 @@ impl Session {
     /// What the HUD shows for character `who` (the default player when `None`) in `view`, with
     /// `profile` (the one in use when `None`). The renderer draws exactly this, and
     /// `hud.state` reports it. An unknown profile is an error naming the ones there are.
+    ///
+    /// A widget bound to `var.<name>` reads the world variable `name` of the running world
+    /// (the document's when nothing is played): null when there is none. A `notices` widget
+    /// shows the messages for `who` that still show ([`Session::hud_notices`]).
     pub fn hud_shown(
         &self,
         profile: Option<&str>,
@@ -280,12 +285,38 @@ impl Session {
                 .unwrap_or_else(|| variable(world, name))
         };
         let keys = |action: &str| self.hud.keys.get(action).cloned();
-        let shown = evaluate(&profile, view, &lookup, &keys, &self.texts());
+        let notices = self.hud_notices(who);
+        let shown = evaluate(&profile, view, &lookup, &keys, &self.texts(), &notices);
         Ok(HudShown {
             profile,
             who,
             shown,
         })
+    }
+
+    /// The notices showing for character `who` (only those for everyone when `None`), in the
+    /// order they were shown: what a `notices` widget draws and `hud.state` lists. While
+    /// playing only, since messages are for players. They are the session's play log's, like
+    /// the HUD's memory: never in the world or the state hash (a `message.show` an agent sends
+    /// is journaled as every play command is; a script's or a trigger's is derived on replay).
+    pub(crate) fn hud_notices(&self, who: Option<EntityId>) -> Vec<Notice> {
+        let Some(sim) = self.live() else {
+            return Vec::new();
+        };
+        let tick = sim.tick();
+        let world = self.current_world();
+        let texts = self.texts();
+        self.play()
+            .messages
+            .iter()
+            .filter(|m| who.is_none_or(|id| m.is_for(world, id)))
+            .map(|m| Notice {
+                text: m.words(&texts),
+                text_key: m.by_key.as_ref().map(|keyed| keyed.key.clone()),
+                role: m.role,
+                left_s: m.until_tick.saturating_sub(tick) as f64 / f64::from(TICK_HZ),
+            })
+            .collect()
     }
 }
 
@@ -293,18 +324,12 @@ fn seconds_since(now: u64, then: u64) -> f64 {
     now.saturating_sub(then) as f64 / f64::from(TICK_HZ)
 }
 
-/// What a `var.<name>` binding reads in `world`: the number of the variable `<name>`, else
-/// `null` (no such variable, or one that is not a number).
+/// What a `var.<name>` binding reads in `world`: the variable `<name>` of any kind (a number, a
+/// boolean or a text), else `null` (no such variable, or a name that is no variable's).
 fn variable(world: &World, binding: &str) -> Value {
-    binding
-        .strip_prefix(gamecraft_project::hud::VAR_BINDING)
-        .filter(|name| !name.is_empty())
+    is_var_binding(binding)
         .and_then(|name| world.vars.get(name))
-        .and_then(|value| match value {
-            VarValue::Number(n) => serde_json::Number::from_f64(*n).map(Value::Number),
-            _ => None,
-        })
-        .unwrap_or(Value::Null)
+        .map_or(Value::Null, VarValue::to_json)
 }
 
 /// The launcher of character `who` in a world that is not played: its own, the one of the
@@ -442,6 +467,22 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
             );
         }
         set("health.down", json!(health.is_down()));
+        // Down and alive is the simulation's record of a character whose `health` has its
+        // `incapacitation` block on; dead is health 0 without a record that lives (a world
+        // without the block, a death while down, or the document while editing). The clock
+        // is whole seconds, rounded up, and null while the character is stabilised.
+        let downed = sim.and_then(|s| s.downed(who));
+        let dead = health.is_down() && downed.as_ref().is_none_or(gamecraft_sim::Downed::is_dead);
+        set("health.dead", json!(dead));
+        set(
+            "health.down_dies_in_s",
+            json!(
+                downed
+                    .filter(|d| !d.is_dead())
+                    .and_then(|d| d.dies_in_s(now.unwrap_or(0)))
+                    .map(f64::ceil)
+            ),
+        );
         if let Some(sim) = sim {
             let rate = sim.bleeding(who).map_or(0.0, |blood| blood.ml_per_min);
             set(
@@ -578,10 +619,14 @@ fn state_spec() -> CommandSpec {
         "What the HUD would draw for a character now, without pixels: the profile, and for each \
          widget its kind, its binding and the bound value (null for a binding that has none: \
          a widget bound to null is not drawn), the words, image and strength it shows and \
-         whether it is drawn. The renderer draws exactly this (`view.render`'s `hud`); the words \
-         are in the language in use (`lang`, docs/design/locale.md), each by its key where the \
-         profile names one. A world that is not played reads the document: a full magazine, no \
-         memory of shots or hits, no interactable.",
+         whether it is drawn. A widget may bind `var.<name>`, a world variable (a number, a \
+         boolean or a text; null until it is set). The renderer draws exactly this \
+         (`view.render`'s `hud`); the words are in the language in use (`lang`, \
+         docs/design/locale.md), each by its key where the profile names one. `notices` lists \
+         the messages showing for the character (message.show from a script, a trigger or a \
+         game master), with the time each has left; a `notices` widget draws them, the newest \
+         first, as its `lines`. A world that is not played reads the document: a full \
+         magazine, no memory of shots or hits, no interactable, no notices.",
         vec![
             param(
                 "for",
@@ -605,7 +650,9 @@ fn state_spec() -> CommandSpec {
         ],
         "{profile, name, lang, missing (keys the language lacked), for (entity id | null), \
          view, widgets: [{index, kind, bind, value, text?, text_key? (the key of the language \
-         files the words came from), image?, strength?, key?, drawn}]}",
+         files the words came from), image?, strength?, key?, lines? ([{text, text_key?, role, \
+         left_s}] for a notices widget), drawn}], notices: [{text, key?, args?, to, role?, \
+         recipients, shown_at_s, until_s, left_s}]}",
         json!({"for": "Scout"}),
     )
 }
@@ -628,7 +675,8 @@ fn state(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// A [`HudShown`] as `hud.state` answers it: the language in use, the profile's name in it,
-/// and per widget its words and, for a text by key, the key they came from.
+/// per widget its words and, for a text by key, the key they came from, and the notices
+/// showing for the character.
 pub fn shown_json(session: &Session, shown: &HudShown, view: ViewKind) -> Value {
     let texts = session.texts();
     let widgets: Vec<Value> = shown
@@ -655,24 +703,79 @@ pub fn shown_json(session: &Session, shown: &HudShown, view: ViewKind) -> Value 
             if let Some(key) = &s.key {
                 w.insert("key".into(), json!(key));
             }
+            if !s.lines.is_empty() {
+                w.insert(
+                    "lines".into(),
+                    Value::Array(s.lines.iter().map(line_json).collect()),
+                );
+            }
             w.insert("drawn".into(), json!(s.drawn));
             Value::Object(w)
         })
         .collect();
-    json!({
-        "profile": shown.profile.id,
-        "name": shown.profile.display_name(&texts),
-        "lang": session.language(),
-        "missing": shown
-            .profile
-            .keys()
-            .into_iter()
-            .filter(|key| session.locale_found(key) != Fallback::Language)
-            .collect::<Vec<String>>(),
-        "for": shown.who.map(|id| id.0),
-        "view": view.name(),
-        "widgets": widgets,
-    })
+    let mut out = Map::new();
+    out.insert("profile".into(), json!(shown.profile.id));
+    out.insert("name".into(), json!(shown.profile.display_name(&texts)));
+    out.insert("lang".into(), json!(session.language()));
+    out.insert(
+        "missing".into(),
+        json!(
+            shown
+                .profile
+                .keys()
+                .into_iter()
+                .filter(|key| session.locale_found(key) != Fallback::Language)
+                .collect::<Vec<String>>()
+        ),
+    );
+    out.insert("for".into(), json!(shown.who.map(|id| id.0)));
+    out.insert("view".into(), json!(view.name()));
+    out.insert("widgets".into(), Value::Array(widgets));
+    out.insert("notices".into(), notices_json(session, shown.who));
+    Value::Object(out)
+}
+
+/// A notice as `hud.state` lists it in a `notices` widget's `lines`.
+fn line_json(line: &Notice) -> Value {
+    let mut out = Map::new();
+    out.insert("text".into(), json!(line.text));
+    if let Some(key) = &line.text_key {
+        out.insert("text_key".into(), json!(key));
+    }
+    out.insert("role".into(), json!(line.role.map(|role| role.name())));
+    out.insert("left_s".into(), json!(line.left_s));
+    Value::Object(out)
+}
+
+/// The notices showing for character `who` (only those for everyone when `None`), as
+/// `message.show` answers them with how long each has left (`left_s`); empty when nothing is
+/// played.
+fn notices_json(session: &Session, who: Option<EntityId>) -> Value {
+    let Some(sim) = session.live() else {
+        return Value::Array(Vec::new());
+    };
+    let tick = sim.tick();
+    let world = session.current_world();
+    let ids: Vec<EntityId> = sim.bodies().map(|(id, _)| id).collect();
+    let texts = session.texts();
+    Value::Array(
+        session
+            .play()
+            .messages
+            .iter()
+            .filter(|m| who.is_none_or(|id| m.is_for(world, id)))
+            .map(|m| {
+                let mut value = m.to_json(world, ids.iter().copied(), &texts);
+                if let Value::Object(map) = &mut value {
+                    map.insert(
+                        "left_s".into(),
+                        json!(m.until_tick.saturating_sub(tick) as f64 / f64::from(TICK_HZ)),
+                    );
+                }
+                value
+            })
+            .collect(),
+    )
 }
 
 fn check_spec() -> CommandSpec {

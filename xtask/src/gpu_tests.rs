@@ -131,6 +131,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "guide", 47),
     gpu("gamecraft-cli", "reimport", 74),
     gpu("gamecraft-cli", "sights", 60),
+    gpu("gamecraft-cli", "stackfall_pictures", 20),
+    gpu("gamecraft-cli", "tumble_pictures", 20),
     gpu("gamecraft-cli", "world_file_pack", 84),
 ];
 
@@ -220,6 +222,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
+    ("gamecraft-cli", "tumble"),
     ("gamecraft-cli", "world_file_heightmap"),
 ];
 

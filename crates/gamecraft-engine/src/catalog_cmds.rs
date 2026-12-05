@@ -252,6 +252,19 @@ const CHARACTER_FIELDS: &[Field] = &[
          down of at most max_drop_m).",
     ),
     field(
+        "swim",
+        "{enabled?, speed_mps?, float_depth_m?, breath_s?}|null",
+        None,
+        "That the character swims (design/water.md, Swimming): with `enabled` (left out: false) \
+        it floats in water deeper than it wades, at the surface, and crosses it at `speed_mps` \
+         (0.1 to 10; left out: 1), its body hanging `float_depth_m` under the surface (0.1 to \
+         5, under eye_height_m, so the eye stays over it; left out: 1.5, the deepest water it \
+         wades). It does not crouch, lie down, sprint, jump or fire while it swims, and a fall \
+         into deep water lands on the surface. `breath_s` (0.1 to 3600) is for diving, which is \
+         not built: nothing reads it. Left out: it does not swim, and deep water is refused. \
+         Reported as `swimming` by sim.state and sim.step while the block is there.",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -1193,6 +1206,59 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          return), or `behaviour` for the engine's own. Left out: the engine's own. Written \
          only when set (`design/state-machines.md`).",
     ),
+    field(
+        "concealment_weight",
+        "number",
+        None,
+        "How much the leaves of the plants count against a wall in its choice of a cover, 0 to \
+         1 (a candidate scores protection + concealment_weight * concealment; 0.5: a bush that \
+         hides it fully is worth half a wall; 0: it never hides in vegetation). With \
+         cover_search_m. Default 0.5.",
+    ),
+    field(
+        "concealed_fire_range_m",
+        "number",
+        Some("m"),
+        "From how close to an enemy it fires out of concealment (hidden in vegetation, no \
+         cover), 0 to 10000: a shot shows the shooter, so farther off it holds its fire until \
+         the enemy fires or a round misses it close. Default 20.",
+    ),
+    field(
+        "wary_at",
+        "\"safe\"|\"aware\"|\"combat\"",
+        None,
+        "The alertness from which a patrol is wary: it walks at wary_pace, stands \
+         wary_pause_s at each corner of its route and looks towards the last shot it heard or \
+         the enemy it last knew. Default aware. Written only when set.",
+    ),
+    field(
+        "alert_at",
+        "\"safe\"|\"aware\"|\"combat\"",
+        None,
+        "The alertness from which a patrol leaves its route to search where it last knew an \
+         enemy or heard a shot, for search_s, and returns (at least wary_at). Default combat. \
+         Written only when set.",
+    ),
+    field(
+        "wary_pace",
+        "number",
+        None,
+        "The pace of a wary patrol, a share of its walking speed, 0.25 to 1. Default 0.5.",
+    ),
+    field(
+        "wary_pause_s",
+        "number",
+        Some("s"),
+        "How long a wary patrol stands at each corner of its route, looking, 0 to 3600. \
+         Default 2.",
+    ),
+    field(
+        "wary_s",
+        "number",
+        Some("s"),
+        "How long a patrol remembers a shot it heard, and is wary of it, 0 to 3600 (a \
+         behaviour without the AI numbers searches towards the shot instead). Default 15.",
+    ),
 ];
 
 const MATERIAL_FIELDS: &[Field] = &[field(
@@ -1289,6 +1355,33 @@ const VEHICLE_FIELDS: &[Field] = &[
         Some("N/(m/s)^2"),
         "What holds the vehicle back over its speed squared, 0 to 1e4. Left out: 0.5.",
     ),
+    field(
+        "seats",
+        "[{id, role, position, exit, yaw_deg, camera}]",
+        None,
+        "0 to 16. Where characters sit: `id` names the seat to vehicle.enter; `role` is \
+         driver, gunner, passenger or a pack's own (passenger), and only a driver's seat \
+         drives the vehicle with its occupant's input (sim.input `throttle`, `steer`, `brake`) \
+         and takes ai.drive; `position` and `exit` are [x, y, z] in the entity's own frame \
+         (where the occupant sits and where it steps out); `yaw_deg` -180 to 180 (0) turns it \
+         from the entity's facing; `camera` is what the player seated there sees, in the world \
+         camera's format (design/camera.md), its points in the entity's frame. Left out: \
+         nobody can enter. Not written while empty.",
+    ),
+    field(
+        "enter_reach_m",
+        "number",
+        Some("m"),
+        "How far from a seat a character may be to take it, above 0 to 100. Left out: 3. \
+         Only written when set.",
+    ),
+    field(
+        "enter_prompt",
+        "string",
+        None,
+        "What a player beside the vehicle is shown for `interact`, at most 2000 characters. \
+         Left out: \"Get in\". Only written when set.",
+    ),
 ];
 
 const JOINT_FIELDS: &[Field] = &[
@@ -1370,6 +1463,53 @@ const COLLISION_FIELDS: &[Field] = &[
     ),
 ];
 
+const DOOR_FIELDS: &[Field] = &[
+    field(
+        "open",
+        "boolean",
+        None,
+        "Whether the panel stands open (turned `swing_deg` about its hinge) or closed (the \
+         entity's pose). A door on its way is the one it goes to. Written only when true.",
+    ),
+    field(
+        "locked",
+        "boolean",
+        None,
+        "Whether only a character holding `key` can open it (a character's interact, a \
+         behaviour at the door or door.open with `who`); door.unlock opens it for everyone. \
+         Written only when true.",
+    ),
+    field(
+        "open_s",
+        "number",
+        Some("s"),
+        "How long the swing takes, 0.05 to 60. Left out: 1. Written only when not 1.",
+    ),
+    field(
+        "swing_deg",
+        "number",
+        Some("deg"),
+        "How far the panel turns from its closed pose, -180 to 180 and never 0: positive \
+         into the entity's front (-z), negative into its back. Left out: 90. Written only when \
+         not 90.",
+    ),
+    field(
+        "hinge",
+        "\"left\"|\"right\"",
+        None,
+        "The vertical edge of the panel that stays: `left` its -x edge, seen from the entity's \
+         own front; `right` its +x edge. Left out: `left`. Written only when `right`.",
+    ),
+    field(
+        "key",
+        "id",
+        None,
+        "The item that unlocks the door while it is locked, by id: an entity with an `item` \
+         component, which a character holds when the item is inside a container it holds. Left \
+         out: nothing unlocks it but door.unlock. Written only when set.",
+    ),
+];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -1395,7 +1535,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",
@@ -1467,11 +1607,12 @@ const KINDS: &[Kind] = &[
                   writes the same inputs a player does; sim.input takes it over until \
                   sim.release. With the AI numbers (skill, precision, spot_time_s, courage, \
                   cover_search_m, ...) it knows its enemies gradually, settles its aim, feels \
-                  near misses and fights from cover (design/ai.md); ai.set sets them, \
-                  ai.inspect shows what it knows.",
+                  near misses, fights from cover or hides in vegetation, and a patrol follows \
+                  its alertness (design/ai.md); ai.set sets them, ai.inspect shows what it \
+                  knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware", "graph": "behaviour"}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "concealment_weight": 0.4, "calm_s": 20, "alertness": "aware", "wary_at": "safe", "alert_at": "aware", "wary_pace": 0.6, "wary_pause_s": 3, "wary_s": 10, "concealed_fire_range_m": 12, "graph": "behaviour"}),
     },
     Kind {
         kind: "model",
@@ -1699,9 +1840,10 @@ const KINDS: &[Kind] = &[
                   simulation runs: each wheel a ray below its position, a spring and a damper \
                   pushing the body, a tyre that grips for its load. The entity needs a `body`, \
                   and its shape or model is the chassis. sim.input drives it by its own id with \
-                  `throttle`, `steer` and `brake`; vehicle.add, vehicle.set, vehicle.remove and \
+                  `throttle`, `steer` and `brake`, or a character seated in a driver's seat \
+                  (vehicle.enter, vehicle.exit); vehicle.add, vehicle.set, vehicle.remove and \
                   vehicle.inspect drive it while playing. Taking the entity or its body away \
-                  takes the vehicle and its input along.",
+                  takes the vehicle, its seats and its input along.",
         fields: VEHICLE_FIELDS,
         minimal: || json!({"type": "vehicle", "wheels": [{"position": [0.0, 0.0, -1.0]}]}),
         example: || {
@@ -1710,8 +1852,27 @@ const KINDS: &[Kind] = &[
             {"position": [0.8, 0.0, -1.3], "steer": true},
             {"position": [-0.8, 0.0, 1.3], "drive": true},
             {"position": [0.8, 0.0, 1.3], "drive": true}
-        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0})
+        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0, "seats": [
+            {"id": "driver", "role": "driver", "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]},
+            {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0}
+        ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck"})
         },
+    },
+    Kind {
+        kind: "door",
+        summary: "A door is an entity whose solid box `shape` is the panel, standing upright \
+                  in its closed pose; the entity's pose is that pose. While a simulation runs \
+                  the panel swings about one of its edges over `open_s` seconds when a \
+                  character interacts with it, a behaviour reaches it on its route or door.open \
+                  asks for it, and stops before a character in its way. Closed, it blocks \
+                  walking, rays, lines of sight and shots as its box does; open, it does not \
+                  block the doorway. A locked door opens only for a character holding `key`. \
+                  door.add, door.set, door.remove, door.open, door.close, door.lock, \
+                  door.unlock and door.inspect drive it. An entity with a body, a joint, a \
+                  vehicle or a character cannot be a door.",
+        fields: DOOR_FIELDS,
+        minimal: || json!({"type": "door"}),
+        example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12}),
     },
 ];
 

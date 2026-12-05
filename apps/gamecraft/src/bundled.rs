@@ -2,7 +2,8 @@
 //! *Exporting a game*) put beside the window, as a project folder or as a world file, named
 //! by the marker `game.gamecraft.json`. The window that starts without a world opens it:
 //! natively from the folder of its program (or the folder above it, where an AppImage keeps
-//! it), in the page from the folder of the page.
+//! it), in the page from the folder of the page, which the page's head says with a `<meta>`
+//! ([`PAGE_META`]).
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
 //! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?}`. `project` is a
@@ -17,6 +18,12 @@ use std::path::{Path, PathBuf};
 
 /// The marker's file name, beside the program natively and at the root of a web export.
 pub const MARKER: &str = "game.gamecraft.json";
+
+/// The `<meta>` in the head of a page that starts a bundled game: its content names the
+/// marker beside the page ([`MARKER`], as a web export writes it). The window's own page has
+/// none: it bundles no game and asks for nothing, since a request for a marker that is not
+/// there is a 404 in the browser's console.
+pub const PAGE_META: &str = "gamecraft-game";
 
 /// The format of the marker (`docs/design/formats.md`): version 1, no older one.
 pub const GAME_FORMAT: Format = Format {
@@ -215,9 +222,15 @@ pub fn read(path: &Path) -> Result<Option<Game>, String> {
     }
 }
 
+/// How many folders up from the running program a marker is looked for: the program's own
+/// folder (a zip or a folder export), and the two above it (an AppImage keeps the program in
+/// `usr/bin` and the game at the root of its AppDir, two folders up).
+#[cfg(not(target_arch = "wasm32"))]
+const MARKER_SEARCH_DEPTH: usize = 3;
+
 /// The game bundled beside the program: the marker in the folder of the running program, else
-/// in the folder above it (an AppImage keeps the program in `usr/bin` and the game at its
-/// root). `Ok(None)` when there is none; `Err` when a marker is there and is broken.
+/// in a folder above it, up to the root of an AppImage's AppDir ([`MARKER_SEARCH_DEPTH`]).
+/// `Ok(None)` when there is none; `Err` when a marker is there and is broken.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn beside_program() -> Result<Option<(PathBuf, Game)>, String> {
     let Ok(exe) = std::env::current_exe() else {
@@ -226,7 +239,14 @@ pub fn beside_program() -> Result<Option<(PathBuf, Game)>, String> {
     let Some(folder) = exe.parent() else {
         return Ok(None);
     };
-    for dir in [folder, folder.parent().unwrap_or(folder)] {
+    beside_folder(folder)
+}
+
+/// The marker nearest to `folder`: in it, else in the folders above it, up to
+/// [`MARKER_SEARCH_DEPTH`] folders in all; the first one found wins, a broken one is an error.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn beside_folder(folder: &Path) -> Result<Option<(PathBuf, Game)>, String> {
+    for dir in folder.ancestors().take(MARKER_SEARCH_DEPTH) {
         let path = dir.join(MARKER);
         if let Some(game) = read(&path)? {
             return Ok(Some((path, game)));
@@ -246,6 +266,19 @@ pub fn page_folder() -> String {
         Some((folder, _)) => format!("{folder}/"),
         None => String::new(),
     }
+}
+
+/// The marker of the game bundled in the page's folder, as the page's head names it: the
+/// content of its `<meta name="gamecraft-game">`, a path relative to the page. `None` when the
+/// page names none: the window's own page, which bundles no game. What the name is worth is
+/// told by the fetch (`web::load_world`): a marker that is not there is a broken bundle.
+#[cfg(target_arch = "wasm32")]
+pub fn page_marker() -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .query_selector(&format!("meta[name=\"{PAGE_META}\"]"))
+        .ok()??
+        .get_attribute("content")
 }
 
 #[cfg(test)]
@@ -355,6 +388,27 @@ mod tests {
                 .unwrap_err()
                 .contains("longer than 200")
         );
+    }
+
+    /// An AppImage keeps the program in `usr/bin` and the marker at the root of its AppDir:
+    /// the window started by `AppRun` without arguments finds the game two folders up, and a
+    /// marker beside the program still wins over one above it.
+    #[test]
+    fn the_marker_at_the_root_of_an_appimage_is_found_from_usr_bin() {
+        let root = std::env::temp_dir().join(format!("gamecraft-appdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("usr").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(beside_folder(&bin).unwrap(), None);
+        std::fs::write(root.join(MARKER), PROJECT).unwrap();
+        let (path, game) = beside_folder(&bin).unwrap().unwrap();
+        assert_eq!(path, root.join(MARKER));
+        assert_eq!(game.name, "Skirmish");
+        std::fs::write(bin.join(MARKER), PROJECT.replace("Skirmish", "Beside")).unwrap();
+        let (path, game) = beside_folder(&bin).unwrap().unwrap();
+        assert_eq!(path, bin.join(MARKER));
+        assert_eq!(game.name, "Beside");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

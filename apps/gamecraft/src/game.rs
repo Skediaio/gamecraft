@@ -24,7 +24,7 @@ use crate::pose::{Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::{Input, Layer};
+use gamecraft_engine::controls::{Input, Layer, install_driving};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::Settings;
 use gamecraft_render::WorldRenderer;
@@ -46,7 +46,8 @@ use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{
-    CameraMode, Character, Entity, EntityId, FireMode, HeightField, World, WorldCamera,
+    CameraMode, CameraTarget, Character, Entity, EntityId, FireMode, HeightField, World,
+    WorldCamera,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -69,6 +70,8 @@ mod inventory;
 mod map;
 // A menu over the window (Escape opens the pause menu): the window's state and hooks.
 mod menu;
+// The window's per-world quick save (F5, F9).
+mod quick_save;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -517,6 +520,7 @@ pub struct Game {
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
+    quick_save: quick_save::QuickSave,
     /// The view every start begins with: the one asked for (`--view`), else the world's own
     /// starting view, read from the document at each start.
     asked_view: Option<ViewMode>,
@@ -528,6 +532,8 @@ pub struct Game {
     paused: bool,
     /// The input record last stored for the player: a record is sent only when it changes.
     sent: Option<(EntityId, InputRecord)>,
+    /// The player sat in a driver's seat at the last look ([`Game::driving_sync`]).
+    driving: bool,
     notices: Notices,
     /// Whether the notices were read at least once since the start.
     noticed: bool,
@@ -916,11 +922,13 @@ impl Game {
             menu: menu::Menu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
+            quick_save: quick_save::QuickSave::default(),
             asked_view: asked,
             fov: start.fov,
             follow,
             paused: false,
             sent: None,
+            driving: false,
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
@@ -1630,6 +1638,8 @@ impl Game {
         match action {
             Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::Restart) => self.restart(),
+            Some(Action::QuickSave) => self.quick_save(),
+            Some(Action::QuickLoad) => self.quick_load(),
             Some(Action::Pause) => {
                 self.paused = !self.paused;
                 self.step.reset();
@@ -2250,10 +2260,13 @@ impl Game {
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
-    /// flies the game master's camera, stores a changed input, runs the ticks that are due
-    /// (none while paused or stopped) and reads what the scenario tells. Returns the ticks run.
+    /// brings the menus a condition opens in line with the world, flies the game master's
+    /// camera, stores a changed input, runs the ticks that are due (none while paused,
+    /// stopped, or waiting on a menu that makes the game wait) and reads what the scenario
+    /// tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
+        self.session_mut().sync_menus();
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
@@ -2273,7 +2286,7 @@ impl Game {
         self.acted();
         self.keep_controls();
         self.keep_settings();
-        if !self.session().is_playing() || self.paused {
+        if !self.session().is_playing() || self.paused || self.menu_waits() {
             self.step.reset();
             self.refresh_player();
             let ids = self.character_ids();
@@ -2435,10 +2448,9 @@ impl Game {
             self.listener().map(|l| l.position)
         };
         let moved = match (wanted, self.ear) {
-            (None, None) => false,
-            (Some(_), None) | (None, Some(_)) => true,
+            (None, None | Some(None)) => false,
+            (Some(_), None | Some(None)) | (None, Some(Some(_))) => true,
             (Some(a), Some(Some(b))) => a.iter().zip(b.iter()).any(|(x, y)| (x - y).abs() > 0.01),
-            (Some(_), Some(None)) => true,
         };
         if moved
             && self.session().is_playing()
@@ -2603,17 +2615,20 @@ impl Game {
     pub fn control(&mut self, line: &str) -> Option<String> {
         // The view's revision moves with every command that changes the world shown, and with
         // no query: so only a line that changed something searches for the player again.
-        let before = self.host.session().view_revision();
+        let before = self.session().view_revision();
+        let resume = self.session().resume_revision();
         let reply = rpc::handle_line(&mut self.host, line);
-        if self.host.session().view_revision() != before {
+        if self.session().resume_revision() != resume {
+            self.present_loaded_game();
+        } else if self.session().view_revision() != before {
             self.player_stale = true;
             self.refresh_player();
         }
         reply
     }
 
-    /// Stops the simulation if it runs and starts it again from the document (F5). A menu
-    /// that is open closes first: the start menu too, so F5 plays.
+    /// Stops the simulation if it runs and starts it again from the document (F6). A menu
+    /// that is open closes first: the start menu too, so F6 plays.
     pub fn restart(&mut self) {
         if self.menu_open() {
             self.session_mut().ui_close();
@@ -2727,6 +2742,9 @@ impl Game {
                 Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
             };
         }
+        if let Some(sight) = self.seat_camera(kick_deg) {
+            return sight;
+        }
         let heights = session.current_heights();
         let Some((entity, character)) = self
             .player()
@@ -2778,6 +2796,74 @@ impl Game {
                 why: why.to_string(),
             }),
         }
+    }
+
+    /// The player's camera from the camera block of the seat it sits in, when the seat has one
+    /// (`docs/design/camera.md`, *A camera per seat*); `None` on foot or in a seat without a
+    /// block, where the player's usual camera stands at the seat. A first- or third-person
+    /// block keeps the player's rig where the seat is and gives it its field of view,
+    /// projection and clipping; a fixed block is as it stands; a following or top-down block
+    /// follows the entity it names, else the vehicle of the seat, at its interpolated pose.
+    fn seat_camera(&self, kick_deg: f64) -> Option<Sight> {
+        let session = self.session();
+        let sim = session.live()?;
+        let player = self.player()?;
+        let seated = sim.seated(player)?;
+        let (_, seat) = sim.seat_of(seated)?;
+        let settings = seat.camera.as_ref()?;
+        let world = session.current_world();
+        let fov_deg = world.view.fov_y_deg;
+        let followed = settings
+            .resolve_target(world)
+            .map_or(seated.vehicle, |e| e.id);
+        let view = match settings.mode {
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => {
+                let (entity, character) = world
+                    .entity(player)
+                    .and_then(|e| e.character().map(|c| (e, c)))?;
+                let rig = self.rig_for(entity, character, session.current_heights(), kick_deg);
+                CameraView::with_settings(
+                    Camera {
+                        fov_y_deg: settings.fov_deg(fov_deg, None),
+                        ..rig
+                    },
+                    settings,
+                )
+            }
+            CameraMode::Fixed => CameraView::fixed(settings, fov_deg),
+            CameraMode::Follow | CameraMode::TopDown => {
+                let (position, yaw_deg) = self
+                    .poses
+                    .at(followed, self.step.alpha())
+                    .map(|pose| (pose.position, pose.yaw_deg))
+                    .or_else(|| {
+                        world
+                            .entity(followed)
+                            .map(|e| (e.position, e.rotation_y_deg))
+                    })
+                    .unwrap_or(([0.0; 3], 0.0));
+                // A block without a target follows the vehicle: given it here, as the view
+                // insists on one.
+                let aimed = WorldCamera {
+                    target: settings.target.clone().or(Some(CameraTarget::Id(followed))),
+                    ..settings.clone()
+                };
+                CameraView::follow(&aimed, position, yaw_deg, fov_deg)
+            }
+        };
+        let target = match settings.mode {
+            CameraMode::Fixed => None,
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => Some(player),
+            CameraMode::Follow | CameraMode::TopDown => Some(followed),
+        };
+        Some(match view {
+            Ok(camera) => Sight::Configured {
+                camera,
+                mode: settings.mode,
+                target,
+            },
+            Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
+        })
     }
 
     /// Why there is nobody to follow: the world has no character, or the one `--follow` named
@@ -2975,7 +3061,7 @@ impl Game {
             .clone()
             .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
         if !self.session().is_playing() && !self.at_start_menu() {
-            title.push_str(" (stopped; F5 starts)");
+            title.push_str(" (stopped; F6 starts)");
         } else if self.paused {
             title.push_str(" (paused)");
         }
@@ -3105,16 +3191,34 @@ impl Game {
 
     /// The view every start begins in, the one asked for else the document's, and the camera
     /// on the player: at Play ([`Game::start`]) and already under the start menu, so the
-    /// world is shown as it will be played while nothing plays.
+    /// world is shown as it will be played while nothing plays. The game master's mode is
+    /// not touched here: [`Game::reset_presentation`] starts it again after a start.
     fn starting_view(&mut self) {
+        // Every start begins in the starting view: the one asked for, else the document's.
         self.view = self
             .asked_view
             .unwrap_or(self.host.session().current_world().view.start);
+        self.camera_on_player();
+    }
+
+    /// The window's camera on the player under the world's camera rule.
+    fn camera_on_player(&mut self) {
         self.camera_mode = None;
         if self.session().current_world().view.camera.is_some() {
             self.honour_the_view_rule();
         }
         self.seek_player();
+    }
+
+    /// Rebuilds the window's transient presentation after a start, restart or quick load.
+    fn reset_presentation(&mut self) {
+        // Every start begins in the starting view: the one asked for, else the document's.
+        self.view = self
+            .asked_view
+            .unwrap_or(self.host.session().current_world().view.start);
+        // The game master's mode plays again, and the rule is honoured as it stands.
+        self.gm_restart();
+        self.camera_on_player();
     }
 
     /// The launcher on `entity` of the world being played, as the fit rule takes it: its own,
@@ -3133,7 +3237,7 @@ impl Game {
             self.error(e.to_string());
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
-        self.starting_view();
+        self.reset_presentation();
         let yaw = self
             .player()
             .and_then(|id| self.session().current_world().entity(id))
@@ -3153,8 +3257,6 @@ impl Game {
         self.lowering_asked = None;
         self.raise_asked = None;
         self.raised.reset();
-        // The game master's mode plays again, and the rule is honoured as it stands.
-        self.gm_restart();
         let ids = self.character_ids();
         let postures = postures(self.host.session().live());
         self.poses = Poses::new(self.host.session().current_world(), ids, &postures);
@@ -3163,6 +3265,7 @@ impl Game {
         self.noticed = false;
         self.hits.clear();
         self.hit_materials.clear();
+        self.shots.clear();
         self.own_shots.clear();
         self.audio.hdr_mut().reset();
         // A character's first input starts from standing still facing its rotation: that is
@@ -3175,6 +3278,7 @@ impl Game {
     /// (standing still while the game master's camera is up: the keys fly it then), or when
     /// a press the simulation spends was made again since the last tick.
     fn send_input(&mut self) {
+        self.driving_sync();
         let Some(player) = self.player() else {
             return;
         };
@@ -3215,12 +3319,12 @@ impl Game {
             record.extra.insert("raise_held", Value::Bool(true));
         }
         if self.map_typing() {
-            record = InputRecord::still(self.controls.yaw_deg());
+            record = InputRecord::parked(self.controls.yaw_deg(), self.controls.driving());
         }
         // Over the inventory screen or a menu the character stands still and does not fire;
         // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
         if self.inventory_open() || self.menu_open() {
-            record = InputRecord::still(self.controls.yaw_deg());
+            record = InputRecord::parked(self.controls.yaw_deg(), self.controls.driving());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
         // again when its button was pressed again since the last tick, though the record is
@@ -3249,6 +3353,42 @@ impl Game {
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// Whether the player sits in a driver's seat, and keeping the controls and the host's map
+    /// in step with it (`docs/design/controls.md`, *Driving*): the driving mode's layer goes
+    /// into the map when it does and comes out when it does not, and while it drives the body's
+    /// facing is the seat's (the pose the simulation keeps the character at), so the mouse
+    /// turns the head apart from it.
+    fn driving_sync(&mut self) {
+        let driving = self.player().is_some_and(|id| self.drives(id));
+        if driving != self.driving {
+            self.driving = driving;
+            install_driving(self.host.controls_mut(), driving);
+            let facing = self
+                .player()
+                .and_then(|id| self.poses.at(id, self.step.alpha()))
+                .map_or(self.controls.yaw_deg(), |pose| pose.yaw_deg);
+            self.controls.set_driving(driving, facing);
+            self.refresh_controls();
+        }
+        if driving
+            && let Some(pose) = self
+                .player()
+                .and_then(|id| self.poses.at(id, self.step.alpha()))
+        {
+            self.controls.face(pose.yaw_deg);
+        }
+    }
+
+    /// Whether `id` sits in a driver's seat of the running world.
+    fn drives(&self, id: EntityId) -> bool {
+        self.host.session().live().is_some_and(|sim| {
+            sim.seated(id).is_some_and(|seated| {
+                sim.seat_of(seated)
+                    .is_some_and(|(_, seat)| seat.is_driver())
+            })
+        })
     }
 
     /// Reads `sim.state` and the objectives for new things to tell: only the messages addressed

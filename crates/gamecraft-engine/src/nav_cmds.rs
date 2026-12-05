@@ -15,14 +15,15 @@ use crate::journal::hash_text;
 use crate::params::Params;
 use crate::session::{Clock, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
+use gamecraft_nav::Swim;
 use gamecraft_nav::path::{
     self, Anchored, DEFAULT_SNAP_M, Found, MAX_SNAP_M, NotFound, PathResult, Place, Tiles,
 };
 use gamecraft_nav::raster::TileInput;
 use gamecraft_nav::tile::TileMesh;
 use gamecraft_nav::{
-    Agent, AgentKey, Can, DEFAULT_TILE_M, NavCache, Solid, TILE_SIZES_M, VOXEL_M, WaterBox,
-    quantise_mm, solid_bounds, solids_of, to_fixed, water_boxes,
+    Agent, AgentKey, Can, DEFAULT_TILE_M, NavCache, SWIM_COST_DEFAULT, Solid, TILE_SIZES_M,
+    VOXEL_M, WaterBox, quantise_mm, solid_bounds, solids_of, to_fixed, water_boxes,
 };
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{Entity, EntityId, HeightField, LinkKind, World, water_areas};
@@ -67,11 +68,15 @@ const CELL_MIN_M: f64 = 16.0;
 const CELL_MAX_M: f64 = 16_384.0;
 
 const AGENT_DOC: &str = "The agent that walks: {radius_m?, height_m?, max_climb_m?, \
-     max_slope_deg?, max_depth_m?, max_drop_m?, can?}, or the id or name of an entity with a \
-     `character` component (its radius, height, slope, `can` and `max_drop_m`); left out: the \
-     default character's (radius 0.3 m, height 1.8 m, climb 0.35 m, slope 45, depth 1.5 m, a \
-     jump down of at most 2 m, no ladder and no vault). `can` is the kinds of off-mesh link it \
-     crosses: any of `drop`, `ladder`, `vault` (`[]`: it walks). The mesh is kept per agent.";
+     max_slope_deg?, max_depth_m?, max_drop_m?, can?, swim?}, or the id or name of an entity \
+     with a `character` component (its radius, height, slope, `can`, `max_drop_m` and, when \
+     its `swim` block is enabled, its swimming); left out: the default character's (radius 0.3 \
+     m, height 1.8 m, climb 0.35 m, slope 45, depth 1.5 m, a jump down of at most 2 m, no \
+     ladder, no vault and no swimming). `can` is the kinds of off-mesh link it crosses: any of \
+     `drop`, `ladder`, `vault` (`[]`: it walks). `swim` says it swims: `true` (it floats 1.5 m \
+     under the surface, and a metre of swimming costs 1.6 of walking) or {float_depth_m?, \
+     cost?}; left out or `false`, water deeper than `max_depth_m` is not walkable for it. The \
+     mesh is kept per agent.";
 
 fn agent_param() -> crate::spec::ParamSpec {
     param("agent", T::Any, AGENT_DOC)
@@ -177,10 +182,10 @@ fn path_spec() -> CommandSpec {
             .unit("m")
             .default(json!(DEFAULT_SNAP_M)),
         ],
-        "{ok: true, agent, points: [[x, y, z], ...], length_m, corners, links: [{kind, at, \
-         from: [x, y, z], to: [x, y, z], entity}], from: {position, snapped_m, tile, polygon}, \
-         to: {...}, polygons, tiles, expanded, ms} or {ok: false, agent, reason, nearest, \
-         nearest_m, expanded, tiles, ms}",
+        "{ok: true, agent, points: [[x, y, z], ...], length_m, swim_m, corners, links: [{kind, \
+         at, from: [x, y, z], to: [x, y, z], entity}], from: {position, snapped_m, tile, \
+         polygon}, to: {...}, polygons, tiles, expanded, ms} or {ok: false, agent, reason, \
+         nearest, nearest_m, expanded, tiles, ms}",
         json!({"from": [0, 0], "to": [10, 0]}),
     )
     .query()
@@ -264,6 +269,11 @@ pub(crate) struct NavSlot {
     /// Whether `link_ids` must be read again (a change that could not be followed entity by
     /// entity). Read when the next tile is built, not before.
     pub links_stale: bool,
+    /// The entities of the base world with a `door` component, in id order: the way through
+    /// each is placed on the tile of its panel.
+    pub door_ids: Vec<EntityId>,
+    /// Whether `door_ids` must be read again. Read when the next tile is built, not before.
+    pub doors_stale: bool,
     /// How many changes of the world marked tiles since the slot was made
     /// ([`sync_nav`], `Session::nav_stale`). A route planned over the mesh is planned again
     /// when it is blocked and this moved since (`crate::walk`).
@@ -290,6 +300,8 @@ impl NavSlot {
             water_stale: true,
             link_ids: Vec::new(),
             links_stale: true,
+            door_ids: Vec::new(),
+            doors_stale: true,
             edits: 0,
             planned: BTreeMap::new(),
             steer_planned: BTreeMap::new(),
@@ -299,9 +311,15 @@ impl NavSlot {
     }
 }
 
+/// How far from a door's panel the ground a character stands on to go through it may lie,
+/// metres: a character's radius and a margin (`gamecraft_nav::tile::TileMesh::build`).
+pub(crate) const DOOR_SIDE_REACH_M: f64 = 2.0;
+
 /// The agent of a character: its `radius_m`, `height_m` and `max_slope_deg`, what it `can`
-/// cross and how deep it drops (`max_drop_m`); a field it leaves out is the default agent's.
-/// `Err` when they are not an agent a mesh can be built for (the sentence says which field).
+/// cross, how deep it drops (`max_drop_m`) and whether it swims (its `swim` block, when it is
+/// enabled: the depth its body hangs at, and the engine's cost of a metre of swimming); a
+/// field it leaves out is the default agent's. `Err` when they are not an agent a mesh can be
+/// built for (the sentence says which field).
 pub(crate) fn character_agent(entity: &Entity) -> Result<Agent, gamecraft_nav::NavError> {
     let mut agent = Agent::new();
     if let Some(character) = entity.character() {
@@ -314,9 +332,24 @@ pub(crate) fn character_agent(entity: &Entity) -> Result<Agent, gamecraft_nav::N
         if let Some(drop) = character.max_drop_m {
             agent.max_drop_m = drop;
         }
+        agent.swim = swim_of(character);
     }
     agent.key()?;
     Ok(agent)
+}
+
+/// What a character's `swim` block makes of its agent: `Some` when the block is enabled (it
+/// hangs `float_depth_m` under the surface; a metre of swimming costs
+/// [`SWIM_COST_DEFAULT`]), `None` without the block or with it off.
+fn swim_of(character: &gamecraft_world::Character) -> Option<Swim> {
+    character
+        .swim
+        .as_ref()
+        .filter(|swim| swim.enabled)
+        .map(|swim| Swim {
+            float_depth_m: swim.float_depth_m,
+            cost: SWIM_COST_DEFAULT,
+        })
 }
 
 /// The kinds of link an agent `can` cross, from the list that names them.
@@ -375,6 +408,17 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
             links.sort_unstable();
             links.dedup();
             slot.link_ids = links;
+            // The entities with a `door`, the same way.
+            let mut doors = std::mem::take(&mut slot.door_ids);
+            doors.retain(|id| !changed.contains(id));
+            doors.extend(
+                changed
+                    .iter()
+                    .filter(|id| current.entity(**id).is_some_and(|e| e.door().is_some())),
+            );
+            doors.sort_unstable();
+            doors.dedup();
+            slot.door_ids = doors;
             // A road that started or stopped flattening the ground, or whose zone moved: the
             // tiles under its zone, before and after. It is what the ground computes again
             // for that road (`World::rebuild_ground`), asked of the same change; a road has
@@ -415,6 +459,16 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
                         }
                         marked = true;
                     }
+                    // The way through a door lies on the tiles of the ground on both sides
+                    // of its panel: stale after the panel moved, turned or was made.
+                    if let Some(door) = entity.door()
+                        && let Some(sides) = door.sides(entity, DOOR_SIDE_REACH_M)
+                    {
+                        for at in sides {
+                            slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
+                        }
+                        marked = true;
+                    }
                 }
             }
         }
@@ -425,6 +479,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
             slot.cache.mark_all_dirty();
             slot.water_stale = true;
             slot.links_stale = true;
+            slot.doors_stale = true;
             marked = true;
         }
     }
@@ -564,6 +619,32 @@ impl Tiles for Source<'_> {
                     })
             })
             .collect();
+        if self.slot.doors_stale {
+            self.slot.door_ids = self
+                .world
+                .entities()
+                .filter(|e| e.door().is_some())
+                .map(|e| e.id)
+                .collect();
+            self.slot.doors_stale = false;
+        }
+        // The doors whose panel lies in the tile, grown by the furthest side point.
+        let reach = grow + DOOR_SIDE_REACH_M;
+        let doors: Vec<EntityId> = self
+            .slot
+            .door_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.world.entity(id).is_some_and(|e| {
+                    let (x, z) = (e.position[0], e.position[2]);
+                    x >= x0 - reach
+                        && x <= x0 + tile_m + reach
+                        && z >= z0 - reach
+                        && z <= z0 + tile_m + reach
+                })
+            })
+            .collect();
         let n = self.slot.cache.tile_voxels();
         let was = self.slot.cache.is_current(tile, key);
         let (world, heights, index, clock) = (self.world, self.heights, self.index, self.clock);
@@ -585,6 +666,7 @@ impl Tiles for Source<'_> {
                 candidates: &candidates,
                 water,
                 links: &links,
+                doors: &doors,
             })
             .ok()?;
             mesh.micros = clock.map_or(0, |c| ((c() - started) * 1000.0).round().max(0.0) as u64);
@@ -603,14 +685,24 @@ impl Tiles for Source<'_> {
 }
 
 /// The `agent` parameter as an agent.
+/// Whether a path may go through door `door` of `world`: when it is not locked. Whether a
+/// character holds its key is not the planner's to know yet (`design/navigation.md`,
+/// *Doors*).
+pub(crate) fn opens(world: &World, door: EntityId) -> bool {
+    world
+        .entity(door)
+        .and_then(|e| e.door())
+        .is_none_or(|d| !d.locked)
+}
+
 fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
     let mut agent = Agent::new();
     match p.value("agent") {
         None => {}
         Some(Value::Object(fields)) => {
             for (field, v) in fields {
-                // The kinds of link, a list: read below.
-                if field == "can" {
+                // The kinds of link, a list, and the swim block: read below.
+                if field == "can" || field == "swim" {
                     continue;
                 }
                 let number = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -630,11 +722,17 @@ fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
                     other => {
                         return Err(bad(format!(
                             "`agent` has no field `{other}`; the fields are radius_m, \
-                             height_m, max_climb_m, max_slope_deg, max_depth_m, max_drop_m \
-                             and can"
+                             height_m, max_climb_m, max_slope_deg, max_depth_m, max_drop_m, \
+                             can and swim"
                         )));
                     }
                 }
+            }
+            // It swims from `true` or a block of numbers; `false` leaves the default: no.
+            if let Some(v) = fields.get("swim")
+                && !matches!(v, Value::Bool(false))
+            {
+                agent.swim = Some(swim_param(v)?);
             }
             if let Some(v) = fields.get("can") {
                 let list = v.as_array().ok_or_else(|| {
@@ -680,11 +778,12 @@ fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
             if let Some(drop) = character.max_drop_m {
                 agent.max_drop_m = drop;
             }
+            agent.swim = swim_of(character);
         }
         Some(other) => {
             return Err(bad(format!(
                 "`agent` must be an object (radius_m, height_m, max_climb_m, max_slope_deg, \
-                 max_depth_m, max_drop_m, can) or the id or name of a character, got {}",
+                 max_depth_m, max_drop_m, can, swim) or the id or name of a character, got {}",
                 kind_of(other)
             )));
         }
@@ -698,6 +797,41 @@ fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
     Ok(agent)
 }
 
+/// The `agent.swim` parameter when it says the agent swims: `true` (the engine's numbers) or
+/// `{float_depth_m?, cost?}`. Anything else is an error that names the parameter; the ranges
+/// are checked with the agent ([`Agent::validate`]).
+fn swim_param(v: &Value) -> Result<Swim, CommandError> {
+    let mut swim = Swim::default();
+    match v {
+        Value::Bool(true) => Ok(swim),
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    bad(format!(
+                        "`agent.swim.{field}` must be a number, got {}",
+                        kind_of(value)
+                    ))
+                })?;
+                match field.as_str() {
+                    "float_depth_m" => swim.float_depth_m = number,
+                    "cost" => swim.cost = number,
+                    other => {
+                        return Err(bad(format!(
+                            "`agent.swim` has no field `{other}`; the fields are float_depth_m \
+                             (0.1 to 5 metres, under the agent's height) and cost (1 to 100)"
+                        )));
+                    }
+                }
+            }
+            Ok(swim)
+        }
+        other => Err(bad(format!(
+            "`agent.swim` must be true, false or {{float_depth_m, cost}}, got {}",
+            kind_of(other)
+        ))),
+    }
+}
+
 /// The agent as the answers print it.
 fn agent_json(agent: Agent) -> Value {
     json!({
@@ -708,6 +842,10 @@ fn agent_json(agent: Agent) -> Value {
         "max_depth_m": agent.max_depth_m,
         "max_drop_m": agent.max_drop_m,
         "can": agent.can.kinds().map(|k| k.name()).collect::<Vec<_>>(),
+        "swim": agent.swim.map(|swim| json!({
+            "float_depth_m": swim.float_depth_m,
+            "cost": swim.cost,
+        })).unwrap_or(Value::Null),
     })
 }
 
@@ -1012,7 +1150,9 @@ fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let debug = p.bool("debug")?.unwrap_or(false);
     s.with_nav(|src| {
         src.key = Some(key);
-        let result = path::find_path(src, key, from, to, snap_m);
+        let world = src.world;
+        let result =
+            path::find_path_opening(src, key, from, to, snap_m, &|door| opens(world, door));
         let ms = Session::elapsed_ms(src.clock, src.started);
         let agent = agent_json(agent);
         Ok(match result {
@@ -1091,6 +1231,7 @@ fn found_json(found: Found, ms: Option<f64>, agent: Value) -> Value {
         "agent": agent,
         "points": points,
         "length_m": mm(found.length_m),
+        "swim_m": mm(found.swim_m),
         "links": links,
         "corners": found.points.len(),
         "from": anchored(&found.from),
@@ -1134,11 +1275,18 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let mut cells = 0u32;
         let mut micros = 0u64;
         let mut dirty = 0usize;
-        let mut links = [0usize; 3];
+        let mut links = [0usize; 4];
         let mut rejected = 0usize;
         let mut list = Vec::new();
-        let kinds = |counts: [usize; 3]| {
-            json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2]})
+        // `door` is counted when there are door links: a world without counts as it did.
+        let kinds = |counts: [usize; 4]| {
+            let mut out = json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2]});
+            if let Some(doors @ 1..) = counts.get(3).copied()
+                && let Some(fields) = out.as_object_mut()
+            {
+                fields.insert("door".to_owned(), json!(doors));
+            }
+            out
         };
         for (tile, meshes) in cache.tiles().take(MAX_LISTED_TILES) {
             let Some(mesh) = meshes.get(&key) else {
@@ -1254,7 +1402,12 @@ fn links(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                             .then_some((tile, rect))
                     }),
                 };
-                out.push(link_json(link, mesh, landing, key.can().has(link.kind)));
+                // A door is crossed when it is not locked, whatever the agent `can`.
+                let can_cross = match (link.kind, link.entity) {
+                    (LinkKind::Door, Some(door)) => opens(world, door),
+                    _ => key.can().has(link.kind),
+                };
+                out.push(link_json(link, mesh, landing, can_cross));
             }
             for rejected_link in &mesh.rejected {
                 rejected.push(json!({

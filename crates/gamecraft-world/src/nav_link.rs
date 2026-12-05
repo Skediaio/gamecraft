@@ -38,11 +38,25 @@ pub enum LinkKind {
     /// A vault over an obstacle, as the vault mechanic takes it: the character presses `vault`
     /// at the link's start and lands beyond.
     Vault,
+    /// A door ([`crate::door`]): the mesh places one through every doorway a `door` entity
+    /// fills, both ways, and a character crosses it when the door is unlocked or it holds the
+    /// key; it opens the door at the link's start, waits for the swing and walks through.
+    /// Never a `nav_link` component's kind and never in `character.can`: a door is crossed
+    /// by whoever may open it.
+    Door,
 }
 
 impl LinkKind {
     /// Every kind, in the order the answers list them.
-    pub const ALL: [LinkKind; 3] = [LinkKind::Drop, LinkKind::Ladder, LinkKind::Vault];
+    pub const ALL: [LinkKind; 4] = [
+        LinkKind::Drop,
+        LinkKind::Ladder,
+        LinkKind::Vault,
+        LinkKind::Door,
+    ];
+
+    /// The kinds a `nav_link` component may have, as its validation names them.
+    pub const DECLARED: [&'static str; 2] = ["ladder", "vault"];
 
     /// The kind's place in [`LinkKind::ALL`], for hashes and bits.
     pub const fn index(self) -> u8 {
@@ -50,6 +64,7 @@ impl LinkKind {
             LinkKind::Drop => 0,
             LinkKind::Ladder => 1,
             LinkKind::Vault => 2,
+            LinkKind::Door => 3,
         }
     }
 
@@ -59,6 +74,7 @@ impl LinkKind {
             LinkKind::Drop => "drop",
             LinkKind::Ladder => "ladder",
             LinkKind::Vault => "vault",
+            LinkKind::Door => "door",
         }
     }
 
@@ -88,7 +104,8 @@ fn is_true(v: &bool) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavLink {
-    /// What crosses it: `ladder` or `vault`. A `drop` is refused: the mesh finds those.
+    /// What crosses it: `ladder` or `vault`. A `drop` is refused: the mesh finds those; so is
+    /// `door`: a door is a `door` component.
     pub kind: LinkKind,
     /// Where the link starts: an offset `[x, y, z]` in metres from the entity's position, in
     /// its frame (as a cable's `from`), each within ±1000000. The mesh snaps it to the
@@ -136,6 +153,14 @@ impl NavLink {
                 "drop",
                 "a nav_link is a ladder or a vault; a jump down is found by the navigation \
                  mesh at every ledge an agent can drop from (its max_drop_m)",
+            ));
+        }
+        if self.kind == LinkKind::Door {
+            return Err(ctx.invalid(
+                "nav_link.kind",
+                "door",
+                "a nav_link is a ladder or a vault; a door is a `door` component on the entity \
+                 that fills the doorway, and the mesh places its link itself",
             ));
         }
         for (name, offset) in [("nav_link.from", &self.from), ("nav_link.to", &self.to)] {

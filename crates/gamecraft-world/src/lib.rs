@@ -46,12 +46,20 @@
 //! between two points placed the same way ([`nav_link`]); the mesh places it, and a character
 //! crosses it because its behaviour walks the mesh.
 //!
+//! The `swim` block of a `character` component says it swims in deep water: how fast, and how
+//! deep its body hangs ([`swim`]); left out, deep water is refused.
+//!
 //! A `team` component is a squad that acts together, of one side: a leader, its members by id
 //! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
 //! step of their bounding overwatch ([`team`]); the simulation derives who leads.
 //!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
+//!
+//! A `door` component is a panel that swings about one of its edges: the entity's solid box
+//! `shape` is the panel and its pose the closed one, and while the simulation runs the panel
+//! turns about the hinge over `open_s` seconds, open or closed, locked or not
+//! ([`door`]).
 //!
 //! A `material` component says what an entity's surfaces are made of where a projectile meets
 //! them, and the world's `materials` table says how hard each is to go through
@@ -86,6 +94,7 @@ mod component;
 pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
+pub mod door;
 mod entity;
 mod environment;
 mod error;
@@ -117,6 +126,7 @@ pub mod sound;
 pub mod statemachine;
 mod store;
 mod stowage;
+pub mod swim;
 pub mod team;
 mod terrain;
 pub mod text;
@@ -151,16 +161,21 @@ pub use body::{
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DROPS_ON, Drops, Ejects, FireMode,
-    Fragmentation, Health, Incapacitation, Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part,
-    PartRole, PartStates, Parts, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle,
-    WeaponSlot, Weapons, is_event_name,
+    Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CONCEALED_FIRE_RANGE_M,
+    DEFAULT_WARY_S, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Incapacitation,
+    Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part, PartRole, PartStates, Parts,
+    SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle, WeaponSlot, Weapons,
+    is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
     ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
+pub use door::{
+    Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
+    sweep_meets_from, within_reach, within_reach_from,
+};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
@@ -223,6 +238,7 @@ pub use sound::{Footsteps, Sound};
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
+pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
@@ -235,7 +251,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
-pub use vehicle::{Vehicle, Wheel};
+pub use vehicle::{SEAT_ROLES, Seat, Vehicle, Wheel};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

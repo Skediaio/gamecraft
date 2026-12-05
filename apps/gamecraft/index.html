@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GameCraft</title>
+  <!-- A web export (xtask/src/export/web.rs) puts a meta tag under the title that names the
+       marker of the game the page starts; this page bundles no game and asks for nothing. -->
   <link rel="icon" href="data:,">
   <!-- The window's binary built for wasm32 (README.md); the page starts it once WebGPU is checked. -->
   <link data-trunk rel="rust" data-bin="gamecraft" data-wasm-opt="z" />
@@ -26,7 +28,7 @@
   <canvas id="gamecraft_canvas" tabindex="0"></canvas>
   <div id="gc-status"><div id="gc-card"><h1>Loading GameCraft…</h1></div></div>
   <pre id="gc-hud" hidden></pre>
-  <div id="gc-keys">Click to look around · W A S D walk · Shift run · Space jump · E interact · F1 view · F5 restart · P pause · Esc frees the mouse</div>
+  <div id="gc-keys">Click to look around · W A S D walk · Shift run · Space jump · E interact · F1 view · F5 save · F9 load · F6 restart · P pause · Esc frees the mouse</div>
   <script>
     // All texts together so they can be translated.
     const T = {

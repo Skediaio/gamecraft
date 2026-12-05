@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
+
+Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
+`design/camera.md`, *A camera per seat*; `design/controls.md`, *Driving*): `seats` on the
+`vehicle` component, `vehicle.enter` and `vehicle.exit`, a driver's `sim.input`, `ai.drive`, the
+`entered` and `exited` events, a camera per seat and the window's driving keys. Decisions:
+
+- **A seated character has no capsule.** It follows its seat each tick, after the vehicles
+  step, and is left out of the character controller and the colliders until it stands again, so
+  it never collides with its own vehicle and costs nothing while it rides. Chosen over a
+  kinematic capsule carried by the vehicle, which the vehicle's rays would have seen.
+- **The driver's input adds to the vehicle's own.** Each tick the drivers of a vehicle are
+  summed, clamped, and added to the input the vehicle was given by its own id, clamped again:
+  part 1's way of driving stays as it was (rule 5), a driver's throttle is bit-identical to the
+  vehicle's own, and a vehicle may be driven by a script and a player at once. A passenger is
+  refused the three, by name. An input of the driver's own ends its order that drives.
+- **Who sits where is hashed only while anybody sits**, under a mark of its own, and an order
+  too, only while one has one: every pinned hash stayed; `vehicle-seats` is the wasmcheck
+  oracle.
+- **The seat's exit point, else the nearest free ground outwards.** Rings of 0.5 m from the
+  vehicle's base through the seat's `exit` point, 2.5 m at most, a step up or a drop of at most
+  3 m down, a way to it a slim capsule clears; nothing free is a refusal that says so, never a
+  character inside a wall or under the ground.
+- **The order that drives is pure pursuit**, the look-ahead 4 m at least and 0.8 s of travel,
+  the speed held by the throttle's error and the brakes before the point, over within 2 m at a
+  walking pace, given up after 30 s without progress. Chosen over a spline or a behaviour-graph
+  state: one closed form, no road network, the same bits in wasm. No nav mesh for vehicles in
+  this step (open).
+- **A seat's camera block follows the vehicle when it names no target**, the one case of the
+  camera format where `target` may be left out; the other modes are as for a character on foot.
+  Without a block the player's usual camera stands at the seat (a seated pose is open).
+- **The walking keys drive, in a mode's layer.** `throttle`, `steer` and `brake` are engine
+  actions of a group *vehicles* that the defaults leave unbound; the window installs the driving
+  mode's layer (W and S, A and D, Space, and the pad's stick and south button) while the
+  character it plays sits in a driver's seat and takes it off when it gets out, as the game
+  master's mode does. Chosen over default bindings on the walking keys (a standing conflict in
+  `input.conflicts`) and over unbound actions only (nobody could drive out of the box). While
+  the mode is on the shared keys are reported, as the game master's `KeyE` is: both act, and
+  nothing comes of walking while seated. The view turns with the seat: the body's facing is the
+  seat's and the mouse turns the head apart from it.
+
 ### 2026-12-05: A vehicle is driven by its own id, its resistance is data, and the springs see the velocity the body moved with
 
 Roadmap M4 step 8 (`design/physics.md`, *Vehicles*): the `vehicle` component, the library's
@@ -42,6 +83,61 @@ ray-cast controller behind the physics adapter, and `vehicle.add`, `vehicle.set`
 - **A world without vehicles hashes as before.** The inputs are hashed under a mark of their
   own, only while a vehicle has one; every pinned hash stayed, and
   `vehicles-straight-turn-stop` is the wasmcheck oracle for the vehicle itself.
+
+### 2026-12-05: A save file has its own format version, on the framework of every file the engine reads
+
+Found when the save-and-resume branch was merged into the integration line, where every
+reader of a file had been put on `gamecraft_world::format` (`design/formats.md`): the
+branch's `sim.load` checked `gamecraft_save` by hand. Decisions:
+
+- **The save file is a format of the framework**, `SAVE_FILE_FORMAT` in
+  `gamecraft-engine/src/save.rs`: key `gamecraft_save`, version 1, no steps. A file without
+  the key is version 1; a newer one is refused whole, before anything else of it is read, by
+  the framework's sentence naming both versions and the engine. Chosen over the branch's own
+  sentence so every file the engine reads refuses the same way.
+- **The checkpoint envelope lives in the engine, not in `gamecraft-sim`.** It embeds a
+  journal, which the engine owns, and the simulation exposes what is its own (`tick`,
+  `time_s`, `inputs`, `state_hash`, `world`); so `gamecraft-sim` keeps JSON as a dependency
+  of its tests only. The brief had said "the crate that owns the state"; with a save that is
+  the world, a boundary and a journal, that is the engine.
+
+### 2026-12-05: A `swim` block on the character, and deep water as ground to it
+
+Roadmap M7, *Swimming* (`design/water.md`, *Swimming*; `design/navigation.md`, *Swimming*).
+Decisions:
+
+- **The block is on `character`, not a component of its own.** The controller reads its
+  speeds from `character` (`walk_speed_mps`, `run_speed_mps`, `jump_speed_mps`): the swimming
+  speed is one more of them, and the wading depths are the same for every character. `swim
+  {enabled? = false, speed_mps? = 1, float_depth_m? = 1.5, breath_s?}`; every default is
+  skipped on write, so a document says no more than it means.
+- **Off, or absent, is the old world to the bit.** The character never floats, is refused by
+  water deeper than 1.5 m as it always was, `sim.state` has no `swimming` for it, the state
+  hash writes nothing, and every pinned scenario keeps its hash.
+- **A swimmer floats from the water it would be refused by.** Where the water is deeper than
+  `WADE_MAX_DEPTH_M` its height follows the surface at `float_depth_m` under it, whatever that
+  number is: `float_depth_m` says how deep the body hangs (the eye stays over the surface:
+  it is checked against `eye_height_m`), not where it starts to float. In shallower water it
+  wades as anyone does, so it wades into the pond and floats without a step in height.
+- **The surface is ground to it.** No water is refused: the surface takes its weight as the
+  ground takes a step. A bank more than a step above the float level is a wall: it swims on
+  along the bank. A fall into deep water lands on the surface and nobody is hurt (a fall is
+  stopped by the ground, and this is not the ground it hit); water too shallow to swim in
+  still hurts.
+- **It swims upright, and it does not fight from the water.** The stance it asks for is
+  ignored while it swims, as for a body on a vault (not refused: it counts again on the
+  shore), the jump is refused, and `fire` does nothing while it swims. A stroke, and a body
+  level with the surface, are animation (M6).
+- **The state hash writes who swims, only while the document has the block** (`HASH_MARK_SWIM`):
+  a replay that ended with one swimming and one wading at the same place must not be the same
+  state. A world without the block keeps every hash it had.
+- **On the mesh the float level is a surface**, a swum polygon, at `surface - float_depth_m`,
+  where the bed lies deeper than the agent wades; a step between it and the ground is at most
+  `max_climb_m` up, either way. The cost of a swum stretch is data of the agent (`cost` 1.6:
+  walk 1.6 m/s, swim 1 m/s), so a pack can make its water dear. Tiles with a swum polygon
+  are `GCNAV03`; every other tile keeps its `GCNAV02` bytes and hash.
+- **Not built** (*Open* of `design/water.md`): diving (`breath_s` is data for it and nothing
+  reads it), currents, boats.
 
 ### 2026-12-05: A character that goes down is down and alive on a clock when its `health` says so, and a revive stands it up
 
@@ -128,7 +224,40 @@ command. Decisions:
 - **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
   time of taking an item out of its slot, and a key of the window.
 
-### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
+### 2026-12-04: A door is a component whose panel the simulation swings by its own animation, a link on the mesh, and a command each
+
+Roadmap M7, *doors that open* (`design/navigation.md`, *Doors*): the `door` component, the
+swing in the simulation, the door as a way for a path, and `door.add`, `door.set`,
+`door.remove`, `door.open`, `door.close`, `door.lock`, `door.unlock` and `door.inspect`.
+Decisions:
+
+- **The hinge is an animated angle, not a joint.** The simulation turns the panel a constant
+  number of degrees a tick and writes its pose into the running world; the panel is a fixed
+  collider that is moved, never remade, so a listed take-over and a whole one hash the same.
+  Chosen over a `body` on a revolute `joint` with a motor because a rigid door is pushed open
+  by whoever walks into it, needs a motor, a limit and a spring per door to close again, and a
+  joint is made satisfied where its body stands: a door left open and taken over would be
+  hinged there. Both are deterministic; this is the one a game master can command by state.
+  An entity has a `door` or a `body` with joints, never both.
+- **A component of its own, not an extension of `nav_link` or `interactable`.** A door is
+  something an entity is: a panel that blocks and swings. The mesh link and the interaction
+  follow from it: the tile places a `door` link through every door, `interact` within 2 m
+  toggles it and the HUD prompt says `Open door`, `Close door` or `Locked`.
+- **The document's pose is the closed pose.** `open` is data; where the panel stands while it
+  plays is the simulation's, hashed under a mark of its own (`HASH_MARK_DOORS`). A world
+  without doors hashes as before.
+- **A door never closes on a character.** A closing panel stops at the first character its
+  next turn would meet and `door.inspect` names it; `door.close` is refused while one stands
+  in the sweep.
+- **The planner opens what is not locked.** A path takes a door's link when the door is not
+  locked, at 2 m of walking; whether a character holds the key is not the planner's to know
+  yet. A behaviour at the door asks, waits facing it until the swing is 70 % through, and
+  walks on; a locked door on a route blocks the stretch with the reason.
+- **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
+  the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
+  try, not for the command's success (`Edit::raise_even_when_failed`).
+
+
 
 Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).
 Decisions:
@@ -285,6 +414,14 @@ then 70 degrees. A player's `--fov` or `?fov=` takes precedence for perspective
 `first_person` and `third_person` cameras. Fixed, follow, top-down and orthographic
 views keep the authored projection so a player's preference preserves the game's framing.
 `view.render` uses the field of view supplied for the picture.
+
+### 2026-12-04: A running checkpoint reconstructs simulation state from its journal
+
+Save schema 1 stores the current world, the boundary tick and hash, the held inputs,
+and the complete journal. Loading reconstructs the session and compares the boundary
+before publishing it. Replaying restores solver contacts and generated state through
+the same code as uninterrupted play and avoids making the solver's internal layout
+part of the file format. Load cost grows with play time. See [Saving a running game](design/save.md).
 
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
@@ -5270,7 +5407,8 @@ The first AI (2026-11-21) was rebuilt in the state machine of the integration li
   every solid within the search radius and on two rings, protection as the share of the
   four threats known best whose line of sight is blocked by the terrain or a solid, the way
   there round at most two corners, a peek point; at most 64 candidates, 8 ways and 8 peeks.
-  Vegetation is no cover (2026-11-28). A behaviour with `cover_search_m` moves there, hides
+  Vegetation was no cover (2026-11-28; since 2026-12-04 the leaves are cover where no wall
+  is, see below). A behaviour with `cover_search_m` moves there, hides
   2 s, peeks 2.5 s and goes back down; from a stress of 0.6 it stays down. It keeps its cover
   while it remembers any enemy at all, changes it only for one 0.5 better or when a threat
   it came to know sees it, and two friends on one point have the higher id move (they
@@ -5298,6 +5436,13 @@ made with GameCraft, not only of the engine's own apps). Decisions:
   remains the command line. The engine has no new command: the export drives the release
   `gamecraft-cli` over `serve` (`project.open`, `asset.credits`, `project.export`), so the
   export cannot know a rule the engine does not.
+  In the browser the page says so itself (2026-12-05): a web export puts `<meta
+  name="gamecraft-game" content="game.gamecraft.json">` in the page's head, and the window asks
+  for the marker only when the page names one. Until then the window's own page asked every
+  time for a marker beside it, which a plain build does not have: the browser logged the 404 as
+  a console error, and the `browser-smoke` job of the release gate of `v0.1.0-showcase.28`
+  failed on it. A marker the page names and the server does not have is a broken bundle, told
+  as an error naming the file.
 - **Checked before and after.** The project is opened with the checks of `project.open`
   before anything is copied; a missing licence record or a failing pack is an error naming
   the file. The bundle is then written apart, opened again with the engine from inside it,
@@ -5460,6 +5605,55 @@ vaults a fence on its way over the mesh (`design/navigation.md`, *Off-mesh links
   walk near each other, and the tiles' (their bytes are `GCNAV02`, with the links).
 - **A wasmcheck scenario, `steer-offmesh`**, pins the paths, the links listed and a patrol
   over a ledge and up a ladder, natively and in the browser.
+
+### 2026-12-04: The leaves are cover where no wall is, and a patrol follows its alertness
+
+The roadmap item *AI vegetation* (M7). Decisions (`design/ai.md`, *Concealment* and *A patrol
+and its alertness*; `design/ballistics.md`, *Cover in vegetation*):
+
+- **Concealment is a second kind of cover, scored below protection.** The cover query takes
+  the place in a plant whose crown covers a standing chest, and the point behind it away from
+  the first threat, as candidates. Their concealment is the mean over the threats of `1 -
+  visibility` of the better of the lines to the eyes and to the chest, as a character's sight
+  counts the leaves. A candidate scores `2 * (protection + concealment_weight * concealment)`
+  with a default weight of 0.5: a wall that hides is worth twice a bush that hides fully, so
+  a behaviour in a bush takes any protecting cover in reach and never leaves a wall for one.
+  Only without any protecting cover in reach does it take one that conceals, 0.5 at least.
+  This replaces the decision of 2026-11-28 that vegetation is no cover: a trunk still hides
+  nobody; the leaves do.
+- **Hidden in the leaves, it behaves as one who is hidden does.** It does not step out to
+  peek, it holds its fire beyond `concealment_fire_range_m` (20 m) until the enemy is that
+  close or engages it (a shot reveals its shooter for two seconds), and neither a shot it
+  hears nor an enemy it still knows but cannot see draws it out of the bush. Once what it
+  knew faded over `calm_s` it searches where it last saw the enemy, as anyone does. A test
+  found the first version too eager: a guard that glimpsed an enemy for three ticks, turned
+  to run for the bush and lost it from view went to look at once, because what it knew of it
+  had faded below the quarter while it ran. It now stays while it knows the enemy at all.
+- **A patrol with the numbers follows its alertness**, the hook the alertness was left with
+  on 2026-12-04 (above). Calm, it walks its route. Wary (`wary_at`, aware by default: it
+  heard a shot, knows an enemy it cannot see, or is stressed), it walks at `wary_pace`, stands
+  `wary_pause_s` at each corner of its route, once, and looks towards the enemy it knows best
+  or the last shot it heard, which it remembers for `wary_s`; where before a heard shot made
+  it search the muzzle at once. Alert (`alert_at`, combat by default: it saw an enemy, or is
+  put in combat), it leaves its route to search where it last knew that enemy or heard that
+  shot, for `search_s` from leaving, and returns to the corner it was walking to; once per
+  place, so a patrol that keeps hearing shots is not sent to the same spot for ever. Since
+  state machines step 2 the graph chooses the state; this rule and the leaves' follow that
+  choice for a behaviour with the numbers (`behaviour.rs`, `Mind::kept_or_left`) and put the
+  machine back in the state of what the brain does.
+- **A patrol without the numbers is not touched**, and neither is any other mode. The seven
+  numbers are optional fields of `behaviour` with defaults that keep every hash: what a patrol
+    remembers is simulation state, hashed under `patrol::HASH_MARK_PATROL` only while some
+  patrol remembers something. One hash moves in `ai-skill`: the label that hashes the cover
+  `ai.inspect` reports gained the field `concealment`. The tick hashes of `ai-teams` move from
+  its first contact on (tick 750 of 1500): its two leaders are patrols with the numbers, and
+  from there each remembers the place it left its route to search, which is hashed. Their
+  states and moves are those of before (the search is the one every behaviour made), and so
+  are the ticks of contact, of the first hits and who leads: the labels at the end are
+  unchanged.
+- **A wasmcheck scenario with an outcome, `ai-vegetation`**: a patrol that hears a shot is
+  wary and has not left its route, a guard without hard cover is in the bush and the enemy
+  that would have spotted it in the open has not; it stops unless both hold.
 
 ## Open
 

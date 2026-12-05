@@ -58,6 +58,12 @@ pub struct Edit<'a> {
     /// running world took its change ([`Edit::after`]). It borrows nothing of the handler's
     /// own, so `edit` is dropped before the session changes.
     pub(crate) after: Option<After>,
+    /// The simulation, read only, while the world is a running one: what a handler asks of
+    /// the running state before it changes anything.
+    live: Option<&'a Sim>,
+    /// Events of the running world the command raises even when it fails
+    /// ([`Edit::raise_even_when_failed`]).
+    raise: Vec<gamecraft_sim::EventKind>,
 }
 
 impl Edit<'_> {
@@ -118,6 +124,19 @@ impl Edit<'_> {
     pub fn tick(&self) -> Option<u64> {
         self.tick
     }
+
+    /// The simulation, read only, while the world is a running one; `None` while the
+    /// document is edited.
+    pub fn simulation(&self) -> Option<&Sim> {
+        self.live
+    }
+
+    /// Asks that the running simulation hands out `kind` with its next events, also when
+    /// the command fails: for a character's try the command refuses, which a trigger waits
+    /// to hear of (a locked door). Nothing is raised without a simulation.
+    pub fn raise_even_when_failed(&mut self, kind: gamecraft_sim::EventKind) {
+        self.raise.push(kind);
+    }
 }
 
 impl Edit<'_> {
@@ -126,7 +145,7 @@ impl Edit<'_> {
     /// For what only the session can know after the change, such as the routes the engine
     /// planned over the navigation mesh for the characters an order moved. Nothing runs when
     /// the command fails. `f` borrows nothing of the handler: what it needs it owns.
-    pub fn after(&mut self, f: impl FnOnce(&mut Value, &Session) + 'static) {
+    pub fn after(&mut self, f: impl FnOnce(&mut Value, &mut Session) + 'static) {
         self.after = Some(Box::new(f));
     }
 }
@@ -195,6 +214,7 @@ const MODULES: &[&[Registration]] = &[
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
+    crate::save_cmds::SPECS,
     crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::ai_cmds::SPECS,
@@ -208,6 +228,8 @@ const MODULES: &[&[Registration]] = &[
     crate::body_cmds::SPECS,
     crate::joint_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
+    crate::seat_cmds::SPECS,
+    crate::door_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::expr_cmds::SPECS,
@@ -282,8 +304,9 @@ impl HeightCache {
 }
 
 /// What a World handler asks to run once the session took its change ([`Edit::after`]): it
-/// completes the answer with what only the session knows then.
-pub(crate) type After = Box<dyn FnOnce(&mut Value, &Session) + 'static>;
+/// completes the answer with what only the session knows then, and may tell the simulation
+/// something of the change (who asked for a door's swing, for the event when it arrives).
+pub(crate) type After = Box<dyn FnOnce(&mut Value, &mut Session) + 'static>;
 
 /// A world being edited and, while playing, a simulation of it. Every action is a command.
 ///
@@ -300,6 +323,7 @@ pub struct Session {
     redo: Vec<World>,
     revision: u64,
     view_revision: u64,
+    resume_revision: u64,
     heights: HeightCache,
     in_transaction: bool,
     /// `replace_document` ran inside the current transaction: the history is cleared when it
@@ -397,6 +421,7 @@ impl Session {
             redo: Vec::new(),
             revision: 0,
             view_revision: 0,
+            resume_revision: 0,
             in_transaction: false,
             cleared_in_transaction: false,
             play: PlayLog::default(),
@@ -655,6 +680,11 @@ impl Session {
         self.view_revision
     }
 
+    /// Grows each time a checkpoint replaces the running simulation.
+    pub fn resume_revision(&self) -> u64 {
+        self.resume_revision
+    }
+
     /// The specs of all commands, sorted by name.
     pub fn specs(&self) -> Vec<&CommandSpec> {
         self.commands.values().map(|c| &c.spec).collect()
@@ -727,7 +757,7 @@ impl Session {
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
         // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.
-        let (mut result, mut world, built, after) = {
+        let (result, mut world, built, after, raise) = {
             let mut edit = Edit {
                 world: self.current_world().clone(),
                 before: self.current_world(),
@@ -736,8 +766,11 @@ impl Session {
                 playing: self.live.is_some(),
                 tick: self.live.as_ref().map(Sim::tick),
                 after: None,
+                live: self.live.as_ref(),
+                raise: Vec::new(),
             };
-            let result = f(&mut edit, params)?;
+            let result = f(&mut edit, params);
+            let raise = std::mem::take(&mut edit.raise);
             let Edit {
                 world,
                 built,
@@ -746,9 +779,18 @@ impl Session {
                 ground: _,
                 playing: _,
                 tick: _,
+                live: _,
+                raise: _,
             } = edit;
-            (result, world, built, after)
+            (result, world, built, after, raise)
         };
+        // What the handler wants the triggers to hear, whatever came of the command.
+        for kind in raise {
+            if let Some(sim) = self.live.as_mut() {
+                sim.raise(kind);
+            }
+        }
+        let mut result = result?;
         let base = self.current_world();
         // The handler changed entities in place; the index of the inventory learns what that
         // made of the ones that carry items before anything reads or validates the world.
@@ -875,6 +917,22 @@ impl Session {
         self.view_revision += 1;
         let journal = Some(Journal::new(world));
         let old = std::mem::replace(&mut self.journal, journal);
+        if self.in_transaction && self.journal_stash.is_none() {
+            self.journal_stash = Some(old);
+        }
+    }
+
+    pub(crate) fn resume_live(&mut self, mut restored: Session, journal: Journal) {
+        self.live = restored.live.take();
+        self.play = restored.play;
+        self.resume_revision = self.resume_revision.saturating_add(1);
+        self.view_revision = self.view_revision.saturating_add(1);
+        *self.nav.get_mut() = None;
+        self.set_resumed_journal(journal);
+    }
+
+    pub(crate) fn set_resumed_journal(&mut self, journal: Journal) {
+        let old = self.journal.replace(journal);
         if self.in_transaction && self.journal_stash.is_none() {
             self.journal_stash = Some(old);
         }
@@ -1334,6 +1392,7 @@ impl Session {
         let mark = self.journal_mark();
         self.journal_stash = None;
         let (revision, view_revision) = (self.revision, self.view_revision);
+        let resume_revision = self.resume_revision;
         self.in_transaction = true;
         self.cleared_in_transaction = false;
         let outcome = f(self);
@@ -1358,18 +1417,21 @@ impl Session {
                 self.play = play;
                 *self.debug.get_mut() = debug;
                 *self.mixer.get_mut() = mixer;
-                match stash {
-                    Some(old) => self.journal = old,
-                    None => {
-                        if let (Some(j), Some((len, end, truncated))) = (&mut self.journal, mark) {
-                            j.entries.truncate(len);
-                            j.end = end;
-                            j.truncated = truncated;
-                        }
-                    }
+                // A `sim.start` or `sim.load` inside the run put the journal there was
+                // aside: back in its place. Then the journal as it was at the start, whether
+                // it was put aside or went on: entries recorded before the start or the load
+                // are gone with the run that rolled them back.
+                if let Some(old) = stash {
+                    self.journal = old;
+                }
+                if let (Some(journal), Some((len, end, truncated))) = (&mut self.journal, mark) {
+                    journal.entries.truncate(len);
+                    journal.end = end;
+                    journal.truncated = truncated;
                 }
                 self.revision = revision;
                 self.view_revision = view_revision;
+                self.resume_revision = resume_revision;
                 Err(e)
             }
         }

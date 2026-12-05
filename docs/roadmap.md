@@ -43,15 +43,15 @@ What is left, per milestone (the details are in each section):
 |---|---|---|
 | M0 Foundation | done 2026-11-18 | |
 | M1 Walk | almost done | a real native window tried by a person |
-| M2 Direct | done 2026-11-28 | |
+| M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground (2026-12-05) | the rest of step 8 (seats, a vehicle's camera, AI orders, a slope, the glTF conventions, wheels drawn), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive` (2026-12-05) | the rest of step 8 (a slope, the glTF conventions, wheels drawn), vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05) built | cover from vegetation, swimming and doors |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming and doors that open (2026-12-05) built | doors that close behind a character, a key holder that unlocks |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings (2026-12-05) done | interface from scripts (in progress), action labels cut short at 150 %, pack fonts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05) done | pack fonts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -101,6 +101,13 @@ found these gaps, now part of the milestones named:
   as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. Open under M11:
   the Windows target on a build machine with its linker (the pool has none), and an export of
   every example in the release workflow.
+- **Vehicle dynamics** (M4, the developer, 2026-12-05): vehicles that drive like real ones,
+  with the body still rigid. Our own wheel model at a faster substep inside the tick, so springs
+  and dampers take real numbers (bump and rebound, bump stops, anti-roll bars); tyres that hold
+  air, deflect under a landing and strike the rim when soft; tyre forces from slip ratio and slip
+  angle with grip per surface; an engine, a clutch, gears, differentials that lock and four-wheel
+  drive; soft ground in which a wheel sinks, leaves ruts and gets stuck. Five steps, the last an
+  example game: `design/vehicle-dynamics.md`. Bodies that deform are a later question there.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -295,8 +302,8 @@ Worlds of real size, made of reusable parts, by anyone.
 - The first pack, "nature": terrain materials, skies and props from VisionCraft's asset library,
   and the plant species moved out of the engine. Not built yet.
 - A second example game, a small puzzle of GameCraft's own design that loads no pack: the guard
-  that the engine assumes no genre. Not built yet: *Stackfall* (*Versatile engine*) is that
-  puzzle.
+  that the engine assumes no genre: *Stackfall* (*Versatile engine*), done 2026-12-05
+  (`examples/stackfall`).
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
 a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
@@ -1190,8 +1197,7 @@ The AI numbers are done (2026-12-04, `design/ai.md`): skill, precision, spot tim
 aim, courage, cover search, calm and alertness as optional fields of `behaviour`; knowledge of
 an enemy that builds up, derived alertness, stress from near misses, cover with a hide and peek
 cycle; `ai.set`, `ai.inspect` and `query.cover`; the `ai-skill` scenario. A behaviour that
-sets none of them decides as before, and no hash moved. Open: cover from vegetation,
-alertness that changes what a patrol does.
+sets none of them decides as before, and no hash moved.
 
 Teams that act together are done (2026-12-05, `design/ai.md`, *Teams*): a `team` component on
 an entity of its own (members by id, a leader, a spacing, the delay and the loss of a told
@@ -1203,6 +1209,19 @@ half from cover to cover while the other holds and fires, swapping every `bound_
 or down leader is replaced by the next member by id; a world without teams hashes as it did;
 the `ai-teams` scenario pins it natively and in wasm. Open: formations of other shapes, a
 leader that waits for a follower left behind, reporting contact as an event.
+
+Concealment as cover and a patrol's alertness are done (2026-12-05, `design/ai.md`,
+*Concealment* and *A patrol and its alertness*): the cover query takes the place in a bush
+and behind it as candidates that conceal (what the leaves take away from the threats' sight),
+scored below a wall that protects, and a behaviour without hard cover in reach hides there;
+hidden, it holds its fire until the enemy is within 20 m or engages it, and is not drawn out
+by a shot it hears or by an enemy it cannot see. A patrol with the numbers follows its
+alertness: calm it walks, wary (`wary_at`) it slows, pauses at the corners and looks towards
+the last shot or the enemy it knows, alert (`alert_at`) it leaves its route once per place to
+search there and returns. Seven optional numbers with defaults that keep every hash;
+`ai.set`, `ai.inspect` (`patrol`, `cover.concealment`) and `query.cover` (`concealment`,
+`source: "plant"`); the `ai-vegetation` scenario. Open: cover that knows a hedge as a wall or
+a fallen trunk, reporting contact, a stance from alertness.
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
@@ -1614,11 +1633,24 @@ name, its look and its rules), a pack under `examples/` built only with commands
 end by an agent over MCP with a pinned state hash, and with a picture. Each tests another part
 of the engine:
 
+**What done means for an example (the developer, 2026-12-05).** The first exported AppImages
+all opened the engine's example valley instead of their game (fixed the same day: the window
+now finds the marker at the root of an AppImage), and the developer found the examples did
+practically nothing. An example is a real, small, playable game, not a tech demo: a goal, a
+score or a clear win and lose state, a start and a pause menu with the controls shown, and an
+understandable first 30 seconds. It is done only when it is exported, its exported bundle opens
+its own world, and at least three stills of actual play (start, mid-game, win or lose) were
+rendered from that bundle and looked at by a reviewer; a passing bundle check is not enough.
+Besides the list below, two or three more small original games in other genres are wanted (a
+top-down arcade game, a racer on the vehicles, a short platformer).
+
 1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
+   **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
-   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7).
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
+   (`examples/tumble`).
 3. **Courier**, a top-down game: carry parcels across a small town past patrols that
    search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
 4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests

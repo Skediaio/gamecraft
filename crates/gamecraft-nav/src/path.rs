@@ -20,14 +20,21 @@
 //!
 //! An **off-mesh link** (`docs/design/navigation.md`, *Off-mesh links*) is a one-way portal of
 //! no width from the rectangle it starts in to the one it lands on: the search crosses it for
-//! the kind's cost, its length times a factor ([`link_cost`]), when the agent `can`; the funnel
+//! the kind's cost, its length times a factor ([`link_cost`]), when the agent `can`, and for a
+//! door also the walk to where it starts ([`costs_the_walk`]); the funnel
 //! runs over each stretch of walking between two links, so the path goes through both points of
 //! a link and cuts no corner across it. The landing of a link that lies in another tile is
 //! found there when the search asks for that tile.
+//!
+//! **Swimming** (`docs/design/navigation.md`, *Swimming*): for an agent that swims, a polygon
+//! of deep water is walked like any other, but the distance spent inside it costs its metre of
+//! swimming ([`AgentKey::swim_cost`]) against a metre of walking, so a way round is taken when
+//! it is shorter than that. A found path says how many metres of it are swum
+//! ([`Found::swim_m`]); the simulation floats the character over them by itself.
 
 use crate::tile::{BorderEdge, OffLink, Point, Portal, Rect, TileMesh, opposite};
 use crate::tile::{LINK_LANDING_M, LINK_SNAP_M};
-use crate::{AgentKey, FIXED, VOXEL_M};
+use crate::{AgentKey, FIXED, VOXEL_M, steppable};
 use gamecraft_world::{EntityId, LinkKind};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -47,6 +54,9 @@ pub const COST_DROP: f64 = 2.0;
 pub const COST_LADDER: f64 = 3.0;
 /// What a vault costs per metre of its length: a second or so on the way.
 pub const COST_VAULT: f64 = 2.0;
+/// What a door costs per metre of its length: opening it and waiting for its swing is a
+/// moment on the way, so a way round that is this much longer is not taken.
+pub const COST_DOOR: f64 = 2.0;
 
 /// The cost of a link of `kind` per metre of its length (3D), as a multiple of a metre of
 /// walking.
@@ -55,7 +65,17 @@ pub fn link_cost(kind: LinkKind) -> f64 {
         LinkKind::Drop => COST_DROP,
         LinkKind::Ladder => COST_LADDER,
         LinkKind::Vault => COST_VAULT,
+        LinkKind::Door => COST_DOOR,
     }
+}
+
+/// Whether a link of `kind` costs the walk to where it starts, besides its length times
+/// [`link_cost`]. A door's does: doors often come several in one wall, joining the same two
+/// polygons with links as long as each other, and the shorter link is not the nearer door. A
+/// drop's, a ladder's and a vault's is costed by its length alone, as their pinned paths are
+/// (`docs/design/navigation.md`, *What is not here yet*).
+pub fn costs_the_walk(kind: LinkKind) -> bool {
+    matches!(kind, LinkKind::Door)
 }
 
 /// A portal over a border of a tile: the rectangle on this side, the one beyond, and the
@@ -119,6 +139,9 @@ pub struct Found {
     pub points: Vec<Point>,
     /// Its length in metres, over the ground plane.
     pub length_m: f64,
+    /// How many metres of it are swum: over the polygons of deep water an agent that swims
+    /// crosses. 0 for a path that only walks.
+    pub swim_m: f64,
     /// The links on the way, in the order they are crossed; empty for a path that only walks.
     pub links: Vec<PathLink>,
     /// Where it starts, on the mesh.
@@ -222,19 +245,23 @@ fn cross(a: (i128, i128), b: (i128, i128)) -> i128 {
     a.0 * b.1 - a.1 * b.0
 }
 
-/// A rectangle of the mesh as the search keeps it: its node and its centre.
+/// A rectangle of the mesh as the search keeps it: its node, its centre, and whether it is
+/// swum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
     node: Node,
     centre: (i64, i64),
+    swim: bool,
 }
 
 /// The rectangle `rect` of the mesh and its centre.
 fn span_of(mesh: &TileMesh, tile: [i64; 2], rect: u32) -> Option<Span> {
-    let [x0, z0, x1, z1] = mesh.rect_bounds(mesh.rects.get(rect as usize)?);
+    let rect_ref = mesh.rects.get(rect as usize)?;
+    let [x0, z0, x1, z1] = mesh.rect_bounds(rect_ref);
     Some(Span {
         node: Node { tile, rect },
         centre: ((x0 + x1) / 2, (z0 + z1) / 2),
+        swim: rect_ref.swim,
     })
 }
 
@@ -336,9 +363,12 @@ fn side_before(side: usize) -> bool {
 }
 
 /// The portals over the border `side` of `a` into its neighbour `b`: where an edge of a
-/// rectangle of `a` and one of `b` overlap, and the columns beside the line differ by at most
-/// the climb at both ends of the overlap. In the order of the edges.
-pub fn across(a: &TileMesh, side: usize, b: &TileMesh, climb_mm: u32) -> Vec<Crossing> {
+/// rectangle of `a` and one of `b` overlap, and the columns beside the line are a step at both
+/// ends of the overlap ([`steppable`]: the climb, or the swimmer's way out onto a bank). In
+/// the order of the edges.
+pub fn across(a: &TileMesh, side: usize, b: &TileMesh, key: AgentKey) -> Vec<Crossing> {
+    let climb_mm = key.climb_mm;
+    let float_mm = key.float_mm;
     let mut out = Vec::new();
     let vertical = matches!(side, crate::tile::WEST | crate::tile::EAST);
     let line = if vertical {
@@ -393,10 +423,25 @@ pub fn across(a: &TileMesh, side: usize, b: &TileMesh, climb_mm: u32) -> Vec<Cro
             }
             let mut ends = [(0i32, 0i32); 2];
             let mut joined = true;
+            let swum_a = a
+                .rects
+                .get(edge.rect as usize)
+                .is_some_and(|rect| rect.swim);
+            let swum_b = b
+                .rects
+                .get(other.rect as usize)
+                .is_some_and(|rect| rect.swim);
             for (n, along) in [lo, hi - 1].into_iter().enumerate() {
                 match (height(a, edge, true, along), height(b, other, false, along)) {
                     (Some(ha), Some(hb))
-                        if (i64::from(ha) - i64::from(hb)).abs() <= i64::from(climb_mm) =>
+                        if steppable(
+                            ha,
+                            swum_a,
+                            hb,
+                            swum_b,
+                            i64::from(climb_mm),
+                            i64::from(float_mm),
+                        ) =>
                     {
                         if let Some(slot) = ends.get_mut(n) {
                             *slot = (ha, hb);
@@ -489,6 +534,9 @@ enum Hop {
 struct Search<'a> {
     tiles: &'a mut dyn Tiles,
     key: AgentKey,
+    /// Whether the agent may open the door `entity`: a door it may not open is no way, and
+    /// the search goes round it or finds no path.
+    opens: &'a dyn Fn(EntityId) -> bool,
     /// The portals over a border, by tile and side, found once per search.
     across: BTreeMap<([i64; 2], usize), Vec<Crossing>>,
     /// The tiles entered.
@@ -524,7 +572,11 @@ impl<'a> Search<'a> {
                 }
             }
             for link in mesh.offmesh.iter().filter(|l| l.from == node.rect) {
-                if self.key.can().has(link.kind) {
+                let crosses = match link.kind {
+                    LinkKind::Door => link.entity.is_some_and(self.opens),
+                    _ => self.key.can().has(link.kind),
+                };
+                if crosses {
                     links.push(*link);
                 }
             }
@@ -541,7 +593,7 @@ impl<'a> Search<'a> {
             self.asked.insert(next);
             if !self.across.contains_key(&(node.tile, side)) {
                 let portals = match self.tiles.pair(node.tile, next) {
-                    Some((a, b)) => across(a, side, b, self.key.climb_mm),
+                    Some((a, b)) => across(a, side, b, self.key),
                     None => Vec::new(),
                 };
                 self.across.insert((node.tile, side), portals);
@@ -712,6 +764,58 @@ fn funnel(start: Point, portals: &[(Point, Point)], end: Point) -> Vec<Point> {
     kept
 }
 
+/// How many metres of a path are swum: of every stretch between two corners, the share of
+/// samples along it (half a voxel apart) that lie in a swum polygon among `nodes`, the
+/// polygons the path crosses. A sample in a crack between polygons (a tile's corner, the half
+/// voxel a polygon ends inside its columns) counts as the one before it.
+fn swim_m(tiles: &mut dyn Tiles, points: &[Point], nodes: &[Node]) -> f64 {
+    let tile_m = tiles.tile_m();
+    let under = |tiles: &mut dyn Tiles, x: i64, z: i64| -> Option<bool> {
+        let tile = tile_of_fixed(tile_m, x, z)?;
+        let mesh = tiles.tile(tile)?;
+        nodes
+            .iter()
+            .filter(|node| node.tile == tile)
+            .find_map(|node| {
+                let rect = mesh.rects.get(node.rect as usize)?;
+                mesh.contains(rect, x, z).then_some(rect.swim)
+            })
+    };
+    let half = FIXED / 2;
+    let mut swim = 0.0;
+    for pair in points.windows(2) {
+        let [a, b] = pair else {
+            continue;
+        };
+        let length = distance((a.x, a.z), (b.x, b.z));
+        let steps = ((i128::from(b.x - a.x))
+            .abs()
+            .max((i128::from(b.z - a.z)).abs())
+            / i128::from(half))
+        .clamp(1, 1_000_000);
+        let (mut wet, mut dry) = (0u64, 0u64);
+        let mut last: Option<bool> = None;
+        for i in 0..=steps {
+            let x = a.x as i128 + i128::from(b.x - a.x) * i / steps;
+            let z = a.z as i128 + i128::from(b.z - a.z) * i / steps;
+            let (Some(x), Some(z)) = (i64::try_from(x).ok(), i64::try_from(z).ok()) else {
+                continue;
+            };
+            let found = under(tiles, x, z).or(last);
+            match found {
+                Some(true) => wet += 1,
+                Some(false) => dry += 1,
+                None => continue,
+            }
+            last = found;
+        }
+        if wet + dry > 0 {
+            swim += length * wet as f64 / (wet + dry) as f64;
+        }
+    }
+    swim
+}
+
 /// A path not found, with nothing searched.
 fn no_path(reason: String) -> NotFound {
     NotFound {
@@ -724,13 +828,30 @@ fn no_path(reason: String) -> NotFound {
     }
 }
 
-/// Finds a path from `from` to `to` for the agent over the tiles.
+/// Finds a path from `from` to `to` for the agent over the tiles, through every door on
+/// the way: a search that knows the world takes the doors apart
+/// ([`find_path_opening`]).
 pub fn find_path(
     tiles: &mut dyn Tiles,
     key: AgentKey,
     from: Place,
     to: Place,
     snap_m: f64,
+) -> PathResult {
+    find_path_opening(tiles, key, from, to, snap_m, &|_: EntityId| true)
+}
+
+/// Finds a path from `from` to `to` for the agent over the tiles, through the doors `opens`
+/// lets it open (by the entity of their `door` component): a locked door it holds no key of
+/// is no way, and the search goes round it, or finds no path. Everything else is as
+/// [`find_path`].
+pub fn find_path_opening(
+    tiles: &mut dyn Tiles,
+    key: AgentKey,
+    from: Place,
+    to: Place,
+    snap_m: f64,
+    opens: &dyn Fn(EntityId) -> bool,
 ) -> PathResult {
     let snap_m = if snap_m.is_finite() && snap_m > 0.0 {
         snap_m.min(MAX_SNAP_M)
@@ -758,8 +879,10 @@ pub fn find_path(
     let (ex, ez) = (goal.point.x, goal.point.z);
     let asked = |search: &Search<'_>, extra: usize| search.asked.len().saturating_add(extra);
     if start.node == goal.node {
+        let direct = [start.point, goal.point];
         return PathResult::Found(Found {
             length_m: distance((sx, sz), (ex, ez)),
+            swim_m: swim_m(tiles, &direct, &[start.node]),
             points: vec![start.point, goal.point],
             links: Vec::new(),
             from: start,
@@ -773,6 +896,7 @@ pub fn find_path(
     let mut search = Search {
         tiles,
         key,
+        opens,
         across: BTreeMap::new(),
         entered: BTreeSet::new(),
         asked: BTreeSet::new(),
@@ -859,9 +983,11 @@ pub fn find_path(
                     length += distance((a.x, a.z), (b.x, b.z));
                 }
             }
+            let swum = swim_m(search.tiles, &points, &nodes);
             let tiles = nodes.iter().map(|n| n.tile).collect::<BTreeSet<_>>().len();
             return PathResult::Found(Found {
                 length_m: length,
+                swim_m: swum,
                 points,
                 links,
                 from: start,
@@ -916,17 +1042,26 @@ pub fn find_path(
         };
         let next = search.beside(current.node);
         for (there, portal, link) in next {
-            // A link costs its length (heights included) times its kind's factor, from where
-            // it starts, and lands where it ends; a portal is crossed where the walk from
-            // the last crossing comes nearest to it, and costs that walk.
+            // A link costs its length (heights included) times its kind's factor, and a door's
+            // link ([`costs_the_walk`]) the walk to where it starts besides; it lands where it
+            // ends. A portal is crossed where the walk from the last crossing comes nearest to
+            // it, and costs that walk, counted as swimming when the polygon it crosses is swum.
             let (cost, at) = match link {
-                Some(use_) => (
-                    link_length(&portal.p, &portal.q) * link_cost(use_.kind),
-                    portal.q,
-                ),
+                Some(use_) => {
+                    let walk = if costs_the_walk(use_.kind) {
+                        distance(here, (portal.p.x, portal.p.z))
+                    } else {
+                        0.0
+                    };
+                    (
+                        walk + link_length(&portal.p, &portal.q) * link_cost(use_.kind),
+                        portal.q,
+                    )
+                }
                 None => {
                     let at = nearest_crossing(here, &portal);
-                    (distance(here, (at.x, at.z)), at)
+                    let swim = if here_span.swim { key.swim_cost() } else { 1.0 };
+                    (distance(here, (at.x, at.z)) * swim, at)
                 }
             };
             let g = current.g + cost;

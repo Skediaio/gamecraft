@@ -28,6 +28,16 @@
 
 use gamecraft_world::{BehaviourMode, EntityId, LinkKind};
 
+/// A link start of `kind` landing at `landing`, declared by no entity: what a test hands
+/// over for a jump down, a ladder or a vault.
+pub fn link_start(kind: LinkKind, landing: [f64; 3]) -> LinkStart {
+    LinkStart {
+        kind,
+        landing,
+        entity: None,
+    }
+}
+
 use crate::{Sim, SimError};
 
 /// Most corners one walk holds, all its stretches together: a cap on what a host hands over.
@@ -50,6 +60,17 @@ pub const CLIMB_TRY_EXTRA_TICKS: u64 = 2 * crate::TICK_HZ as u64;
 /// How many ticks a character may take to get past the landing of a link of `kind` that is
 /// `length_m` long before its stretch is blocked ([`crossing_failed`]).
 pub fn try_ticks(kind: LinkKind, length_m: f64) -> u64 {
+    try_ticks_waiting(kind, length_m, 0.0)
+}
+
+/// [`try_ticks`] with the seconds `wait_s` the link makes the character wait first: the
+/// swing of the door it opens ([`Sim::link_wait_s`]).
+pub fn try_ticks_waiting(kind: LinkKind, length_m: f64, wait_s: f64) -> u64 {
+    let wait = if wait_s.is_finite() && wait_s > 0.0 {
+        wait_s
+    } else {
+        0.0
+    };
     let seconds = match kind {
         LinkKind::Ladder => {
             length_m / crate::climb::CLIMB_SPEED_MPS
@@ -57,6 +78,8 @@ pub fn try_ticks(kind: LinkKind, length_m: f64) -> u64 {
                 + CLIMB_TRY_EXTRA_TICKS as f64 / crate::TICK_HZ as f64
         }
         LinkKind::Drop | LinkKind::Vault => LINK_TRY_TICKS as f64 / crate::TICK_HZ as f64,
+        // Opening the door and waiting for its swing, then a second to step through.
+        LinkKind::Door => 1.0 + wait,
     };
     if !seconds.is_finite() || seconds <= 0.0 {
         return LINK_TRY_TICKS;
@@ -90,6 +113,10 @@ pub struct LinkStart {
     pub kind: LinkKind,
     /// Where it lands, with the height of the ground there.
     pub landing: [f64; 3],
+    /// The entity whose `nav_link` declares it, or whose `door` it is the way through;
+    /// `None` for a jump down the mesh found. A door's link without its entity is walked
+    /// like any corner: the door is not asked for.
+    pub entity: Option<EntityId>,
 }
 
 impl Stretch {

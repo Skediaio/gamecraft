@@ -98,7 +98,9 @@ of the record's own too: one `weapon` ask a tick, a slot's press first.
 | `inventory_take_all` | button | window (on the inventory screen: everything of the other pane) | Interface | none by default |
 | `inventory_drop` | button | window (on the inventory screen: the item under the pointer onto the ground) | Interface | none by default |
 | `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
-| `restart` | button | window | Interface | `F5` |
+| `quick_save` | button | window | Interface | `F5` |
+| `quick_load` | button | window | Interface | `F9` |
+| `restart` | button | window | Interface | `F6` |
 | `release` | button | window | Interface | `Escape` |
 | `game_master` | button | window (the game master's mode) | Game master | none; `F10` while the mode is on |
 | `gm_up`, `gm_down` | button | window (the game master's mode) | Game master | none; `KeyE`, `KeyQ` while the mode is on |
@@ -107,13 +109,17 @@ of the record's own too: one `weapon` ask a tick, a slot's press first.
 | `gm_delete` | button | window (the game master's mode) | Game master | none; `Delete` while the mode is on |
 | `gm_place`, `gm_rotate`, `gm_confirm` | button | window (the game master's mode) | Game master | none; `Tab`, `KeyR`, `Enter` and `NumpadEnter` while the mode is on |
 | `gm_list_up`, `gm_list_down`, `gm_erase` | button | window (the game master's mode) | Game master | none; `ArrowUp`, `ArrowDown`, `Backspace` while the mode is on |
+| `throttle` | held axis | `sim.input` (`throttle`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyW` +1, `KeyS` -1, `PadLeftStickY` +1 while the mode is on |
+| `steer` | held axis | `sim.input` (`steer`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `KeyA` +1, `KeyD` -1, `PadLeftStickX` -1 while the mode is on |
+| `brake` | held axis | `sim.input` (`brake`), while the character sits in a driver's seat (*Driving*) | Vehicles | none; `Space` +1, `PadSouth` +1 while the mode is on |
 
 The defaults are the window's keys of before, unchanged, and one binding added 2026-11-30 to
 an input nothing was on: the plain wheel steps the walking pace (`pace_adjust`). So nothing
 moves for anybody who never turns the wheel while walking; a pack or a user who wants the plain
 wheel for something else (reload) takes the pace off it (`input.unbind {action:
 "pace_adjust"}`) or binds the pace elsewhere, and until then both act and `input.conflicts`
-reports the two.
+reports the two. The driving keys are the same keys again, but bound only while the
+character sits in a driver's seat (*Driving*).
 
 ### A mode's layer
 
@@ -131,6 +137,33 @@ on `input.conflicts` reports the two: both act, and nothing comes of `interact` 
 window's own character stands parked. A mode installed again keeps its place among others; of two
 modes that bind the same action, the one installed later gives its list.
 
+
+### Driving
+
+A character seated in a driver's seat (`vehicle.enter`; `design/physics.md`, *Seats*) drives
+with the walking keys: the window installs the **driving mode's layer**
+(`gamecraft_engine::controls::install_driving`) in the host's map when the character it plays
+sits down in a driver's seat and takes it off when it gets out, a mode like the game master's
+(a fourth layer between a pack's and the defaults, so a game and a player rebind it like any
+other). The layer binds the three actions of the group *vehicles*, which the defaults leave
+unbound: `throttle` (W +1, S -1, the pad's left stick +1), `steer` (A +1, D -1, the pad's left
+stick -1: left is +1, as `steer` counts) and `brake` (Space +1, the pad's south button +1).
+They are sent with every record while the character sits there, zeros included (`sim.input`
+holds what it was given), and nothing of them is sent on foot; the simulation lets them go when
+the character gets out. A character that is not a driver is given none of the three: the
+simulation refuses them, by name, for one on foot or in another seat.
+
+On foot the three actions are bound to nothing, so `input.conflicts` is quiet; while the mode is
+on it reports the walking keys shared, as it does for the game master's `KeyE`: both act, and
+nothing comes of walking while the character sits. A pack or a player who wants other keys
+binds `throttle`, `steer` or `brake` in the usual layers, over the mode's.
+
+The view turns with the seat. While the character drives the body's facing is the seat's (the
+window keeps `yaw_deg` at the pose the simulation gives the seated character each frame), the
+mouse turns the head apart from it as far round as it likes (`head_yaw_deg` goes to the
+simulation within its limits; the view turns the whole way), and the tilt stays the aim's. The
+seated player's camera is the seat's (`design/camera.md`, *A camera per seat*). `interact`
+gets the seated character out, as it got it in.
 
 ## Inputs
 

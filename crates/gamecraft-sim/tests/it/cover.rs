@@ -18,8 +18,8 @@ use crate::common;
 use common::add_shape;
 use gamecraft_sim::ai::{self, COVER_EVAL_TICKS, COVER_MOVE_MAX_S, HIDE_S, PEEK_S, SUPPRESSED_AT};
 use gamecraft_sim::cover::{
-    self, CoverAsk, CoverPoint, CoverSource, DEFAULT_COVER_SEARCH_M, MAX_COVER_CANDIDATES,
-    MAX_COVER_THREATS, Threat,
+    self, CoverAsk, CoverPoint, CoverSource, DEFAULT_CONCEALMENT_WEIGHT, DEFAULT_COVER_SEARCH_M,
+    MAX_COVER_CANDIDATES, MAX_COVER_THREATS, Threat,
 };
 use gamecraft_sim::{Ai, BrainState, CoverPhase, DT, InCover, Sim};
 use gamecraft_world::{
@@ -174,6 +174,7 @@ fn a_wall_hides_the_point_behind_it_and_where_it_stands_is_seen() {
         search_m: 15.0,
         threats: &[threat],
         friends: &[],
+        concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
     };
     let sim = Sim::new(world).unwrap();
     let found = sim.cover(&ask);
@@ -219,10 +220,11 @@ fn the_query_on_the_document_and_in_the_running_world_agree() {
         search_m: 15.0,
         threats: &threats,
         friends: &[[0.5, 0.5]],
+        concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
     };
     let sim = Sim::new(w.clone()).unwrap();
     let running = sim.cover(&ask);
-    let document = cover::evaluate_world(&w, None, &ask);
+    let document = cover::evaluate_world(&w, None, &std::collections::BTreeMap::new(), &ask);
     assert_eq!(running.len(), document.len());
     assert_eq!(running, document);
 }
@@ -246,6 +248,7 @@ fn the_query_is_on_a_budget_and_the_best_come_first() {
         search_m: 15.0,
         threats: &threats,
         friends: &[],
+        concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
     };
     let sim = Sim::new(w).unwrap();
     let found = sim.cover(&ask);
@@ -275,6 +278,7 @@ fn without_threats_or_with_numbers_that_are_not_there_nothing() {
         search_m: 15.0,
         threats: &[],
         friends: &[],
+        concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
     };
     let sim = Sim::new(w).unwrap();
     assert!(sim.cover(&ask).is_empty());
@@ -876,6 +880,7 @@ fn a_cover_a_new_threat_sees_into_is_changed_for_one_neither_sees() {
         search_m: 10.0,
         threats: &threats,
         friends: &[],
+        concealment_weight: DEFAULT_CONCEALMENT_WEIGHT,
     };
     let found = sim.cover(&ask);
     let near = |p: [f64; 3]| {

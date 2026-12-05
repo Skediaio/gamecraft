@@ -484,6 +484,12 @@
   }
  ],
  [
+  "sim.step",
+  {
+   "ticks": 182
+  }
+ ],
+ [
   "sim.input",
   {
    "entity": "Player",
@@ -916,6 +922,12 @@
    "pace": 1.0,
    "stance": "stand",
    "interact": false
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 182
   }
  ],
  [

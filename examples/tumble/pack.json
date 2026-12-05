@@ -1,0 +1,16 @@
+{
+  "gamecraft_pack": 1,
+  "id": "tumble",
+  "name": "Tumble",
+  "version": "0.1.0",
+  "worlds": [
+    "yard"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/tumble.json"
+    ],
+    "default": "tumble"
+  }
+}

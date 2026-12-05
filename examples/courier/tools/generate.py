@@ -695,6 +695,9 @@ def lose(doors):
     r = Route()
     r.interact()
     for _ in range(3):
+        # After a catch the watch brought the courier to the depot (the first time they stand
+        # there already): into the street again, and there until the watch comes.
+        r.at = (DEPOT[0], DEPOT[1] + 1.4)
         r.to("pass_wn")
         for _ in range(30):
             r.wait(1.0)

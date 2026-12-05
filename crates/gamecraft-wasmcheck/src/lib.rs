@@ -2,8 +2,8 @@
 //! *Determinism*).
 //!
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
-//! world played for 600 ticks with scripted input, the Lantern, Skirmish, Hollow Bell and Courier
-//! examples played
+//! world played for 600 ticks with scripted input, the Lantern, Skirmish and Hollow Bell prototypes,
+//! the Courier, Tumble and Stackfall examples played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, a road that levels the ground under it, the navigation mesh of a built world and
 //! characters walking it and steering towards what moves on it, a burst through walls and off
@@ -31,6 +31,11 @@
 //!
 //! The vault (`vault-wall`) walks the arc of a move over a wall and onto a block through the
 //! commands, hashing every ten ticks.
+//!
+//! The doors (`door-patrol`) swing a door and a locked gate open and closed through the
+//! commands, hashing every ten ticks, the refusals and the events, the door as `door.inspect`
+//! reads it at each end; then a patrol ordered through the gate, round through the door while
+//! it is locked and through it, opened by the patrol, once it is not.
 //!
 //! The actions (`actions-pressed`) step a launcher's fire modes and zeroes by presses, hold a
 //! breath past its limit, switch a flashlight twice and turn a pack's action on and off
@@ -65,6 +70,7 @@
 //! time, so the WebAssembly module needs no file system.
 
 mod physics_scene;
+mod save_resume;
 mod scenarios;
 
 pub use scenarios::Hashes;
@@ -113,6 +119,14 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "courier-playthrough",
         run: scenarios::courier,
+    },
+    Scenario {
+        name: "tumble-playthrough",
+        run: scenarios::tumble,
+    },
+    Scenario {
+        name: "stackfall-playthrough",
+        run: scenarios::stackfall,
     },
     Scenario {
         name: "query-aim",
@@ -187,6 +201,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vehicles,
     },
     Scenario {
+        name: "vehicle-seats",
+        run: scenarios::vehicle_seats,
+    },
+    Scenario {
         name: "character-body-lanes",
         run: scenarios::character_bodies,
     },
@@ -195,8 +213,16 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vault,
     },
     Scenario {
+        name: "door-patrol",
+        run: scenarios::door_patrol,
+    },
+    Scenario {
         name: "hurting-fall",
         run: scenarios::hurting_fall,
+    },
+    Scenario {
+        name: "swim-across",
+        run: scenarios::swim_across,
     },
     Scenario {
         name: "expressions",
@@ -247,12 +273,20 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::ai_teams,
     },
     Scenario {
+        name: "ai-vegetation",
+        run: scenarios::ai_vegetation,
+    },
+    Scenario {
         name: "revive-downed",
         run: scenarios::revive_downed,
     },
     Scenario {
         name: "behaviour-graph",
         run: scenarios::behaviour_graph,
+    },
+    Scenario {
+        name: "save-resume",
+        run: save_resume::scenario,
     },
 ];
 
