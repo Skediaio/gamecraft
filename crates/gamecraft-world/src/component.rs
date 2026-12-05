@@ -7,6 +7,7 @@ use crate::cable::Cable;
 use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher, Weapons};
 use crate::decal::Decal;
+use crate::door::Door;
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::joint::Joint;
@@ -104,11 +105,14 @@ pub enum Component {
     Joint(Joint),
     /// A vehicle: the entity's rigid body on wheels that are data, driven by its input.
     Vehicle(Vehicle),
+    /// A panel that swings about one of its edges: closed it blocks the doorway, open it
+    /// does not (`door.rs`).
+    Door(Door),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 31] = [
+    pub const KINDS: [&'static str; 32] = [
         "shape",
         "plant",
         "character",
@@ -140,13 +144,14 @@ impl Component {
         "team",
         "joint",
         "vehicle",
+        "door",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint` or `vehicle`),
+    /// `team`, `joint`, `vehicle` or `door`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -181,6 +186,7 @@ impl Component {
             Component::Team(_) => "team",
             Component::Joint(_) => "joint",
             Component::Vehicle(_) => "vehicle",
+            Component::Door(_) => "door",
         }
     }
 
@@ -218,6 +224,7 @@ impl Component {
             Component::Team(t) => t.validate(ctx),
             Component::Joint(j) => j.validate(ctx),
             Component::Vehicle(v) => v.validate(ctx),
+            Component::Door(d) => d.validate(ctx),
         }
     }
 }
@@ -499,7 +506,8 @@ pub struct Character {
     pub transfers: Vec<crate::transfer::Transfer>,
     /// What it crosses where nobody walks, over the navigation mesh: any of `drop` (a jump
     /// down), `ladder` and `vault`, each once. Left out: a jump down only; `[]`: nothing, it
-    /// walks (`docs/design/navigation.md`, *The agent*).
+    /// walks (`docs/design/navigation.md`, *The agent*). A door is not said here: a character
+    /// crosses whatever door is unlocked, or it holds the key of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can: Option<Vec<crate::nav_link::LinkKind>>,
     /// The deepest it jumps down, metres, above 0 and at most 10. Left out: 2.
@@ -582,6 +590,15 @@ impl Character {
         }
         if let Some(can) = &self.can {
             for (i, kind) in can.iter().enumerate() {
+                if *kind == crate::nav_link::LinkKind::Door {
+                    return Err(ctx.invalid(
+                        format!("character.can[{i}]"),
+                        kind.name(),
+                        "a character crosses a door whenever it is unlocked or it holds the \
+                         key, whatever `can` says; name drop, ladder or vault, or leave the \
+                         door out",
+                    ));
+                }
                 if can.iter().take(i).any(|seen| seen == kind) {
                     return Err(ctx.invalid(
                         format!("character.can[{i}]"),

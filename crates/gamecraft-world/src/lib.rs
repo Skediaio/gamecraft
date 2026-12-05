@@ -53,6 +53,11 @@
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
+//! A `door` component is a panel that swings about one of its edges: the entity's solid box
+//! `shape` is the panel and its pose the closed one, and while the simulation runs the panel
+//! turns about the hinge over `open_s` seconds, open or closed, locked or not
+//! ([`door`]).
+//!
 //! A `material` component says what an entity's surfaces are made of where a projectile meets
 //! them, and the world's `materials` table says how hard each is to go through
 //! ([`material`]).
@@ -86,6 +91,7 @@ mod component;
 pub mod cooked;
 pub mod debug_draw;
 pub mod decal;
+pub mod door;
 mod entity;
 mod environment;
 mod error;
@@ -161,6 +167,10 @@ pub use component::{
     ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
+pub use door::{
+    Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
+    sweep_meets_from, within_reach, within_reach_from,
+};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
