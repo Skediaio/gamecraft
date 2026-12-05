@@ -296,7 +296,8 @@ pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use physics::{
     Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link, Material, Pose,
-    Probe, Shape, Strike, Touch, Velocity, meet, on_layers,
+    Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec,
+    WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
@@ -492,6 +493,9 @@ const HASH_MARK_STEER: u64 = 0x57EE_7057_EE70_57EE;
 const HASH_MARK_LINKS: u64 = 0x11A6_11A6_11A6_ED11;
 /// Marks the rigid bodies in the state hash.
 const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
+/// Marks the inputs of the vehicles in the state hash, written only where a vehicle was
+/// given one, so every other world hashes as it did.
+const HASH_MARK_VEHICLES: u64 = 0xFE11_1C1E_FE11_1C1E;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
 const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 
@@ -826,6 +830,10 @@ pub enum SimError {
     NoBody(EntityId),
     /// The entity has no joint in the physics world ([`physics`]).
     NoJoint(EntityId),
+    /// The entity is not a vehicle of the running world.
+    NotAVehicle(EntityId),
+    /// The entity has no vehicle in the physics world ([`physics`]).
+    NoVehicle(EntityId),
     /// The world has no `sound` settings, so a sound a command starts would not be heard
     /// ([`Sim::emit_sound`]).
     NoSound,
@@ -879,6 +887,12 @@ impl fmt::Display for SimError {
                 f,
                 "entity {id} has no joint in the physics world; give it a `joint` component \
                  with joint.add"
+            ),
+            Self::NotAVehicle(id) => write!(f, "entity {id} is not a vehicle"),
+            Self::NoVehicle(id) => write!(
+                f,
+                "entity {id} has no vehicle in the physics world; give it a `vehicle` component \
+                 with vehicle.add"
             ),
             Self::NoSound => write!(
                 f,
@@ -1192,6 +1206,10 @@ pub struct Sim {
     /// What each joint measures from: the frames it was made with, kept from one take-over
     /// to the next while the joint's anchors, axis and other stay the same.
     joint_frames: BTreeMap<EntityId, Frames>,
+    /// What each vehicle of the running world was asked last ([`VehicleInput`]), by entity:
+    /// read by every tick's step, kept from one take-over to the next while the entity is
+    /// still a vehicle.
+    vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
     /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
     /// made at every take-over.
     layers: LayerTable,
@@ -1452,6 +1470,7 @@ impl Sim {
             rigids: Vec::new(),
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
+            vehicle_inputs: BTreeMap::new(),
             layers: LayerTable::default(),
             touching_before: None,
             statics: Vec::new(),
@@ -5678,6 +5697,36 @@ impl Sim {
         self.physics.joint(id)
     }
 
+    /// The entities with a vehicle in the running world, in id order: those with a `vehicle`
+    /// component and a `body` the physics made a vehicle of.
+    pub fn vehicles(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.physics.vehicle_ids()
+    }
+
+    /// The vehicle of entity `id` as the last step left it ([`VehicleState`]): its speed,
+    /// how fast it turns and its wheels. [`SimError::NoVehicle`] when the physics holds none.
+    pub fn vehicle(&self, id: EntityId) -> Result<VehicleState, SimError> {
+        self.physics.vehicle(id)
+    }
+
+    /// Stores the input of a vehicle; it holds until replaced, and every tick reads it.
+    /// Each share must be finite and within its range (`throttle` and `steer` -1 to 1,
+    /// `brake` 0 to 1), or nothing changes.
+    pub fn set_vehicle_input(&mut self, id: EntityId, input: VehicleInput) -> Result<(), SimError> {
+        let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
+        if entity.vehicle().is_none() {
+            return Err(SimError::NotAVehicle(id));
+        }
+        let input = physics::check_vehicle_input(id, input)?;
+        self.vehicle_inputs.insert(id, input);
+        Ok(())
+    }
+
+    /// The input of the vehicle `id` stored last, `None` without one.
+    pub fn vehicle_input(&self, id: EntityId) -> Option<&VehicleInput> {
+        self.vehicle_inputs.get(&id)
+    }
+
     /// The rigid body of entity `id`, `None` when the physics holds none for it.
     pub fn rigid_body(&self, id: EntityId) -> Option<Rigid> {
         self.physics.is_dynamic(id)?;
@@ -5796,6 +5845,7 @@ impl Sim {
         }
         let riders = self.place_character_colliders();
         self.physics.step();
+        self.physics.step_vehicles(&self.vehicle_inputs);
         self.settle_rigids();
         self.carry_characters(&riders);
     }
@@ -5994,15 +6044,18 @@ impl Sim {
         self.solids.remove_body(id);
         self.written.remove(&id);
         self.rigids.retain(|rigid| *rigid != id);
-        // Its joints went with its body, its own and those of entities held to it.
+        // Its joints went with its body, its own and those of entities held to it, and its
+        // vehicle: a vehicle is the body.
         self.joints.retain(|joint| *joint != id);
         self.joint_frames.remove(&id);
+        self.vehicle_inputs.remove(&id);
         // A joint joins two bodies: its own joint, and those that held other bodies to it,
         // go with the body, so the running world stays one a document may hold.
         let held_to_it = self.world.jointed_to(&[id]);
         if let Some(entity) = self.world.entity_mut(id) {
             entity.remove_component("body");
             entity.remove_component("joint");
+            entity.remove_component("vehicle");
         }
         for jointed in held_to_it {
             if let Some(entity) = self.world.entity_mut(jointed) {
@@ -6017,8 +6070,8 @@ impl Sim {
         self.problem(format!(
             "entity {id}'s rigid body is no longer at a finite place within the world and was \
              taken out of the physics; its entity keeps its last pose and no longer has a \
-             `body` component, and the joints that held it, or held other bodies to it, went \
-             with it"
+             `body` component, and the joints that held it, or held other bodies to it, and \
+             its vehicle went with it"
         ));
     }
 
@@ -6044,6 +6097,7 @@ impl Sim {
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
+        self.sync_vehicles(touched);
         self.solids.clear_bodies();
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
@@ -6234,6 +6288,55 @@ impl Sim {
         for id in stray {
             self.physics.remove_joint(id);
         }
+    }
+
+    /// The vehicles of the world, after the bodies ([`Sim::sync_rigids`]): each entity with
+    /// a `vehicle` component and a `body` the physics holds gets its controller, made again
+    /// when its body was made again (a body that starts again at rest, as after a change to
+    /// its entity) or when the component changed, and kept otherwise, with how far its wheels
+    /// have rolled ([`physics::Physics::sync_vehicle`]); one whose component or body went
+    /// loses it. Whole, every vehicle of the world is looked at; listed, the entities the
+    /// change touched and those the physics holds. A vehicle that could not be made is said
+    /// once and tried again at the next take-over. Its input is kept while the entity is
+    /// still a vehicle.
+    fn sync_vehicles(&mut self, touched: Option<&[EntityId]>) {
+        let world = &self.world;
+        let is_vehicle = |id: EntityId| world.entity(id).is_some_and(|e| e.vehicle().is_some());
+        let mut seen: BTreeSet<EntityId> = self.physics.vehicle_ids().collect();
+        match touched {
+            Some(touched) => seen.extend(touched.iter().copied().filter(|&id| is_vehicle(id))),
+            None => seen.extend(
+                world
+                    .entities()
+                    .filter(|entity| entity.vehicle().is_some())
+                    .map(|entity| entity.id),
+            ),
+        }
+        // What inputs stay: those of entities that are still vehicles, whether or not the
+        // physics could make them.
+        let still: BTreeSet<EntityId> = self
+            .vehicle_inputs
+            .keys()
+            .copied()
+            .filter(|&id| is_vehicle(id))
+            .collect();
+        for id in seen {
+            let spec = self
+                .world
+                .entity(id)
+                .filter(|entity| entity.body().is_some())
+                .and_then(|entity| entity.vehicle())
+                .map(vehicle_spec);
+            let Some(spec) = spec else {
+                self.physics.remove_vehicle(id);
+                continue;
+            };
+            if let Err(why) = self.physics.sync_vehicle(id, spec) {
+                // Said once for the same thing gone wrong; tried again next time.
+                self.problem(format!("entity {id}'s vehicle was not made: {why}"));
+            }
+        }
+        self.vehicle_inputs.retain(|id, _| still.contains(id));
     }
 
     /// Whether the model of `entity` has the bounding box now that it had in `before`: what
@@ -6495,6 +6598,17 @@ impl Sim {
         if self.physics.has_dynamic() {
             hasher.write_u64(HASH_MARK_RIGIDS);
             self.physics.write_state(&mut hasher);
+        }
+        // Written only while a vehicle was given an input, so a world without one hashes as
+        // before: the bodies of the vehicles are in the bodies' mark.
+        if !self.vehicle_inputs.is_empty() {
+            hasher.write_u64(HASH_MARK_VEHICLES);
+            for (id, input) in &self.vehicle_inputs {
+                hasher.write_u64(id.0);
+                hasher.write_f64(input.throttle);
+                hasher.write_f64(input.steer);
+                hasher.write_f64(input.brake);
+            }
         }
         // Written only when present, so a world without scenario state hashes as before.
         if !self.inside.is_empty() {
@@ -7730,6 +7844,32 @@ struct Bent {
 }
 
 /// Puts `id` in the list of ids in id order, once.
+/// The vehicle component as the simulation hands it over to the physics ([`VehicleSpec`]):
+/// degrees become radians.
+fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
+    VehicleSpec {
+        wheels: vehicle
+            .wheels
+            .iter()
+            .map(|wheel| WheelSpec {
+                position: wheel.position,
+                radius: wheel.radius_m,
+                rest_length: wheel.suspension_m,
+                stiffness: wheel.stiffness,
+                damping: wheel.damping,
+                friction_slip: wheel.friction_slip,
+                drive: wheel.drive,
+                steer: wheel.steer,
+            })
+            .collect(),
+        max_steer: deg_to_rad(vehicle.max_steer_deg),
+        engine_force_n: vehicle.engine_force_n,
+        brake_force_n: vehicle.brake_force_n,
+        rolling_resistance: vehicle.rolling_resistance,
+        drag: vehicle.drag,
+    }
+}
+
 /// The joint component as the simulation hands it over to the physics ([`JointSpec`]):
 /// degrees become radians.
 fn joint_spec(joint: &gamecraft_world::Joint) -> JointSpec {
@@ -7977,6 +8117,78 @@ mod tests {
             assert!(!sim.physics.has_terrain());
             assert_eq!(sim.problems().len(), 1);
         }
+    }
+
+    /// A world with a car: a box of 1200 kg on four wheels, flat ground.
+    fn with_car() -> (Sim, EntityId) {
+        let mut world = World::new("car", 3);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+            drive: z > 0.0,
+            steer: z < 0.0,
+            ..gamecraft_world::Wheel::at([x, 0.0, z])
+        };
+        let car = world
+            .add_entity(EntityDraft {
+                name: "Car".into(),
+                position: [0.0, 0.66, 0.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [1.8, 0.6, 4.0],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(1200.0)),
+                    Component::Vehicle(gamecraft_world::Vehicle::on(vec![
+                        wheel(-0.8, -1.3),
+                        wheel(0.8, -1.3),
+                        wheel(-0.8, 1.3),
+                        wheel(0.8, 1.3),
+                    ])),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("a valid entity");
+        let mut sim = Sim::new(world).expect("a valid world");
+        sim.set_vehicle_input(
+            car,
+            VehicleInput {
+                throttle: 1.0,
+                ..VehicleInput::default()
+            },
+        )
+        .expect("the car takes an input");
+        sim.step(30);
+        (sim, car)
+    }
+
+    #[test]
+    fn a_body_lost_takes_its_vehicle_and_its_input_along() {
+        let (mut sim, car) = with_car();
+        assert!(sim.vehicles().eq([car]));
+        assert!(sim.vehicle_input(car).is_some());
+        assert!(sim.vehicle(car).expect("the car").speed_mps > 0.1);
+        // The library's state goes wrong, as a solver gone bad would leave it.
+        sim.physics.break_pose(car, [f64::NAN, 0.0, 0.0]);
+        sim.settle_rigids();
+        let e = sim.world().entity(car).expect("the entity stays");
+        assert!(e.body().is_none() && e.vehicle().is_none());
+        assert_eq!(sim.vehicles().count(), 0);
+        assert!(sim.vehicle_input(car).is_none());
+        assert!(sim.vehicle(car).is_err());
+        assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+        assert!(
+            sim.problems()[0].contains("its vehicle went with it"),
+            "{}",
+            sim.problems()[0]
+        );
+        // The world is a document again.
+        sim.world().validate().expect("a valid document");
     }
 
     #[test]

@@ -520,6 +520,32 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }
+        // The vehicle commands' examples need a vehicle on that body, given to the document
+        // the same way; `vehicle.inspect` a running simulation.
+        if id.starts_with("vehicle.") {
+            let mut world = fresh.session().document().clone();
+            let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+            crate_.set_component(gamecraft_world::Component::Body(
+                gamecraft_world::Body::default(),
+            ));
+            let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+                drive: z > 0.0,
+                steer: z < 0.0,
+                ..gamecraft_world::Wheel::at([x, 0.0, z])
+            };
+            crate_.set_component(gamecraft_world::Component::Vehicle(
+                gamecraft_world::Vehicle::on(vec![
+                    wheel(-0.8, -1.3),
+                    wheel(0.8, -1.3),
+                    wheel(-0.8, 1.3),
+                    wheel(0.8, 1.3),
+                ]),
+            ));
+            fresh.session_mut().replace_document(world);
+            if id == "vehicle.inspect" {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
         // The plate commands' examples need a plate that wears on the example world's Scout
         // (it wears none: giving it one would change its hash), and a running simulation.
         if id.starts_with("plate.") {

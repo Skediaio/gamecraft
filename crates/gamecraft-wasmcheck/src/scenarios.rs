@@ -11,7 +11,7 @@ use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Body, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Shape, ShapeKind,
-    Terrain, TerrainSource, World,
+    Terrain, TerrainSource, Vehicle, Wheel, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -4927,6 +4927,210 @@ pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!("the joints scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
+/// The seed of the vehicles scene.
+const VEHICLES_SEED: u64 = 0xbb67_ae85_84ca_a73b;
+/// Ticks of the vehicles scene: twelve seconds.
+const VEHICLES_TICKS: u64 = 720;
+
+/// The vehicles scene: a car on flat ground (`docs/design/physics.md`, *Vehicles*): a box of
+/// 1.8 x 0.6 x 4 m, 1200 kg, on four wheels (steering before, driven behind), an engine of
+/// 4000 N and a drag of 40. It settles for a second, drives straight at full throttle for
+/// three, turns left at half lock for one (the lock narrowed to 30 degrees with `vehicle.set`
+/// while it plays), brakes to a standstill for five, and at tick 660 its vehicle is taken off
+/// with `vehicle.remove`: the body drops onto its own collider. The state hash is recorded every
+/// 60 ticks and after each command; at every stop the car is read with `vehicle.inspect`
+/// and the readings are recorded in thousandths at the end, with the problems.
+///
+/// This is the oracle that vehicles give the same bits on every target: the controller's rays,
+/// springs and tyres are sums, products and square roots stepped in a fixed order, the input
+/// is hashed, and the commands reach it. `cargo xtask wasm-hash` and CI compare these hashes
+/// natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn vehicles(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("vehicles", VEHICLES_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    // The car starts with its wheels just touching the ground: the rest length and the radius
+    // above it, so nothing drops.
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the vehicles scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let read = |play: &mut Play<'_>, field: &str| -> Result<f64, String> {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        number(&answer, field)
+    };
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 1.0}),
+    )?;
+    play.mark("full throttle")?;
+    play.step(180)?;
+    let straight_mps = read(&mut play, "speed_mps")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.3, "steer": 0.5}),
+    )?;
+    play.mark("steering")?;
+    play.step(60)?;
+    let turned_deg = {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let body = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+        body.get("rotation_y_deg")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no heading: {body}"))?
+    };
+    run(
+        &mut play.session,
+        "vehicle.set",
+        &json!({"entity": car, "max_steer_deg": 30.0}),
+    )?;
+    play.mark("lock narrowed")?;
+    play.step(60)?;
+    let steer_deg = {
+        let answer = run(
+            &mut play.session,
+            "vehicle.inspect",
+            &json!({"entity": car}),
+        )?;
+        answer
+            .get("wheels")
+            .and_then(Value::as_array)
+            .and_then(|wheels| wheels.first())
+            .and_then(|wheel| wheel.get("steer_deg"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the first wheel has no steering: {answer}"))?
+    };
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.mark("braking")?;
+    play.play_to(660)?;
+    let stopped_mps = read(&mut play, "speed_mps")?;
+    run(&mut play.session, "vehicle.remove", &json!({"entity": car}))?;
+    play.mark("vehicle removed")?;
+    play.play_to(VEHICLES_TICKS)?;
+    let base_m = {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let body = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+        body.get("position")
+            .and_then(|position| position.get(1))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no height: {body}"))?
+    };
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "speed after three seconds, thousandths of a metre per second".to_owned(),
+        thousandths(straight_mps),
+    ));
+    hashes.push((
+        "heading after the turn, thousandths of a degree".to_owned(),
+        thousandths(turned_deg),
+    ));
+    hashes.push((
+        "steer of the first wheel at half the narrowed lock, thousandths of a degree".to_owned(),
+        thousandths(steer_deg),
+    ));
+    hashes.push((
+        "speed at the end of the braking, thousandths of a metre per second".to_owned(),
+        thousandths(stopped_mps),
+    ));
+    hashes.push((
+        "base height at the end, thousandths of a metre".to_owned(),
+        thousandths(base_m),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the closed forms of its engine
+    // force, drag and rolling resistance (7.3 m/s after three seconds), a turn to the left,
+    // the narrowed lock, a standstill, and the body resting on its collider.
+    if !(7.0..=7.7).contains(&straight_mps) {
+        return Err(format!(
+            "the car did not reach the speed its forces predict: {straight_mps}"
+        ));
+    }
+    if !(20.0..=80.0).contains(&turned_deg) {
+        return Err(format!(
+            "the car did not turn left as it should: {turned_deg}"
+        ));
+    }
+    if (steer_deg - 15.0).abs() > 0.01 {
+        return Err(format!(
+            "the wheels did not steer by half the narrowed lock: {steer_deg}"
+        ));
+    }
+    if stopped_mps.abs() > 0.05 {
+        return Err(format!("the car did not stop: {stopped_mps}"));
+    }
+    if base_m.abs() > 0.02 {
+        return Err(format!("the body did not rest on its collider: {base_m}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the vehicles scene has problems: {problems:?}"));
     }
     Ok(())
 }

@@ -116,7 +116,9 @@ true}` makes it the document, as one undo step.
   once; `design/controls.md`, *A pack's own actions*), a `light` the character carries is
   switched with `flashlight: true`, and a character with `weapons` switches the slot in its
   hands with `weapon: "next" | "previous" | <slot name> | <index>` (`sim.state` lists what it
-  carries as `weapons`; `design/held-weapon.md`, *Carried in slots*).
+  carries as `weapons`; `design/held-weapon.md`, *Carried in slots*). A vehicle, an entity
+  with a `vehicle` component, takes `throttle`, `steer` and `brake` instead, by its own id
+  (*The game master*, *A vehicle*).
 - **Steps.** `sim.step {ticks}` or `{seconds}` advances whole ticks of 1/60 s, at most 36 000
   ticks (10 minutes) per call. Nothing moves between calls: the simulation is not tied to a
   clock, and runs as fast as it is stepped.
@@ -188,6 +190,19 @@ built, saved and changed with commands like everything else.
   `body.teleport {entity, position}` puts it elsewhere, `body.remove {entity}` stops it; each
   acts between two ticks and is in the journal. A character cannot be a body, and a body is no
   obstacle to a character yet (`design/physics.md`).
+- **A vehicle** is a `vehicle` component on an entity with a `body`: `body.add {entity: "Car",
+  mass_kg: 1200}`, then `vehicle.add {entity: "Car", wheels: [{position: [-0.8, 0, -1.3], steer:
+  true}, {position: [0.8, 0, -1.3], steer: true}, {position: [-0.8, 0, 1.3], drive: true},
+  {position: [0.8, 0, 1.3], drive: true}], engine_force_n: 4000, drag: 40}` (the wheels in the
+  entity's own frame, the steering ones towards its facing). While playing its body rides on
+  those wheels. Drive it with `sim.input {entity: "Car", throttle: 1}` (`throttle` -1 to 1,
+  `steer` -1 to 1 at the vehicle's `max_steer_deg`, `brake` 0 to 1: held until replaced, as a
+  character's input is) and read it with `vehicle.inspect {entity: "Car"}` (its speed, its yaw
+  rate, each wheel's contact, suspension and steering) or `sim.state`'s `vehicles`;
+  `vehicle.set {entity: "Car", max_steer_deg: 30}` changes it while it plays and
+  `vehicle.remove {entity: "Car"}` takes the wheels away. Its speed on the straight is the
+  closed form of the engine's force, the drag and the rolling resistance, and its turn the
+  bicycle model's radius (`design/physics.md`, *Vehicles*). The wheels are not drawn yet.
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
   `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?}` puts a

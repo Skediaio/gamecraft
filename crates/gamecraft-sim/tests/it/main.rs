@@ -59,6 +59,7 @@ mod teams;
 mod timers;
 mod tourniquet;
 mod vault;
+mod vehicles;
 mod walk;
 mod water;
 mod weapon_parts;

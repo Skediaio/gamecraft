@@ -23,8 +23,9 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built on branches not yet merged; then M4's vehicles (its joints, queries and collision
-   layers are done).
+   built on branches not yet merged; then what is left of M4's vehicles (its joints, queries
+   and collision layers are done, and the vehicle itself with its component, input and commands
+   since 2026-12-05).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
@@ -44,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05) | vehicles (8, in progress), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground (2026-12-05) | the rest of step 8 (seats, a vehicle's camera, AI orders, a slope, the glTF conventions, wheels drawn), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05) built | cover from vegetation, swimming and doors |
@@ -813,19 +814,42 @@ hinge pushed open at its limit, a pendulum on a rope, a chain of three boxes, a 
 while it plays) is pinned natively and compared in wasm; no earlier pinned hash moved. A
 motor-driven hinge matches its closed form to a tenth of a degree. Next are vehicles.
 
+Step 8, vehicles: **the vehicle itself is done (2026-12-05).** A vehicle is a component on an
+entity with a `body`: its wheels are data (a position in the entity's own frame, a radius, a
+spring's rest length, stiffness and damping per kilogram of body, a grip, `drive` and
+`steer`), with the lock, the engine's and the brakes' force, the rolling resistance and the
+drag. The library's ray-cast controller sits behind the physics adapter, stepped after the
+library's step in id order; its springs are handed the velocity the body moved with, so a
+vehicle sags by exactly `g / (wheels x stiffness)`. Driving is input by the vehicle's own id:
+`sim.input {entity, throttle, steer, brake}`, held until replaced (seats are left for later).
+`vehicle.add`, `vehicle.set` and `vehicle.remove` edit the document and the running world takes
+the change over; `vehicle.inspect` and `sim.state` read the speed, the yaw rate, the input and
+each wheel's contact, suspension, steering, force, slip and impulses. The oracles on flat
+ground are tests: a straight line at the closed-form speed (the engine's force against the
+drag and the rolling resistance), a turn of the bicycle radius, a stop within the braking
+distance, the sag, a change while playing equal to the whole take-over. The
+`vehicles-straight-turn-stop` scenario (a drive, a turn at half lock, the lock narrowed with
+`vehicle.set` while it plays, a stop, the vehicle taken off) is pinned natively and compared
+in wasm; no earlier pinned hash moved. `docs/design/physics.md`, *Vehicles*; `decisions.md`,
+2026-12-05. **What is left of step 8** is the rest of this list, built as the example games
+ask for it.
+
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
 
 - the `vehicle` component: wheels with radius, suspension, drive and steering, a mass and a
-  centre of mass, and a top speed;
+  centre of mass, and a top speed (**done 2026-12-05**, the mass and the centre of mass being
+  the body's and the top speed what the forces give);
 - seats with roles (driver, gunner, passenger), entering and leaving by an action, a seated
   character carried with the vehicle and hit inside it;
-- `steer`, `throttle` and `brake` in `sim.input`, and the controls for them in the controls file;
+- `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
+  the controls for them in the controls file;
 - a camera for each seat: the driver's view, a gunner's optic, a view from behind where the
   world's `view` rule allows it;
 - AI and game-master orders that drive (`gm.order` with a vehicle), after M7's steering;
 - oracles: a straight line at a known speed, a turn of a computed radius, a stop within a
-  braking distance, a vehicle that climbs a stated slope and not a steeper one.
+  braking distance (**done 2026-12-05**), a vehicle that climbs a stated slope and not a
+  steeper one.
 
 Vehicles follow the *Extensions* pattern: their own crate, a cargo feature, and a rule the game
 turns on.
