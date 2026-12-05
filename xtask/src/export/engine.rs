@@ -347,7 +347,6 @@ mod tests {
         matches!(missing, Missing::Stale { .. })
     }
 
-
     #[test]
     fn a_missing_binary_says_how_it_is_built() {
         let err = Engine::find(
