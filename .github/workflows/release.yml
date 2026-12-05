@@ -6,13 +6,19 @@ name: release
 #   gate    the gate of ci.yml (check, gpu-tests shards, wasm-hash, deny), on the tagged commit
 #           and without build caches; the job is done when all of those passed.
 #   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
-#           SHA256SUMS over all of them.
+#           SHA256SUMS over all of them. It runs beside the gate, not after it: it needs the
+#           verified tag only. Nothing it makes leaves the workflow before the gate passed.
 #   export-games
 #           every game of examples/exports.json around the binaries `build` made: a web zip
 #           and a Linux AppImage, a Windows zip when the cross-build works, and SHA256SUMS
 #           written again over all of it.
-#   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It runs
-#           only when everything before it passed: a tag never yields half a release.
+#   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It needs
+#           the gate, the binaries and the games, so it runs only when the gate passed and
+#           everything before it was made: a tag never yields half a release, and a failed gate
+#           publishes nothing although the binaries were built.
+#
+# The graph: verify -> gate; verify -> build -> export-games; gate, build and export-games ->
+# publish. The gate and the two jobs after build run at the same time.
 # A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
 # publishing: the binaries, the AppImage, the games and the notes are workflow artefacts then.
 on:
@@ -83,7 +89,8 @@ jobs:
       no_cache: true
 
   build:
-    needs: [verify, gate]
+    # Beside the gate: this job needs the verified tag only, and publish needs the gate too.
+    needs: [verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -217,7 +224,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build, export-games]
+    needs: [gate, build, export-games]
     # A pushed tag publishes. A dispatch publishes only with dry_run false.
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     permissions:

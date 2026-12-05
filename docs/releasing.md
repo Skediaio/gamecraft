@@ -32,10 +32,15 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in six shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `build` waits for all of them. |
-| `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. |
+| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in six shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `publish` waits for it. |
+| `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
 | `export-games` | Every game of `examples/exports.json` (*The games of a release*), checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made, and for Windows when the cross-build works. Then `SHA256SUMS` is written again, over all of it. |
-| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It runs only when the four jobs before it passed: a tag never yields half a release. |
+| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build` and `export-games`, so it runs only when the gate passed and the binaries and the games were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
+
+The jobs run as far apart as their inputs allow: `verify` first; then the gate and `build` at
+the same time; `export-games` when the binaries are there, whatever the gate is doing; `publish`
+last, when the gate passed too. A release is as long as the longer of the gate and of `build`
+then `export-games`, plus the minute of `publish`: not the sum of them.
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
