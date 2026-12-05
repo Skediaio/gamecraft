@@ -1,0 +1,5 @@
+.scratch/
+shots/
+.tmp-project/
+__pycache__/
+world.gamecraft

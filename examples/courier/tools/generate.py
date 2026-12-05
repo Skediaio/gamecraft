@@ -45,6 +45,7 @@ HOUSE_W = 6.0          # a house's width along the street
 HOUSE_D = 5.0          # its depth
 ALLEY = 2.5            # the gap between two houses that leads into a courtyard
 INNER_X = STREET_X + STREET_W / 2      # 16.5: where the side blocks begin
+CORE_X = STREET_X - STREET_W / 2        # 11.5: where the centre blocks end
 INNER_Z = MAIN_Z + STREET_W / 2        # 2.5: where the main street's blocks begin
 
 RUN_S = 180.0          # the shift lasts three minutes
@@ -69,6 +70,7 @@ HOUSE_COLORS = [
 ]
 
 WALK = 3.2             # the courier's walking speed
+CROUCH_SHARE = 0.6     # a crouched character walks at this share of its walking speed
 RUN = 5.2              # its running speed
 TICK_HZ = 60
 
@@ -80,11 +82,17 @@ PICKUPS = {"depot": DEPOT, "market": MARKET, "well": WELL}
 
 # The patrols: a name and a route of ground points.
 PATROLS = [
-    ("Patrol West", [(-STREET_X, -26.0), (-STREET_X, 26.0)]),
+    # The watch: five patrols, each on its own beat. Where each one is when the shift starts
+    # (the first point of its route) leaves the depot's neighbourhood quiet for the first
+    # parcel: the west patrol starts at the south end of its street, the mill and inn patrols
+    # at the main street's corners, walking away from them.
+    ("Patrol West", [(-STREET_X, 26.0), (-STREET_X, -26.0)]),
     ("Patrol East", [(STREET_X, 26.0), (STREET_X, -26.0)]),
-    ("Patrol Main", [(-36.0, MAIN_Z), (36.0, MAIN_Z)]),
-    ("Patrol Mill", [(-STREET_X, 26.0), (-STREET_X, MAIN_Z), (-36.0, MAIN_Z)]),
-    ("Patrol Inn", [(STREET_X, -26.0), (STREET_X, MAIN_Z), (36.0, MAIN_Z)]),
+    ("Patrol Main", [(36.0, MAIN_Z), (-36.0, MAIN_Z)]),
+    # The last two go out along a street and back, and their way back to the first point is
+    # the same street, so a patrol never leaves the streets.
+    ("Patrol Mill", [(-STREET_X, MAIN_Z), (-STREET_X, 26.0), (-STREET_X, MAIN_Z), (-36.0, MAIN_Z)]),
+    ("Patrol Inn", [(STREET_X, MAIN_Z), (STREET_X, -26.0), (STREET_X, MAIN_Z), (36.0, MAIN_Z)]),
 ]
 
 
@@ -141,11 +149,13 @@ class Block:
     - the wall column W: two houses at u 0..5, with a yard behind them.
     The courtyard is u 5..18.5, v 5..22.5; R's alleys (2.5 m) join it to the main street."""
 
-    def __init__(self, key, x0, x1, z0, z1, main_at_z0):
+    def __init__(self, key, x0, x1, z0, z1, main_at_z0, street_at_x1):
         self.key = key
         self.x0, self.x1, self.z0, self.z1 = x0, x1, z0, z1
-        self.main_at_z0 = main_at_z0    # the main street is the block's z0 edge (south blocks)
-        self.street_at_x1 = x0 < 0      # the north-south street is the block's x1 edge (west blocks)
+        # The main street is the block's z0 edge (the south blocks) or its z1 edge; the
+        # north-south street the block's x1 edge or its x0 edge.
+        self.main_at_z0 = main_at_z0
+        self.street_at_x1 = street_at_x1
 
     def u(self, u):
         return self.x0 + u if self.street_at_x1 else self.x1 - u
@@ -173,12 +183,13 @@ class Block:
     def houses(self):
         """(x0, z0, w, d, door_side, tag): `x0, z0` the corner with the smallest x and z."""
         out = []
-        for i, u in enumerate([0.5, 9.0, 17.5]):
+        u0 = (self.x1 - self.x0 - 23.0) / 2.0
+        for i, u in enumerate([u0, u0 + 8.5, u0 + 17.0]):
             (x, z), (sx, sz) = self.at(u, 0.0)
             door = self.main_side() if i >= 1 else None
             out.append((min(x, x + sx * HOUSE_W), min(z, z + sz * HOUSE_D), HOUSE_W, HOUSE_D,
                         door, f"r{i + 1}"))
-        for i, u in enumerate([0.5, 9.0, 17.5]):
+        for i, u in enumerate([u0, u0 + 8.5, u0 + 17.0]):
             (x, z), (sx, sz) = self.at(u, 22.5)
             out.append((min(x, x + sx * HOUSE_W), min(z, z + sz * HOUSE_D), HOUSE_W, HOUSE_D,
                         None, f"o{i + 1}"))
@@ -209,7 +220,8 @@ class Block:
         of C's passages at the side street's edge and the courtyard's edge, as (x, z) points:
         (street_point, courtyard_point)."""
         out = []
-        for u in (7.75, 16.25):
+        u0 = (self.x1 - self.x0 - 23.0) / 2.0
+        for u in (u0 + 7.25, u0 + 15.75):
             out.append((self.point(u, -0.3), self.point(u, 5.5)))
         for v in (12.0, 20.75):
             out.append((self.point(23.8, v), self.point(18.0, v)))
@@ -217,10 +229,18 @@ class Block:
 
 
 BLOCKS = {
-    "nw": Block("nw", -HALF_X, -INNER_X, -HALF_Z, -INNER_Z, main_at_z0=False),
-    "ne": Block("ne", INNER_X, HALF_X, -HALF_Z, -INNER_Z, main_at_z0=False),
-    "sw": Block("sw", -HALF_X, -INNER_X, INNER_Z, HALF_Z, main_at_z0=True),
-    "se": Block("se", INNER_X, HALF_X, INNER_Z, HALF_Z, main_at_z0=True),
+    "wn": Block("wn", -HALF_X, -INNER_X, -HALF_Z, -INNER_Z, main_at_z0=False, street_at_x1=True),
+    "cn": Block("cn", -CORE_X, CORE_X, -HALF_Z, -INNER_Z, main_at_z0=False, street_at_x1=False),
+    "en": Block("en", INNER_X, HALF_X, -HALF_Z, -INNER_Z, main_at_z0=False, street_at_x1=False),
+    "ws": Block("ws", -HALF_X, -INNER_X, INNER_Z, HALF_Z, main_at_z0=True, street_at_x1=True),
+    "cs": Block("cs", -CORE_X, CORE_X, INNER_Z, HALF_Z, main_at_z0=True, street_at_x1=True),
+    "es": Block("es", INNER_X, HALF_X, INNER_Z, HALF_Z, main_at_z0=True, street_at_x1=False),
+}
+
+# The six delivery doors: the business and the house (block, band tag) whose door it is.
+BUSINESSES = {
+    "Bakery": ("cn", "r3"), "Forge": ("cs", "r2"), "Chandlery": ("en", "c1"),
+    "Mill": ("ws", "r2"), "School": ("es", "c1"), "Inn": ("wn", "c1"),
 }
 
 
@@ -247,8 +267,6 @@ def build(seed):
     add(cmd("sound.set", {}))
     add(cmd("view.set", {"start": "third_person", "third_person": True, "crosshair": False,
                          "game_master": False}))
-    add(cmd("camera.set", {"mode": "top_down", "target": "Player", "projection": "orthographic",
-                           "height_m": 26.0}))
 
     # The walls.
     hx, hz, t = HALF_X, HALF_Z, WALL_T
@@ -268,7 +286,7 @@ def build(seed):
     # The houses, their doors and doorsteps.
     colors = list(HOUSE_COLORS)
     rng.shuffle(colors)
-    businesses = ["Bakery", "Forge", "Chandlery", "Mill", "School", "Inn"]
+    businesses = list(BUSINESSES)
     doors = {}    # business -> (x, z) of the doorstep's centre
     k = 0
     for key, b in BLOCKS.items():
@@ -277,8 +295,8 @@ def build(seed):
             k += 1
             height = round(HOUSE_W * 0.7 + rng.choice([0.0, 0.5, 1.0]), 1)
             name = f"House {key} {tag}"
-            add(box([x0, 0, z0], [w, height, d], color, name=name, layer=f"block-{key}"))
             cx, cz = x0 + w / 2, z0 + d / 2
+            add(box([cx, 0, cz], [w, height, d], color, name=name, layer=f"block-{key}"))
             if door_side is None:
                 continue
             # The door's leaf in the middle of the street face, and its doorstep beyond it.
@@ -297,7 +315,7 @@ def build(seed):
             if door_side == "east" or door_side == "west":
                 # The house is 6 m along z: the leaf's centre is at cz.
                 leaf = (leaf[0], cz - 0.7, 0.0)
-            business = businesses[len(doors)] if len(doors) < len(businesses) else None
+            business = next((b for b, (bk, bt) in BUSINESSES.items() if bk == key and bt == tag), None)
             add(box(leaf, leaf_size, DOOR, solid=False,
                     name=f"Door {business}" if business else f"Door {key} {tag}", layer="doors"))
             if business is None:
@@ -331,6 +349,9 @@ def build(seed):
                                {"type": "shape", "kind": "cylinder", "size": [1.2, 0.06, 1.2],
                                 "color": COURIER_DISC, "solid": False},
                                tags("player", "team:couriers")]}))
+    # The top-down camera follows the courier (it needs the entity).
+    add(cmd("camera.set", {"mode": "top_down", "target": "Player", "projection": "orthographic",
+                           "height_m": 26.0}))
     for name, route in PATROLS:
         add(cmd("entity.add", {"name": name, "position": [route[0][0], 0.0, route[0][1]],
                                "components": [
@@ -338,7 +359,7 @@ def build(seed):
                                    {"type": "shape", "kind": "cylinder", "size": [1.4, 0.06, 1.4],
                                     "color": WATCH_DISC, "solid": False},
                                    {"type": "behaviour", "mode": "patrol", "route": route,
-                                    "team": "watch", "path": "nav", "view_range_m": 17.0,
+                                    "team": "watch", "path": "nav", "view_range_m": 10.0,
                                     "fov_deg": 100.0, "engage_range_m": 1.0, "reaction_s": 0.5,
                                     "search_s": 5.0, "spot_time_s": 0.4, "calm_s": 3.0},
                                    {"type": "zone", "shape": "circle", "radius_m": 1.3, "height_m": 2.0},
@@ -571,51 +592,115 @@ def ticks(distance, speed):
     return int(round(distance / speed * TICK_HZ))
 
 
+# Where the courier walks, by name: the three pick-ups and their pads, the six doorsteps, and
+# the mouths of the alleys and passages the legs go through (each alley is 2.5 m wide, each
+# passage 2 m; a leg walks its middle line, so every leg is a straight line).
+POINTS = {
+    "depot": (-27.0, -16.0), "well": (-27.0, 16.0), "market": (27.0, 16.0),
+    "Inn": (-15.7, -10.5), "Bakery": (-8.5, -1.7), "Mill": (-28.25, 1.7), "Forge": (0.0, 1.7),
+    "Chandlery": (15.7, -10.5), "School": (15.7, 10.5),
+    # The main street's north side (z -1.8) and south side (z 1.8), by the alley mouths.
+    "north_wn": (-24.0, -1.8), "north_w": (-14.0, -1.8), "north_cn_w": (-4.25, -1.8),
+    "north_c": (0.0, -1.8), "north_cn_e": (4.25, -1.8), "north_e": (14.0, -1.8),
+    "north_en_w": (24.0, -1.8), "north_ee": (24.0, -1.8),
+    "south_w": (-14.0, 1.8), "south_ws": (-24.0, 1.8), "south_cs_w": (-4.25, 1.8),
+    "south_c": (0.0, 1.8), "south_e": (14.0, 1.8), "south_es": (24.0, 1.8),
+    # Alley ends in the courtyards and passages to the side streets.
+    "alley_wn": (-24.0, -9.0), "alley_ws": (-24.0, 8.0), "alley_es": (24.0, 8.0),
+    "pass_wn": (-16.2, -16.0), "pass_ws": (-16.2, 14.5), "pass_es": (16.2, 14.5),
+    "pass_en": (16.2, -14.5),
+    "west_s": (-14.0, -16.0), "west_n": (-14.0, 14.5), "east_s": (14.0, 14.5), "east_n": (14.0, -14.5),
+    "cross_w": (-14.0, 1.8), "cross_e": (14.0, 1.8),
+    # Hiding places, out of the streets: the far end of an alley or a passage, a courtyard.
+    "hide_wn": (-24.0, -9.0), "hide_cn_e": (4.25, -9.0), "hide_cs_w": (-4.25, 9.0),
+    "hide_cn_w": (-4.25, -9.0), "hide_ws": (-24.0, 9.0),
+    "es_court": (24.0, 14.5), "hide_es_pass": (19.0, 14.5), "hide_en_pass": (19.0, -14.5),
+}
+
+
 class Route:
     """A `play` script being written: legs between ground points at a speed, waits, an
-    interaction."""
+    interaction. `ops` keeps the same as data (for tools/plan_check.py)."""
 
     def __init__(self):
+        self.ops = []
         self.steps = []
+        self.at = (-27.0, -14.6)
 
-    def go(self, a, b, speed=WALK):
+    def go(self, b, pace=1.0, run=False, crouch=False, name=None):
+        """Walk to `b` at `pace` (a share of the walking speed; a slower step is quieter),
+        crouched or not: a crouched step is 50 dB against 60, so the watch hears it at 3 m
+        instead of 10, and it is seen a little nearer too (design/sound.md, ballistics.md)."""
+        a = self.at
+        speed = RUN if run else WALK * (CROUCH_SHARE if crouch else 1.0) * pace
         d = math.hypot(b[0] - a[0], b[1] - a[1])
+        self.ops.append(("go", b[0], b[1], speed, name, crouch))
         self.steps.append(["sim.input", {"entity": "Player", "face": [round(b[0], 2), round(b[1], 2)],
-                                         "forward": 1, "run": speed > WALK, "interact": False}])
-        self.steps.append(["sim.step", {"ticks": ticks(d, speed)}])
+                                         "forward": 1, "run": run, "pace": pace,
+                                         "stance": "crouch" if crouch else "stand", "interact": False}])
+        if d > 0.05:
+            self.steps.append(["sim.step", {"ticks": ticks(d, speed)}])
+        self.at = b
         return b
 
+    def to(self, *names, pace=1.0, crouch=False):
+        for name in names:
+            self.go(POINTS[name], pace, crouch=crouch, name=name)
+
     def wait(self, seconds):
+        """Stands still for `seconds` (tools/plan_check.py finds how long)."""
+        self.ops.append(("wait", seconds))
         self.steps.append(["sim.input", {"entity": "Player", "forward": 0, "right": 0}])
         self.steps.append(["sim.step", {"ticks": int(round(seconds * TICK_HZ))}])
 
     def interact(self):
+        self.ops.append(("interact",))
         self.steps.append(["sim.input", {"entity": "Player", "forward": 0, "right": 0, "interact": True}])
         self.steps.append(["sim.step", {"ticks": 1}])
         self.steps.append(["sim.input", {"entity": "Player", "interact": False}])
         self.steps.append(["sim.step", {"ticks": 1}])
 
 
-def path(points, speed=WALK):
-    r = Route()
-    pos = points[0]
-    for b in points[1:]:
-        pos = r.go(pos, b, speed)
-    return r, pos
-
-
 def playthrough(doors):
     """A courier who wins: every leg along streets and through alleys in straight lines,
-    walking (running is loud), waiting where a patrol passes."""
+    walking (running is loud), stepping into alleys and courtyards when the watch comes.
+    The waits are `tools/plan_check.py --auto`'s, against the idle timetable of the patrols."""
     r = Route()
-    return r.steps
+    r.interact()                                   # the first parcel lies at the depot
+    r.to("pass_wn"); r.to("Inn", crouch=True)      # 1. depot -> Inn
+    r.to("pass_wn", crouch=True); r.to("depot"); r.interact()   # 2. back for the second parcel
+    r.to("alley_wn", "hide_wn")                    # into the alley until the main street is clear
+    r.to("north_wn", "north_w", "Bakery", "north_cn_e", crouch=True)   #    -> Bakery
+    r.to("hide_cn_e")
+    r.to("north_cn_e", "south_c", "Forge", "south_cs_w", crouch=True)   # 3. -> Forge
+    r.to("hide_cs_w")
+    r.to("south_cs_w", "south_c", "south_e", "south_es", crouch=True)
+    r.to("alley_es", "es_court", crouch=True)
+    r.to("pass_es", "market"); r.interact()        # 4. -> the market
+    r.to("es_court", "pass_es"); r.to("east_s", "School", crouch=True)   # -> School
+    r.to("east_s", crouch=True); r.to("hide_es_pass")
+    r.to("east_s", crouch=True); r.to("pass_es", "market"); r.interact()   # 5. -> the market again
+    r.to("es_court", "pass_es"); r.to("east_s", "cross_e", "east_n", crouch=True)
+    r.to("hide_en_pass")
+    r.to("east_n", "Chandlery", crouch=True)       # 6. -> Chandlery
+    r.to("east_n", crouch=True); r.to("hide_en_pass")
+    r.to("east_n", "cross_e", "north_e", "north_c", "north_cn_w", crouch=True)   # 7. west
+    r.to("hide_cn_w")
+    r.to("north_w", "north_wn", "south_ws", crouch=True)
+    r.to("alley_ws", "hide_ws")
+    r.to("alley_ws", "well"); r.interact()
+    r.to("alley_ws"); r.to("south_ws", "Mill", crouch=True)   #    -> Mill
+    return r
 
 
 def lose(doors):
-    """A courier who loses: walks into the west street and stands there until the watch has
-    caught them three times."""
+    """A courier who loses: picks up the first parcel, walks into the west street and stands
+    there until the watch has caught them three times."""
     r = Route()
-    return r.steps
+    r.interact()
+    r.to("pass_wn")
+    r.wait(170.0)
+    return r
 
 
 def main():
@@ -625,9 +710,9 @@ def main():
     script, doors = build(args.seed)
     (EXAMPLE / "build.json").write_text(json.dumps(script, indent=1, ensure_ascii=False) + "\n",
                                         encoding="utf-8")
-    (EXAMPLE / "playthrough.json").write_text(json.dumps(playthrough(doors), indent=1) + "\n",
+    for name, route in (("playthrough", playthrough(doors)), ("lose", lose(doors))):
+        (EXAMPLE / f"{name}.json").write_text(json.dumps(route.steps, indent=1) + "\n",
                                               encoding="utf-8")
-    (EXAMPLE / "lose.json").write_text(json.dumps(lose(doors), indent=1) + "\n", encoding="utf-8")
     for business, at in doors.items():
         print(f"{business}: {at}")
     for key, b in BLOCKS.items():
