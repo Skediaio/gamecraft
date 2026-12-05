@@ -41,6 +41,7 @@ mod penetration;
 mod plate_wear;
 mod projectile_cells;
 mod queries;
+mod revive;
 mod roads;
 mod rounds;
 mod scale;

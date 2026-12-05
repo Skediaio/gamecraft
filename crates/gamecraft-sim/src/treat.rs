@@ -654,11 +654,11 @@ impl Sim {
                     "`treat.target` names entity {}, which is down (its health is 0) and dead{}: \
                      nothing brings it back",
                     treat.target,
-                    self.death_note(treat.target)
+                    self.death_note(treat.target, true)
                 )));
             }
-        } else if target.is_down() {
-            let note = self.death_note(treat.target);
+        } else if target.is_down() && self.is_dead(treat.target) {
+            let note = self.death_note(treat.target, false);
             return Err(bad(format!(
                 "`treat.target` names entity {}, which is down (its health is 0){}: nothing can \
                  be applied to it any more",
@@ -1008,10 +1008,17 @@ impl Sim {
         else {
             return Some(DropReason::Removed);
         };
-        if self.is_dead(*id) {
+        // One that was down and alive and died (its death is kept): it died while it was
+        // down. A world without the block is as it always was: a character that is down is
+        // dropped as `down`, treater or target.
+        if self
+            .downs
+            .get(id)
+            .is_some_and(crate::incapacity::Downed::is_dead)
+        {
             return Some(DropReason::Dead);
         }
-        if entity.is_down() && !as_target {
+        if entity.is_down() && !(as_target && self.down_alive(*id)) {
             return Some(DropReason::Down);
         }
         if as_target && entity.health().is_none() {
@@ -1063,12 +1070,13 @@ impl Sim {
                 TreatKind::Splint => self.splint(target, &treatment.zone, &treatment.data),
                 TreatKind::Heal => {
                     self.end_heal(&treatment, tick);
-                    self.recheck_bleed_slot(target)
+                    self.recheck_bleed_slot_from(target, tick.saturating_add(1))
                 }
                 TreatKind::Revive => {
-                    // Up again from this tick; its bleeding counts again from what was lost.
+                    // Up again from this tick; its bleeding counts again from what was lost,
+                    // and can down it again from the next tick.
                     revived = self.revive(target, treater, &treatment.data);
-                    self.recheck_bleed_slot(target)
+                    self.recheck_bleed_slot_from(target, tick.saturating_add(1))
                 }
             };
             if kind != TreatKind::Revive {
@@ -1183,7 +1191,7 @@ impl Sim {
             .entry(target)
             .or_insert_with(|| Bleeding::of(&health));
         bleeding.tourniquet(zone, tick);
-        self.recheck_bleed_slot(target)
+        self.recheck_bleed_slot_from(target, tick.saturating_add(1))
     }
 
     /// A tourniquet comes off `zone` of `target` in the tick `tick`
@@ -1193,7 +1201,7 @@ impl Sim {
         if let Some(bleeding) = self.bleeds.get_mut(&target) {
             bleeding.untourniquet(zone, tick);
         }
-        self.recheck_bleed_slot(target)
+        self.recheck_bleed_slot_from(target, tick.saturating_add(1))
     }
 
     /// A dressing goes on `zone` of `target` in the tick `tick` ([`Bleeding::dress`]): it
@@ -1208,7 +1216,7 @@ impl Sim {
         if let Some(bleeding) = self.bleeds.get_mut(&target) {
             bleeding.dress(zone, data.stop_share.unwrap_or(0.0), tick);
         }
-        self.recheck_bleed_slot(target)
+        self.recheck_bleed_slot_from(target, tick.saturating_add(1))
     }
 
     /// A splint goes on the limb of `zone` of `target` ([`crate::zones::Limbs::splint`]): its
@@ -1249,6 +1257,15 @@ impl Sim {
     /// slot says after: the tick the character will go down in, `None` when no clock counts
     /// any more.
     pub(crate) fn recheck_bleed_slot(&mut self, target: EntityId) -> Option<u64> {
+        let not_before = self.tick.saturating_add(1);
+        self.recheck_bleed_slot_from(target, not_before)
+    }
+
+    /// As [`Sim::recheck_bleed_slot`], with the slot never before the tick `not_before`: the
+    /// next a clock can fire in (a loss that is at the share already downs at the next tick,
+    /// also when the line that reaches it ran in the past: a character revived after losing
+    /// more than its share).
+    fn recheck_bleed_slot_from(&mut self, target: EntityId, not_before: u64) -> Option<u64> {
         // A character that is down has no clock to down it: it is down (one down and alive
         // is revived, or dies, by its own clock; a revived one gets its slot back here).
         if self
@@ -1285,7 +1302,7 @@ impl Sim {
             self.pending_downs.insert(
                 target,
                 PendingDown {
-                    at_tick: bleeding.down_tick(),
+                    at_tick: bleeding.down_tick().max(not_before),
                     zone: top.map_or_else(String::new, |z| z.name.clone()),
                     shooter,
                     cause: Cause::Bleed,

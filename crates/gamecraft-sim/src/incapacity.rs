@@ -210,21 +210,23 @@ impl Sim {
         self.world.entity(id).is_some_and(Entity::is_down) && !self.down_alive(id)
     }
 
-    /// How the character `id` died, for a refusal of a treatment on it: empty while it is
-    /// down and alive or not down at all; otherwise when and of what (a clock that ran out,
-    /// a hit that finished it), or that it died at once, its health having no block that is
-    /// on.
-    pub(crate) fn death_note(&self, id: EntityId) -> String {
-        if !self.is_dead(id) {
-            return String::new();
-        }
+    /// How the character `id` died, for a refusal of a treatment on it: when and of what
+    /// for one that was down and alive (a clock that ran out, a hit that finished it); empty
+    /// while it is down and alive or not down at all. A character that died at once, its
+    /// health having no block that is on, gets that said with `at_once` (a revive says why
+    /// nothing brings it back; any other treatment keeps its refusal of a world without the
+    /// block, word for word).
+    pub(crate) fn death_note(&self, id: EntityId, at_once: bool) -> String {
         match self.downed(id).and_then(|downed| downed.death) {
             Some((tick, cause)) => match cause {
                 DeathCause::Clock => format!(" (it died in tick {tick}: its clock ran out)"),
                 DeathCause::Damage => format!(" (it died in tick {tick}: a hit finished it)"),
             },
-            None => " (it died at once: its `health` has no `incapacitation` block that is on)"
-                .to_owned(),
+            None if at_once && self.is_dead(id) => {
+                " (it died at once: its `health` has no `incapacitation` block that is on)"
+                    .to_owned()
+            }
+            None => String::new(),
         }
     }
 
