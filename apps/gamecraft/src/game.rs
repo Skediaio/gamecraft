@@ -36,13 +36,17 @@ use gamecraft_render::held::{
 };
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook};
+use gamecraft_render::{
+    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook,
+};
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
-use gamecraft_world::{Character, Entity, EntityId, FireMode, HeightField, World};
+use gamecraft_world::{
+    CameraMode, Character, Entity, EntityId, FireMode, HeightField, World, WorldCamera,
+};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -62,8 +66,8 @@ mod held_view;
 mod inventory;
 // The map screen (the pack's paper map): the window's state and hooks.
 mod map;
-// The pause menu (Escape): the window's state and hooks.
-mod pause;
+// A menu over the window (Escape opens the pause menu): the window's state and hooks.
+mod menu;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -148,6 +152,15 @@ pub enum Follows {
         /// The world's name.
         world: String,
     },
+    /// The world camera, with its current target when it has one.
+    Configured {
+        /// Mode of the world camera.
+        mode: CameraMode,
+        /// Entity followed by the world camera.
+        target: Option<EntityId>,
+    },
+    /// The world camera could not resolve its pose.
+    InvalidWorldCamera(String),
     /// The game master's free camera is up ([`crate::game::gm`]): the window follows nobody
     /// until the mode is left.
     GameMaster,
@@ -178,7 +191,13 @@ enum Sight {
         /// The character followed.
         id: EntityId,
         /// Its camera.
-        camera: Camera,
+        camera: CameraView,
+    },
+    /// A fixed or target-relative world camera.
+    Configured {
+        camera: CameraView,
+        mode: CameraMode,
+        target: Option<EntityId>,
     },
     /// The game master's free camera.
     Free(Camera),
@@ -198,6 +217,16 @@ impl fmt::Display for Follows {
                  character to follow. Add one (entity.add with a `character` component) and \
                  the window follows it."
             ),
+            Follows::Configured { mode, target } => {
+                write!(f, "The window uses the world's {mode:?} camera")?;
+                if let Some(id) = target {
+                    write!(f, " on entity {}", id.0)?;
+                }
+                write!(f, ".")
+            }
+            Follows::InvalidWorldCamera(why) => {
+                write!(f, "The window frames the world: {why}")
+            }
             Follows::GameMaster => write!(
                 f,
                 "The window shows the game master's free camera (F10 returns to your character)."
@@ -448,6 +477,7 @@ pub struct Game {
     step: FixedStep,
     poses: Poses,
     view: ViewMode,
+    camera_mode: Option<CameraMode>,
     /// How far the player's weapon has moved to the sights, the lag of its look behind the
     /// view's, and what the aim button asked at the frame before ([`Game::held`]).
     aim: Aim,
@@ -483,8 +513,8 @@ pub struct Game {
     /// The pointer on the inventory screen (`game/inventory.rs`); whether it is open is the
     /// session's.
     inventory: inventory::InventoryScreen,
-    /// The pointer on the pause menu (`game/pause.rs`); whether it is open is the session's.
-    pause: pause::PauseMenu,
+    /// The pointer on the open menu (`game/menu.rs`); whether one is open is the session's.
+    menu: menu::Menu,
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
@@ -867,6 +897,7 @@ impl Game {
             step: FixedStep::new(DT),
             poses: Poses::default(),
             view: ViewMode::default(),
+            camera_mode: None,
             aim: Aim::HIP,
             sway: Sway::STILL,
             lag_deg: [0.0; 2],
@@ -882,7 +913,7 @@ impl Game {
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
-            pause: pause::PauseMenu::default(),
+            menu: menu::Menu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
@@ -1104,6 +1135,25 @@ impl Game {
         self.view
     }
 
+    /// Whether the window uses the player's first-person rig.
+    pub fn first_person_view(&self) -> bool {
+        self.view() == ViewMode::FirstPerson && self.world_scene_camera().is_none()
+    }
+
+    fn world_scene_camera(&self) -> Option<&WorldCamera> {
+        self.session()
+            .current_world()
+            .view
+            .camera
+            .as_ref()
+            .filter(|camera| {
+                matches!(
+                    camera.mode,
+                    CameraMode::Fixed | CameraMode::Follow | CameraMode::TopDown
+                )
+            })
+    }
+
     /// Whether the first person draws a crosshair: the rule of the world shown, read as it
     /// stands now (a `view.set` over a control line applies at once); not in the game master's
     /// camera, whose centre is no aim.
@@ -1132,15 +1182,15 @@ impl Game {
         self.audio.resume();
         let was_free = self.pointer_is_free();
         self.refresh_controls();
-        // The key a rebind of the pause menu waits for is bound and read by nothing else.
-        if self.pause_takes_key(input, pressed) {
+        // The key a rebind of the menu waits for is bound and read by nothing else.
+        if self.menu_takes_key(input, pressed) {
             return Some(Action::Release);
         }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
         self.inventory_button(input, pressed);
-        self.pause_button(input, pressed);
+        self.menu_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -1173,8 +1223,8 @@ impl Game {
             self.inventory_wheel(up);
             return self.acted();
         }
-        if self.pause_open() {
-            self.pause_wheel(up);
+        if self.menu_open() {
+            self.menu_wheel(up);
             return self.acted();
         }
         if self.map_open() {
@@ -1434,7 +1484,7 @@ impl Game {
                 None
             }
         });
-        for (bus, _) in gamecraft_project::pause_ui::MIXER {
+        for (bus, _) in gamecraft_project::menu::MIXER {
             let volume = saved
                 .as_ref()
                 .and_then(|v| v.get(bus))
@@ -1483,7 +1533,7 @@ impl Game {
     /// The player's volumes as the settings keep them.
     pub fn player_mix_text(&self) -> String {
         let session = self.host.session();
-        let volumes: serde_json::Map<String, Value> = gamecraft_project::pause_ui::MIXER
+        let volumes: serde_json::Map<String, Value> = gamecraft_project::menu::MIXER
             .iter()
             .map(|(bus, _)| ((*bus).to_owned(), json!(session.player_volume(bus))))
             .collect();
@@ -1592,14 +1642,14 @@ impl Game {
             // inventory screen.
             Some(Action::Release) => {
                 // Esc closes what is open, one thing at a time: the game master's camera or
-                // placing, the map, the inventory screen, the pause menu. With none of them
-                // open it opens the pause menu (`game/pause.rs`).
+                // placing, the map, the inventory screen, a menu. With none of them open it
+                // opens the pause menu (`game/menu.rs`).
                 let other = self.gm_camera().is_some() || self.map_open() || self.inventory_open();
                 self.gm_cancel();
                 self.map_cancel();
                 self.inventory_close();
-                if self.pause_open() || !other {
-                    self.pause_pressed();
+                if self.menu_open() || !other {
+                    self.menu_pressed();
                 }
             }
             Some(Action::Mute) => {
@@ -1612,6 +1662,10 @@ impl Game {
     /// F1, or the pad's select: the other view, where the world allows it. A world that
     /// forbids the third person stays in the first, and says why.
     fn toggle_view(&mut self) {
+        self.honour_the_view_rule();
+        if self.world_scene_camera().is_some() {
+            return;
+        }
         let other = self.view.toggled();
         if other == ViewMode::ThirdPerson && !self.third_person_allowed() {
             self.told.push(
@@ -1633,6 +1687,23 @@ impl Game {
     /// a control line) is honoured before a frame is drawn: the view is the first person from
     /// then on, and it is said.
     fn honour_the_view_rule(&mut self) {
+        let mode = self
+            .session()
+            .current_world()
+            .view
+            .camera
+            .as_ref()
+            .map(|camera| camera.mode);
+        if self.camera_mode != mode {
+            self.camera_mode = mode;
+            self.view = match mode {
+                Some(CameraMode::FirstPerson) => ViewMode::FirstPerson,
+                Some(CameraMode::ThirdPerson) => ViewMode::ThirdPerson,
+                _ => self
+                    .asked_view
+                    .unwrap_or(self.session().current_world().view.start),
+            };
+        }
         if self.view == ViewMode::ThirdPerson && !self.third_person_allowed() {
             self.view = ViewMode::FirstPerson;
             self.told.push(
@@ -1687,10 +1758,7 @@ impl Game {
     /// weapon's way here: that needs the eye ([`Game::held_from`]). Not in the game master's
     /// camera, whose eye is nobody's.
     pub fn held(&self) -> Option<Held> {
-        if self.view != ViewMode::FirstPerson
-            || self.player().is_none()
-            || self.gm_camera().is_some()
-        {
+        if !self.first_person_view() || self.player().is_none() || self.gm_camera().is_some() {
             return None;
         }
         let lying = self
@@ -2296,10 +2364,11 @@ impl Game {
         let session = self.session();
         let world = session.current_world();
         let alpha = self.step.alpha();
-        if let Some((entity, character)) = self
-            .player()
-            .and_then(|id| world.entity(id))
-            .and_then(|e| e.character().map(|c| (e, c)))
+        if self.world_scene_camera().is_none()
+            && let Some((entity, character)) = self
+                .player()
+                .and_then(|id| world.entity(id))
+                .and_then(|e| e.character().map(|c| (e, c)))
         {
             let pose = self.poses.at(entity.id, alpha).unwrap_or(Pose {
                 position: entity.position,
@@ -2315,7 +2384,7 @@ impl Game {
         let camera = match self.sight() {
             Sight::Free(camera) => camera,
             Sight::Frame(_) => self.camera(self.aspect.get()),
-            Sight::Follow { camera, .. } => camera,
+            Sight::Follow { camera, .. } | Sight::Configured { camera, .. } => camera.camera,
         };
         let (dx, _, dz) = (
             camera.target[0] - camera.position[0],
@@ -2531,12 +2600,12 @@ impl Game {
     /// boom at its interpolated pose; without a player (or with a camera that is not valid), a
     /// view of the whole world. [`Game::follows`] says which of the two, and why.
     pub fn camera(&self, aspect: f64) -> Camera {
-        self.camera_kicked(aspect, 0.0)
+        self.camera_kicked(aspect, 0.0).camera
     }
 
     /// [`Game::camera`] with a first-person view's pitch raised by `kick_deg` (the recoil of
     /// the player's latest shot).
-    pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> Camera {
+    pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> CameraView {
         self.aspect.set(aspect);
         // With reduced motion the player's shot does not kick the camera (the simulation's
         // aim is unchanged: it is the picture's).
@@ -2546,12 +2615,26 @@ impl Game {
             kick_deg
         };
         match self.sight_kicked(kick_deg) {
-            Sight::Follow { camera, .. } | Sight::Free(camera) => camera,
-            Sight::Frame(_) => Camera::framing(
-                self.session().current_world(),
-                self.session().current_heights(),
-                aspect,
-            ),
+            Sight::Follow { camera, .. } | Sight::Configured { camera, .. } => camera,
+            Sight::Free(camera) => camera.into(),
+            Sight::Frame(why) => {
+                let session = self.session();
+                let world = session.current_world();
+                let camera = Camera::framing(world, session.current_heights(), aspect);
+                if matches!(why, Follows::NoCharacter { .. } | Follows::Gone { .. })
+                    && let Some(settings) = &world.view.camera
+                    && let Ok(view) = CameraView::with_settings(
+                        Camera {
+                            fov_y_deg: self.fov_y_deg(),
+                            ..camera
+                        },
+                        settings,
+                    )
+                {
+                    return view;
+                }
+                camera.into()
+            }
         }
     }
 
@@ -2567,6 +2650,7 @@ impl Game {
                     .map_or_default(|e| e.name.clone()),
                 view: self.view,
             },
+            Sight::Configured { mode, target, .. } => Follows::Configured { mode, target },
             Sight::Free(_) => Follows::GameMaster,
             Sight::Frame(why) => why,
         }
@@ -2585,6 +2669,33 @@ impl Game {
         }
         let session = self.session();
         let world = session.current_world();
+        if let Some(settings) = self.world_scene_camera() {
+            let target = settings.resolve_target(world);
+            let camera = match target {
+                Some(entity) => {
+                    let pose = self.poses.at(entity.id, self.step.alpha());
+                    let (position, yaw) = pose
+                        .map_or((entity.position, entity.rotation_y_deg), |pose| {
+                            (pose.position, pose.yaw_deg)
+                        });
+                    CameraView::follow(settings, position, yaw, world.view.fov_y_deg)
+                }
+                None if settings.mode == CameraMode::Fixed => {
+                    CameraView::fixed(settings, world.view.fov_y_deg)
+                }
+                None => Err(gamecraft_render::RenderError::BadRequest(
+                    "camera.target does not name an entity in this world".into(),
+                )),
+            };
+            return match camera {
+                Ok(camera) => Sight::Configured {
+                    camera,
+                    mode: settings.mode,
+                    target: target.map(|entity| entity.id),
+                },
+                Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
+            };
+        }
         let heights = session.current_heights();
         let Some((entity, character)) = self
             .player()
@@ -2594,6 +2705,14 @@ impl Game {
             return Sight::Frame(self.why_nobody());
         };
         let camera = self.rig_for(entity, character, heights, kick_deg);
+        let mut view = match &world.view.camera {
+            Some(settings) => match CameraView::with_settings(camera, settings) {
+                Ok(view) => view,
+                Err(why) => return Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
+            },
+            None => CameraView::from(camera),
+        };
+        let camera = view.camera;
         // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
         // aim button held past a click narrows it further by what is carried
         // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
@@ -2616,10 +2735,11 @@ impl Game {
         } else {
             camera
         };
+        view.camera = camera;
         match camera.validate() {
             Ok(()) => Sight::Follow {
                 id: entity.id,
-                camera,
+                camera: view,
             },
             Err(why) => Sight::Frame(Follows::InvalidCamera {
                 id: entity.id,
@@ -2678,18 +2798,18 @@ impl Game {
         }
     }
 
-    /// The vertical field of view the player's camera starts from, degrees, in both views:
-    /// the player's own (`--fov`, `?fov=`; [`Game::set_fov`]), else the world's view rule as
-    /// it stands ([`gamecraft_world::View::fov_y_deg`]). What the aim and the focus narrow;
-    /// the game master's free camera has its own.
+    /// The base vertical field of view, degrees, before the aim and focus narrow it.
+    /// The game master's free camera has its own field of view.
     pub fn fov_y_deg(&self) -> f64 {
-        self.fov
-            .unwrap_or(self.session().current_world().view.fov_y_deg)
+        let view = &self.session().current_world().view;
+        match &view.camera {
+            Some(camera) => camera.fov_deg(view.fov_y_deg, self.fov),
+            None => self.fov.unwrap_or(view.fov_y_deg),
+        }
     }
 
     /// The player's own vertical field of view, degrees ([`crate::args::parse_fov`] reads
-    /// `--fov` and `?fov=`); `None` is the world's (`view.fov_y_deg`). Applied at the next
-    /// frame, in both views.
+    /// `--fov` and `?fov=`). Applied at the next frame in perspective player views.
     pub fn set_fov(&mut self, fov: Option<f64>) {
         self.fov = fov.filter(|degrees| degrees.is_finite());
     }
@@ -2772,6 +2892,19 @@ impl Game {
         world
     }
 
+    /// The entity the active camera keeps present in the rendered scene.
+    pub fn camera_target(&self) -> Option<EntityId> {
+        if self.gm_camera().is_some() {
+            return self.player();
+        }
+        match self.world_scene_camera() {
+            Some(settings) => settings
+                .resolve_target(self.session().current_world())
+                .map(|entity| entity.id),
+            None => self.player(),
+        }
+    }
+
     /// The character not to draw: the player in first person (the camera is inside it), by
     /// the rule every picture follows ([`gamecraft_automation::hidden_body`]). Everybody is
     /// drawn in the game master's camera.
@@ -2779,7 +2912,7 @@ impl Game {
         if self.gm_camera().is_some() {
             return None;
         }
-        gamecraft_automation::hidden_body(self.player(), self.view == ViewMode::FirstPerson)
+        gamecraft_automation::hidden_body(self.player(), self.first_person_view())
     }
 
     /// The height field of the world shown.
@@ -2959,6 +3092,10 @@ impl Game {
         self.view = self
             .asked_view
             .unwrap_or(self.host.session().current_world().view.start);
+        self.camera_mode = None;
+        if self.session().current_world().view.camera.is_some() {
+            self.honour_the_view_rule();
+        }
         self.seek_player();
         let yaw = self
             .player()
@@ -3043,9 +3180,9 @@ impl Game {
         if self.map_typing() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
-        // Over the inventory screen or the pause menu the character stands still and does
-        // not fire; the simulation runs on (`game/inventory.rs`, `game/pause.rs`).
-        if self.inventory_open() || self.pause_open() {
+        // Over the inventory screen or a menu the character stands still and does not fire;
+        // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
+        if self.inventory_open() || self.menu_open() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent

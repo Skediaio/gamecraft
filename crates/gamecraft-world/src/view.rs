@@ -5,29 +5,29 @@
 //! and forbids the third, a sandbox turns the game master on, and a mod changes it with the
 //! keys of its `world.json`.
 //!
-//! The window honours it and nothing else does: a picture (`view.render`, `gamecraft-cli
-//! render`) is taken from anywhere, whoever looks at the world, with the field of view it is
-//! given.
+//! The world may also supply a camera recipe for the window and pictures.
+//! Pictures with an explicit position and target use the request's field of view.
 
-use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{VIEW_FOV_MAX_DEG, VIEW_FOV_MIN_DEG};
+use crate::{WorldCamera, WorldError};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fmt;
 
 /// The fields of a `view` object, as a file spells them.
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "start",
     "third_person",
     "crosshair",
     "game_master",
     "hud_profiles",
     "fov_y_deg",
+    "camera",
 ];
 /// What a wrong `view` object is told the keys are.
 const KEY_NAMES: &str =
-    "`start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `fov_y_deg`";
+    "`start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`";
 /// Longest excerpt of a wrong value quoted in an error, in characters.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -132,10 +132,13 @@ pub struct View {
     pub hud_profiles: Vec<String>,
     /// The vertical field of view of the player's camera in a window, degrees, 30 to 120: the
     /// base the aim and the focus narrow (`docs/design/held-weapon.md`). Default
-    /// [`VIEW_FOV_DEFAULT_DEG`]. A picture takes the field of view it is given, whatever this
-    /// says.
+    /// [`VIEW_FOV_DEFAULT_DEG`]. A world camera recipe can supply its own perspective field
+    /// of view.
     #[serde(skip_serializing_if = "is_default_fov")]
     pub fov_y_deg: f64,
+    /// Camera recipe for the world. The usual player camera and framing apply when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<WorldCamera>,
 }
 
 /// Most profiles `view.hud_profiles` lists.
@@ -180,6 +183,7 @@ impl Default for View {
             game_master: false,
             hud_profiles: Vec::new(),
             fov_y_deg: VIEW_FOV_DEFAULT_DEG,
+            camera: None,
         }
     }
 }
@@ -214,12 +218,25 @@ impl View {
     }
 
     /// The view of a `view` object as a file or a command gives it: an object whose keys are
-    /// `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` and `fov_y_deg`,
+    /// `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`,
     /// each left out being the default. A key that is
     /// `null` counts as left out too: that is how a project's `world.json` removes a key a pack
     /// it is layered over set (a JSON merge patch). The rule of [`View::validate`] is not
     /// checked here. The error names the field and what is allowed.
     pub fn read(value: &Value) -> Result<View, String> {
+        Self::read_with_camera(value, WorldCamera::read)
+    }
+
+    /// Check the keys and types of the view in an individual project layer. Validate
+    /// camera field combinations after merging the layers into a complete document.
+    pub fn validate_patch(value: &Value) -> Result<(), String> {
+        Self::read_with_camera(value, WorldCamera::read_fields).map(drop)
+    }
+
+    fn read_with_camera(
+        value: &Value,
+        read_camera: fn(&Value) -> Result<WorldCamera, String>,
+    ) -> Result<View, String> {
         // What a merge patch removes is not there.
         let given = |key: &str| object_get(value, key).filter(|v| !v.is_null());
         let excerpt = |v: &Value| {
@@ -318,11 +335,11 @@ impl View {
             }
             view.fov_y_deg = degrees;
         }
+        view.camera = given("camera").map(read_camera).transpose()?;
         Ok(view)
     }
 
-    /// Checks the rule: a world that forbids the third person starts in the first, and its field
-    /// of view is one a camera can have.
+    /// Checks the starting view rule, field of view and any stored camera recipe.
     pub fn validate(&self) -> Result<(), WorldError> {
         if !self.allows(self.start) {
             return Err(Ctx::WORLD.invalid(
@@ -338,7 +355,11 @@ impl View {
             VIEW_FOV_MIN_DEG,
             VIEW_FOV_MAX_DEG,
             " degrees",
-        )
+        )?;
+        if let Some(camera) = &self.camera {
+            camera.validate()?;
+        }
+        Ok(())
     }
 
     /// Whether the view leaves the field of view at its default, which no file writes and no

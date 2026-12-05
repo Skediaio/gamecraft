@@ -561,6 +561,19 @@ fn read_pack(
             budget,
         )?;
     }
+    // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
+    for name in json_files(&dir.join(gamecraft_project::menu::MENUS_DIR))? {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::menu::MAX_MENU_BYTES as u64),
+            &gamecraft_project::menu::menu_path(id),
+            &mut source,
+            budget,
+        )?;
+    }
     read_pack_rest(dir, &mut source, budget, cap, worlds)?;
     Ok((source, manifest))
 }
@@ -1419,6 +1432,17 @@ impl Host {
         Ok(report)
     }
 
+    /// Every button of the project's menus that sends a `command` names one this engine or
+    /// host has: a menu is refused as a whole, naming its file and the button.
+    fn check_menu_commands(&self, project: &Project) -> Result<(), String> {
+        project
+            .menu_catalog()
+            .check_commands(&|id| {
+                self.session.spec(id).is_some() || crate::commands::find_host_spec(id).is_some()
+            })
+            .map_err(|e| e.to_string())
+    }
+
     /// Makes the loaded project and its world the open project and the document; the
     /// terrain is built with the tile cache. Returns the index's report and the terrain's,
     /// and adds to `timings` the milliseconds of each phase since the one before (`assets`:
@@ -1444,6 +1468,7 @@ impl Host {
         self.session
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());
+        self.session.set_menus(project.menu_catalog());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_model_bounds(crate::assets::bounds(&assets));
@@ -1682,6 +1707,7 @@ impl Host {
         timings.insert("packs".into(), lap(&mut clock));
         let (project, loaded) =
             Project::load_cells(&root, &packs, world, cells.as_ref()).map_err(|e| e.to_string())?;
+        self.check_menu_commands(&project)?;
         timings.insert("cells".into(), lap(&mut clock));
         warnings.extend(project.warnings().iter().cloned());
         let far_levels_dir = crate::far_cache::cache_dir(&dir, project.world());
@@ -1950,6 +1976,9 @@ impl Host {
                 .map(|loaded| (packs, controls, loaded))
                 .map_err(|e| e.to_string())
         });
+        if let Ok((_, _, loaded)) = &reopened {
+            self.check_menu_commands(&loaded.0)?;
+        }
         let (sources, project, loaded) = match reopened {
             Ok((packs, controls, done)) => {
                 self.controls.set_pack(controls);

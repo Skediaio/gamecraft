@@ -97,11 +97,11 @@ mod light;
 pub mod locomotion;
 pub mod map;
 pub mod marks;
+pub mod menu;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;
 pub mod parts;
-pub mod pause;
 mod plants;
 pub mod playback;
 pub mod pose;
@@ -126,7 +126,7 @@ use std::fmt;
 
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
-pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
+pub use camera::{Camera, CameraView, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
 pub use effects::{Effects, Impact, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
 pub use held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, WALK_SWAY_DEG, bob_m,
@@ -235,6 +235,11 @@ impl PictureRequest {
     /// Checks the size, the clock and the camera; the error names the field, the value and
     /// what is allowed.
     pub fn validate(&self) -> Result<(), RenderError> {
+        self.validate_options()?;
+        self.camera.validate()
+    }
+
+    pub(crate) fn validate_options(&self) -> Result<(), RenderError> {
         for (name, value, max) in [
             ("width", self.width, PICTURE_MAX_WIDTH),
             ("height", self.height, PICTURE_MAX_HEIGHT),
@@ -260,7 +265,7 @@ impl PictureRequest {
                  stops; use for example -1"
             )));
         }
-        self.camera.validate()
+        Ok(())
     }
 }
 

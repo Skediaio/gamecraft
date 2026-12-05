@@ -164,6 +164,11 @@ impl<'a> Params<'a> {
         self.numbers::<2>(name, "[x, z]")
     }
 
+    /// `[least, most]`: two finite numbers (their order is the caller's to check).
+    pub fn pair(&self, name: &str) -> Result<Option<[f64; 2]>, CommandError> {
+        self.numbers::<2>(name, "[least, most]")
+    }
+
     /// `[r, g, b]`: three finite numbers (their range is the caller's to check).
     pub fn rgb(&self, name: &str) -> Result<Option<[f64; 3]>, CommandError> {
         self.numbers::<3>(name, "[r, g, b]")

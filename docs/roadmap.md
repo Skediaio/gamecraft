@@ -23,7 +23,7 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built on branches not yet merged; then M4's joints and vehicles (its queries and collision
+   built on branches not yet merged; then M4's vehicles (its joints, queries and collision
    layers are done).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
@@ -44,13 +44,13 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 6 done (step 6, queries and collision layers, 2026-12-05) | joints (7), vehicles (8), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05) | vehicles (8, in progress), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05) built | cover from vegetation, swimming and doors |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
 | M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings (2026-12-05) done | interface from scripts (in progress), action labels cut short at 150 %, pack fonts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -66,9 +66,9 @@ found these gaps, now part of the milestones named:
   stays required for every asset. `asset.credits` keeps its credit lines and lists every other
   licence under `other`. This repository's own records are checked by a test to be CC0-1.0,
   CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
-- **2D** (*Versatile engine*): a view camera with an orthographic projection as data (today
-  only the shadows use one), sprites in the world and tile maps (today sprites are only quads
-  over the screen), drawn by VisionCraft.
+- **2D** (*Versatile engine*): cameras as data are done (2026-12-04), including orthographic,
+  fixed side and top-down follow views ([world cameras](design/camera.md)). Sprites in the
+  world and tile maps still need VisionCraft support.
 - **Effects** (M3): particles (smoke, dust, sparks, splashes) as data, drawn by VisionCraft.
 - **Debug drawing** (M1, done 2026-12-04): session annotations shown in the window and in
   `view.render`, including optional overlays for raycasts and navigation paths
@@ -795,7 +795,19 @@ runs, `query.raycast` meets the rigid bodies and the characters, `query.shape_ca
 box, a sphere or a capsule, `query.overlap` lists what a placed shape overlaps, and
 `query.contacts` says what touches a body; each takes `layers` except the last. A body with
 `events: true` raises a `hit` event when a contact begins. In a world nothing moves in the
-queries answer from the document's own shapes. No pinned hash moved. Next are joints.
+queries answer from the document's own shapes. No pinned hash moved.
+
+Step 7, joints, is done (2026-12-04). A joint is a component, document data beside the `body`
+it needs: `fixed`, `revolute` (with limits and a motor), `prismatic`, `spherical` (a cone) and
+`distance` (a rope has no minimum), from an entity to another or to the world, with an anchor
+in each. `joint.add`, `joint.set` and `joint.remove` edit it and the running world takes the
+change over from the next tick; `joint.inspect` reads a joint's angle, offset, swing, length
+and the force and torque it carries. A joint is made where the bodies stand, so nothing snaps,
+and what a hinge measures stays from one change to the next while its anchor, axis and other
+do. `docs/design/physics.md`, *Joints*. The `joints-hinge-rope-chain` scenario (a door on a
+hinge pushed open at its limit, a pendulum on a rope, a chain of three boxes, a `joint.set`
+while it plays) is pinned natively and compared in wasm; no earlier pinned hash moved. A
+motor-driven hinge matches its closed form to a tenth of a degree. Next are vehicles.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
@@ -1602,8 +1614,8 @@ Later examples, each for what the first five do not test (the order follows the 
 10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
     seasons. Tests many agents at once, long sessions, and saving and resuming.
 
-What they need beyond the milestones, built for them: cameras as data (orthographic, top-down,
-side), 2D sprites and tile maps (drawn by VisionCraft, which gets the feature first),
+Cameras as data (orthographic, top-down and side) are done (2026-12-04). What the examples
+still need beyond the milestones: 2D sprites and tile maps (drawn by VisionCraft),
 interface from scripts, and audio playback (with M8). The examples that exist,
 `examples/lantern` and `examples/skirmish` (*Prototypes*, above), stay and keep their hashes.
 An editor and the game-master mode as an extension are under *Extensions*.
