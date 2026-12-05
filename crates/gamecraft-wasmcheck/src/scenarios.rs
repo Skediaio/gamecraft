@@ -3832,6 +3832,367 @@ pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Down, revive and die (`docs/design/ballistics.md`, *Down, revive and die*): two soldiers
+/// whose `health` has its `incapacitation` block on (ten seconds, back with three tenths) are
+/// shot down in the first tick, one with a thigh that bleeds; a medic within reach puts a
+/// tourniquet on it (the clock stops: it is stabilised), takes it off (the clock runs again),
+/// heals it (the blood back, the clock bought again) and revives it (up with 30 of 100); the
+/// other is left alone and dies of its clock. The hash after each, every event's text and the
+/// `sim.state` of the revived and the dead: the same natively and in wasm.
+pub fn revive_downed(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("revive-downed", 45);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let round = |damage_per_joule: f64, height_m: f64| Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.2),
+        muzzle_height_m: height_m,
+        ..Launcher::default()
+    };
+    // The gun that opens the thigh and costs no health; the guns that bring a body of 100
+    // down at once, one on each soldier's line.
+    for (name, at, launcher) in [
+        ("WoundGun", [0.105, 0.0, 0.0], round(0.0, 0.4)),
+        ("Gun", [0.0, 0.0, 0.0], round(0.1, 1.0)),
+        ("GunTwo", [5.0, 0.0, 0.0], round(0.1, 1.0)),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher)],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))?;
+    }
+    let block = gamecraft_world::Incapacitation {
+        enabled: true,
+        bleed_out_s: 10.0,
+        revive_health: 0.3,
+        die_above_damage: None,
+    };
+    let health = gamecraft_world::Health {
+        max: 100.0,
+        current: 100.0,
+        incapacitation: Some(block),
+        ..gamecraft_world::Health::default()
+    };
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        bleed_ml_per_min: Some(200.0),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(health.clone()),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .add_entity(EntityDraft {
+            name: "Second".to_string(),
+            position: [5.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(health),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Second is not placed: {e}"))?;
+    let items: [(&str, gamecraft_world::Treatment); 3] = [
+        (
+            "Tourniquet",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Tourniquet,
+                applies_to: Some(vec![gamecraft_world::TreatSite::Limb]),
+                duration_s: 2.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: None,
+                blood_ml_per_s: None,
+                up_to: None,
+                revive_health: None,
+            },
+        ),
+        (
+            "Medkit",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Heal,
+                applies_to: None,
+                duration_s: 10.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: Some(10.0),
+                blood_ml_per_s: Some(100.0),
+                up_to: Some(0.75),
+                revive_health: None,
+            },
+        ),
+        (
+            "Reviver",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Revive,
+                applies_to: None,
+                duration_s: 6.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: None,
+                blood_ml_per_s: None,
+                up_to: None,
+                revive_health: None,
+            },
+        ),
+    ];
+    let mut carried: Vec<EntityId> = Vec::new();
+    for (name, treatment) in &items {
+        carried.push(
+            world
+                .add_entity(EntityDraft {
+                    name: (*name).to_string(),
+                    position: [20.0, 0.0, 20.0],
+                    components: vec![
+                        Component::Item(gamecraft_world::Item::default()),
+                        Component::Treatment(treatment.clone()),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .map_err(|e| format!("{name} is not placed: {e}"))?,
+        );
+    }
+    let medic = world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::Container(gamecraft_world::Container {
+                    slots: vec![gamecraft_world::Slot::named("kit")],
+                    ..gamecraft_world::Container::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    for item in &carried {
+        world
+            .stow(*item, medic, "kit")
+            .map_err(|e| format!("the kit is not stowed: {e}"))?;
+    }
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    // A treatment asked for, then `ticks` stepped with every event kept and the hash marked.
+    let treat = |play: &mut Play,
+                 events: &mut Vec<String>,
+                 label: &str,
+                 treat: Value,
+                 ticks: u64|
+     -> Result<(), String> {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Medic", "treat": treat}),
+        )?;
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": ticks, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        play.mark(label)
+    };
+    // One character of the state by name.
+    let listed = |play: &mut Play, name: &str| -> Result<Value, String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|cs| cs.iter().find(|c| c["name"] == name).cloned())
+            .ok_or_else(|| format!("{name} is not listed"))
+    };
+    // The three rounds go in tick 0 and land in tick 1: the thigh opens, both go down.
+    for gun in ["WoundGun", "Gun", "GunTwo"] {
+        run(&mut play.session, "sim.fire", &json!({"entity": gun}))?;
+    }
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    for event in answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        events.push(event.to_string());
+    }
+    play.mark("down and alive")?;
+    // Down and alive, on the clock: dead at the start of tick 601 without help.
+    for name in ["Target", "Second"] {
+        let c = listed(&mut play, name)?;
+        let clock = (
+            c.get("down_since_tick").and_then(Value::as_u64),
+            c.get("down_dies_in_s").and_then(Value::as_f64),
+            c.get("health")
+                .and_then(|h| h.get("down"))
+                .and_then(Value::as_bool),
+        );
+        if clock != (Some(1), Some(10.0), Some(true)) || c.get("downed_by").is_none() {
+            return Err(format!("{name} is not down and alive on its clock: {c}"));
+        }
+    }
+    // A tourniquet on the thigh (2 s): nothing bleeds, the clock stops. Taken off again in
+    // 5 s: the thigh bleeds, the clock runs from there. A medkit: the blood it lost back in
+    // less than half a second, done then, the clock bought again. A revive (6 s): up with 30
+    // of 100.
+    treat(
+        &mut play,
+        &mut events,
+        "tourniquet on",
+        json!({"target": "Target", "zone": "leg_right", "item": "Tourniquet"}),
+        120,
+    )?;
+    let c = listed(&mut play, "Target")?;
+    if c.get("down_dies_in_s").is_some_and(|v| !v.is_null()) {
+        return Err(format!("the tourniquet did not stop the clock: {c}"));
+    }
+    treat(
+        &mut play,
+        &mut events,
+        "tourniquet off",
+        json!({"target": "Target", "zone": "leg_right", "kind": "tourniquet",
+               "duration_s": 5, "remove": true}),
+        300,
+    )?;
+    let c = listed(&mut play, "Target")?;
+    if c.get("down_dies_in_s").and_then(Value::as_f64) != Some(10.0) {
+        return Err(format!("the clock does not run again: {c}"));
+    }
+    treat(
+        &mut play,
+        &mut events,
+        "healed",
+        json!({"target": "Target", "item": "Medkit"}),
+        30,
+    )?;
+    treat(
+        &mut play,
+        &mut events,
+        "revived",
+        json!({"target": "Target", "item": "Reviver"}),
+        360,
+    )?;
+    let c = listed(&mut play, "Target")?;
+    if c.get("health")
+        .and_then(|h| h.get("current"))
+        .and_then(Value::as_f64)
+        != Some(30.0)
+        || c.get("down_since_tick").is_some()
+    {
+        return Err(format!("Target is not revived: {c}"));
+    }
+    // On past every clock: the Second died of its own in tick 601.
+    play.step(600)?;
+    play.mark("the second died")?;
+    let second = listed(&mut play, "Second")?;
+    if second.get("died") != Some(&json!({"tick": 601, "cause": "clock"})) {
+        return Err(format!("Second did not die of its clock: {second}"));
+    }
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            [
+                "down",
+                "died",
+                "revived",
+                "treating",
+                "treated",
+                "treatment_dropped",
+                "treatment_interrupted",
+            ]
+            .iter()
+            .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+            .map(|k| (*k).to_string())
+        })
+        .collect();
+    let told = [
+        "down", "down", "treating", "treated", "treating", "treated", "treating", "treated",
+        "treating", "died", "treated", "revived",
+    ];
+    if story != told {
+        return Err(format!(
+            "the play did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let revived = events
+        .iter()
+        .find(|e| e.contains("\"event\":\"revived\""))
+        .ok_or("no `revived` event")?;
+    // (The heal is done when the blood it lost is back: by tick 451, half a second on.)
+    if !revived.contains("\"health\":30.0") || !revived.contains("\"tick\":811") {
+        return Err(format!("the revive is not as told: {revived}"));
+    }
+    let died = events
+        .iter()
+        .find(|e| e.contains("\"event\":\"died\""))
+        .ok_or("no `died` event")?;
+    if !died.contains("\"cause\":\"clock\"") || !died.contains("\"tick\":601") {
+        return Err(format!("the death is not as told: {died}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push((
+        "the revived and the dead".to_owned(),
+        hash_text(&format!("{c}{second}")),
+    ));
+    Ok(())
+}
+
 /// A tick script counts every tick and uses its count to place a marker every three ticks.
 pub fn tick_scripts(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(World::new("tick-scripts", 34));
