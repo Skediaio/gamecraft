@@ -201,6 +201,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "roll_deg": e.roll_deg,
                 "velocity": body.velocity,
                 "grounded": body.grounded,
+                "off_ground_ticks": body.off_ground_ticks,
                 "water_depth_m": sim.water_depth(e.id),
                 "health": health_json(e),
                 "behaviour": behaviour_json(sim, e.id),

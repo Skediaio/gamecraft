@@ -41,7 +41,9 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   `cylinder` with a `size` `[x, y, z]`, a `color` `[r, g, b]` and `solid`), `plant` (a `species`
   of the plant library, a `seed`, a `growth` 0 to 1) and `character` (a body that input moves:
   `height_m`, `radius_m`, `walk_speed_mps` 1.6, `run_speed_mps` 5, `jump_speed_mps`,
-  `max_slope_deg`; `can` and `max_drop_m` say which off-mesh links it crosses: *Navigation*).
+  `max_slope_deg`; an optional `jump` block makes it a platformer's jump (a grace after an
+  edge, other gravities for a rise let go and for a fall: `design/falls.md`, *A platformer's
+  jump*); `can` and `max_drop_m` say which off-mesh links it crosses: *Navigation*).
   Fields left out take their defaults. Later pages add `model`, `road`, `water`, `cable` (a wire
   hanging between two entities: `design/cables.md`), `nav_link` (a ladder or a vault for the
   navigation mesh) and the components of play below. A camera is world data too: `entity.add

@@ -18,6 +18,7 @@ mod held_view;
 mod hit_zones;
 mod instance;
 mod joint;
+mod jump;
 mod layer;
 mod materials;
 mod mixer;

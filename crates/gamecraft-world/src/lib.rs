@@ -103,6 +103,7 @@ pub mod held_view;
 mod instance;
 pub mod inventory;
 pub mod joint;
+pub mod jump;
 pub mod layers;
 pub mod limits;
 mod material;
@@ -194,6 +195,7 @@ pub use inventory::{
     Slot, expand_pattern, is_tag,
 };
 pub use joint::{Joint, JointKind, JointMotor};
+pub use jump::Jump;
 pub use layers::{
     Collision, DEFAULT_LAYER, EVERY_LAYER, LayerMasks, LayerTable, Layers, MAX_COLLIDES_WITH,
     MAX_LAYER_NAME_CHARS, MAX_LAYERS, is_collision_layer,

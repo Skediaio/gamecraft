@@ -79,7 +79,9 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let body = session
         .live()
         .and_then(|sim| sim.body(id))
-        .map(|b| json!({"velocity": b.velocity, "grounded": b.grounded}));
+        .map(|b| {
+            json!({"velocity": b.velocity, "grounded": b.grounded, "off_ground_ticks": b.off_ground_ticks})
+        });
     let input = match session.live().and_then(|sim| sim.input(id)) {
         Some(i) => serde_json::to_value(i).map_err(failed)?,
         None => Value::Null,

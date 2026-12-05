@@ -97,6 +97,48 @@ of `sim.step`.
   the state hash every second for three seconds, the `fall` and `down` events and the health at
   the end hashed as JSON: the same bits natively and in the browser.
 
+## A platformer's jump
+
+Built 2026-12-05 for the platformer example (`examples/skyllop`, *Versatile engine*). A
+character jumps as it always did: a grounded character with `jump` gets `jump_speed_mps`
+upwards, under the world's gravity, and `jump` held jumps again whenever it stands. For a game
+of running and leaping that is not enough: a press a moment after the edge is a fall, a tap
+and a held button jump alike, and a floaty fall slows the game down. So a `character` may carry
+a **`jump` block**, data of the pack, and nothing else changes:
+
+| Field | Allowed values | Left out |
+|---|---|---|
+| `coyote_ticks` | 0 to 60 | 0: a jump only while grounded |
+| `rise_gravity_mps2` | 0.1 to 200 | the world's gravity (9.81) |
+| `fall_gravity_mps2` | 0.1 to 200 | the world's gravity |
+
+- **The grace** (`coyote_ticks`, *coyote time*): a press of `jump` within that many ticks after
+  the feet left the ground by walking off an edge still jumps, once; a jump spends the grace,
+  so it is never a second jump in the air. The simulation counts the ticks off the ground for a
+  character that has a grace (`gamecraft_sim::Body::off_ground_ticks`); the count is 0 on the
+  ground and is part of the state hash only while it is not 0.
+- **A rise let go**: while the body rises with the button not held it slows by
+  `rise_gravity_mps2`; with the button held it rises under the world's gravity, as any jump
+  does. So a tap is a short hop and a held button the whole jump, and how high depends on when
+  the player lets go.
+- **A fall**: while the body falls it speeds up by `fall_gravity_mps2`. A fall faster than the
+  rise is the usual tuning of a platformer: the jump reads as one arc, and the character is
+  back on its feet sooner.
+
+**Nothing counts without the block.** A character without it, with an empty block, or with
+gravities alone (no grace) moves as it did before, to the bit, and its state hash is the one it
+always had: the grace's count exists only for a character with a grace above 0, and a gravity
+left out is the world's own number in the same operation.
+
+**Closed forms** (`crates/gamecraft-sim/tests/it/jump.rs`). The movement is semi-implicit Euler
+(the velocity first), so after `k` ticks of a held jump `v_k = v0 - k g dt` and the height is
+`dt (k v0 - g dt k (k+1) / 2)`; the rise ends at the last `k` with `v_k` above 0, and the jump
+lands on the first tick where the place is not above the ground (`2 v0 / (g dt) - 1`, rounded
+up). A fall from rest of `h` metres under `g_f` lands after the first `j` with
+`h - g_f dt² j (j+1) / 2` not above 0. The tests hold the simulation to these, a tap below
+four tenths of the held jump, the fall under its own gravity shorter than under the world's,
+and a press `coyote_ticks - 1` ticks after the edge a jump, `coyote_ticks` ticks after it none.
+
 ## Open
 
 - **Hit zones.** When a character has hit zones (plates, tissue; `ballistics.md`, the
