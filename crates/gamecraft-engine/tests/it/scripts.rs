@@ -224,3 +224,48 @@ fn scripts_schedule_their_own_time_events() {
         Some(&VarValue::Number(1.0))
     );
 }
+
+/// The language a rule needs to pack state into numbers and name variables by index: texts
+/// join with `+` and `+=`, `text()` turns a number into a text, `whole()` a variable's
+/// number into a whole one, and an array's slot is written through its index.
+#[test]
+fn scripts_join_texts_name_variables_by_index_and_write_an_array_slot() {
+    let mut session = flat_session(11);
+    run(&mut session, "var.set", json!({"name": "r3", "value": 123}));
+    run(&mut session, "var.set", json!({"name": "r4", "value": 7}));
+    run(
+        &mut session,
+        "script.add",
+        json!({
+            "id": "digits",
+            "when": {"event": "tick", "period_ticks": 1},
+            "source": r#"
+                let cells = [0, 0, 0];
+                for y in 3..5 {
+                    let name = "r" + text(y);
+                    let row = whole(variable(name));
+                    cells[y - 3] = row % 10;
+                }
+                cells[0] = cells[0] + 100;
+                let said = "sum ";
+                said += text(cells[0] + cells[1]);
+                emit("var.set", #{name: "read", value: cells[0] + cells[1]});
+                emit("var.set", #{name: "said", value: said});
+            "#
+        }),
+    );
+    run(&mut session, "sim.start", json!({}));
+    let step = run(&mut session, "sim.step", json!({"ticks": 1}));
+    assert_eq!(step["tick"], json!(1), "{step}");
+    let state = run(&mut session, "sim.state", json!({}));
+    assert!(
+        state["trigger_errors"].as_array().unwrap().is_empty(),
+        "{state}"
+    );
+    let vars = &session.current_world().vars;
+    assert_eq!(
+        vars.get("read"),
+        Some(&VarValue::Number(123.0 % 10.0 + 100.0 + 7.0))
+    );
+    assert_eq!(vars.get("said"), Some(&VarValue::Text("sum 110".into())));
+}
