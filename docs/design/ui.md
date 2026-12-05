@@ -188,8 +188,21 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
   over it (`refusal`) and its buttons. A column's `width` is its share of the panel (0.05 to 1;
   equal shares when left out).
 - Every word is a **key** (`design/locale.md`), in `{"key": "..."}`; a `text` item's key may
-  take plain `args`. A file is at most 64 KiB, a pack gives at most 16 menus, a list at most
-  64 rows.
+  take `args`, each a plain value or `{"bind": "var.<name>"}` (the world variable's value at
+  the time, `null` until it exists: a score on a game-over screen). A file is at most 64 KiB,
+  a pack gives at most 16 menus, a list at most 64 rows.
+- A menu may say **`pause`** (`true`): while it is open the game waits. The session has no
+  pause of its own (a host asked for a tick gets one); the window holds its ticks until the
+  menu closes, as for its Escape menu.
+- A menu may say **`opens`**, a condition as a trigger's `if` reads it (`{var, op, value}`,
+  `{objective, status}`, `{all: [...]}`, `{any: [...]}` or `{expr: "..."}`): the menu shows
+  itself while it holds. After every command, and before the window steps or draws, the
+  session brings the menus in line with the world: the first menu whose condition holds is
+  opened when no menu is open, and the open menu is closed when its condition no longer holds
+  (a start screen the game left, a game-over screen played away from). A condition that fails
+  to read holds nothing. A pack's script opens its screens with one `var.set`
+  (`examples/stackfall`: `phase` 0 is the start screen, 2 the game-over screen, 3 the won
+  screen; the pause menu has no condition and is opened by Escape).
 - An item's `id` is left out when no row need be found by it: it is then its kind and its
   place in the screen (`button2`, `text0`). A `heading` (a key) is a band in small capitals
   over the item; `space` (0 to 8 capitals) is the gap before it instead of the layout's.
@@ -215,6 +228,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `volume` | `bus`, `volume` | `audio.player.set` |
 | `scroll` | `by` | Moves the lists by so many rows |
 | `quit` | | Asks the window to close |
+| `restart` | | Asks the game to play again from the document: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
 
 **Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
 of the same id replaces one in its place, and a pack's own ids come after them. Every `open`
@@ -244,7 +258,8 @@ their screens and the pack each came from; `menu.get {id}` a menu as its file wr
 naming the field; `ui.open {menu, screen?}` opens one (`ui.open {screen: "pause"}` still opens
 the pause menu, `{screen: "inventory"}` the inventory screen); `ui.state` answers `menu` with
 the screen; `ui.act` takes the operations above; `view.render {ui: "<id>"}` draws a picture
-with that menu over it, open or not.
+with that menu over it, open or not; `menu.list` says of each menu whether it pauses
+(`pause`) and what opens it (`opens`).
 
 **The engine's menus.** `start`: Play (`resume`), Settings (`open settings`) and Quit. `pause`:
 the pause menu below, at its screen `pause`. `settings`: the pause menu's settings column and
