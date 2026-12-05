@@ -420,6 +420,21 @@ pub const JUMP_GRAVITY_MAX_MPS2: f64 = 200.0;
 /// Smallest gravity of a character's jump, metres per second squared: a moon's (1.6) is
 /// above it, and nothing hangs forever.
 pub const JUMP_GRAVITY_MIN_MPS2: f64 = 0.1;
+/// The time a door takes to swing when its component gives none, seconds.
+pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
+/// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes
+/// three ticks, so the panel is never in two places at once for whoever meets it.
+pub const DOOR_OPEN_S_MIN: f64 = 0.05;
+/// Most time a door takes to swing, seconds: a minute is a door that does not move.
+pub const DOOR_OPEN_S_MAX: f64 = 60.0;
+/// How far a door swings when its component gives none, degrees: a quarter turn.
+pub const DOOR_SWING_DEFAULT_DEG: f64 = 90.0;
+/// Furthest a door swings (`door.swing_deg`), degrees either way: half a turn, back into
+/// its own frame.
+pub const DOOR_SWING_MAX_DEG: f64 = 180.0;
+/// How far from a character a door is worked (its panel's nearest point), metres: as far as
+/// an `interactable`'s default reach. A door is one without the component.
+pub const DOOR_REACH_M: f64 = 2.0;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).
@@ -510,6 +525,22 @@ pub const VEHICLE_ROLLING_RESISTANCE_DEFAULT: f64 = 0.015;
 pub const VEHICLE_DRAG_DEFAULT: f64 = 0.5;
 /// Largest drag of a vehicle, the same units.
 pub const VEHICLE_DRAG_MAX: f64 = 1.0e4;
+/// Most seats a vehicle has (`docs/design/physics.md`, *Seats*): each is a place a character
+/// sits while the vehicle moves.
+pub const VEHICLE_SEATS_MAX: usize = 16;
+/// How far from a seat a character enters it, metres, when the vehicle's component gives no
+/// reach: the distance from the character to the seat's place.
+pub const VEHICLE_ENTER_REACH_DEFAULT_M: f64 = 3.0;
+/// Largest reach of a vehicle's seats, metres (as far as an interactable's).
+pub const VEHICLE_ENTER_REACH_MAX_M: f64 = INTERACT_REACH_MAX_M;
+/// The prompt a vehicle shows when its component gives none, while a character reaches a
+/// free seat of it.
+pub const VEHICLE_ENTER_PROMPT_DEFAULT: &str = "Get in";
+/// The role of a seat the component gives none: a passenger's. `driver` and `gunner` are the
+/// other two the engine understands; any other text is a pack's own.
+pub const SEAT_ROLE_DEFAULT: &str = "passenger";
+/// Most characters in the role of a seat.
+pub const SEAT_ROLE_MAX_CHARS: usize = 32;
 
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).

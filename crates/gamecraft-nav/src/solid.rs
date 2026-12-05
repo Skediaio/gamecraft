@@ -66,6 +66,49 @@ impl Footprint {
         }
     }
 
+    /// Whether the footprint meets the axis-aligned square of half width `half` centred on
+    /// (`x`, `z`): a column of the raster, for a solid too thin to hold the centre of any
+    /// (a door's panel). Touching counts as meeting.
+    pub fn meets_square(self, x: f64, z: f64, half: f64) -> bool {
+        if !(x.is_finite() && z.is_finite() && half.is_finite()) || half < 0.0 {
+            return false;
+        }
+        match self {
+            Footprint::Rect {
+                cx,
+                cz,
+                hx,
+                hz,
+                sin,
+                cos,
+            } => {
+                if !(cx.is_finite() && cz.is_finite() && hx.is_finite() && hz.is_finite())
+                    || hx < 0.0
+                    || hz < 0.0
+                {
+                    return false;
+                }
+                let (dx, dz) = (cx - x, cz - z);
+                // Separating axes: the world's, then the rectangle's own (turned by `sin` and
+                // `cos` about +Y, as `contains` turns a point into its frame).
+                let (abs_sin, abs_cos) = (sin.abs(), cos.abs());
+                (dx.abs() <= hx * abs_cos + hz * abs_sin + half)
+                    && (dz.abs() <= hx * abs_sin + hz * abs_cos + half)
+                    && ((dx * cos + dz * sin).abs() <= hx + half * (abs_cos + abs_sin))
+                    && ((-dx * sin + dz * cos).abs() <= hz + half * (abs_sin + abs_cos))
+            }
+            Footprint::Circle { cx, cz, r } => {
+                if !r.is_finite() || r < 0.0 || !(cx.is_finite() && cz.is_finite()) {
+                    return false;
+                }
+                // The nearest point of the square to the centre.
+                let (nx, nz) = (cx.clamp(x - half, x + half), cz.clamp(z - half, z + half));
+                let (ex, ez) = (cx - nx, cz - nz);
+                ex * ex + ez * ez <= r * r
+            }
+        }
+    }
+
     /// The smallest box around the footprint, `(min [x, z], max [x, z])`; infinite where the
     /// footprint is not usable.
     pub fn bounds(self) -> ([f64; 2], [f64; 2]) {

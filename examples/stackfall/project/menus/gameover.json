@@ -1,0 +1,24 @@
+{
+  "gamecraft_menu": 1,
+  "id": "gameover",
+  "pause": true,
+  "opens": {"var": "phase", "op": "==", "value": 2},
+  "screens": [
+    {
+      "id": "gameover",
+      "title": {"key": "stackfall.over"},
+      "columns": [
+        {
+          "items": [
+            {"kind": "text", "id": "score",
+             "text": {"key": "stackfall.over_score", "args": {"score": {"bind": "var.score"}}}},
+            {"kind": "text", "id": "lines",
+             "text": {"key": "stackfall.over_lines", "args": {"lines": {"bind": "var.lines"}, "level": {"bind": "var.level"}}}},
+            {"kind": "button", "id": "again", "text": {"key": "stackfall.again"}, "act": {"op": "restart"}},
+            {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"}}
+          ]
+        }
+      ]
+    }
+  ]
+}

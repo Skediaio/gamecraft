@@ -308,7 +308,7 @@ impl Surroundings<'_> {
     /// The ground under `x`, `z` for feet that can reach up to `reach`: the highest of the
     /// terrain and the tops of boxes and cylinders containing the point whose top is at most
     /// `reach`; [`FALL_FLOOR_M`] when there is none.
-    fn ground(&self, x: f64, z: f64, reach: f64) -> f64 {
+    pub(crate) fn ground(&self, x: f64, z: f64, reach: f64) -> f64 {
         let mut best = self.terrain(x, z);
         for solid in self.around(x, z, 0.0) {
             if let Some(top) = solid.support_top(x, z)
@@ -328,7 +328,7 @@ impl Surroundings<'_> {
     /// stays inside the square's inner edge. A character placed deep inside something large
     /// is carried beyond it; then the pass starts again from `start` with the square grown as
     /// far as it was carried (at most [`MAX_REACHES`] times, then over every solid).
-    fn push_out(
+    pub(crate) fn push_out(
         &self,
         start: [f64; 2],
         feet: f64,
@@ -460,7 +460,7 @@ impl Surroundings<'_> {
     /// How far a character whose circle is at `p`, its feet at `feet` and its body `now`
     /// tall may rise on its way to `wanted` tall: the upright share the lowest ceiling its
     /// head would come under allows, `None` when nothing is in the way.
-    fn room(
+    pub(crate) fn room(
         &self,
         p: [f64; 2],
         feet: f64,
@@ -1340,6 +1340,7 @@ impl Surroundings<'_> {
                 vaulting: None,
                 climbing: None,
                 off_ground_ticks: off_ground,
+                seated: None,
             },
         };
         let finite = next.position.iter().all(|v| v.is_finite())

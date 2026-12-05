@@ -1,8 +1,10 @@
 //! Soldiers' skill, what they know and where they take cover (`docs/design/ai.md`): `ai.set`
 //! (a game master's or an agent's hand on skill, precision, detection, courage, cover and
 //! alertness, one character or a squad, on a running world as on the document), `ai.inspect`
-//! (what a behaviour knows and feels) and `query.cover` (the simulation's own cover query).
-//! Presets (recruit, veteran) are a pack's data: these commands take the numbers.
+//! (what a behaviour knows and feels), `query.cover` (the simulation's own cover query) and
+//! `ai.drive` (an order that drives: a seated driver's vehicle goes to a point at a speed,
+//! `design/ai.md`, *Driving*). Presets (recruit, veteran) are a pack's data: these commands
+//! take the numbers.
 
 use crate::combat_cmds::behaviour_json;
 use crate::error::{CommandError, bad, failed};
@@ -18,6 +20,7 @@ use gamecraft_sim::cover::{
     self, CoverAsk, DEFAULT_CONCEALMENT_WEIGHT, DEFAULT_COVER_SEARCH_M, MAX_COVER_CANDIDATES,
     MAX_COVER_THREATS, MIN_CONCEALMENT, Threat,
 };
+use gamecraft_sim::drive::{DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS};
 use gamecraft_world::limits::{
     AIM_ERROR_MAX_MRAD, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
     COVER_SEARCH_MAX_M,
@@ -34,6 +37,10 @@ pub(crate) const SPECS: &[Registration] = &[
     Registration {
         spec: inspect_spec,
         handler: Handler::Query(inspect),
+    },
+    Registration {
+        spec: drive_spec,
+        handler: Handler::Play(drive),
     },
     Registration {
         spec: cover_spec,
@@ -389,7 +396,8 @@ fn inspect_spec() -> CommandSpec {
          null for the engine's own), the one it runs or would run (`id`; the engine's own \
          when the one it names cannot be run: `refused` says why) and, while playing, its \
          state with the doing, what the last step was fed and what it found odd \
-         (`design/state-machines.md`). While editing, the running parts are null; a character \
+         (`design/state-machines.md`); `drive` is its order to drive while it has one \
+         (ai.drive). While editing, the running parts are null; a character \
          without a behaviour has `behaviour` null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
         "{id, name, team, playing, behaviour: {skill, precision, ...} | null, effective: \
@@ -398,7 +406,8 @@ fn inspect_spec() -> CommandSpec {
          since_tick}], cover: {point, via, peek, protection, concealment, score, phase, \
          left_s} | null, patrol: {mode, pause_left_s, noise} | null, squad: {id, name, leader, \
          role, rank} | null, graph: {named, id, own, state: {id, doing, time_s, since_s}, fed: \
-         {name: value}, problems, refused} | null, taken_over}",
+         {name: value}, problems, refused} | null, drive: {to, speed_mps, arrived, gave_up, \
+         since_tick, distance_m, vehicle, seat} | null, taken_over}",
         json!({"entity": "Scout"}),
     )
     .query()
@@ -497,8 +506,92 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "patrol": patrol,
         "squad": squad,
         "graph": behaviour.map(|b| graph_json(session, sim, id, b)),
+        "drive": sim.map_or(Value::Null, |s| drive_json(s, id)),
         "taken_over": sim.is_some_and(|s| s.is_taken_over(id)),
     }))
+}
+
+/// The order that drives `id`, as `ai.inspect` shows it: where to, how fast, how it goes,
+/// and how far the vehicle is from its point now.
+pub(crate) fn drive_json(sim: &Sim, id: EntityId) -> Value {
+    let Some(drive) = sim.drive(id) else {
+        return Value::Null;
+    };
+    let seated = sim.seated(id);
+    let (vehicle, distance) = seated.map_or((EntityId(0), 0.0), |seated| {
+        let distance = sim.world().entity(seated.vehicle).map_or(0.0, |e| {
+            let (dx, dz) = (drive.to[0] - e.position[0], drive.to[1] - e.position[2]);
+            (dx * dx + dz * dz).sqrt()
+        });
+        (seated.vehicle, distance)
+    });
+    json!({
+        "to": drive.to,
+        "speed_mps": drive.speed_mps,
+        "arrived": drive.arrived,
+        "gave_up": drive.gave_up,
+        "since_tick": drive.since_tick,
+        "distance_m": distance,
+        "vehicle": vehicle.0,
+        "seat": crate::seat_cmds::seated(sim, id).map(|(seat, _)| seat.id.clone()),
+    })
+}
+
+fn drive_spec() -> CommandSpec {
+    spec(
+        "ai.drive",
+        "Drive",
+        "Gives a character seated in a driver's seat the order to drive its vehicle to the \
+         point `to` at `speed_mps`: every tick a pure-pursuit controller writes the steering \
+         into its input and the throttle or brake towards the speed it wants, slowing into \
+         its turns (3 m/s^2 sideways) and stopping within 2 m of the point (the brake stays on \
+         from then on); an order that comes no closer for 30 s gives up the same way. `to` left \
+         out or null ends the order, and an input of the driver's own (sim.input) ends it too. \
+         The controller sees neither the road nor what stands on it and never reverses: a \
+         point straight behind it is reached in a turn to the left. The same vehicle, speed \
+         and point give the same input on every run. ai.inspect shows the order (`drive`) and \
+         how far the vehicle is from its point. Refused, by name, for a character on foot or \
+         in no driver's seat, a vehicle without steering or driven wheels, a point outside the \
+         world or a speed out of range. While playing only.",
+        vec![
+            param("entity", T::Entity, "The driver: its id or name.").required(),
+            param(
+                "to",
+                T::Point2,
+                "The point on the ground to drive to. Left out or null: the order ends.",
+            ),
+            param(
+                "speed_mps",
+                T::Number,
+                &format!(
+                    "The speed to drive at, 0 to {DRIVE_SPEED_MAX_MPS}. Left out, \
+                     {DRIVE_SPEED_DEFAULT_MPS}."
+                ),
+            )
+            .unit("m/s"),
+        ],
+        "{entity, drive: {to, speed_mps, arrived, gave_up, since_tick, distance_m, vehicle, seat}}",
+        json!({"entity": "Scout", "to": [0, -20], "speed_mps": 6}),
+    )
+    .play()
+}
+
+fn drive(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = session
+        .live_mut()
+        .ok_or_else(|| failed("no simulation is running; start one with sim.start"))?;
+    let id = p
+        .entity_named("entity", sim.world())?
+        .ok_or_else(|| bad("missing `entity` (id or name)"))?;
+    // `to` left out or null ends the order: nothing else is looked at.
+    let Some(to) = p.point2("to")? else {
+        sim.set_drive(id, None, None)
+            .map_err(|why| failed(why.to_string()))?;
+        return Ok(json!({"entity": id.0, "drive": Value::Null}));
+    };
+    sim.set_drive(id, Some(to), p.f64("speed_mps")?)
+        .map_err(|why| failed(why.to_string()))?;
+    Ok(json!({"entity": id.0, "drive": drive_json(sim, id)}))
 }
 
 /// The state machine a behaviour decides with ([`gamecraft_sim::GraphRun`]): the graph the

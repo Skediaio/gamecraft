@@ -172,16 +172,21 @@ fn plan(
         near_h: quantise_mm(goal[1]),
     };
     src.key = Some(key);
-    Some(match path::find_path(src, key, from, to, DEFAULT_SNAP_M) {
-        PathResult::Found(found) if found.points.len() <= MAX_WALK_CORNERS => {
-            Steer::linked(goal, corners(&found), link_starts(&found))
-        }
-        PathResult::Found(_) => blocked(
-            goal,
-            &format!("the way has more than {MAX_WALK_CORNERS} corners; bring the goal closer"),
-        ),
-        PathResult::NotFound(miss) => blocked(goal, &miss.reason),
-    })
+    let world = src.world;
+    Some(
+        match path::find_path_opening(src, key, from, to, DEFAULT_SNAP_M, &|door| {
+            crate::nav_cmds::opens(world, door)
+        }) {
+            PathResult::Found(found) if found.points.len() <= MAX_WALK_CORNERS => {
+                Steer::linked(goal, corners(&found), link_starts(&found))
+            }
+            PathResult::Found(_) => blocked(
+                goal,
+                &format!("the way has more than {MAX_WALK_CORNERS} corners; bring the goal closer"),
+            ),
+            PathResult::NotFound(miss) => blocked(goal, &miss.reason),
+        },
+    )
 }
 
 /// A way with no corners and a reason: the character holds and says why.

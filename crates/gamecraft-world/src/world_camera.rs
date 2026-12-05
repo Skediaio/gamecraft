@@ -24,6 +24,19 @@ pub enum CameraMode {
     TopDown,
 }
 
+impl CameraMode {
+    /// The mode as a file names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CameraMode::FirstPerson => "first_person",
+            CameraMode::ThirdPerson => "third_person",
+            CameraMode::Fixed => "fixed",
+            CameraMode::Follow => "follow",
+            CameraMode::TopDown => "top_down",
+        }
+    }
+}
+
 /// How the world camera projects the world onto its screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +160,11 @@ impl WorldCamera {
         let camera = Self::read_fields(value)?;
         camera.validate().map_err(|why| why.to_string())?;
         Ok(camera)
+    }
+
+    /// The mode as a file names it.
+    pub fn mode_name(&self) -> &'static str {
+        self.mode.name()
     }
 
     /// Read the fields of a partial recipe before its layer is merged.

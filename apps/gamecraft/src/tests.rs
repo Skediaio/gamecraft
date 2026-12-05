@@ -5829,7 +5829,16 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     );
     game.input(Input::KeyT, false);
     // Escape while a rebind waits calls it off and keeps the menu open; the same row again
-    // too. Another control waits; a mouse button is a key too.
+    // too. Another control waits; a mouse button is a key too. Laid out again: with one key
+    // instead of three the row of `run` is one line now, and the rows below it moved up.
+    let run = game
+        .menu_placed()
+        .unwrap()
+        .rows_of("controls")
+        .iter()
+        .find(|row| row.id == "run")
+        .unwrap()
+        .area;
     game.menu_click(at(run.centre()));
     assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
     escape(&mut game);
@@ -5846,7 +5855,9 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .iter()
         .position(|a| a["id"] == "jump")
         .unwrap();
-    let mut placed = placed;
+    // Laid out again: a row's height follows its label and its keys (a row wraps), and the
+    // keys of `run` just changed.
+    let mut placed = game.menu_placed().unwrap();
     if jump_row >= placed.list.fits {
         game.menu_op(&MenuOp::Scroll {
             by: (jump_row + 1 - placed.list.fits) as i64,
@@ -5921,6 +5932,186 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert!(game.menu_open(), "the window decides when it closes");
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
+}
+
+/// The key lists of the controls are whole at every text size up to 150 % (`design/ui.md`,
+/// the paragraph on a measured bindings row): every action of the engine's own controls,
+/// with the driving mode's keys as a window shows them while the player drives, in English
+/// and in Dutch, at 100, 125 and 150 % in three window sizes, whatever the scroll. A list of
+/// keys that does not fit a row wraps at a key over more lines, as a long label wraps at a
+/// word, and the row grows; only at 200 %, beyond the room of the list, is a key list cut,
+/// with an ellipsis on its last line. Checked on the placed rows, which are what the picture
+/// draws and the window hit-tests.
+#[test]
+fn the_key_lists_of_the_controls_are_whole_at_every_text_size_up_to_150_percent() {
+    use gamecraft_project::Palette;
+    use gamecraft_project::menu::ElementKind;
+    use gamecraft_render::menu::{EguiMeasure, Measure, place};
+    use std::collections::BTreeSet;
+    let (mut game, _, _, _) = looting_game();
+    gamecraft_engine::controls::install_driving(game.host_mut().controls_mut(), true);
+    let measure = EguiMeasure::default();
+    let mut keys_wrapped = 0;
+    let mut cut_at_200 = 0;
+    let mut rows_laid_out = 0;
+    for lang in ["en", "nl-BE"] {
+        execute(&mut game, "ui.setting", json!({"lang": lang}));
+        game.session_mut().ui_open_menu("pause", None).unwrap();
+        let view = game.host().menu_view().expect("the pause menu is open");
+        let actions = view
+            .columns
+            .iter()
+            .flat_map(|c| c.iter())
+            .find(|e| e.kind == ElementKind::Bindings)
+            .map(|e| e.rows.clone())
+            .expect("the controls");
+        assert!(actions.len() >= 66, "{} actions", actions.len());
+        let bound = actions.iter().filter(|a| !a.keys.is_empty()).count();
+        assert!(bound >= 36, "{bound} actions with keys");
+        let not_bound = view.text("menu.not_bound").to_string();
+        let keys_of = |action: &gamecraft_project::menu::ElementRow| {
+            if action.keys.is_empty() {
+                not_bound.clone()
+            } else {
+                action.keys.join(" / ")
+            }
+        };
+        for size in [[1280.0, 720.0], [640.0, 360.0], [1920.0, 1080.0]] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let theme = gamecraft_render::Theme::new(Palette::Default, scale);
+                let mut view = view.clone();
+                let mut scroll = 0usize;
+                let mut seen = BTreeSet::new();
+                loop {
+                    view.scroll = scroll as u32;
+                    let placed = place(&view, size, &theme, &measure);
+                    let controls = placed.element("controls").expect("the controls are drawn");
+                    assert!(!controls.rows.is_empty(), "{lang} {size:?} {scale}");
+                    for placed_row in &controls.rows {
+                        let action = &actions[placed_row.index];
+                        seen.insert(action.id.clone());
+                        let whole = keys_of(action);
+                        let lines = &placed_row.text.keys;
+                        assert!(!lines.is_empty(), "{}: no keys", action.id);
+                        for line in lines.iter() {
+                            assert!(
+                                measure.width(&line.text, placed.caps * line.size)
+                                    < placed_row.area.w,
+                                "{lang} {size:?} {scale} {}: {line:?} runs over the row",
+                                action.id
+                            );
+                        }
+                        let joined = lines
+                            .iter()
+                            .map(|line| line.text.trim_end_matches(" /").trim_end())
+                            .collect::<Vec<&str>>()
+                            .join(" / ");
+                        if scale <= 1.5 {
+                            assert_eq!(
+                                joined, whole,
+                                "{lang} {size:?} {scale} {}: the key list is cut",
+                                action.id
+                            );
+                            assert_eq!(
+                                placed_row.text.label, action.text,
+                                "{lang} {size:?} {scale} {}: the label is cut",
+                                action.id
+                            );
+                        } else if joined != whole {
+                            // At 200 % a cut is on the last line and ends with the ellipsis;
+                            // the lines before it are whole keys.
+                            cut_at_200 += 1;
+                            let last = &lines.last().unwrap().text;
+                            assert!(
+                                last.ends_with('\u{2026}') && !whole.ends_with('\u{2026}'),
+                                "{lang} {size:?} {scale} {}: {lines:?} for {whole:?}",
+                                action.id
+                            );
+                            assert!(
+                                lines
+                                    .iter()
+                                    .take(lines.len() - 1)
+                                    .all(|line| !line.text.contains('\u{2026}')),
+                                "{lines:?}"
+                            );
+                        }
+                        if lines.len() > 1 {
+                            keys_wrapped += 1;
+                            assert!(
+                                lines
+                                    .iter()
+                                    .take(lines.len() - 1)
+                                    .all(|line| line.text.ends_with(" /")),
+                                "{lang} {size:?} {scale} {}: {lines:?}",
+                                action.id
+                            );
+                            // The row grew: taller than a row, as tall as its lines.
+                            assert!(
+                                placed_row.area.h > placed.caps * 1.9 * 1.2,
+                                "{:?}",
+                                placed_row.area
+                            );
+                            assert_eq!(
+                                placed_row.text.lines(),
+                                placed_row.text.label_lines + lines.len()
+                            );
+                        }
+                        // Nothing of the list crosses into the foot.
+                        assert!(
+                            placed_row.area.y + placed_row.area.h <= placed.refusal.y + 0.01,
+                            "{lang} {size:?} {scale} {}: {:?}",
+                            action.id,
+                            placed_row.area
+                        );
+                        rows_laid_out += 1;
+                    }
+                    let first = placed.list.first;
+                    if first + placed.list.fits >= placed.list.total {
+                        break;
+                    }
+                    scroll = first + placed.list.fits;
+                }
+                assert_eq!(
+                    seen.len(),
+                    actions.len(),
+                    "{lang} {size:?} {scale}: the scroll reaches every action"
+                );
+            }
+        }
+        // The window's hit test is this layout: at 150 % on a 1280 x 720 picture the rows
+        // the window places are the rows the picture draws, keys wrapped and all.
+        execute(
+            &mut game,
+            "ui.setting",
+            json!({"lang": lang, "ui_scale": 1.5}),
+        );
+        let _ = game.menu_frame(1280, 720);
+        let window = game.menu_placed().expect("the menu is open");
+        let view = game.host().menu_view().expect("the menu is open");
+        let picture = place(
+            &view,
+            [1280.0, 720.0],
+            &gamecraft_render::Theme::new(Palette::Default, 1.5),
+            &EguiMeasure::default(),
+        );
+        assert_eq!(window.caps, picture.caps);
+        assert_eq!(window.row_lines, picture.row_lines);
+        let rows = |placed: &gamecraft_render::menu::Placed| {
+            placed
+                .rows_of("controls")
+                .iter()
+                .map(|row| (row.id.clone(), row.area, row.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&window), rows(&picture));
+        assert!(
+            rows(&window).iter().any(|row| row.2.keys.len() > 1),
+            "a key list wraps in the window's layout"
+        );
+    }
+    assert!(rows_laid_out > 1000, "{rows_laid_out} rows laid out");
+    assert!(keys_wrapped > 0, "no key list wrapped");
+    assert!(cut_at_200 > 0, "at 200 % no key list was cut");
 }
 
 /// A menu of a file is clicked the same way as the pause menu: every row sends the `ui.act`
@@ -6343,4 +6534,369 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     let refusal = state["refusal"].as_str().unwrap_or_default();
     assert!(refusal.contains("`quick_load`"), "{state}");
     assert!(game.menu_open());
+}
+
+// ---- driving: the seat's controls, the view that turns with it, a camera per seat ----
+use gamecraft_engine::controls::DRIVING_MODE;
+use gamecraft_math::wrap_deg;
+
+/// A flat world with a vehicle of one driver's seat at (0, 20), facing north, its `camera` the
+/// seat's block when `camera` is given, and a character beside the seat.
+fn car_world(camera: Option<Value>) -> World {
+    let mut session = gamecraft_engine::Session::new(World::new("driving", 9));
+    let mut run = |command: &str, params: Value| {
+        session
+            .run(command, &params)
+            .unwrap_or_else(|e| panic!("{command} {params}: {e}"))
+    };
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+    );
+    let mut seat = json!({
+        "id": "driver", "role": "driver",
+        "position": [-0.4, 0.1, -0.5], "exit": [-1.6, 0.0, -0.5]
+    });
+    if let Some(camera) = camera {
+        seat["camera"] = camera;
+    }
+    run(
+        "entity.add",
+        json!({"name": "Car", "at": [0, 20], "offset_m": 0.65, "components": [
+            {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+            {"type": "body"},
+            {"type": "vehicle", "engine_force_n": 4000, "drag": 40, "seats": [seat],
+             "wheels": [
+                {"position": [-0.8, 0.0, -1.3], "steer": true},
+                {"position": [0.8, 0.0, -1.3], "steer": true},
+                {"position": [-0.8, 0.0, 1.3], "drive": true},
+                {"position": [0.8, 0.0, 1.3], "drive": true}
+             ]}
+        ]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Driver", "at": [-1.6, 19.5], "components": [{"type": "character"}]}),
+    );
+    session.current_world().clone()
+}
+
+/// The player's block in `sim.state`'s characters.
+fn seated(game: &mut Game) -> Value {
+    let player = game.player().unwrap();
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(player.0))
+        .map(|c| c["seated"].clone())
+        .unwrap_or(Value::Null)
+}
+
+fn car_speed(game: &mut Game) -> f64 {
+    game.session_mut()
+        .run("vehicle.inspect", &json!({"entity": "Car"}))
+        .unwrap()["speed_mps"]
+        .as_f64()
+        .unwrap()
+}
+
+#[test]
+fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat() {
+    let mut game = Game::open(
+        car_world(None),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    // On foot: no mode, the walking keys walk, and nothing of the vehicle's shares is sent.
+    assert!(game.host().controls().mode(DRIVING_MODE).is_none());
+    assert!(!game.controls().driving());
+    assert!(seated(&mut game).is_null());
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(
+        seated(&mut game)["seat"],
+        "driver",
+        "the window's own character got in"
+    );
+    assert!(game.controls().driving());
+    assert!(
+        game.host().controls().mode(DRIVING_MODE).is_some(),
+        "the driving layer is in the host's map"
+    );
+    let shares = |game: &mut Game| {
+        let s = seated(game);
+        (
+            s["throttle"].as_f64().unwrap(),
+            s["steer"].as_f64().unwrap(),
+            s["brake"].as_f64().unwrap(),
+        )
+    };
+    assert_eq!(
+        shares(&mut game),
+        (0.0, 0.0, 0.0),
+        "zeros go with every record"
+    );
+    // The walking keys drive: W the engine, A steers left (+1), Space the brakes.
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 0.0, 0.0));
+    game.input(Input::KeyA, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 1.0, 0.0));
+    game.input(Input::Space, true);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 1.0, 1.0));
+    game.input(Input::KeyA, false);
+    game.input(Input::Space, false);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (1.0, 0.0, 0.0), "let go: back to rest");
+    game.input(Input::KeyW, false);
+    game.frame(DT);
+    assert_eq!(shares(&mut game), (0.0, 0.0, 0.0));
+    // The car moves under W.
+    game.input(Input::KeyW, true);
+    for _ in 0..120 {
+        game.frame(DT);
+    }
+    game.input(Input::KeyW, false);
+    game.frame(DT);
+    assert!(car_speed(&mut game) > 2.0, "driven by the window's keys");
+    // The view turns with the seat: the body's facing follows it, and the mouse turns the
+    // head apart from it, as far round as it likes; the tilt stays the aim's.
+    let (body, head) = (game.controls().yaw_deg(), game.controls().head_yaw_deg());
+    game.look(-100.0, -50.0);
+    let c = game.controls();
+    assert!(
+        close(c.yaw_deg(), body, 1e-9),
+        "the body faces where the seat does"
+    );
+    assert!(
+        close(c.head_yaw_deg(), wrap_deg(head + 12.0), 1e-9),
+        "{}",
+        c.head_yaw_deg()
+    );
+    assert!(close(c.view_yaw_deg(), wrap_deg(body + 12.0), 1e-9));
+    game.frame(DT);
+    assert!(
+        close(game.controls().yaw_deg(), body, 1e-9),
+        "a frame keeps the body at the seat's facing"
+    );
+    // Interact gets out: the mode goes off, the three are let go, and on foot W walks.
+    game.input(Input::KeyE, true);
+    game.frame(DT);
+    game.input(Input::KeyE, false);
+    game.frame(DT);
+    assert!(seated(&mut game).is_null());
+    assert!(!game.controls().driving());
+    assert!(game.host().controls().mode(DRIVING_MODE).is_none());
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    let stored = stored_input(&mut game);
+    assert_eq!(stored["forward"], 1.0);
+    assert!(stored.get("throttle").is_none());
+    game.input(Input::KeyW, false);
+}
+
+#[test]
+fn the_driving_layer_binds_the_walking_keys_only_while_the_character_drives() {
+    let mut map = ActionMap::defaults();
+    // Unbound by default: a listing says so, and nothing of them is in a record on foot.
+    assert!(
+        gamecraft_engine::controls::action_of("throttle").is_some_and(|a| a.defaults.is_empty())
+    );
+    assert!(
+        map.bindings("throttle")
+            .is_none_or(|(list, _)| list.is_empty())
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map.clone()));
+    c.input(Input::KeyW, true);
+    assert!((c.record().throttle, c.record().driving) == (0.0, false));
+    assert!(
+        !c.record()
+            .params(EntityId(1))
+            .as_object()
+            .unwrap()
+            .contains_key("throttle")
+    );
+    gamecraft_engine::controls::install_driving(&mut map, true);
+    let layer = map.mode(DRIVING_MODE).expect("the mode's layer");
+    assert_eq!(layer.get("throttle").unwrap().len(), 3);
+    // A user's binding sits over the mode's, as over the defaults.
+    let mut user = Layer::new();
+    user.set(
+        "throttle",
+        vec![gamecraft_engine::controls::Binding::scaled(
+            Input::ArrowUp,
+            1.0,
+        )],
+    );
+    map.set_user(user);
+    let mut c = Controls::with_map(0.0, Arc::new(map.clone()));
+    c.input(Input::KeyW, true);
+    assert_eq!(
+        c.record().throttle,
+        0.0,
+        "on foot, and W is rebound to nothing of it"
+    );
+    c.set_driving(true, 90.0);
+    assert!(c.record().driving);
+    assert_eq!(
+        c.record().throttle,
+        0.0,
+        "W was taken from throttle by the user"
+    );
+    c.input(Input::KeyW, false);
+    c.input(Input::ArrowUp, true);
+    assert_eq!(c.record().throttle, 1.0);
+    c.input(Input::KeyD, true);
+    assert_eq!(c.record().steer, -1.0, "D steers right (-1)");
+    c.input(Input::Space, true);
+    assert_eq!(c.record().brake, 1.0);
+    let params = c.record().params(EntityId(1));
+    assert_eq!(
+        (
+            params["throttle"].as_f64(),
+            params["steer"].as_f64(),
+            params["brake"].as_f64()
+        ),
+        (Some(1.0), Some(-1.0), Some(1.0))
+    );
+    // Getting out: the head looks forward again, and nothing of the three is sent.
+    c.set_driving(false, 0.0);
+    let r = c.record();
+    assert!(!r.driving && (r.throttle, r.steer, r.brake) == (0.0, 0.0, 0.0));
+    assert!(
+        !r.params(EntityId(1))
+            .as_object()
+            .unwrap()
+            .contains_key("brake")
+    );
+    gamecraft_engine::controls::install_driving(&mut map, false);
+    assert!(map.mode(DRIVING_MODE).is_none());
+}
+
+#[test]
+fn a_seat_with_a_camera_block_gives_the_seated_player_that_camera() {
+    // A following block without a target follows the vehicle of the seat.
+    let mut game = Game::open(
+        car_world(Some(json!({
+            "mode": "follow", "offset": [0.0, 5.0, 9.0], "turn_with_entity": true
+        }))),
+        &Start::default(),
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    assert!(
+        matches!(game.follows(), Follows::Character { .. }),
+        "on foot: the usual camera"
+    );
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    game.frame(DT);
+    let car = game
+        .session()
+        .current_world()
+        .entity(EntityId(1))
+        .filter(|e| e.vehicle().is_some())
+        .map(|e| e.id)
+        .expect("the vehicle");
+    assert_eq!(
+        game.follows(),
+        Follows::Configured {
+            mode: gamecraft_world::CameraMode::Follow,
+            target: Some(car)
+        }
+    );
+    // Behind and above the vehicle, looking at it.
+    let camera = game.camera(16.0 / 9.0);
+    let car_pos = game.session().current_world().entity(car).unwrap().position;
+    assert!(
+        close(camera.position[0], car_pos[0], 1e-6)
+            && close(camera.position[1], car_pos[1] + 9.0, 1e-3)
+            && close(camera.position[2], car_pos[2] + 9.0, 1e-3),
+        "the offset's 5 m and the 4 m a follow camera keeps by default: {camera:?} over \
+         {car_pos:?}"
+    );
+    // A first-person block keeps the rig at the seat with its own field of view.
+    let mut game = Game::open(
+        car_world(Some(json!({"mode": "first_person", "fov_deg": 80}))),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        game.frame(DT);
+    }
+    let camera = game.camera(16.0 / 9.0);
+    assert!(
+        close(camera.position[0], -0.4, 1e-3) && close(camera.position[2], 19.5, 1e-3),
+        "the eye at the seat: {:?}",
+        camera.position
+    );
+    assert!(close(camera.fov_y_deg, 80.0, 1e-9));
+    assert!(matches!(
+        game.follows(),
+        Follows::Configured {
+            mode: gamecraft_world::CameraMode::FirstPerson,
+            target: Some(_)
+        }
+    ));
+    // Without a block the usual camera stands at the seat.
+    let mut game = Game::open(
+        car_world(None),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    game.session_mut()
+        .run(
+            "vehicle.enter",
+            &json!({"entity": "Driver", "vehicle": "Car"}),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        game.frame(DT);
+    }
+    assert!(matches!(game.follows(), Follows::Character { .. }));
+    let camera = game.camera(16.0 / 9.0);
+    assert!(
+        close(camera.position[0], -0.4, 1e-3) && close(camera.position[2], 19.5, 1e-3),
+        "the usual camera at the seat: {:?}",
+        camera.position
+    );
 }

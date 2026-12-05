@@ -245,7 +245,29 @@ a list that would get fewer rows than its `min_rows` gives way with its heading 
 do, under three rows); else it takes the least of its rows, its `max_rows`, and what is left
 less the minimums of the lists after it. The `bindings` list is the one that fills the column:
 it is never dropped while it has a row, and it scrolls with the menu's `scroll` (its heading
-says `3-14 of 66`). A column without a list whose items do not all fit (the settings at
+says `3-14 of 66`). A **bindings row is measured**, not guessed (2026-12-05): the layout asks
+the renderer's fonts (`gamecraft_render::menu::Measure`; a window measures with the same
+fonts before any frame, so its hit test is the picture's) how wide its label and its keys are,
+and the list takes the rows that fit by their height. A row whose label and keys fit side by
+side is one row; one whose label does not (the engine's longest in Dutch at 150 %) takes the
+label over more lines, wrapped at a word, and one whose keys do not (three keys at 150 %)
+takes them over lines of their own below the label, wrapped at a key (`W / S /` over
+`PadLeftStickY`, each line ending at the right edge of the row): a key's name is never split,
+and a line but the last ends with ` /`, as the list goes on. Up to 150 % nothing of the
+engine's own controls is cut, in English or in Dutch, in a window of 16:9 or 16:10; a 4:3 one
+has no room at 150 % for its two widest keys (`PadRightTrigger2`, `PadLeftTrigger2`). The
+label and the keys together take at
+most the lines that fit the room of its list (`Placed::row_lines`, derived, not chosen): the
+label the lines it needs first, the keys those that remain, so one row never fills the column
+nor crosses into the foot. Beyond them (a sentence, or a long list of keys, at 200 %) the label
+is cut on its last line with `...` and the keys on theirs, after a ` /`. A key wider than its
+line, which cannot wrap (`PadRightTrigger2`, 284 px at 150 % in a row 271 px wide), is drawn
+smaller to stay whole, down to three quarters of the capitals (`KEYS_SHRINK_MIN`), and one
+still wider (most keys at 200 %) is cut between characters. The words of
+each row are the placed ones (`gamecraft_render::menu::PlacedRow::text`, a `RowText` with its
+label, its lines and its keys' lines): the picture draws them, and a window hit-tests the rows
+they make. A
+column without a list whose items do not all fit (the settings at
 200 %) moves by **blocks**, a block starting at the first item and at each item with a
 heading: from the top while the scroll is 0, else the first block from which all the rest fit,
 so the last block is reached with one notch of the wheel. The foot's buttons are stacked at the

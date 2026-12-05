@@ -156,7 +156,8 @@ wraps it:
   exports; the error says so when they are missing.
 - **web**: a static folder. `index.html`, the page's JS and wasm under names with their
   hash (`gamecraft-<hash>.js`, `gamecraft-<hash>_bg.wasm`, so a new export is never served
-  from a cache), the marker, `credits.txt`, and the world as one file, `<world>.gamecraft`,
+  from a cache), the marker, which the page names in its head (`<meta name="gamecraft-game">`,
+  so the window asks for it), `credits.txt`, and the world as one file, `<world>.gamecraft`,
   with its `assets/` and its ground (`project.export {with_assets: true}`), which the page
   opens. It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
@@ -174,7 +175,10 @@ Two options of the command serve the release:
 - `--list` checks and prints the games a release exports, one line each (the id, the project,
   the world and the targets, tabs between), and exports nothing. Every game is opened with the
   engine as an export does before it copies anything, so the error is the export's own, naming
-  the file. It uses the release `gamecraft-cli` when it is built, else the debug one.
+  the file. It uses the release `gamecraft-cli` when it is built, else the debug one; a CLI
+  older than the newest file it is built from is refused, naming the binary, the file and the
+  build (a build folder shared between checkouts holds the CLI of whichever tree built there
+  last), and with none built the games are checked without the engine.
 
 ## The games of a release
 
@@ -213,7 +217,8 @@ is made.
 folder), `project` is the folder under `examples/` that has the `pack.json`, `world` the world
 the game opens, and `targets` holds `web` and `linux` always and `windows` when the game
 cross-builds. Then, from the root, `cargo xtask export --list`: it opens every game with the
-engine and prints one line each (`cargo build -p gamecraft-cli` first when no CLI is built).
+engine and prints one line each (`cargo build -p gamecraft-cli` first when no CLI is built;
+a CLI older than the tree is refused).
 A test of xtask (`cargo test -p xtask`) fails when an example with a pack and a world is not in
 the list, and when an entry does not open; CI's `check` job runs it. A folder that only holds
 assets, or a single `.gamecraft` file (`examples/lantern`, `examples/sound-range`), is not a

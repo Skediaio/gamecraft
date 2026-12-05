@@ -1063,7 +1063,11 @@ alive** instead of dead at once, on a clock; and one treatment more, a revive, s
    A world that begins with a character at 0 and the block on starts its clock at tick 0.
 7. **The state.** `sim.state` lists a character that is down and alive with `down_since_tick`,
    `downed_by` and `down_dies_in_s` (how long it has before it dies; `null` while it is
-   stabilised), and once it died with `died: {tick, cause}`. `health.down` is true for both.
+   stabilised), and once it died with `died: {tick, cause}`. `health.down` is true for both;
+   `gm.overview` lists the same fields of its characters, and the HUD's `health.dead` and
+   `health.down_dies_in_s` (`design/hud.md`) tell them apart: the built-in profile says
+   "YOU ARE DOWN" with the clock for the one and "YOU ARE DEAD" for the other, and the game
+   master's panel "down, bleeds out in N s" (or "down, stabilised") and "dead".
 8. **The arithmetic** of the tests (`gamecraft-sim/tests/it/revive.rs`). Down in tick 1 with
    ten seconds: dead at the start of tick 601, `dies_in_s` 10.0 at tick 1. A revive of six
    seconds asked for in tick 1: up at the start of tick 361 with 30 of 100; interrupted in

@@ -215,8 +215,21 @@ pub struct OffLink {
     pub p: Point,
     /// Where it lands.
     pub q: Point,
-    /// The entity whose `nav_link` declares it; `None` for a jump down the raster found.
+    /// The entity whose `nav_link` declares it, or whose `door` component it is the way
+    /// through; `None` for a jump down the raster found.
     pub entity: Option<EntityId>,
+}
+
+impl OffLink {
+    /// The kind's place among the tile's link counts, as the bytes write it.
+    pub(crate) fn kind_index(&self) -> usize {
+        match self.kind {
+            LinkKind::Drop => 0,
+            LinkKind::Ladder => 1,
+            LinkKind::Vault => 2,
+            LinkKind::Door => 3,
+        }
+    }
 }
 
 /// A `nav_link` of an entity on the tile that could not be placed on the mesh, and why.
@@ -306,7 +319,85 @@ impl TileMesh {
         let raster = rasterise(input, &solids)?;
         let mut mesh = TileMesh::from_raster(input.tile, input.n, input.key, &raster);
         mesh.place_links(input);
+        mesh.place_doors(input);
         Ok(mesh)
+    }
+
+    /// Places the doors of [`TileInput::doors`] on the tile: a way through each, both ways,
+    /// from the walkable ground before the panel to the ground behind it, each a metre or so
+    /// from the panel ([`Door::sides`]), as [`LinkKind::Door`] links that name the door. A
+    /// side that is not walkable ground for this agent within [`LINK_SNAP_M`] keeps the door
+    /// as [`RejectedLink`] with its reason, once per direction. Each direction is placed by
+    /// the tile its start lies in, so a door on a tile's border gives the tile before it one
+    /// way and the tile behind it the other.
+    fn place_doors(&mut self, input: &TileInput<'_>) {
+        let snap = (LINK_SNAP_M / VOXEL_M * FIXED as f64).round() as i64;
+        // Where a character stands to go through: clear of the panel by its own radius.
+        let radius = f64::from(self.key.erode_need) * VOXEL_M / 2.0;
+        for &id in input.doors {
+            let Some(entity) = input.world.entity(id) else {
+                continue;
+            };
+            let Some(door) = entity.door() else {
+                continue;
+            };
+            let Some(panel) = gamecraft_world::Door::panel(entity) else {
+                continue;
+            };
+            let stand_m = radius + panel.thickness_m / 2.0 + 2.0 * VOXEL_M;
+            let Some([front, back]) = door.sides(entity, stand_m) else {
+                self.reject(
+                    id,
+                    "the place before its panel is not within 1000000 m of the origin",
+                );
+                continue;
+            };
+            for (start, end) in [(front, back), (back, front)] {
+                let (Some(sx), Some(sz), Some(ex), Some(ez)) = (
+                    to_fixed(start[0]),
+                    to_fixed(start[2]),
+                    to_fixed(end[0]),
+                    to_fixed(end[2]),
+                ) else {
+                    continue;
+                };
+                // The tile the start lies in places this direction.
+                if self.tile_of_fixed(sx, sz) != Some(self.tile) {
+                    continue;
+                }
+                let near = quantise_mm(start[1]).unwrap_or(0);
+                let Some((from, p)) = self.snap_point(sx, sz, near, snap) else {
+                    self.reject(
+                        id,
+                        &format!(
+                            "the ground before its panel, at [{}, {}, {}], is not walkable for \
+                             this agent within {LINK_SNAP_M} m: leave the character's width \
+                             free on both sides of a door",
+                            start[0], start[1], start[2]
+                        ),
+                    );
+                    continue;
+                };
+                let q = Point {
+                    x: ex,
+                    z: ez,
+                    h: quantise_mm(end[1]).unwrap_or(0),
+                };
+                let to = if self.tile_of_fixed(ex, ez) == Some(self.tile) {
+                    self.snap_point(ex, ez, q.h, snap).map(|(rect, _)| rect)
+                } else {
+                    None
+                };
+                self.offmesh.push(OffLink {
+                    kind: LinkKind::Door,
+                    from,
+                    to,
+                    p,
+                    q,
+                    entity: Some(id),
+                });
+            }
+        }
     }
 
     /// The tile of a raster: its columns cut into rectangles, the rectangles linked, and a
@@ -515,16 +606,11 @@ impl TileMesh {
         best.map(|(_, _, index, point)| (index, point))
     }
 
-    /// How many off-mesh links of each kind the tile holds: drops, ladders, vaults.
-    pub fn link_counts(&self) -> [usize; 3] {
-        let mut out = [0usize; 3];
+    /// How many off-mesh links of each kind the tile holds: drops, ladders, vaults, doors.
+    pub fn link_counts(&self) -> [usize; 4] {
+        let mut out = [0usize; 4];
         for link in &self.offmesh {
-            let i = match link.kind {
-                LinkKind::Drop => 0,
-                LinkKind::Ladder => 1,
-                LinkKind::Vault => 2,
-            };
-            if let Some(slot) = out.get_mut(i) {
+            if let Some(slot) = out.get_mut(link.kind_index()) {
                 *slot = slot.saturating_add(1);
             }
         }
@@ -744,14 +830,7 @@ impl TileMesh {
         }
         u32s(&mut out, self.offmesh.len() as u32);
         for link in &self.offmesh {
-            u32s(
-                &mut out,
-                match link.kind {
-                    LinkKind::Drop => 0,
-                    LinkKind::Ladder => 1,
-                    LinkKind::Vault => 2,
-                },
-            );
+            u32s(&mut out, link.kind_index() as u32);
             u32s(&mut out, link.from);
             u32s(&mut out, link.to.unwrap_or(u32::MAX));
             point(&mut out, &link.p);

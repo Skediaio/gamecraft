@@ -8,7 +8,8 @@
 //! 1. **Ground.** The height of the terrain's triangle under the centre of the column, and
 //!    whether the triangle is flat enough for the agent (`max_slope_deg`).
 //! 2. **Spans.** Every solid whose footprint holds the centre of a column gives a span from its
-//!    bottom to its top there.
+//!    bottom to its top there; a door's panel, thinner than a voxel as a rule, every column
+//!    whose square it crosses.
 //! 3. **Surfaces.** The ground and the top of every box or cylinder is a surface to stand on
 //!    when the lowest span not buried under it leaves the agent's height from where it starts,
 //!    and the water over it is no deeper than it wades. A span that crosses a surface (a solid
@@ -74,6 +75,10 @@ pub struct TileInput<'a> {
     /// fine), in id order: their ladders and vaults are placed on the tile
     /// ([`crate::tile::TileMesh::build`]).
     pub links: &'a [EntityId],
+    /// The entities with a `door` component that may lie in the tile (a superset is fine),
+    /// in id order: the way through each is placed on the tile of its panel
+    /// ([`crate::tile::TileMesh::build`]).
+    pub doors: &'a [EntityId],
 }
 
 /// A walkable column of the tile, as the polygons are cut from: the column, the height of its
@@ -346,16 +351,23 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             continue;
         }
         let ([xlo, zlo], [xhi, zhi]) = solid.footprint.bounds();
+        // A door's panel takes every column whose square it crosses: thinner than a voxel, it
+        // would hold the centre of none, and a way would be planned straight through the
+        // closed door.
+        let reach = if solid.panel { VOXEL_M / 2.0 } else { 0.0 };
         let (Some((ia, ib)), Some((ja, jb))) = (
-            column_range(xlo, xhi, grid.origin_x, size),
-            column_range(zlo, zhi, grid.origin_z, size),
+            column_range(xlo - reach, xhi + reach, grid.origin_x, size),
+            column_range(zlo - reach, zhi + reach, grid.origin_z, size),
         ) else {
             continue;
         };
         for j in ja..=jb {
             let z = grid.column_z(j);
             for i in ia..=ib {
-                if !solid.footprint.contains(grid.column_x(i), z) {
+                let x = grid.column_x(i);
+                if !solid.footprint.contains(x, z)
+                    && !(solid.panel && solid.footprint.meets_square(x, z, VOXEL_M / 2.0))
+                {
                     continue;
                 }
                 let Some(col) = u32::try_from(j as usize * size as usize + i as usize).ok() else {
@@ -814,6 +826,7 @@ mod tests {
             candidates: ids,
             water: &[],
             links: &[],
+            doors: &[],
         }
     }
 

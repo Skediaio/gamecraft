@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
+
+Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
+`design/camera.md`, *A camera per seat*; `design/controls.md`, *Driving*): `seats` on the
+`vehicle` component, `vehicle.enter` and `vehicle.exit`, a driver's `sim.input`, `ai.drive`, the
+`entered` and `exited` events, a camera per seat and the window's driving keys. Decisions:
+
+- **A seated character has no capsule.** It follows its seat each tick, after the vehicles
+  step, and is left out of the character controller and the colliders until it stands again, so
+  it never collides with its own vehicle and costs nothing while it rides. Chosen over a
+  kinematic capsule carried by the vehicle, which the vehicle's rays would have seen.
+- **The driver's input adds to the vehicle's own.** Each tick the drivers of a vehicle are
+  summed, clamped, and added to the input the vehicle was given by its own id, clamped again:
+  part 1's way of driving stays as it was (rule 5), a driver's throttle is bit-identical to the
+  vehicle's own, and a vehicle may be driven by a script and a player at once. A passenger is
+  refused the three, by name. An input of the driver's own ends its order that drives.
+- **Who sits where is hashed only while anybody sits**, under a mark of its own, and an order
+  too, only while one has one: every pinned hash stayed; `vehicle-seats` is the wasmcheck
+  oracle.
+- **The seat's exit point, else the nearest free ground outwards.** Rings of 0.5 m from the
+  vehicle's base through the seat's `exit` point, 2.5 m at most, a step up or a drop of at most
+  3 m down, a way to it a slim capsule clears; nothing free is a refusal that says so, never a
+  character inside a wall or under the ground.
+- **The order that drives is pure pursuit**, the look-ahead 4 m at least and 0.8 s of travel,
+  the speed held by the throttle's error and the brakes before the point, over within 2 m at a
+  walking pace, given up after 30 s without progress. Chosen over a spline or a behaviour-graph
+  state: one closed form, no road network, the same bits in wasm. No nav mesh for vehicles in
+  this step (open).
+- **A seat's camera block follows the vehicle when it names no target**, the one case of the
+  camera format where `target` may be left out; the other modes are as for a character on foot.
+  Without a block the player's usual camera stands at the seat (a seated pose is open).
+- **The walking keys drive, in a mode's layer.** `throttle`, `steer` and `brake` are engine
+  actions of a group *vehicles* that the defaults leave unbound; the window installs the driving
+  mode's layer (W and S, A and D, Space, and the pad's stick and south button) while the
+  character it plays sits in a driver's seat and takes it off when it gets out, as the game
+  master's mode does. Chosen over default bindings on the walking keys (a standing conflict in
+  `input.conflicts`) and over unbound actions only (nobody could drive out of the box). While
+  the mode is on the shared keys are reported, as the game master's `KeyE` is: both act, and
+  nothing comes of walking while seated. The view turns with the seat: the body's facing is the
+  seat's and the mouse turns the head apart from it.
+
 ### 2026-12-05: A vehicle is driven by its own id, its resistance is data, and the springs see the velocity the body moved with
 
 Roadmap M4 step 8 (`design/physics.md`, *Vehicles*): the `vehicle` component, the library's
@@ -183,7 +224,40 @@ command. Decisions:
 - **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
   time of taking an item out of its slot, and a key of the window.
 
-### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
+### 2026-12-04: A door is a component whose panel the simulation swings by its own animation, a link on the mesh, and a command each
+
+Roadmap M7, *doors that open* (`design/navigation.md`, *Doors*): the `door` component, the
+swing in the simulation, the door as a way for a path, and `door.add`, `door.set`,
+`door.remove`, `door.open`, `door.close`, `door.lock`, `door.unlock` and `door.inspect`.
+Decisions:
+
+- **The hinge is an animated angle, not a joint.** The simulation turns the panel a constant
+  number of degrees a tick and writes its pose into the running world; the panel is a fixed
+  collider that is moved, never remade, so a listed take-over and a whole one hash the same.
+  Chosen over a `body` on a revolute `joint` with a motor because a rigid door is pushed open
+  by whoever walks into it, needs a motor, a limit and a spring per door to close again, and a
+  joint is made satisfied where its body stands: a door left open and taken over would be
+  hinged there. Both are deterministic; this is the one a game master can command by state.
+  An entity has a `door` or a `body` with joints, never both.
+- **A component of its own, not an extension of `nav_link` or `interactable`.** A door is
+  something an entity is: a panel that blocks and swings. The mesh link and the interaction
+  follow from it: the tile places a `door` link through every door, `interact` within 2 m
+  toggles it and the HUD prompt says `Open door`, `Close door` or `Locked`.
+- **The document's pose is the closed pose.** `open` is data; where the panel stands while it
+  plays is the simulation's, hashed under a mark of its own (`HASH_MARK_DOORS`). A world
+  without doors hashes as before.
+- **A door never closes on a character.** A closing panel stops at the first character its
+  next turn would meet and `door.inspect` names it; `door.close` is refused while one stands
+  in the sweep.
+- **The planner opens what is not locked.** A path takes a door's link when the door is not
+  locked, at 2 m of walking; whether a character holds the key is not the planner's to know
+  yet. A behaviour at the door asks, waits facing it until the swing is 70 % through, and
+  walks on; a locked door on a route blocks the stretch with the reason.
+- **A refused try is still an event.** `door.open` with a `who` on a locked door fails, naming
+  the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
+  try, not for the command's success (`Edit::raise_even_when_failed`).
+
+
 
 Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).
 Decisions:
@@ -5362,6 +5436,13 @@ made with GameCraft, not only of the engine's own apps). Decisions:
   remains the command line. The engine has no new command: the export drives the release
   `gamecraft-cli` over `serve` (`project.open`, `asset.credits`, `project.export`), so the
   export cannot know a rule the engine does not.
+  In the browser the page says so itself (2026-12-05): a web export puts `<meta
+  name="gamecraft-game" content="game.gamecraft.json">` in the page's head, and the window asks
+  for the marker only when the page names one. Until then the window's own page asked every
+  time for a marker beside it, which a plain build does not have: the browser logged the 404 as
+  a console error, and the `browser-smoke` job of the release gate of `v0.1.0-showcase.28`
+  failed on it. A marker the page names and the server does not have is a broken bundle, told
+  as an error naming the file.
 - **Checked before and after.** The project is opened with the checks of `project.open`
   before anything is copied; a missing licence record or a failing pack is an error naming
   the file. The bundle is then written apart, opened again with the engine from inside it,

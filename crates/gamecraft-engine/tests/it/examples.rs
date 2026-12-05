@@ -120,6 +120,69 @@ fn session_with_vehicle(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a vehicle with seats and Scout beside it: `vehicle.enter`
+/// seats it, and `vehicle.exit` and `ai.drive` need it seated already.
+const NEEDS_SEATS: [&str; 3] = ["vehicle.enter", "vehicle.exit", "ai.drive"];
+
+fn session_with_seats(playing: bool, seated: bool) -> Session {
+    let mut world = example().document().clone();
+    // The crate beside Scout on the valley's ground, its driver's seat within the reach; the
+    // seats' exit points a metre up, so the ground beside it is a step or a drop, never a
+    // wall.
+    let ground = world
+        .build_ground()
+        .unwrap()
+        .unwrap()
+        .field
+        .height_at(-2.0, 1.0)
+        .unwrap();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.position = [-2.0, ground, 1.0];
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    let wheel = |x: f64, z: f64| gamecraft_world::Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..gamecraft_world::Wheel::at([x, 0.0, z])
+    };
+    let seat = |id: &str, role: &str, x: f64| gamecraft_world::Seat {
+        id: id.into(),
+        role: role.into(),
+        position: [x, 0.1, -0.5],
+        exit: [if x < 0.0 { -1.6 } else { 1.6 }, 1.0, -0.5],
+        yaw_deg: 0.0,
+        camera: None,
+    };
+    crate_.set_component(gamecraft_world::Component::Vehicle(
+        gamecraft_world::Vehicle {
+            wheels: vec![
+                wheel(-0.8, -1.3),
+                wheel(0.8, -1.3),
+                wheel(-0.8, 1.3),
+                wheel(0.8, 1.3),
+            ],
+            seats: vec![
+                seat("driver", "driver", -0.4),
+                seat("passenger", "passenger", 0.4),
+            ],
+            ..gamecraft_world::Vehicle::default()
+        },
+    ));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    if seated {
+        s.run(
+            "vehicle.enter",
+            &serde_json::json!({"entity": "Scout", "vehicle": "Crate", "seat": "driver"}),
+        )
+        .unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a plate that wears: the example world's Scout wears none
 /// (giving it one would change its hash), so they run on the example world with a `ceramic`
 /// material that wears in the table and a plate of it over Scout's thorax added to the
@@ -292,6 +355,31 @@ fn with_sound_playing() -> Session {
     s
 }
 
+/// Commands whose example needs a door: the example world's crate given one, as `door.add`
+/// gives it (`door.set` changes it, `door.open`, `door.close`, `door.lock` and `door.unlock`
+/// move it or keep it, `door.remove` takes it, `door.inspect` reads it). The door stands
+/// open for `door.close` and is locked for `door.unlock`, which do nothing to a door that
+/// is already so.
+const NEEDS_DOOR: &str = "door.";
+
+fn session_with_door(playing: bool, name: &str) -> Session {
+    let mut world = example().document().clone();
+    let door = gamecraft_world::Door {
+        open: name == "door.close",
+        locked: name == "door.unlock",
+        ..gamecraft_world::Door::default()
+    };
+    world
+        .entity_mut(gamecraft_world::EntityId(1))
+        .unwrap()
+        .set_component(gamecraft_world::Component::Door(door));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if name == "camera.clear" {
@@ -325,12 +413,16 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_parts(scope == Scope::Play)
     } else if name.starts_with(NEEDS_TEAM) && name != "team.add" {
         session_with_team(scope == Scope::Play)
+    } else if NEEDS_SEATS.contains(&name) {
+        session_with_seats(scope == Scope::Play, name != "vehicle.enter")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {
         session_with_joint(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
         session_with_vehicle(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_DOOR) && name != "door.add" {
+        session_with_door(scope == Scope::Play, name)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
     } else if NEEDS_MIXER.contains(&name) {

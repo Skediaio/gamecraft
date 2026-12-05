@@ -85,6 +85,7 @@ fn build(world: &World, field: &HeightField, tile_m: f64, agent: Agent) -> TileS
                 candidates: &candidates,
                 water: &water,
                 links: &[],
+                doors: &[],
             })
             .unwrap();
             set.meshes.insert([tx, tz], mesh);
@@ -464,6 +465,7 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
                     candidates: &candidates,
                     water: &water,
                     links: &[],
+                    doors: &[],
                 })
                 .unwrap();
                 set.meshes.insert([tx, tz], mesh);
@@ -507,6 +509,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
                     candidates: &candidates,
                     water: &water,
                     links: &[],
+                    doors: &[],
                 })
                 .unwrap();
                 set.meshes.insert([tx, tz], mesh);
@@ -616,6 +619,7 @@ fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
         candidates: &candidates,
         water: &water,
         links: &[],
+        doors: &[],
     })
     .unwrap();
     assert!(
@@ -673,6 +677,7 @@ fn a_swimmer_gets_out_of_the_water_onto_a_low_bank_and_not_a_high_one() {
                 candidates: &candidates,
                 water: &water,
                 links: &[],
+                doors: &[],
             })
             .unwrap();
             set.meshes.insert([tx, tz], mesh);

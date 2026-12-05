@@ -20,6 +20,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "stackfall",
+      "project": "examples/stackfall/project",
+      "world": "well",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "assets-demo",
       "project": "examples/assets-demo",
       "world": "yard",

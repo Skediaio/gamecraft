@@ -24,7 +24,7 @@
 use super::Game;
 use gamecraft_engine::controls::Input;
 use gamecraft_project::menu::{ElementKind, MenuOp, PAUSE_ID};
-use gamecraft_render::menu::{MenuFrame, Placed, place};
+use gamecraft_render::menu::{EguiMeasure, MenuFrame, Placed, place};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -41,6 +41,9 @@ pub(super) struct Menu {
     picture: [f64; 2],
     /// The slider whose button is held, and the volume last asked for it.
     dragging: Option<(String, f64)>,
+    /// The renderer's fonts, with which the rows are measured for the hit test (the layout
+    /// wraps a long label, so the window must measure as the picture does).
+    measure: EguiMeasure,
 }
 
 impl Game {
@@ -237,7 +240,9 @@ impl Game {
         }
     }
 
-    /// The menu laid out on the picture as the renderer last drew it; `None` while closed.
+    /// The menu laid out on the picture of the size the renderer last drew; `None` while
+    /// closed. The rows are measured with the renderer's fonts ([`EguiMeasure`]), so a row
+    /// that wraps in the picture is hit where the picture has it.
     pub fn menu_placed(&self) -> Option<Placed> {
         if !self.menu_open() {
             return None;
@@ -251,6 +256,7 @@ impl Game {
             &view,
             [size[0] as f32, size[1] as f32],
             &self.theme(),
+            &self.menu.measure,
         ))
     }
 

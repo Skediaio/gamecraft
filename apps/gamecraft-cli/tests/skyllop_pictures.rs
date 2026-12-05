@@ -56,8 +56,10 @@ fn decode_rgba(bytes: &[u8]) -> Picture {
 fn differing(a: &Picture, b: &Picture) -> usize {
     assert_eq!(a.0, b.0);
     assert_eq!(a.1, b.1);
-    a.2.chunks_exact(4)
-        .zip(b.2.chunks_exact(4))
+    a.2.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.2.as_chunks::<4>().0.iter())
         .filter(|(p, q)| p != q)
         .count()
 }
@@ -66,7 +68,9 @@ fn differing(a: &Picture, b: &Picture) -> usize {
 /// many, a menu over a dimmed world has fewer, an empty sky none.
 fn coloured_share(a: &Picture) -> f64 {
     let n =
-        a.2.chunks_exact(4)
+        a.2.as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| {
                 let [r, g, b] = [p[0], p[1], p[2]].map(i32::from);
                 r.max(g).max(b) - r.min(g).min(b) > 60
@@ -105,7 +109,7 @@ fn words(view: &Value) -> Vec<String> {
 }
 
 /// Sends the lines of a `[command, params]` script up to `up_to` ticks in all.
-fn play_up_to(s: &Server, script: &Value, up_to: u64) {
+fn play_up_to(s: &mut Server, script: &Value, up_to: u64) {
     let mut ticks = 0_u64;
     for step in script.as_array().unwrap() {
         let (command, params) = (step[0].as_str().unwrap(), step[1].clone());
@@ -172,7 +176,7 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     )
     .unwrap();
     // 560 ticks: waiting for the first bar, four tokens in hand.
-    play_up_to(&s, &script, 560);
+    play_up_to(&mut s, &script, 560);
     let play = s.ok("view.render", still("play.png", None));
     assert_eq!(play["hud"]["profile"], json!("skyllop"), "{play}");
     assert!(
@@ -196,19 +200,19 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
         "no screen"
     );
     // 1380 ticks: on the ferry over the long gap, the beacon lit.
-    play_up_to(&s, &script, 1380);
+    play_up_to(&mut s, &script, 1380);
     let ferry = s.ok("view.render", still("ferry.png", None));
     assert_eq!(ferry["problems"], json!([]), "{ferry}");
     let state = s.ok("hud.state", json!({"profile": "skyllop"}));
     assert_eq!(widgets(&state, "var.tokens"), json!(8.0), "{state}");
     assert_eq!(widgets(&state, "var.lives"), json!(3.0), "{state}");
     // 1650 ticks: at the west end of the second bar's slab, waiting for it.
-    play_up_to(&s, &script, 1650);
+    play_up_to(&mut s, &script, 1650);
     let late = s.ok("view.render", still("late.png", None));
     assert_eq!(late["problems"], json!([]), "{late}");
 
     // The rest of the playthrough wins: the won screen shows itself, with the score.
-    play_up_to(&s, &script, u64::MAX);
+    play_up_to(&mut s, &script, u64::MAX);
     s.ok("sim.step", json!({"ticks": 120}));
     let state = s.ok("ui.state", json!({}));
     assert_eq!(state["menu"], json!("won"), "{state}");

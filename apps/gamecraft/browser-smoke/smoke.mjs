@@ -40,6 +40,9 @@ const SOFTWARE_GPU = args.includes('--software-gpu');
 // How long W is held, milliseconds; the walk must still present more than ten frames.
 const WALK_MS = Number(opt('walk', '2000'));
 fs.mkdirSync(OUT, { recursive: true });
+// What the page asked for and the build has not: each is a 404 in the console too, and the
+// check names the file, which the console's line does not.
+const missing = [];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
@@ -53,7 +56,7 @@ const server = http.createServer((req, res) => {
   const file = path.join(DIST, url === '/' ? 'index.html' : url);
   if (!file.startsWith(DIST)) { res.writeHead(403).end(); return; }
   fs.stat(file, (err, st) => {
-    if (err || !st.isFile()) { res.writeHead(404).end(); return; }
+    if (err || !st.isFile()) { missing.push(`${req.method} ${url}`); res.writeHead(404).end(); return; }
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'content-length': st.size });
     fs.createReadStream(file).pipe(res);
   });
@@ -237,7 +240,9 @@ if (saved) {
 }
 
 const bad = consoleLines.filter(isBad);
-check('no errors in the console', bad.length === 0, bad.map(l => `${l.level}: ${l.text}`).join(' | ').slice(0, 2000));
+check('no errors in the console', bad.length === 0,
+  [...bad.map(l => `${l.level}: ${l.text}`), ...missing.map(m => `the page asked for a file the build has not: ${m}`)]
+    .join(' | ').slice(0, 2000));
 log('console:', consoleLines.map(l => `${l.level}: ${l.text}`).join('\n  '));
 const failed = checks.filter(c => !c.ok);
 log(failed.length ? `${failed.length} checks failed` : 'all checks passed');

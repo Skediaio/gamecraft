@@ -121,7 +121,9 @@ fn overview_spec() -> CommandSpec {
         "Game Master Overview",
         &format!(
             "One compact answer to what is going on, for a game master: the tick and time; \
-             every character with its team, position, health, whether it is down, its \
+             every character with its team, position, health, whether it is down (and while it \
+             is down and alive on its clock, or died of it: since when, who downed it, how long \
+             it has, or when and of what it died, as `sim.state` lists them), its \
              behaviour's mode and state (patrol, guard, alert, engage, search, return) and \
              target, the characters it sees (the simulation's own perception), whether an \
              agent took it over, the route over the navigation mesh it was handed, when \
@@ -246,6 +248,17 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
     m.insert("position".into(), json!(e.position));
     m.insert("health".into(), json!(e.health().map(|h| h.current)));
     m.insert("down".into(), json!(e.is_down()));
+    // Down and alive on its clock, or dead of it: what `sim.state` lists of it, so the game
+    // master's panel (and anything else that reads the overview) tells a character that a
+    // revive stands up from one that is dead.
+    if let Some(sim) = sim {
+        for (key, value) in crate::play_cmds::downed_fields(sim, e.id)
+            .into_iter()
+            .flatten()
+        {
+            m.insert(key.to_owned(), value);
+        }
+    }
     m.insert("mode".into(), json!(e.behaviour().map(|b| b.mode.name())));
     // Standing until the simulation gives it a body: nothing that is not playing bends.
     m.insert(
@@ -1090,7 +1103,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 
 /// Adds `walk` to every ordered character that walks the mesh: what became of its way. While
 /// editing nothing is planned yet (the ways are when the simulation starts).
-fn describe_walks(result: &mut Value, session: &Session) {
+fn describe_walks(result: &mut Value, session: &mut Session) {
     let Some(sim) = session.live() else {
         return;
     };

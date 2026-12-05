@@ -1,0 +1,249 @@
+{
+  "gamecraft_world": 1,
+  "name": "Stackfall",
+  "seed": 8,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 2.0,
+    "size_m": 64.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.2,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 12.5,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 1.0
+  },
+  "view": {
+    "camera": {
+      "height_m": 23.0,
+      "look_at": [
+        0.0,
+        10.5,
+        0.0
+      ],
+      "mode": "fixed",
+      "position": [
+        0.0,
+        10.5,
+        40.0
+      ],
+      "projection": "orthographic"
+    }
+  },
+  "vars": {
+    "c0x": 0.0,
+    "c0y": 0.0,
+    "c1x": 0.0,
+    "c1y": 0.0,
+    "c2x": 0.0,
+    "c2y": 0.0,
+    "c3x": 0.0,
+    "c3y": 0.0,
+    "c4x": 0.0,
+    "c4y": 0.0,
+    "do_check": 0.0,
+    "do_lock": 0.0,
+    "do_spawn": 0.0,
+    "drop": 0.0,
+    "fall": 45.0,
+    "level": 1.0,
+    "lines": 0.0,
+    "pending": 0.0,
+    "phase": 0.0,
+    "pk": 0.0,
+    "px": 3.0,
+    "py": 16.0,
+    "r0": 0.0,
+    "r1": 0.0,
+    "r10": 0.0,
+    "r11": 0.0,
+    "r12": 0.0,
+    "r13": 0.0,
+    "r14": 0.0,
+    "r15": 0.0,
+    "r16": 0.0,
+    "r17": 0.0,
+    "r18": 0.0,
+    "r19": 0.0,
+    "r2": 0.0,
+    "r3": 0.0,
+    "r4": 0.0,
+    "r5": 0.0,
+    "r6": 0.0,
+    "r7": 0.0,
+    "r8": 0.0,
+    "r9": 0.0,
+    "rl": 0.0,
+    "rng": 20261205.0,
+    "rr": 0.0,
+    "score": 0.0,
+    "sd": 0.0,
+    "sf": 0.0,
+    "shifting": 0.0,
+    "st": 0.0,
+    "want_rot": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "five",
+      "status": "open",
+      "title": "Clear 5 lines before the stack reaches the top"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "do_spawn",
+            "value": 1
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "start",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "five",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "won",
+      "if": {
+        "op": ">=",
+        "value": 5.0,
+        "var": "lines"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "lines"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "five",
+            "status": "failed"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "lost",
+      "if": {
+        "op": "==",
+        "value": 2.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "var",
+        "name": "phase"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "check",
+      "source": "if variable(\"do_check\") == 1 {\n  emit(\"var.set\", #{name: \"do_check\", value: 0});\n  let cnt = 0;\n  let y0 = -1;\n  for yy in 0..20 {\n    let row = whole(variable(\"r\" + text(yy)));\n    let full = 1;\n    for x in 0..10 { if (row / whole(pow(10, x))) % 10 == 0 { full = 0; } }\n    if full == 1 { cnt = cnt + 1; if y0 < 0 { y0 = yy; } }\n  }\n  if cnt > 0 {\n    if variable(\"pending\") == 1 {\n      emit(\"var.set\", #{name: \"pending\", value: 0});\n      let lines = whole(variable(\"lines\")) + cnt;\n      let level = 1 + lines / 10;\n      emit(\"var.set\", #{name: \"lines\", value: lines});\n      emit(\"var.set\", #{name: \"level\", value: level});\n      emit(\"var.set\", #{name: \"score\", value: variable(\"score\") + 100 * level * cnt * cnt});\n    }\n    for yy in y0..19 {\n      emit(\"var.set\", #{name: \"r\" + text(yy), value: variable(\"r\" + text(yy + 1))});\n    }\n    emit(\"var.set\", #{name: \"r19\", value: 0});\n    emit(\"var.set\", #{name: \"shifting\", value: 1});\n    emit(\"var.set\", #{name: \"st\", value: y0});\n    emit(\"var.set\", #{name: \"sf\", value: y0 + 1});\n  }\n}",
+      "when": {
+        "event": "var",
+        "name": "do_check"
+      }
+    },
+    {
+      "id": "control",
+      "source": "if variable(\"phase\") == 1 {\n  if action_went_on(\"Player\", \"rotate\") == 1 { emit(\"var.set\", #{name: \"want_rot\", value: 1}); }\n  if action_went_on(\"Player\", \"hard_drop\") == 1 { emit(\"var.set\", #{name: \"drop\", value: 1}); }\n  if action(\"Player\", \"soft_drop\") == 1 {\n    let sd = whole(variable(\"sd\")) + 1;\n    emit(\"var.set\", #{name: \"sd\", value: sd});\n    if sd % 6 == 0 { emit(\"var.set\", #{name: \"fall\", value: 0}); }\n  } else if variable(\"sd\") != 0 { emit(\"var.set\", #{name: \"sd\", value: 0}); }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "gravity",
+      "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let drop = whole(variable(\"drop\"));\n  let t = 45 - 5 * whole(variable(\"level\"));\n  if t < 3 { t = 3; }\n  let fall = whole(variable(\"fall\")) - 1;\n  emit(\"var.set\", #{name: \"fall\", value: fall});\n  if drop == 1 || fall <= 0 {\n    let y = py;\n    let f = 1;\n    while f == 1 {\n      f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = y - 1 + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n      if f == 1 { y = y - 1; if drop != 1 { f = 0; } }\n    }\n    let moved = py - y;\n    if moved > 0 {\n      emit(\"var.set\", #{name: \"py\", value: y});\n      emit(\"var.set\", #{name: \"fall\", value: t});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, y + c[i * 2 + 1] + 0.5, 0.0]}); }\n      if drop == 1 {\n        emit(\"var.set\", #{name: \"drop\", value: 0});\n        emit(\"var.set\", #{name: \"score\", value: variable(\"score\") + 2 * moved});\n      }\n    }\n    if moved == 0 || drop == 1 { emit(\"var.set\", #{name: \"do_lock\", value: 1}); }\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "lock",
+      "source": "if variable(\"do_lock\") == 1 {\n  emit(\"var.set\", #{name: \"do_lock\", value: 0});\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let k = whole(variable(\"pk\"));\n  for yy in 0..4 {\n    let ry = py + yy;\n    if ry >= 0 && ry < 20 {\n      let old = whole(variable(\"r\" + text(ry)));\n      let nr = old;\n      for i in 0..5 {\n        if c[i * 2 + 1] == yy {\n          let p = whole(pow(10, px + c[i * 2]));\n          nr = nr - (nr / p) % 10 * p + (k + 1) * p;\n        }\n      }\n      if nr != old { emit(\"var.set\", #{name: \"r\" + text(ry), value: nr}); }\n    }\n  }\n  for i in 0..5 {\n    let x = px + c[i * 2];\n    let y = py + c[i * 2 + 1];\n    emit(\"entity.set_component\", #{id: \"b\" + text(x) + \"_\" + text(y), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: colors[k]} });\n    emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(y), visible: true});\n  }\n  emit(\"var.set\", #{name: \"pending\", value: 1});\n  emit(\"var.set\", #{name: \"do_check\", value: 1});\n  emit(\"var.set\", #{name: \"do_spawn\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "do_lock"
+      }
+    },
+    {
+      "id": "shift",
+      "source": "if (variable(\"phase\") == 1 || variable(\"phase\") == 3) && variable(\"shifting\") == 1 {\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let st = whole(variable(\"st\"));\n  let row = whole(variable(\"r\" + text(st)));\n  for x in 0..10 {\n    let d = (row / whole(pow(10, x))) % 10;\n    if d != 0 {\n      emit(\"entity.set_component\", #{id: \"b\" + text(x) + \"_\" + text(st), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: colors[d - 1]} });\n      emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(st), visible: true});\n    }\n  }\n  let sf = whole(variable(\"sf\"));\n  if sf < 20 { for x in 0..10 { emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(sf), visible: false}); } }\n  if st == 19 {\n    emit(\"var.set\", #{name: \"shifting\", value: 0});\n    emit(\"var.set\", #{name: \"do_check\", value: 1});\n  } else {\n    emit(\"var.set\", #{name: \"st\", value: st + 1});\n    emit(\"var.set\", #{name: \"sf\", value: sf + 1});\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "key_left",
+      "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let mv = 0;\n  if action_went_on(\"Player\", \"move_left\") == 1 { mv = 1; emit(\"var.set\", #{name: \"rl\", value: 0}); }\n  else if action(\"Player\", \"move_left\") == 1 {\n    let h = whole(variable(\"rl\")) + 1;\n    emit(\"var.set\", #{name: \"rl\", value: h});\n    if h >= 15 && h % 5 == 0 { mv = 1; }\n  }\n  if mv == 1 {\n    let px = whole(variable(\"px\")) - 1;\n    let py = whole(variable(\"py\"));\n    let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n    let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n    if f == 1 {\n      emit(\"var.set\", #{name: \"px\", value: px});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]}); }\n    }\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "key_right",
+      "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let mv = 0;\n  if action_went_on(\"Player\", \"move_right\") == 1 { mv = 1; emit(\"var.set\", #{name: \"rr\", value: 0}); }\n  else if action(\"Player\", \"move_right\") == 1 {\n    let h = whole(variable(\"rr\")) + 1;\n    emit(\"var.set\", #{name: \"rr\", value: h});\n    if h >= 15 && h % 5 == 0 { mv = 1; }\n  }\n  if mv == 1 {\n    let px = whole(variable(\"px\")) - -1;\n    let py = whole(variable(\"py\"));\n    let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n    let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n    if f == 1 {\n      emit(\"var.set\", #{name: \"px\", value: px});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]}); }\n    }\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "rotate",
+      "source": "if variable(\"want_rot\") == 1 {\n  emit(\"var.set\", #{name: \"want_rot\", value: 0});\n  let sizes = [3,2,3,2,3,3,4];\n  let n = sizes[whole(variable(\"pk\"))];\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let d = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];\n  for i in 0..5 {\n    d[i * 2] = n - 1 - c[i * 2 + 1];\n    d[i * 2 + 1] = c[i * 2];\n  }\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let f = 1;\nfor i in 0..5 {\n  let x = px + d[i * 2];\n  let y = py + d[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n  if f == 1 {\n    for i in 0..5 {\n      emit(\"var.set\", #{name: \"c\" + text(i) + \"x\", value: d[i * 2]});\n      emit(\"var.set\", #{name: \"c\" + text(i) + \"y\", value: d[i * 2 + 1]});\n    }\n    for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + d[i * 2] - 4.5, py + d[i * 2 + 1] + 0.5, 0.0]}); }\n  }\n}",
+      "when": {
+        "event": "var",
+        "name": "want_rot"
+      }
+    },
+    {
+      "id": "spawn",
+      "source": "if variable(\"do_spawn\") == 1 {\n  emit(\"var.set\", #{name: \"do_spawn\", value: 0});\n  let r = whole(variable(\"rng\"));\n  let k = r % 7;\n  r = (r * 48271) % 2147483647;\n  let table = [111212121.0, 10010101.0, 10112121.0, 10011111.0, 111211010.0, 1001112112.0, 1020313.0];\n  let t = whole(table[k]);\nlet c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];\nfor j in 0..10 { c[j] = (t / whole(pow(10, 9 - j))) % 10; }\n  let px = 3;\n  let py = 16;\n  let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n  for i in 0..5 {\n    emit(\"var.set\", #{name: \"c\" + text(i) + \"x\", value: c[i * 2]});\n    emit(\"var.set\", #{name: \"c\" + text(i) + \"y\", value: c[i * 2 + 1]});\n  }\n  emit(\"var.set\", #{name: \"pk\", value: k});\n  emit(\"var.set\", #{name: \"px\", value: px});\n  emit(\"var.set\", #{name: \"py\", value: py});\n  emit(\"var.set\", #{name: \"rng\", value: r});\n  let t = 45 - 5 * whole(variable(\"level\"));\n  if t < 3 { t = 3; }\n  emit(\"var.set\", #{name: \"fall\", value: t});\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let col = colors[k];\n  for i in 0..5 {\n    emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]});\n    emit(\"entity.set_component\", #{id: \"p\" + text(i), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: col} });\n    emit(\"entity.set\", #{id: \"p\" + text(i), visible: true});\n  }\n  if f == 0 { emit(\"var.set\", #{name: \"phase\", value: 2}); }\n}",
+      "when": {
+        "event": "var",
+        "name": "do_spawn"
+      }
+    }
+  ],
+  "timers": []
+}

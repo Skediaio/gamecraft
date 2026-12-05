@@ -116,7 +116,7 @@ use crate::solid::Solids;
 use crate::steer::Steer;
 use crate::teams::{self, Overwatch, TeamMind, TeamView};
 use crate::vegetation::PlantSpecies;
-use crate::walk::{Crossing, LinkStart, Walk, crossing_failed, try_ticks};
+use crate::walk::{Crossing, LinkStart, Walk, crossing_failed, try_ticks_waiting};
 use crate::walk::{LINK_ARRIVE_M, LINK_REACH_M};
 use crate::{Body, DT, GRAVITY_MPS2, Input, Posture, Stance};
 
@@ -131,6 +131,9 @@ pub const ARRIVE_M: f64 = 1.0;
 pub const CORNER_M: f64 = 0.25;
 /// How fast a searching character turns to look around, degrees per second.
 pub const SEARCH_TURN_DEG_PER_S: f64 = 60.0;
+/// How far open a door's panel must be, as a share of its swing, before a character that
+/// asked for it walks through (most of the way: the panel is clear of the character's disc).
+pub const DOOR_WALK_SHARE: f64 = 0.7;
 /// The tag prefix that gives a character without a behaviour its team.
 pub const TEAM_TAG_PREFIX: &str = "team:";
 /// The tag prefix that orders a character's behaviour into a stance: `stance:crouch`,
@@ -757,6 +760,8 @@ pub(crate) struct Mind<'a> {
     /// Every character's input: what it decided last tick, or this tick when its id is lower
     /// (it decided first). A seen enemy that holds its trigger is known faster.
     pub(crate) inputs: &'a BTreeMap<EntityId, Input>,
+    /// Where the panels of the doors are on their swings ([`crate::doors`]).
+    pub(crate) doors: &'a BTreeMap<EntityId, crate::doors::DoorMind>,
     /// The shapes and models of the running world: what a cover query looks around.
     pub(crate) solids: &'a Solids,
     /// Where every character that fights from cover chose to stand, `[x, z]`: what a cover
@@ -1681,7 +1686,7 @@ impl Mind<'_> {
         }
         let length = distance3(here, link.landing);
         let ticks = self.tick.saturating_sub(crossing.since);
-        if ticks > try_ticks(link.kind, length) {
+        if ticks > try_ticks_waiting(link.kind, length, self.door_wait_s(&link)) {
             let at = route
                 .corner_at(crossing.corner)
                 .unwrap_or([here[0], here[2]]);
@@ -1691,11 +1696,26 @@ impl Mind<'_> {
         Some(self.cross(link))
     }
 
+    /// How many seconds the door of `link` takes to swing, when it is a door's way: what
+    /// the crossing waits for.
+    fn door_wait_s(&self, link: &LinkStart) -> f64 {
+        match link.entity {
+            Some(door) if link.kind == LinkKind::Door => self
+                .world
+                .entity(door)
+                .and_then(|e| e.door())
+                .map_or(0.0, |d| d.open_s),
+            _ => 0.0,
+        }
+    }
+
     /// The decision that crosses `link` from where the character stands: a ladder is climbed
     /// by the simulation ([`crate::climb`]), so the input stands facing the landing and the
     /// link is asked for; a jump down is walked off, towards the landing; a vault is walked
-    /// at with `vault` held (a press a tick until the simulation takes it). Nobody gives way
-    /// while crossing: the character is committed to the link.
+    /// at with `vault` held (a press a tick until the simulation takes it); a door is asked
+    /// for (the simulation opens it, [`crate::doors`]) and waited for, facing it, until its
+    /// panel is mostly through its swing, then walked through to the landing. Nobody gives
+    /// way while crossing: the character is committed to the link.
     fn cross(&self, link: LinkStart) -> Decision {
         let here = self.me.position;
         let landing = [link.landing[0], here[1], link.landing[2]];
@@ -1709,6 +1729,27 @@ impl Mind<'_> {
                 input.vault = true;
                 input
             }
+            LinkKind::Door => match link.entity.filter(|door| {
+                self.doors.get(door).is_some_and(|mind| {
+                    let swing = self
+                        .world
+                        .entity(*door)
+                        .and_then(|e| e.door())
+                        .map_or(mind.target, |d| d.swing_deg);
+                    swing.abs() <= f64::EPSILON || mind.angle / swing >= DOOR_WALK_SHARE
+                })
+            }) {
+                // Open enough to walk through.
+                Some(_) => self.go(landing, false),
+                // Closed or swinging: face the door and wait for it.
+                None => {
+                    let door = link
+                        .entity
+                        .and_then(|door| self.world.entity(door))
+                        .map_or(here, |e| e.position);
+                    self.stand(yaw_towards(here, door).unwrap_or(self.me.rotation_y_deg))
+                }
+            },
         };
         Decision {
             input,

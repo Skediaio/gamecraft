@@ -1,0 +1,332 @@
+//! Orders that drive (`docs/design/ai.md`, *Driving*): `ai.drive` gives a seated driver a
+//! point on the ground and a speed, and a pure-pursuit controller ([`drive_ask`]) steers the
+//! vehicle there each tick through the driver's input ([`crate::Input`]), slowing into its
+//! turns and stopping within a tolerance. Pure: the same vehicle, speed and point give the
+//! same input on every run. It is a controller of the seat's `throttle`, `steer` and `brake`
+//! and nothing more: a character that drives does not see the road, brake for what stands on
+//! it or reverse (`docs/design/ai.md`, *Open*).
+
+use gamecraft_math::{Portable, StateHasher, deg_to_rad, yaw_forward};
+use gamecraft_world::limits::MAX_COORDINATE_M;
+use gamecraft_world::{Entity, EntityId};
+
+use crate::physics::VehicleInput;
+use crate::seats::horizontal;
+use crate::{Input, Sim, SimError, TICK_HZ};
+
+/// Arrived: the vehicle's base is this close to the point and it is at a standstill. Metres.
+pub const DRIVE_ARRIVE_M: f64 = 2.0;
+/// At a standstill: slower than this. Metres per second.
+pub const DRIVE_STOP_MPS: f64 = 0.5;
+/// The speed of an order that names none: a slow car in town. Metres per second.
+pub const DRIVE_SPEED_DEFAULT_MPS: f64 = 8.0;
+/// Most an order may ask: metres per second.
+pub const DRIVE_SPEED_MAX_MPS: f64 = 50.0;
+/// The deceleration the controller brakes with towards its point, metres per second squared:
+/// comfortable, so a passenger would not be thrown forward.
+pub const DRIVE_BRAKE_MPS2: f64 = 2.0;
+/// The lateral acceleration the controller holds in its turns, metres per second squared:
+/// comfortable, so a passenger would not be thrown sideways.
+pub const DRIVE_TURN_MPS2: f64 = 3.0;
+/// How far short of the point the controller aims to stop, metres: the brakes take a tick
+/// or two to bring it to a standstill, and the tolerance is met either way.
+pub const DRIVE_STOP_SHORT_M: f64 = 0.5;
+/// Full throttle when this much below the speed it wants, metres per second.
+pub const DRIVE_THROTTLE_PER_MPS: f64 = 0.3;
+/// Full brake when this much above the speed it wants, metres per second.
+pub const DRIVE_BRAKE_PER_MPS: f64 = 0.25;
+/// The look-ahead distance is at least this, metres: shorter looks oscillate.
+pub const DRIVE_LOOKAHEAD_MIN_M: f64 = 4.0;
+/// ... and as many seconds of travel at the speed it goes ([`DRIVE_LOOKAHEAD_MIN_M`] wins
+/// when it goes slow).
+pub const DRIVE_LOOKAHEAD_S: f64 = 0.8;
+/// An order that comes no closer to its point for this long gives up: the brake stays on
+/// until another order or an input. Seconds.
+pub const DRIVE_GIVE_UP_S: f64 = 30.0;
+
+/// The orders in the state hash: written only while one is given.
+pub const HASH_MARK_DRIVES: u64 = 0xD81E_D81E_0000_0001;
+
+/// An order that drives: where to and how fast, and how it goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriveOrder {
+    /// The point on the ground, `[x, z]` world metres.
+    pub to: [f64; 2],
+    /// The speed to drive at, metres per second.
+    pub speed_mps: f64,
+    /// Arrived: within [`DRIVE_ARRIVE_M`] of the point and at a standstill. The brake stays
+    /// on until another order or an input replaces the order.
+    pub arrived: bool,
+    /// Gave up: it came no closer for [`DRIVE_GIVE_UP_S`]. The brake stays on the same way.
+    pub gave_up: bool,
+    /// The tick the order was given in.
+    pub since_tick: u64,
+    /// How close it came so far, metres.
+    pub best_m: f64,
+    /// The tick it came that close in.
+    pub best_tick: u64,
+}
+
+/// What the controller asks of a vehicle whose base is at `position`, facing `yaw_deg`, going
+/// `goes_mps`, to reach `to` at `speed_mps`: the steering by pure pursuit, and the throttle
+/// or brake towards the speed it wants there. `wheelbase_m` is the bicycle model's wheelbase
+/// and `max_steer_rad` the steering wheels' lock.
+pub(crate) fn drive_ask(
+    position: [f64; 3],
+    yaw_deg: f64,
+    goes_mps: f64,
+    speed_mps: f64,
+    to: [f64; 2],
+    wheelbase_m: f64,
+    max_steer_rad: f64,
+) -> VehicleInput {
+    let [x, _, z] = position;
+    let forward = yaw_forward(yaw_deg);
+    let (dx, dz) = (to[0] - x, to[1] - z);
+    let distance = (dx * dx + dz * dz).sqrt().max(1e-9);
+    // The point in the vehicle's frame: ahead of it, and to its right.
+    let along = dx * forward.x + dz * forward.z;
+    let across = dx * -forward.z + dz * forward.x;
+    // Pure pursuit: an arc from the vehicle, tangent to its heading, through a point on the
+    // line to the goal `lookahead` ahead. That arc's curvature is 2 * lateral / look-ahead².
+    let lookahead = DRIVE_LOOKAHEAD_MIN_M.max(DRIVE_LOOKAHEAD_S * goes_mps.abs());
+    let across_l = if distance <= lookahead {
+        across
+    } else {
+        across * lookahead / distance
+    };
+    // Straight behind: no forward arc points there; a turn to the left brings it round.
+    let across_l = if along < 0.0 && across.abs() < 0.1 * distance {
+        -0.5 * lookahead
+    } else {
+        across_l
+    };
+    let curvature = 2.0 * across_l / (lookahead * lookahead);
+    let steer_angle = (wheelbase_m * curvature)
+        .patan()
+        .clamp(-max_steer_rad, max_steer_rad);
+    // To the right is negative: `steer` is -1 right to 1 left.
+    let steer = (-steer_angle / max_steer_rad).clamp(-1.0, 1.0);
+    // The speed it wants: the order's, what the turn holds, and what the stop allows.
+    let by_turn = if curvature.abs() < 1e-6 {
+        f64::MAX
+    } else {
+        (DRIVE_TURN_MPS2 / curvature.abs()).sqrt()
+    };
+    let remaining = (distance - DRIVE_STOP_SHORT_M).max(0.0);
+    let by_stop = (2.0 * DRIVE_BRAKE_MPS2 * remaining).sqrt();
+    let wanted = speed_mps.min(by_turn).min(by_stop);
+    let error = wanted - goes_mps;
+    let (throttle, brake) = if error >= 0.0 {
+        ((error * DRIVE_THROTTLE_PER_MPS).clamp(0.0, 1.0), 0.0)
+    } else {
+        (0.0, (-error * DRIVE_BRAKE_PER_MPS).clamp(0.0, 1.0))
+    };
+    VehicleInput {
+        throttle,
+        steer,
+        brake,
+    }
+}
+
+/// Whether `to` is a place on the ground of the world: both finite and within it.
+fn on_ground(to: [f64; 2]) -> bool {
+    to[0].is_finite()
+        && to[1].is_finite()
+        && to[0].abs() <= MAX_COORDINATE_M
+        && to[1].abs() <= MAX_COORDINATE_M
+}
+
+/// The distance along z between the steering wheels' mean and the driven wheels' mean,
+/// metres: the wheelbase the bicycle model of the controller sees. `None` for a vehicle that
+/// cannot steer or cannot drive.
+pub(crate) fn wheelbase(entity: &Entity) -> Option<f64> {
+    let wheels = &entity.vehicle()?.wheels;
+    let mean = |steering: bool| -> Option<f64> {
+        let of: Vec<f64> = wheels
+            .iter()
+            .filter(|wheel| wheel.steer == steering)
+            .map(|wheel| wheel.position[2])
+            .collect();
+        (!of.is_empty()).then(|| of.iter().sum::<f64>() / of.len() as f64)
+    };
+    let driven = wheels.iter().any(|wheel| wheel.drive);
+    let wheelbase = (mean(true)? - mean(false)?).abs();
+    (driven && wheelbase > MIN_WHEELBASE_M).then_some(wheelbase)
+}
+
+/// Below this wheelbase, metres, the steering and the driven wheels are one axle: a
+/// bicycle model of it steers nothing.
+const MIN_WHEELBASE_M: f64 = 0.1;
+
+impl Sim {
+    /// Gives the driver `id` the order to drive its vehicle to the point `to` (on the ground,
+    /// `[x, z]` world metres) at `speed_mps` ([`DRIVE_SPEED_DEFAULT_MPS`] when left out),
+    /// replacing any order it had; `to` left out ends the order. The character must be
+    /// seated in a driver's seat of a vehicle that both steers and drives ([`wheelbase`]).
+    pub fn set_drive(
+        &mut self,
+        id: EntityId,
+        to: Option<[f64; 2]>,
+        speed_mps: Option<f64>,
+    ) -> Result<(), SimError> {
+        let Some(to) = to else {
+            self.drives.remove(&id);
+            return Ok(());
+        };
+        if !on_ground(to) {
+            return Err(SimError::BadInput(format!(
+                "`to` is [{}, {}]: it must be a point [x, z] of finite metres within the world",
+                to[0], to[1]
+            )));
+        }
+        let speed_mps = speed_mps.unwrap_or(DRIVE_SPEED_DEFAULT_MPS);
+        if !speed_mps.is_finite() || !(0.0..=DRIVE_SPEED_MAX_MPS).contains(&speed_mps) {
+            return Err(SimError::BadInput(format!(
+                "`speed_mps` is {speed_mps}: it must be a finite number from 0 to {DRIVE_SPEED_MAX_MPS}"
+            )));
+        }
+        let Some(entity) = self.world.entity(id) else {
+            return Err(SimError::NoEntity(id));
+        };
+        if entity.character().is_none() {
+            return Err(SimError::NotACharacter(id));
+        }
+        let seated = self.bodies.get(&id).and_then(|b| b.seated).ok_or_else(|| {
+            SimError::BadInput(format!(
+                "entity {id} sits in no seat; ai.drive steers the vehicle a driver sits in (vehicle.enter first)"
+            ))
+        })?;
+        let (vehicle, seat) = self
+            .seat_of(seated)
+            .ok_or_else(|| SimError::BadInput(format!("entity {id}'s seat is gone")))?;
+        if !seat.is_driver() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} sits in seat {:?} of entity {}, which is no driver's seat; ai.drive steers from a driver's seat",
+                seat.id, seated.vehicle
+            )));
+        }
+        let max_steer = deg_to_rad(vehicle.vehicle().map_or(0.0, |v| v.max_steer_deg));
+        if wheelbase(vehicle).is_none() || max_steer <= 0.0 {
+            return Err(SimError::BadInput(format!(
+                "entity {} has no steering wheel, no driven wheel or no steering lock: ai.drive cannot steer it",
+                seated.vehicle
+            )));
+        }
+        self.drives.insert(
+            id,
+            DriveOrder {
+                to,
+                speed_mps,
+                arrived: false,
+                gave_up: false,
+                since_tick: self.tick,
+                best_m: f64::INFINITY,
+                best_tick: self.tick,
+            },
+        );
+        Ok(())
+    }
+
+    /// The order that drives `id`, `None` while it has none.
+    pub fn drive(&self, id: EntityId) -> Option<DriveOrder> {
+        self.drives.get(&id).copied()
+    }
+
+    /// Every order that drives writes what it asks into its driver's input; an order whose
+    /// driver left its seat ends, one whose vehicle can no longer steer or drive ends with a
+    /// problem said once. Before the vehicles step ([`Sim::step_rigids`]).
+    pub(crate) fn drive_all(&mut self) {
+        if self.drives.is_empty() {
+            return;
+        }
+        let ids: Vec<EntityId> = self.drives.keys().copied().collect();
+        for id in ids {
+            let Some(seated) = self.bodies.get(&id).and_then(|b| b.seated) else {
+                self.drives.remove(&id);
+                continue;
+            };
+            let Some((vehicle, seat)) = self.seat_of(seated) else {
+                self.drives.remove(&id);
+                continue;
+            };
+            let max_steer = deg_to_rad(vehicle.vehicle().map_or(0.0, |v| v.max_steer_deg));
+            if !seat.is_driver() || !(wheelbase(vehicle).is_some() && max_steer > 0.0) {
+                self.problem(format!(
+                    "entity {id}'s order to drive ended: its vehicle can no longer be steered"
+                ));
+                self.drives.remove(&id);
+                continue;
+            }
+            let wheelbase = wheelbase(vehicle).unwrap_or(MIN_WHEELBASE_M);
+            let speed = self
+                .physics
+                .vehicle(seated.vehicle)
+                .map_or(0.0, |state| state.speed_mps);
+            let yaw = vehicle.rotation_y_deg;
+            let pose = vehicle.position;
+            let Some(drive) = self.drives.get_mut(&id) else {
+                continue;
+            };
+            let distance = horizontal(pose, [drive.to[0], 0.0, drive.to[1]]);
+            // How it goes: closer than ever, arrived, gave up.
+            if distance < drive.best_m {
+                drive.best_m = distance;
+                drive.best_tick = self.tick;
+            }
+            if !drive.arrived && distance <= DRIVE_ARRIVE_M && speed.abs() <= DRIVE_STOP_MPS {
+                drive.arrived = true;
+            }
+            let give_up_ticks = (DRIVE_GIVE_UP_S * f64::from(TICK_HZ)).round() as u64;
+            if !drive.arrived
+                && !drive.gave_up
+                && self.tick.saturating_sub(drive.best_tick) > give_up_ticks
+            {
+                drive.gave_up = true;
+            }
+            let ask = if drive.arrived || drive.gave_up {
+                VehicleInput {
+                    throttle: 0.0,
+                    steer: 0.0,
+                    brake: 1.0,
+                }
+            } else {
+                drive_ask(
+                    pose,
+                    yaw,
+                    speed,
+                    drive.speed_mps,
+                    drive.to,
+                    wheelbase,
+                    max_steer,
+                )
+            };
+            let input = self.inputs.entry(id).or_insert_with(|| Input {
+                yaw_deg: yaw,
+                ..Input::default()
+            });
+            input.throttle = ask.throttle;
+            input.steer = ask.steer;
+            input.brake = ask.brake;
+        }
+    }
+
+    /// The orders in the state hash, in id order of the drivers; nothing while there are none.
+    pub(crate) fn hash_drives(&self, hasher: &mut StateHasher) {
+        if self.drives.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_DRIVES);
+        for (id, drive) in &self.drives {
+            hasher.write_u64(id.0);
+            hasher.write_f64(drive.to[0]);
+            hasher.write_f64(drive.to[1]);
+            hasher.write_f64(drive.speed_mps);
+            hasher.write_bool(drive.arrived);
+            hasher.write_bool(drive.gave_up);
+            hasher.write_u64(drive.since_tick);
+            hasher.write_f64(drive.best_m);
+            hasher.write_u64(drive.best_tick);
+        }
+    }
+}

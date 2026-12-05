@@ -349,6 +349,8 @@ found when the world is taken over, so a tick never walks the world for them.
   `graph.list` with `behaviour: true`, or `behaviour` for the engine's own): whether it is
   there and can be run is said when the simulation starts, in its problems. Refused, naming
   the number, for one outside its range; refused with nothing to set.
+- **`ai.drive`** gives, changes or ends the order that drives a seated driver (*Driving*):
+  `to` and `speed_mps` while it drives, either left out (or `to: null`) to end it. Play scope.
 - **`ai.inspect`** shows what a character's behaviour is made of, the times and the aim error
   they make now, and, while playing, its state, its alertness, its stress, what it knows of
   every enemy (with who told it of it, `from`, when it did not see it itself) and the cover
@@ -362,6 +364,41 @@ found when the world is taken over, so a tick never walks the world for them.
   given as points or entities, or left out for the ones the character's behaviour knows of;
   every candidate says `protection` and `concealment`, and a plant's point has `source:
   "plant"`. The weight is the character's `concealment_weight` (0.5 for a point). A read.
+
+## Driving
+
+An **order that drives** is `ai.drive {entity, to, speed_mps?}` for a character seated in a
+driver's seat (`physics.md`, *Seats*): the vehicle of its seat is steered towards the ground
+point `to` at `speed_mps` (0 to 50, 8 by default). The controller is **pure pursuit**, in the
+simulation's own arithmetic (sums, square roots and a portable arc tangent: the same bits
+natively and in wasm):
+
+- The point aimed at is on the straight line from the vehicle to `to`, a **look-ahead** ahead of
+  it: 4 m at least, and the distance it covers in 0.8 s at the speed it goes. The steering is
+  `wheelbase x atan(2 wheelbase sin(alpha) / lookahead) / max_steer`, `alpha` the angle between
+  the vehicle's facing and the point aimed at, the wheelbase the distance between its steering
+  and its driven wheels (0.1 m at least), clamped to -1 to 1.
+- The throttle holds the speed: the error to the speed wanted (0 below 0.5 m/s of it), times
+  0.3 per m/s, plus a share of the brakes at 0.25 per m/s when it goes too fast; the brakes
+  also come on towards the point (a stop from `2 x speed^2 / distance` away, at 2 m/s^2) so that
+  it arrives at a walking pace.
+- The order is **over** (`arrived`) within 2 m of the point at 0.5 m/s or slower, and **given
+  up** (`gave_up`) when 30 s passed without coming nearer than before. Both stay in the order,
+  and the simulation drops the order: the vehicle keeps the last input it was given until
+  another comes.
+
+The order is kept per driver (hashed under a mark of its own, only while one has one) and ends
+when the driver gets out or gives an input of its own (`sim.input` with `throttle`, `steer` or
+`brake`), when the vehicle or its seat goes, and when `ai.drive` comes with `to` left out or
+null. `ai.inspect` shows it (`drive`: `to`, `speed_mps`, `arrived`, `gave_up`, `since_tick`,
+`distance_m`, `vehicle`, `seat`). A character that sits in no driver's seat is refused, by name,
+with the way out (`vehicle.enter`). No road network and no navigation mesh for vehicles: the
+order drives straight across the ground the physics gives it, and a wall is not gone around
+(*What is not here yet*).
+
+Proven by: the sim's controller reaching a point 20 m off within its tolerance to the tick, the
+engine's `ai.drive` and `ai.inspect` and their refusals, and the `vehicle-seats` scene of
+`gamecraft-wasmcheck` (50 m north, natively and in wasm).
 
 ## The hash
 
@@ -440,6 +477,9 @@ already says, so every world on it hashes as it did.
 
 ## What is not here yet
 
+- **Driving on roads**: the order that drives goes straight to its point over the ground; a
+  road network, a navigation mesh for vehicles, going around what stands in the way, reversing
+  out of a corner, and a convoy are not here.
 - **More than the file**: formations of other shapes (a line abreast, a wedge), a leader
   that waits for a follower left behind, and bounding along the relief rather than from cover
   to cover where there is none.

@@ -226,7 +226,9 @@ between playing and directing:
 A selected character's name, side, tags, health and order come from `gm.overview` (read again
 once a second) and stand in the panel: the window's title names the mode, the console (the
 browser's console, or stderr) prints the panel when the mode or the selection changes, and the
-page shows it in the corner of the canvas. A native window has no text in its picture yet (the
+page shows it in the corner of the canvas. A character that is down and alive is "down, bleeds
+out in N s" (or "down, stabilised" when nothing of its wounds bleeds); one that is dead is
+"dead". A native window has no text in its picture yet (the
 interface is M10). Every move is the command of this guide, so the journal holds it and replays
 it: what a person directs with the mouse and what an agent directs with `gm.order` are the same
 journal entries. The keys are actions of the controls (`game_master`, `gm_hold`, ...): a pack's

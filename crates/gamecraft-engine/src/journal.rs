@@ -56,8 +56,10 @@ pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
 /// one for the end when it is read, saved or stopped: a replay then still compares state.
 pub const CHECKPOINT_TICKS: u64 = 600;
 
-/// The play commands a journal records, besides every world command.
-pub const RECORDED_PLAY_COMMANDS: [&str; 16] = [
+/// The play commands a journal records, besides every world command: those that change the
+/// simulation's state (an input, a shot, a body moved, a seat taken or left, an order to
+/// drive, a step).
+pub const RECORDED_PLAY_COMMANDS: [&str; 19] = [
     "sim.input",
     "sim.fire",
     "sim.release",
@@ -74,6 +76,9 @@ pub const RECORDED_PLAY_COMMANDS: [&str; 16] = [
     "plate.set_wear",
     "plate.replace",
     "sim.step",
+    "vehicle.enter",
+    "vehicle.exit",
+    "ai.drive",
 ];
 
 /// Whether a successful run of `command` (of scope `scope`) while playing is recorded.

@@ -2,7 +2,8 @@
 //! *Exporting a game*) put beside the window, as a project folder or as a world file, named
 //! by the marker `game.gamecraft.json`. The window that starts without a world opens it:
 //! natively from the folder of its program (or the folder above it, where an AppImage keeps
-//! it), in the page from the folder of the page.
+//! it), in the page from the folder of the page, which the page's head says with a `<meta>`
+//! ([`PAGE_META`]).
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
 //! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?}`. `project` is a
@@ -17,6 +18,12 @@ use std::path::{Path, PathBuf};
 
 /// The marker's file name, beside the program natively and at the root of a web export.
 pub const MARKER: &str = "game.gamecraft.json";
+
+/// The `<meta>` in the head of a page that starts a bundled game: its content names the
+/// marker beside the page ([`MARKER`], as a web export writes it). The window's own page has
+/// none: it bundles no game and asks for nothing, since a request for a marker that is not
+/// there is a 404 in the browser's console.
+pub const PAGE_META: &str = "gamecraft-game";
 
 /// The format of the marker (`docs/design/formats.md`): version 1, no older one.
 pub const GAME_FORMAT: Format = Format {
@@ -259,6 +266,19 @@ pub fn page_folder() -> String {
         Some((folder, _)) => format!("{folder}/"),
         None => String::new(),
     }
+}
+
+/// The marker of the game bundled in the page's folder, as the page's head names it: the
+/// content of its `<meta name="gamecraft-game">`, a path relative to the page. `None` when the
+/// page names none: the window's own page, which bundles no game. What the name is worth is
+/// told by the fetch (`web::load_world`): a marker that is not there is a broken bundle.
+#[cfg(target_arch = "wasm32")]
+pub fn page_marker() -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .query_selector(&format!("meta[name=\"{PAGE_META}\"]"))
+        .ok()??
+        .get_attribute("content")
 }
 
 #[cfg(test)]
