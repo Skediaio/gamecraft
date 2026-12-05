@@ -69,15 +69,30 @@
 //! cover to cover towards the threat, hiding [`ai::HIDE_S`] at each, while the other holds
 //! where it is and fires at what it sees from there, and they swap every `bound_s`. A member
 //! without the cover numbers holds where it is in contact.
+//!
+//! **Which state a behaviour is in is decided by a state machine that is data**
+//! (`docs/design/state-machines.md`, *A behaviour's graph*): the engine's own
+//! ([`builtin_graph`], `behaviour.graph.json` beside this file, written to the bit as the code
+//! always decided) or, named in the behaviour's `graph`, one of a project's `graphs/<id>.json`.
+//! A state of that machine names what it does in `clip`, one of [`DOINGS`], and the code below
+//! does it (the actions, the cover, the file and the overwatch stay here); the transitions
+//! between the states are the graph's, read from what the simulation feeds each tick (the
+//! parameters of the built-in graph: an enemy noticed and whether it is spotted, the wait and
+//! the search as the code always kept them, a shot heard, whether it is home, its mode, its
+//! team). The state with its data ([`BrainState`]) is kept and hashed as it always was, so a
+//! world whose behaviours run the engine's own graph hashes to the bit as it did; a behaviour
+//! on a pack's graph has what its machine keeps hashed under its own mark ([`HASH_MARK_GRAPHS`]).
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
+use gamecraft_world::statemachine::{self, ClipPlay, Clips, Instance, Machine};
 use gamecraft_world::{
     Behaviour, BehaviourMode, Entity, EntityId, HeightField, LinkKind, WalkStyle, World,
 };
 use serde::Serialize;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::ai::{self, Ai, CoverPhase, InCover, Knowledge};
 use crate::combat::cone_offset;
@@ -111,6 +126,16 @@ pub const STANCE_TAG_PREFIX: &str = "stance:";
 /// A follower of a team runs to its place behind the leader from farther than this, metres,
 /// and walks the rest.
 pub const FOLLOW_RUN_M: f64 = 2.0;
+/// The id of the engine's own behaviour graph, the one a behaviour that names none runs.
+pub const GRAPH_ID: &str = gamecraft_world::OWN_BEHAVIOUR_GRAPH;
+/// Marks what the behaviours on a pack's graph play, in the state hash, only while any does
+/// (a world whose behaviours run the engine's own graph hashes as it did: its state is the
+/// doing, which the brain's own state says).
+pub const HASH_MARK_GRAPHS: u64 = 0x6A9A_9B4A_6A6B_6A11;
+
+/// The engine's own behaviour graph as a file: what a behaviour's states are and when it
+/// changes them, written as the code always decided.
+const GRAPH_TEXT: &str = include_str!("behaviour.graph.json");
 
 /// The stance a character's `stance:<name>` tag orders (`gm.order`), `None` when it has none
 /// or the name is not a stance: it keeps standing.
@@ -175,6 +200,345 @@ impl BrainState {
             BehaviourMode::Guard => BrainState::Guard,
         }
     }
+
+    /// What it does in this state ([`Doing`]).
+    pub fn doing(self) -> Doing {
+        match self {
+            BrainState::Idle => Doing::Idle,
+            BrainState::Patrol => Doing::Patrol,
+            BrainState::Guard => Doing::Guard,
+            BrainState::Alert { .. } => Doing::Alert,
+            BrainState::Engage { .. } => Doing::Engage,
+            BrainState::Search { .. } => Doing::Search,
+            BrainState::Return => Doing::Return,
+        }
+    }
+
+    /// The enemy the state is about, when it is about one.
+    fn target(self) -> Option<EntityId> {
+        match self {
+            BrainState::Alert { target, .. } | BrainState::Engage { target } => Some(target),
+            _ => None,
+        }
+    }
+}
+
+/// What a state of a behaviour machine does: the doings this module has, each named in a
+/// state's `clip` as [`DOINGS`] spell it. A state of any other name is refused
+/// ([`check_graph`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
+    /// Stands where it is.
+    Idle,
+    /// Walks its route.
+    Patrol,
+    /// Stands at its post.
+    Guard,
+    /// Turns to a noticed enemy and waits its reaction time.
+    Alert,
+    /// Fires at a spotted enemy, or runs towards it.
+    Engage,
+    /// Looks around where it last saw an enemy or heard a shot.
+    Search,
+    /// Walks back to its post or route.
+    Return,
+}
+
+/// Every doing's name, as a graph writes it.
+pub const DOINGS: [&str; 7] = [
+    "idle", "patrol", "guard", "alert", "engage", "search", "return",
+];
+
+/// The flags the simulation feeds a behaviour's graph every tick, as [`FED_NUMBERS`] the
+/// numbers. The built-in graph has each; a pack's graph reads the ones it names in its
+/// conditions and may lack the rest (what it lacks is not fed). A pack's graph that has one
+/// of them in the other kind is said so ([`Sim::problems`]), once.
+pub const FED_FLAGS: [&str; 7] = [
+    "enemy",
+    "spotted",
+    "same_target",
+    "heard",
+    "at_home",
+    "follows",
+    "overwatch",
+];
+
+/// The numbers the simulation feeds a behaviour's graph every tick ([`FED_FLAGS`]).
+pub const FED_NUMBERS: [&str; 9] = [
+    "alert_left_s",
+    "reaction_s",
+    "search_left_s",
+    "mode",
+    "enemy_distance_m",
+    "health",
+    "rounds_left",
+    "stress",
+    "knows",
+];
+
+/// The parameters of `machine` the simulation feeds in the other kind than it has them, as
+/// sentences.
+fn misfed(machine: &Machine) -> Vec<String> {
+    let mut said = Vec::new();
+    for (names, kind) in [
+        (&FED_FLAGS[..], statemachine::Kind::Bool),
+        (&FED_NUMBERS[..], statemachine::Kind::Number),
+    ] {
+        for name in names {
+            if let Some(p) = machine.parameters.iter().find(|p| p.name == *name)
+                && p.kind != kind
+            {
+                said.push(format!(
+                    "graph `{}`: the simulation feeds `{name}` as a {} and the graph has it as \
+                     a {}; it keeps its default",
+                    machine.id,
+                    kind.name(),
+                    p.kind.name()
+                ));
+            }
+        }
+    }
+    said
+}
+
+impl Doing {
+    /// Its name, as a graph writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Doing::Idle => "idle",
+            Doing::Patrol => "patrol",
+            Doing::Guard => "guard",
+            Doing::Alert => "alert",
+            Doing::Engage => "engage",
+            Doing::Search => "search",
+            Doing::Return => "return",
+        }
+    }
+
+    /// The doing of a name, `None` for one the engine has not.
+    pub fn parse(name: &str) -> Option<Doing> {
+        match name {
+            "idle" => Some(Doing::Idle),
+            "patrol" => Some(Doing::Patrol),
+            "guard" => Some(Doing::Guard),
+            "alert" => Some(Doing::Alert),
+            "engage" => Some(Doing::Engage),
+            "search" => Some(Doing::Search),
+            "return" => Some(Doing::Return),
+            _ => None,
+        }
+    }
+
+    /// The doing of a behaviour's mode when nothing has its attention.
+    pub fn base(mode: BehaviourMode) -> Doing {
+        match mode {
+            BehaviourMode::Idle => Doing::Idle,
+            BehaviourMode::Patrol => Doing::Patrol,
+            BehaviourMode::Guard => Doing::Guard,
+        }
+    }
+}
+
+/// The engine's own behaviour graph ([`GRAPH_ID`]), parsed once. If the file beside this
+/// module were broken (a test keeps it from being), a machine of the seven doings and no
+/// transitions stands in: a behaviour then keeps the state it starts in.
+pub fn builtin_graph() -> Arc<Machine> {
+    static MACHINE: OnceLock<Arc<Machine>> = OnceLock::new();
+    Arc::clone(MACHINE.get_or_init(|| {
+        let machine =
+            Machine::parse(GRAPH_TEXT, "the built-in behaviour graph").unwrap_or_else(|_| {
+                Machine {
+                    gamecraft_graph: statemachine::GRAPH_FORMAT,
+                    id: GRAPH_ID.to_string(),
+                    name: "Behaviour".to_string(),
+                    summary: None,
+                    fade_s: statemachine::DEFAULT_FADE_S,
+                    start: "idle".to_string(),
+                    parameters: Vec::new(),
+                    states: DOINGS
+                        .iter()
+                        .map(|id| statemachine::StateDef {
+                            id: (*id).to_string(),
+                            clip: Some((*id).to_string()),
+                            fallback: Vec::new(),
+                            last_resort: statemachine::LastResort::Stance,
+                            optional: false,
+                            rate: statemachine::Rate::Fixed(1.0),
+                            play: statemachine::Play::Loop,
+                            band: statemachine::Band::Stand,
+                            min_time_s: statemachine::MinTime::Seconds(0.0),
+                            doc: None,
+                        })
+                        .collect(),
+                    transitions: Vec::new(),
+                }
+            });
+        Arc::new(machine)
+    }))
+}
+
+/// The built-in behaviour graph as text, for tests and for `graph.get`.
+pub fn builtin_graph_text() -> &'static str {
+    GRAPH_TEXT
+}
+
+/// Whether `machine` can be what a behaviour decides with: every state names a doing the
+/// engine has in `clip`, nothing of a locomotion state's is set (clips that stand in, a last
+/// resort of `none`: a behaviour's state always does its doing), the machine is valid, and
+/// nothing is odd about it that a picture would only warn of (a state no transition reaches,
+/// a cycle without conditions or a least time: a behaviour would be stuck in it, or spin on
+/// it). Every problem is a sentence naming the state and the field, with the nearest valid
+/// name.
+pub fn check_graph(machine: &Machine) -> Result<(), Vec<String>> {
+    let mut problems = Vec::new();
+    let doings = DOINGS.join(", ");
+    for (i, s) in machine.states.iter().enumerate() {
+        let clip = s.clip.as_deref().unwrap_or("");
+        if Doing::parse(clip).is_none() {
+            match statemachine::nearest(clip, &DOINGS) {
+                Some(near) if !clip.is_empty() => problems.push(format!(
+                    "states[{i}].clip `{clip}`: the engine has no doing of that name; the \
+                     nearest is `{near}`; the doings are: {doings}"
+                )),
+                _ => problems.push(format!(
+                    "states[{i}] ({}): a behaviour's state names what it does in `clip`; the \
+                     doings are: {doings}",
+                    s.id
+                )),
+            }
+        }
+        if !s.fallback.is_empty() {
+            problems.push(format!(
+                "states[{i}].fallback: clips that stand in are a locomotion state's, for a file \
+                 that lacks its clip; a behaviour's state always does its doing"
+            ));
+        }
+        if s.last_resort == statemachine::LastResort::None {
+            problems.push(format!(
+                "states[{i}].last_resort: `none` is a locomotion state's whose clip a file may \
+                 lack; a behaviour's state always does its doing"
+            ));
+        }
+    }
+    match machine.check() {
+        Err(invalid) => problems.extend(invalid.sentences()),
+        Ok(report) => problems.extend(report.warnings.iter().map(|w| {
+            format!(
+                "{}; what is only odd about a picture's graph is refused for a behaviour's",
+                w.text()
+            )
+        })),
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// The behaviour machines a simulation may run besides its own: a project's graphs by id,
+/// handed over by the engine ([`crate::Sim::set_behaviour_graphs`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Graphs {
+    packs: Vec<(String, Arc<Machine>)>,
+}
+
+impl Graphs {
+    /// The project's graphs, by id.
+    pub fn set(&mut self, packs: Vec<(String, Arc<Machine>)>) {
+        self.packs = packs;
+    }
+
+    /// The ids there are, the engine's own first.
+    pub fn ids(&self) -> Vec<&str> {
+        std::iter::once(GRAPH_ID)
+            .chain(self.packs.iter().map(|(id, _)| id.as_str()))
+            .collect()
+    }
+
+    /// The machine a behaviour's `graph` names, and whether it is the engine's own (empty,
+    /// or [`GRAPH_ID`], when no pack replaced it). A graph that is not there, or that a
+    /// behaviour cannot decide with ([`check_graph`]), is an error saying so, naming the
+    /// graphs there are.
+    pub fn resolve(&self, graph: &str) -> Result<(Arc<Machine>, bool), String> {
+        let id = if graph.is_empty() { GRAPH_ID } else { graph };
+        match self.packs.iter().find(|(g, _)| g == id) {
+            Some((_, machine)) => {
+                let own = Arc::ptr_eq(machine, &builtin_graph()) || **machine == *builtin_graph();
+                if own {
+                    return Ok((builtin_graph(), true));
+                }
+                check_graph(machine)
+                    .map(|()| (Arc::clone(machine), false))
+                    .map_err(|problems| format!("graph `{id}`: {}", problems.join("; ")))
+            }
+            None if id == GRAPH_ID => Ok((builtin_graph(), true)),
+            None => Err(format!(
+                "no graph of that name; the graphs are: {}",
+                self.ids().join(", ")
+            )),
+        }
+    }
+}
+
+/// The machine a behaviour decides with and where it is in it: simulation state, hashed
+/// under [`HASH_MARK_GRAPHS`] only for a pack's graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphRun {
+    /// The machine.
+    pub machine: Arc<Machine>,
+    /// The engine's own: its state is the doing, which the brain's state already says.
+    pub own: bool,
+    /// Where it is in the machine: the state now and the values of the step before.
+    pub instance: Instance,
+    /// What the last step was fed; the defaults before the first.
+    pub fed: statemachine::Params,
+    /// What the last step found odd, as sentences; empty when nothing.
+    pub problems: Vec<String>,
+    /// Why the graph the behaviour names could not be run, when it could not: it then runs
+    /// the engine's own.
+    pub refused: Option<String>,
+}
+
+impl GraphRun {
+    /// A run for the behaviour that names `graph`, in the state that does `doing` (the first
+    /// of the machine), or in the machine's start when it has none: a behaviour starts in the
+    /// state of its mode's doing, and one put on another graph keeps doing what it did. A
+    /// graph that cannot be run gives the engine's own with the sentence that says why.
+    fn start(graphs: &Graphs, graph: &str, doing: Doing) -> GraphRun {
+        let (machine, own, refused) = match graphs.resolve(graph) {
+            Ok((machine, own)) => (machine, own, None),
+            Err(why) => (
+                builtin_graph(),
+                true,
+                Some(format!(
+                    "a behaviour names graph `{graph}`, which cannot be run: {why}; it runs \
+                     the engine's own"
+                )),
+            ),
+        };
+        let instance = Instance::in_state(
+            state_doing(&machine, doing).unwrap_or_else(|| machine.start_state()),
+        );
+        GraphRun {
+            own,
+            fed: statemachine::Params::defaults(&machine),
+            instance,
+            machine,
+            problems: Vec::new(),
+            refused,
+        }
+    }
+}
+
+/// The first state of `machine` that does `doing`.
+fn state_doing(machine: &Machine, doing: Doing) -> Option<usize> {
+    machine.states.iter().position(|s| {
+        s.clip
+            .as_deref()
+            .is_some_and(|c| Doing::parse(c) == Some(doing))
+    })
 }
 
 /// The running state of one behaviour (not in the document).
@@ -193,11 +557,16 @@ pub struct Brain {
     /// What it knows and feels ([`crate::ai`]): kept only while its behaviour sets one of the
     /// skill numbers, so a world that sets none keeps every hash.
     pub ai: Option<Ai>,
+    /// The state machine it decides with and where it is in it ([`GraphRun`]). Not
+    /// serialized: `ai.inspect` and `graph.state` say it; hashed only for a pack's graph.
+    #[serde(skip)]
+    pub graph: GraphRun,
 }
 
 impl Brain {
-    /// A behaviour starting at the entity's place, in its mode's base state.
-    pub(crate) fn new(entity: &Entity, behaviour: &Behaviour) -> Brain {
+    /// A behaviour starting at the entity's place, in its mode's base state, on the graph it
+    /// names.
+    pub(crate) fn new(entity: &Entity, behaviour: &Behaviour, graphs: &Graphs) -> Brain {
         Brain {
             state: BrainState::base(behaviour.mode),
             waypoint: 0,
@@ -205,13 +574,20 @@ impl Brain {
             post_yaw_deg: entity.rotation_y_deg,
             last_seen: None,
             ai: behaviour.uses_ai_numbers().then(Ai::default),
+            graph: GraphRun::start(graphs, &behaviour.graph, Doing::base(behaviour.mode)),
         }
     }
 
+    /// The id of the graph it decides with.
+    pub fn graph_id(&self) -> &str {
+        &self.graph.machine.id
+    }
+
     /// Keeps the brain valid for a changed behaviour: a waypoint beyond the route starts over,
-    /// a base state follows the mode, and a behaviour that starts setting a skill number keeps
-    /// knowledge from now on while one that stops drops what it kept.
-    pub(crate) fn adapt(&mut self, behaviour: &Behaviour) {
+    /// a base state follows the mode, a behaviour that starts setting a skill number keeps
+    /// knowledge from now on while one that stops drops what it kept, and a behaviour put on
+    /// another graph keeps doing what it did on the new one.
+    pub(crate) fn adapt(&mut self, behaviour: &Behaviour, graphs: &Graphs) {
         self.ai = match (self.ai.take(), behaviour.uses_ai_numbers()) {
             (Some(ai), true) => Some(ai),
             (None, true) => Some(Ai::default()),
@@ -224,7 +600,54 @@ impl Brain {
             self.state,
             BrainState::Idle | BrainState::Patrol | BrainState::Guard
         ) {
-            self.state = BrainState::base(behaviour.mode);
+            let base = BrainState::base(behaviour.mode);
+            if base != self.state {
+                self.state = base;
+                self.graph.enter(base.doing());
+            }
+        }
+        // The graph it names, as the graphs there are now: the same machine keeps where it
+        // is; another starts in the state that does what it does.
+        match graphs.resolve(&behaviour.graph) {
+            Ok((machine, own)) => {
+                if !Arc::ptr_eq(&machine, &self.graph.machine) {
+                    let refused = None;
+                    self.graph = GraphRun {
+                        machine: Arc::clone(&machine),
+                        own,
+                        instance: Instance::in_state(
+                            state_doing(&machine, self.state.doing())
+                                .unwrap_or_else(|| machine.start_state()),
+                        ),
+                        fed: statemachine::Params::defaults(&machine),
+                        problems: Vec::new(),
+                        refused,
+                    };
+                }
+                self.graph.refused = None;
+            }
+            Err(why) => {
+                if !self.graph.own {
+                    self.graph = GraphRun::start(&Graphs::default(), "", self.state.doing());
+                }
+                let said = format!(
+                    "a behaviour names graph `{}`, which cannot be run: {why}; it runs the \
+                     engine's own",
+                    behaviour.graph
+                );
+                self.graph.refused = Some(said);
+            }
+        }
+    }
+}
+
+impl GraphRun {
+    /// Puts the run in the first state that does `doing`, as if it entered it on the step
+    /// before: a base state that follows the mode.
+    fn enter(&mut self, doing: Doing) {
+        if let Some(state) = state_doing(&self.machine, doing) {
+            self.instance = Instance::in_state(state);
+            self.fed = statemachine::Params::defaults(&self.machine);
         }
     }
 }
@@ -291,6 +714,8 @@ pub(crate) struct Mind<'a> {
     pub(crate) elevation_deg: f64,
     /// Its launcher's shot number.
     pub(crate) shots: u64,
+    /// The rounds left in the magazine of the launcher in its hands; 0 without one.
+    pub(crate) rounds_left: u32,
     /// The muzzle of the last shot it heard since its last decision.
     pub(crate) heard: Option<[f64; 3]>,
     /// The bodies of the characters: the posture of each, for eyes, chests and what is seen.
@@ -1209,6 +1634,7 @@ impl Mind<'_> {
             gives_way: false,
             closes_on: None,
             link: Some(link),
+            problems: Vec::new(),
         }
     }
 
@@ -1220,6 +1646,7 @@ impl Mind<'_> {
             gives_way: false,
             closes_on: None,
             link: None,
+            problems: Vec::new(),
         }
     }
 
@@ -1234,13 +1661,15 @@ impl Mind<'_> {
             gives_way,
             closes_on: None,
             link: None,
+            problems: Vec::new(),
         }
     }
 
-    /// One decision: updates `brain` and gives the input it writes, with the way it asks the
-    /// engine for. A patrol follows `walk` when it has one for its route (`Sim::set_walk`);
-    /// one that fights, searches or returns follows `steer` when it has one for its goal
-    /// (`Sim::set_steer`).
+    /// One decision: the graph says which state the `brain` is in (fed from this tick's facts,
+    /// stepped, and its state given the data the code always kept), then the input of that
+    /// state is written, with the way it asks the engine for. A patrol follows `walk` when it
+    /// has one for its route (`Sim::set_walk`); one that fights, searches or returns follows
+    /// `steer` when it has one for its goal (`Sim::set_steer`).
     pub(crate) fn decide(
         &self,
         brain: &mut Brain,
@@ -1272,67 +1701,130 @@ impl Mind<'_> {
                 (enemy, spotted, b.reaction_s * time_factor, error_mrad)
             }
         };
-        // Transitions.
+        let (stress, knows) = brain
+            .ai
+            .as_ref()
+            .map_or((0.0, 0.0), |a| (a.stress, a.best_known()));
+        // Transitions: the graph decides. It is fed, in a fixed order, from the facts of this
+        // tick and the state the brain was in: the enemy it notices and whether it is spotted,
+        // the code's own clocks (the alert's wait and the search, each a tick less, exactly
+        // as they were kept), a shot heard, whether it is home, its mode and its team. The
+        // built-in graph reads them as the code always did, so it decides to the bit the same.
+        let before = brain.state;
         if let Some(t) = enemy {
             brain.last_seen = Some(chest(t, self.posture(t.id)));
-            brain.state = match brain.state {
-                BrainState::Alert { target, wait_s } if target == t.id => {
-                    let left = wait_s - DT;
-                    if left > 0.0 {
-                        BrainState::Alert {
-                            target: t.id,
-                            wait_s: left,
-                        }
-                    } else if spotted {
-                        BrainState::Engage { target: t.id }
-                    } else {
-                        BrainState::Alert {
-                            target: t.id,
-                            wait_s: 0.0,
-                        }
-                    }
-                }
-                BrainState::Engage { .. } if spotted => BrainState::Engage { target: t.id },
-                BrainState::Engage { .. } => BrainState::Alert {
-                    target: t.id,
-                    wait_s: 0.0,
-                },
-                _ if reaction_s <= 0.0 && spotted => BrainState::Engage { target: t.id },
-                _ => BrainState::Alert {
-                    target: t.id,
-                    wait_s: reaction_s,
-                },
-            };
-        } else {
-            let lost = matches!(
-                brain.state,
-                BrainState::Alert { .. } | BrainState::Engage { .. }
-            );
-            let point = if lost {
-                Some(brain.last_seen.unwrap_or(self.me.position))
-            } else {
-                self.heard
-            };
-            if let Some([x, _, z]) = point {
-                brain.state = BrainState::Search {
-                    point: [x, z],
-                    left_s: b.search_s,
-                };
-            } else if let BrainState::Search { point, left_s } = brain.state {
-                let left = left_s - DT;
-                brain.state = if left <= 0.0 {
-                    BrainState::Return
-                } else {
-                    BrainState::Search {
-                        point,
-                        left_s: left,
-                    }
-                };
-            }
         }
+        let (enemy_id, enemy_distance_m) = match enemy {
+            Some(t) => (Some(t.id), horizontal(self.me.position, t.position)),
+            None => (None, 0.0),
+        };
+        let same_target = before
+            .target()
+            .is_some_and(|target| Some(target) == enemy_id);
+        let alert_left_s = match before {
+            BrainState::Alert { wait_s, .. } => wait_s - DT,
+            _ => 0.0,
+        };
+        let search_left_s = match before {
+            BrainState::Search { left_s, .. } => left_s - DT,
+            _ => 0.0,
+        };
+        let at_home = horizontal(self.me.position, self.home(brain)) <= ARRIVE_M;
+        // A member of a team ([`crate::teams`]): out of contact a follower keeps its place in
+        // the file behind the leader; in contact the team's overwatch says whether its half
+        // moves (and whether the whole team is still taking cover).
+        let team = self.team();
+        let contact = team.as_ref().is_some_and(|t| t.mind.overwatch.in_contact());
+        let follows = team.as_ref().is_some_and(|t| {
+            !contact
+                && t.rank > 0
+                && enemy.is_none()
+                && !matches!(before, BrainState::Alert { .. } | BrainState::Engage { .. })
+        });
+        let overwatch = contact && team.is_some();
+        let mut said = Vec::new();
+        let found;
+        let doing = {
+            let GraphRun {
+                machine,
+                own,
+                instance,
+                fed,
+                ..
+            } = &mut brain.graph;
+            let m = machine.as_ref();
+            let flags = [
+                ("enemy", enemy_id.is_some()),
+                ("spotted", spotted),
+                ("same_target", same_target),
+                ("heard", self.heard.is_some()),
+                ("at_home", at_home),
+                ("follows", follows),
+                ("overwatch", overwatch),
+            ];
+            let numbers = [
+                ("alert_left_s", alert_left_s),
+                ("reaction_s", reaction_s),
+                ("search_left_s", search_left_s),
+                (
+                    "mode",
+                    match b.mode {
+                        BehaviourMode::Idle => 0.0,
+                        BehaviourMode::Patrol => 1.0,
+                        BehaviourMode::Guard => 2.0,
+                    },
+                ),
+                ("enemy_distance_m", enemy_distance_m),
+                ("health", self.health_share()),
+                ("rounds_left", f64::from(self.rounds_left)),
+                ("stress", stress),
+                ("knows", knows),
+            ];
+            for (name, value) in flags {
+                fed.set_flag(m, name, value);
+            }
+            for (name, value) in numbers {
+                fed.set_number(m, name, value);
+            }
+            // What a pack's graph keeps besides these is fed by nobody: it stays at its default.
+            if !*own {
+                said = misfed(m);
+            }
+            let clips = Doings {
+                machine: m,
+                reaction_s,
+                search_s: b.search_s,
+            };
+            let active = instance.step(m, &clips, fed, DT);
+            instance.collapse();
+            found = active
+                .problems
+                .iter()
+                .map(|p| p.text().to_string())
+                .collect();
+            instance
+                .current()
+                .and_then(|s| m.states.get(s))
+                .and_then(|s| s.clip.as_deref())
+                .and_then(Doing::parse)
+        }
+        .unwrap_or(before.doing());
+        brain.graph.problems = found;
+        let mut problems = brain.graph.problems.clone();
+        problems.extend(said);
+        brain.state = self.state_after(
+            before,
+            doing,
+            enemy_id,
+            same_target,
+            alert_left_s,
+            search_left_s,
+            reaction_s,
+            brain.last_seen,
+        );
         // What it knows and feels follows from this tick: its aim settles on the enemy it keeps
         // reacting to (a lost one starts it over) and its alertness from its knowledge, its
-        // stress, a shot heard and its state. Before the input, which may end a return.
+        // stress, a shot heard and its state.
         if let Some(ai) = brain.ai.as_mut() {
             match enemy {
                 Some(t) if ai.aim_target == Some(t.id) => {
@@ -1351,11 +1843,7 @@ impl Mind<'_> {
                 b.alertness,
             );
         }
-        // A member of a team ([`crate::teams`]): out of contact a follower keeps its place in
-        // the file behind the leader; in contact the team's overwatch says whether its half
-        // moves (and whether the whole team is still taking cover).
-        let team = self.team();
-        let contact = team.as_ref().is_some_and(|t| t.mind.overwatch.in_contact());
+        // Out of contact, a follower (not reacting to an enemy) keeps its place in the file.
         let follow = match &team {
             Some(t)
                 if !contact
@@ -1372,7 +1860,11 @@ impl Mind<'_> {
             }
             _ => None,
         };
-        let overwatch = contact && team.is_some();
+        // The tick a return ends at home, it stands: the graph moved it on to what its mode
+        // does, and that starts with the next tick (as the code always had it).
+        let arrived = matches!(before, BrainState::Return)
+            && at_home
+            && !matches!(brain.state, BrainState::Return);
         // Fighting from cover on its own: in a fight, with a threat known, for a behaviour
         // that sets `cover_search_m`, while its team is not in contact (then it does what its
         // half does). Otherwise the input of the state.
@@ -1409,6 +1901,8 @@ impl Mind<'_> {
             let (input, steering) =
                 self.overwatch(brain, enemy, error_mrad, time_factor, steer, &mut wanted);
             (input, steering, None, None)
+        } else if arrived {
+            (self.stand(self.me.rotation_y_deg), false, None, None)
         } else {
             match from_cover {
                 Some(covered) => (covered.0, covered.1, None, None),
@@ -1452,7 +1946,6 @@ impl Mind<'_> {
                         if horizontal(self.me.position, home) > ARRIVE_M {
                             walking(self.head_for(home, false, steer, &mut wanted), None)
                         } else {
-                            brain.state = BrainState::base(b.mode);
                             (self.stand(self.me.rotation_y_deg), false, None, None)
                         }
                     }
@@ -1485,7 +1978,115 @@ impl Mind<'_> {
             gives_way,
             closes_on,
             link,
+            problems,
         }
+    }
+
+    /// The state the brain is in once its machine chose the doing `after`: the doing with the
+    /// data the code always kept for it, from the state it was in (`before`), the enemy it
+    /// notices and the facts of the tick. The arms of the code before the graph decided, to
+    /// the bit; a graph of a pack's that goes where the code never did (an alert without an
+    /// enemy, a search with nothing heard) gets the nearest of them: the enemy it had, the
+    /// place it last saw one or where it stands.
+    #[allow(clippy::too_many_arguments)]
+    fn state_after(
+        &self,
+        before: BrainState,
+        after: Doing,
+        enemy: Option<EntityId>,
+        same_target: bool,
+        alert_left_s: f64,
+        search_left_s: f64,
+        reaction_s: f64,
+        last_seen: Option<[f64; 3]>,
+    ) -> BrainState {
+        let search_s = self.behaviour.search_s;
+        let here = [self.me.position[0], self.me.position[2]];
+        let target = enemy.or(before.target()).unwrap_or(EntityId(0));
+        match after {
+            Doing::Idle => BrainState::Idle,
+            Doing::Patrol => BrainState::Patrol,
+            Doing::Guard => BrainState::Guard,
+            Doing::Return => BrainState::Return,
+            Doing::Engage => BrainState::Engage { target },
+            Doing::Alert => BrainState::Alert {
+                target,
+                wait_s: match before {
+                    BrainState::Alert { .. } if same_target => {
+                        if alert_left_s > 0.0 {
+                            alert_left_s
+                        } else {
+                            0.0
+                        }
+                    }
+                    BrainState::Engage { .. } => 0.0,
+                    _ => reaction_s,
+                },
+            },
+            Doing::Search => {
+                let last_seen = || last_seen.map_or(here, |p| [p[0], p[2]]);
+                let heard = self.heard.map(|p| [p[0], p[2]]);
+                let (point, left_s) = match before {
+                    BrainState::Alert { .. } | BrainState::Engage { .. } => (last_seen(), search_s),
+                    BrainState::Search { point, .. } => match heard {
+                        Some(point) => (point, search_s),
+                        None => (point, search_left_s.max(0.0)),
+                    },
+                    _ => match heard {
+                        Some(point) => (point, search_s),
+                        None => (last_seen(), search_s),
+                    },
+                };
+                BrainState::Search { point, left_s }
+            }
+        }
+    }
+
+    /// The share of its health it has left, 0 to 1; 1 without a `health` component or with
+    /// one that has no maximum.
+    fn health_share(&self) -> f64 {
+        self.me
+            .health()
+            .and_then(|h| {
+                let share = h.current / h.max;
+                (h.max > 0.0 && share.is_finite()).then(|| share.clamp(0.0, 1.0))
+            })
+            .unwrap_or(1.0)
+    }
+}
+
+/// What a state does for the evaluator: the length of its doing where it has one (`alert`:
+/// the reaction time, `search`: the search time), so a graph may hold a state for `"clip"`;
+/// no doing loops.
+struct Doings<'a> {
+    machine: &'a Machine,
+    reaction_s: f64,
+    search_s: f64,
+}
+
+impl Clips for Doings<'_> {
+    fn clip(&self, state: usize) -> Option<ClipPlay> {
+        let doing = self
+            .machine
+            .states
+            .get(state)
+            .and_then(|s| s.clip.as_deref())
+            .and_then(Doing::parse)?;
+        match doing {
+            Doing::Alert => Some(ClipPlay {
+                length_s: self.reaction_s,
+                loops: false,
+            }),
+            Doing::Search => Some(ClipPlay {
+                length_s: self.search_s,
+                loops: false,
+            }),
+            _ => None,
+        }
+    }
+
+    fn rate(&self, _state: usize, _params: &statemachine::Params) -> f64 {
+        1.0
     }
 }
 
@@ -1514,6 +2115,8 @@ pub(crate) struct Decision {
     pub closes_on: Option<EntityId>,
     /// The link the input crosses this tick, when it does ([`Mind::cross`]).
     pub link: Option<LinkStart>,
+    /// What the step of its graph found odd, as sentences: said once by the simulation.
+    pub problems: Vec<String>,
 }
 
 /// A route or a way with links on it, for the crossing they share ([`Mind::crossing`]).
