@@ -298,7 +298,8 @@ impl Session {
     /// The notices showing for character `who` (only those for everyone when `None`), in the
     /// order they were shown: what a `notices` widget draws and `hud.state` lists. While
     /// playing only, since messages are for players. They are the session's play log's, like
-    /// the HUD's memory: never in the world, the state hash or the journal.
+    /// the HUD's memory: never in the world or the state hash (a `message.show` an agent sends
+    /// is journaled as every play command is; a script's or a trigger's is derived on replay).
     pub(crate) fn hud_notices(&self, who: Option<EntityId>) -> Vec<Notice> {
         let Some(sim) = self.live() else {
             return Vec::new();
