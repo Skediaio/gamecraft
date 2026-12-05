@@ -21,7 +21,7 @@ use gamecraft_world::limits::{
     AIM_ERROR_MAX_MRAD, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
     COVER_SEARCH_MAX_M,
 };
-use gamecraft_world::{Alertness, Behaviour, Component, Entity, EntityId, World};
+use gamecraft_world::{Alertness, Behaviour, BehaviourMode, Component, Entity, EntityId, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -452,9 +452,10 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "left_s": left_s,
         })
     });
-    // What a patrol of this behaviour is doing with its alertness, from what it knows now.
+    // What a patrol is doing with its alertness, from what it knows now; null for any other
+    // mode and while editing.
     let patrol = match (ai, behaviour) {
-        (Some(a), Some(b)) => json!({
+        (Some(a), Some(b)) if b.mode == BehaviourMode::Patrol => json!({
             "mode": a.patrol.mode(a, b).name(),
             "pause_left_s": a.patrol.pause_s,
             "noise": a.patrol.noise.map(|n| n.point),
