@@ -42,6 +42,12 @@ pub enum Kind {
     Flyby,
     /// The listener's own shot.
     OwnShot,
+    /// A sound a command started at a thing that is no weapon (`sound.emit`): a bell, a
+    /// chime, a door. Its source's level is the command's, not the event's.
+    Signal,
+    /// What such a sound's echo gives back from a surface (`sound.emit` with echoes): heard
+    /// at the level the simulation gives it, whatever the event's.
+    Echo,
 }
 
 /// The files of one layer as the bank resolved them: the sample, and the gain that undoes

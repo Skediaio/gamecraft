@@ -74,6 +74,7 @@ mod scripts;
 mod session;
 mod skirmish;
 mod sound;
+mod sound_emit;
 mod spatial_index;
 mod stance_cmds;
 mod steer;

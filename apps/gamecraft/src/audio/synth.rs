@@ -133,6 +133,41 @@ pub fn impact() -> Sample {
     })
 }
 
+/// A hand bell's ring: three partials of a small bronze bell (the hum, the prime and the
+/// tierce, not in a whole-number ratio) that die away at their own rates. 1.2 s.
+pub fn chime() -> Sample {
+    // The partials of a small bell: 1, 2.76 and 5.4 of the prime (a nominal 1.2 kHz), each
+    // with its own decay, the higher the faster, as a struck bell's do.
+    const PRIME_HZ: f64 = 1200.0;
+    const PARTIALS: [(f64, f64); 3] = [(1.0, 2.4), (2.76, 4.0), (5.4, 7.0)];
+    let mut phases = [0.0f64; 3];
+    render("synth:chime", 1.2, 0.8, |t, _| {
+        let mut v = 0.0f32;
+        for ((ratio, decay), phase) in PARTIALS.iter().zip(phases.iter_mut()) {
+            *phase += 2.0 * std::f64::consts::PI * PRIME_HZ * ratio / f64::from(RATE_HZ);
+            v += (phase.sin() as f32) * (-t * decay).exp() as f32;
+        }
+        v
+    })
+}
+
+/// What comes back from a wall of a bell's ring: the same partials, duller (the high ones
+/// faint), over in a third of a second. 0.3 s.
+pub fn echo() -> Sample {
+    const PRIME_HZ: f64 = 900.0;
+    const PARTIALS: [(f64, f64); 3] = [(1.0, 10.0), (2.76, 16.0), (5.4, 30.0)];
+    let mut phases = [0.0f64; 3];
+    render("synth:echo", 0.3, 0.6, |t, _| {
+        let mut v = 0.0f32;
+        for (i, ((ratio, decay), phase)) in PARTIALS.iter().zip(phases.iter_mut()).enumerate() {
+            *phase += 2.0 * std::f64::consts::PI * PRIME_HZ * ratio / f64::from(RATE_HZ);
+            let faint = if i == 0 { 1.0 } else { 0.4 };
+            v += (phase.sin() as f32) * (-t * decay).exp() as f32 * faint;
+        }
+        v
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,11 +181,15 @@ mod tests {
         assert_eq!(a.rate_hz, RATE_HZ);
         assert_eq!(a.channels.len(), 1);
         assert!((a.duration_s() - 1.2).abs() < 1e-9);
-        for s in [a, crack(), flyby(), step(), impact()] {
+        for s in [a, crack(), flyby(), step(), impact(), chime(), echo()] {
             let loudest = s.channels[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loudest > 0.45 && loudest <= 0.96, "{}: {loudest}", s.name);
             assert!(s.channels[0].iter().all(|v| v.is_finite()));
         }
+        // A chime rings over a second, an echo is over in a third; both the same twice.
+        assert!((chime().duration_s() - 1.2).abs() < 1e-9);
+        assert_eq!(chime(), chime());
+        assert!((echo().duration_s() - 0.3).abs() < 1e-9);
         // The crack is over in a tenth of a second, a step in less; a flyby in a quarter.
         assert!(crack().duration_s() < 0.1);
         assert!((flyby().duration_s() - 0.25).abs() < 1e-9);

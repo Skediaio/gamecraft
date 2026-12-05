@@ -1,0 +1,57 @@
+{
+  "gamecraft_pack": 1,
+  "id": "hollow-bell",
+  "name": "Hollow Bell",
+  "version": "0.1.0",
+  "worlds": [
+    "cave"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/cave.json"
+    ],
+    "default": "cave"
+  },
+  "sounds": {
+    "step": "assets/audio/step-rock.wav",
+    "events": {
+      "bell.ring": {"loudness_db": 95.0, "layers": [
+        {"name": "strike", "files": ["assets/audio/bell-ring.wav"], "bus": "bell",
+         "distance_m": [0, 0, 30, 40]},
+        {"name": "tail_chamber", "files": ["assets/audio/bell-tail-chamber.wav"], "bus": "bell",
+         "balance_db": -6, "environment": ["chamber", "hub"], "stereo_spread": 0.6, "design_m": 5},
+        {"name": "tail_tunnel", "files": ["assets/audio/bell-tail-tunnel.wav"], "bus": "bell",
+         "balance_db": -9, "environment": ["tunnel"], "stereo_spread": 0.4, "design_m": 3}
+      ]},
+      "chime.ring": {"loudness_db": 100.0, "layers": [
+        {"name": "strike", "files": ["assets/audio/chime-ring.wav"], "bus": "bell",
+         "distance_m": [0, 0, 30, 40]},
+        {"name": "tail_chamber", "files": ["assets/audio/bell-tail-chamber.wav"], "bus": "bell",
+         "balance_db": -4, "environment": ["chamber", "hub"], "stereo_spread": 0.6, "design_m": 5}
+      ]},
+      "chime.hum": {"loudness_db": 70.0, "layers": [
+        {"name": "hum", "files": ["assets/audio/chime-hum.wav"], "bus": "bell",
+         "distance_m": [0, 0, 20, 30]}
+      ]},
+      "gate.open": {"loudness_db": 110.0, "layers": [
+        {"name": "grind", "files": ["assets/audio/gate-open.wav"], "distance_m": [0, 0, 60, 90]},
+        {"name": "tail_chamber", "files": ["assets/audio/bell-tail-chamber.wav"], "bus": "bell",
+         "balance_db": -6, "environment": ["chamber", "hub"], "stereo_spread": 0.6}
+      ]},
+      "echo": {"loudness_db": 86.0, "layers": [
+        {"name": "ping", "files": ["assets/audio/echo.wav"], "bus": "bell", "distance_m": [0, 0, 30, 40]},
+        {"name": "tail_chamber", "files": ["assets/audio/echo-tail-chamber.wav"], "bus": "bell",
+         "balance_db": -5, "environment": ["chamber", "hub"], "stereo_spread": 0.7},
+        {"name": "tail_tunnel", "files": ["assets/audio/echo-tail-tunnel.wav"], "bus": "bell",
+         "balance_db": -6, "environment": ["tunnel"], "stereo_spread": 0.3}
+      ]}
+    },
+    "ambience": [
+      {"name": "drips", "files": ["assets/audio/amb-drips.wav"], "volume_db": -10,
+       "bus": "ambience", "fade_s": 1},
+      {"name": "air", "files": ["assets/audio/amb-air.wav"], "volume_db": -16,
+       "bus": "ambience", "fade_s": 2, "environment": ["tunnel"]}
+    ]
+  }
+}

@@ -872,6 +872,7 @@ impl Host {
             hands: self.live_hands(),
             lamps: std::collections::BTreeMap::new(),
             lamp_look: None,
+            reveals: Vec::new(),
             parts: self
                 .session
                 .live()
@@ -1202,6 +1203,11 @@ impl Host {
                 (sim.lamps_switched().clone(), look)
             },
         );
+        // The surfaces the echoes of commanded sounds showed, still shown at this tick.
+        let reveals = self
+            .session
+            .live()
+            .map_or_else(Vec::new, |sim| sim.reveals().collect());
         // What the simulation has of the launchers' separable parts: held by state, loose in
         // the world, and the nodes of a weapon's model that are out.
         let parts = self
@@ -1369,6 +1375,7 @@ impl Host {
             hands: self.live_hands(),
             lamps,
             lamp_look,
+            reveals,
             parts,
             tracers,
             marks: self

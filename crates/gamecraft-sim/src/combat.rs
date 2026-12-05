@@ -726,6 +726,7 @@ pub(crate) fn heard_within(
                 round: round.clone(),
                 speed_mps: None,
                 surface: None,
+                sound_event: None,
             });
         }
     }

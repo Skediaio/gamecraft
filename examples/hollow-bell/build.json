@@ -1,0 +1,3488 @@
+[
+ [
+  "terrain.set",
+  {
+   "kind": "flat",
+   "size_m": 96,
+   "cell_m": 2
+  }
+ ],
+ [
+  "environment.set",
+  {
+   "time_of_day_h": 0.0,
+   "dark_night": true,
+   "cloud_cover": 1.0,
+   "wind_speed_mps": 0.0,
+   "mist": 0.0
+  }
+ ],
+ [
+  "sound.set",
+  {}
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.45,
+    0.0,
+    -7.2
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      5.9,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.45,
+    0.0,
+    -7.2
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      5.9,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.859,
+    0.0,
+    7.2
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      5.082181145021433,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.248,
+    0.0,
+    7.2
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      6.304876783546167,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    7.2,
+    0.0,
+    -4.718
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      5.363919031343799
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    7.2,
+    0.0,
+    1.872
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      1.0088244673068398
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    7.2,
+    0.0,
+    6.894
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      1.0120697559109413
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -7.2,
+    0.0,
+    -4.363
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      6.073917488174347
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -7.2,
+    0.0,
+    2.108
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      0.05831164331165084
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -7.2,
+    0.0,
+    6.74
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      1.3205435531649066
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.0,
+    4.0,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      14.8,
+      0.3,
+      14.8
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Hub",
+   "position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 6.5
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      13.6,
+      13.6
+     ],
+     "height_m": 4.0,
+     "environment": "hub",
+     "priority": 2
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "hub"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.7,
+    0.0,
+    -9.8
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      5.199999999999999
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.7,
+    0.0,
+    -9.8
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      5.199999999999999
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.0,
+    0.0,
+    -12.4
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      3.8,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.0,
+    4.0,
+    -9.8
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      3.8,
+      0.3,
+      5.199999999999999
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.0,
+    0.0,
+    -7.2
+   ],
+   "rotation_y_deg": 0.0,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      3.0,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.05,
+      0.05,
+      0.06
+     ],
+     "solid": true
+    }
+   ],
+   "name": "Gate"
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Way out",
+   "position": [
+    0.0,
+    0.0,
+    -10.5
+   ],
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 1.3
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      3.0,
+      4.8
+     ],
+     "height_m": 4.0,
+     "environment": "tunnel"
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "exit"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    14.258,
+    0.0,
+    -2.383
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      15.510410460251228,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    14.42,
+    0.0,
+    1.014
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      15.510410460251228,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    14.339,
+    4.0,
+    -0.684
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      15.510410460251228,
+      0.3,
+      3.8
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    14.339,
+    0.0,
+    -0.684
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      15.510410460251228,
+      3.0
+     ],
+     "height_m": 4.0,
+     "environment": "tunnel"
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    21.761,
+    0.0,
+    -3.642
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.2010647189206876
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    22.009,
+    0.0,
+    1.553
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.2010647189206876
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    29.679,
+    0.0,
+    -1.417
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      8.202129437841375
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    25.596,
+    0.0,
+    -5.127
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.202129437841375,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    25.968,
+    0.0,
+    2.666
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.202129437841375,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    25.782,
+    4.0,
+    -1.231
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.202129437841375,
+      0.3,
+      8.202129437841375
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "East chamber",
+   "position": [
+    25.782,
+    0.0,
+    -1.231
+   ],
+   "rotation_y_deg": 2.733,
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 3.401
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      7.402129437841375,
+      7.402129437841375
+     ],
+     "height_m": 4.0,
+     "environment": "chamber",
+     "priority": 2
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chamber"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Chime East",
+   "position": [
+    25.782,
+    2.2,
+    -1.231
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "cylinder",
+     "size": [
+      0.6,
+      1.6,
+      0.6
+     ],
+     "color": [
+      0.72,
+      0.45,
+      0.2
+     ]
+    },
+    {
+     "type": "interactable",
+     "reach_m": 4.5,
+     "prompt": "Ring the chime"
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chime"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    11.17,
+    0.0,
+    4.987
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      11.027973552310494,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    9.366,
+    0.0,
+    7.869
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      11.027973552310494,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    10.268,
+    4.0,
+    6.428
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      11.027973552310494,
+      0.3,
+      3.8
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    10.268,
+    0.0,
+    6.428
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      11.027973552310494,
+      3.0
+     ],
+     "height_m": 4.0,
+     "environment": "tunnel"
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    16.178,
+    0.0,
+    7.003
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.2979527879432684
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    13.366,
+    0.0,
+    11.493
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.2979527879432684
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    21.549,
+    0.0,
+    13.491
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      8.395905575886538
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    20.282,
+    0.0,
+    7.981
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.395905575886538,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    16.039,
+    0.0,
+    14.758
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.395905575886538,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    18.161,
+    4.0,
+    11.369
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.395905575886538,
+      0.3,
+      8.395905575886538
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "South-East chamber",
+   "position": [
+    18.161,
+    0.0,
+    11.369
+   ],
+   "rotation_y_deg": -32.048,
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 3.498
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      7.595905575886537,
+      7.595905575886537
+     ],
+     "height_m": 4.0,
+     "environment": "chamber",
+     "priority": 2
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chamber"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Chime South-East",
+   "position": [
+    18.161,
+    2.2,
+    11.369
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "cylinder",
+     "size": [
+      0.6,
+      1.6,
+      0.6
+     ],
+     "color": [
+      0.72,
+      0.45,
+      0.2
+     ]
+    },
+    {
+     "type": "interactable",
+     "reach_m": 4.5,
+     "prompt": "Ring the chime"
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chime"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.626,
+    0.0,
+    12.368
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      11.333493411386877,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.761,
+    0.0,
+    12.072
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      11.333493411386877,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.067,
+    4.0,
+    12.22
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      11.333493411386877,
+      0.3,
+      3.8
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.067,
+    0.0,
+    12.22
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      11.333493411386877,
+      3.0
+     ],
+     "height_m": 4.0,
+     "environment": "tunnel"
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.253,
+    0.0,
+    17.91
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.6134947480576862
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.339,
+    0.0,
+    17.422
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.6134947480576862
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.293,
+    0.0,
+    26.261
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      9.026989496115373
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.379,
+    0.0,
+    22.339
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      9.026989496115373,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -6.215,
+    0.0,
+    21.588
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      9.026989496115373,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.918,
+    4.0,
+    21.963
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      9.026989496115373,
+      0.3,
+      9.026989496115373
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "South chamber",
+   "position": [
+    -1.918,
+    0.0,
+    21.963
+   ],
+   "rotation_y_deg": -94.991,
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 3.813
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      8.226989496115372,
+      8.226989496115372
+     ],
+     "height_m": 4.0,
+     "environment": "chamber",
+     "priority": 2
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chamber"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Chime South",
+   "position": [
+    -1.918,
+    2.2,
+    21.963
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "cylinder",
+     "size": [
+      0.6,
+      1.6,
+      0.6
+     ],
+     "color": [
+      0.72,
+      0.45,
+      0.2
+     ]
+    },
+    {
+     "type": "interactable",
+     "reach_m": 4.5,
+     "prompt": "Ring the chime"
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chime"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -10.295,
+    0.0,
+    8.013
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      12.66967600057937,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -12.016,
+    0.0,
+    5.081
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      12.66967600057937,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -11.155,
+    4.0,
+    6.547
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      12.66967600057937,
+      0.3,
+      3.8
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -11.155,
+    0.0,
+    6.547
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      12.66967600057937,
+      3.0
+     ],
+     "height_m": 4.0,
+     "environment": "tunnel"
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -15.055,
+    0.0,
+    12.022
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.4959861551113423
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -17.837,
+    0.0,
+    7.282
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.4959861551113423
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -23.684,
+    0.0,
+    13.9
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      8.791972310222684
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -17.941,
+    0.0,
+    15.395
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.791972310222684,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -22.189,
+    0.0,
+    8.157
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.791972310222684,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -20.065,
+    4.0,
+    11.776
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.791972310222684,
+      0.3,
+      8.791972310222684
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "South-West chamber",
+   "position": [
+    -20.065,
+    0.0,
+    11.776
+   ],
+   "rotation_y_deg": -149.591,
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 3.696
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      7.9919723102226845,
+      7.9919723102226845
+     ],
+     "height_m": 4.0,
+     "environment": "chamber",
+     "priority": 2
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chamber"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Chime South-West",
+   "position": [
+    -20.065,
+    2.2,
+    11.776
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "cylinder",
+     "size": [
+      0.6,
+      1.6,
+      0.6
+     ],
+     "color": [
+      0.72,
+      0.45,
+      0.2
+     ]
+    },
+    {
+     "type": "interactable",
+     "reach_m": 4.5,
+     "prompt": "Ring the chime"
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chime"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -13.929,
+    0.0,
+    2.451
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      14.880953869412386,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -14.111,
+    0.0,
+    -0.944
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      14.880953869412386,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -14.02,
+    4.0,
+    0.754
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      14.880953869412386,
+      0.3,
+      3.8
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -14.02,
+    0.0,
+    0.754
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      14.880953869412386,
+      3.0
+     ],
+     "height_m": 4.0,
+     "environment": "tunnel"
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -21.111,
+    0.0,
+    3.725
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.1716524987524717
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -21.389,
+    0.0,
+    -1.44
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      2.1716524987524717
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -28.982,
+    0.0,
+    1.558
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.4,
+      4.0,
+      8.143304997504943
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -24.908,
+    0.0,
+    5.217
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.143304997504943,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -25.324,
+    0.0,
+    -2.516
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.143304997504943,
+      4.0,
+      0.4
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -25.116,
+    4.0,
+    1.35
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      8.143304997504943,
+      0.3,
+      8.143304997504943
+     ],
+     "color": [
+      0.16,
+      0.15,
+      0.14
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "West chamber",
+   "position": [
+    -25.116,
+    0.0,
+    1.35
+   ],
+   "rotation_y_deg": -176.922,
+   "components": [
+    {
+     "type": "zone",
+     "shape": "circle",
+     "radius_m": 3.372
+    },
+    {
+     "type": "audio_zone",
+     "shape": "box",
+     "size": [
+      7.343304997504943,
+      7.343304997504943
+     ],
+     "height_m": 4.0,
+     "environment": "chamber",
+     "priority": 2
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chamber"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Chime West",
+   "position": [
+    -25.116,
+    2.2,
+    1.35
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "cylinder",
+     "size": [
+      0.6,
+      1.6,
+      0.6
+     ],
+     "color": [
+      0.72,
+      0.45,
+      0.2
+     ]
+    },
+    {
+     "type": "interactable",
+     "reach_m": 4.5,
+     "prompt": "Ring the chime"
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "chime"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Player",
+   "at": [
+    0,
+    0
+   ],
+   "components": [
+    {
+     "type": "character"
+    },
+    {
+     "type": "light",
+     "color": [
+      1.0,
+      0.85,
+      0.6
+     ],
+     "intensity_cd": 0.5,
+     "range_m": 3
+    },
+    {
+     "type": "tags",
+     "tags": [
+      "player"
+     ]
+    }
+   ]
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "found",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "rung",
+   "value": 1
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "open",
+   "value": 0
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "escape",
+   "title": "Find the five bronze chimes, ring your bell beside the last one and leave by the north gate"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "chime-east",
+   "title": "Ring the chime of the East chamber"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "chime-south-east",
+   "title": "Ring the chime of the South-East chamber"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "chime-south",
+   "title": "Ring the chime of the South chamber"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "chime-south-west",
+   "title": "Ring the chime of the South-West chamber"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "chime-west",
+   "title": "Ring the chime of the West chamber"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "open-way",
+   "title": "Ring your bell beside the last chime"
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "reach-exit",
+   "title": "Leave by the north gate"
+  }
+ ],
+ [
+  "timer.add",
+  {
+   "id": "ring-again",
+   "duration_s": 2
+  }
+ ],
+ [
+  "timer.add",
+  {
+   "id": "tide",
+   "duration_s": 600
+  }
+ ],
+ [
+  "audio.bus.add",
+  {
+   "name": "bell",
+   "parent": "effects",
+   "volume_db": 0
+  }
+ ],
+ [
+  "audio.bus.add",
+  {
+   "name": "ambience",
+   "parent": "music",
+   "volume_db": -4
+  }
+ ],
+ [
+  "music.add",
+  {
+   "id": "cave-dark",
+   "files": [
+    "assets/audio/music-cave-dark.wav"
+   ],
+   "loop": true,
+   "volume_db": -8
+  }
+ ],
+ [
+  "music.add",
+  {
+   "id": "cave-found",
+   "files": [
+    "assets/audio/music-cave-found.wav"
+   ],
+   "loop": true,
+   "volume_db": -8
+  }
+ ],
+ [
+  "music.add",
+  {
+   "id": "cave-open",
+   "files": [
+    "assets/audio/music-cave-open.wav"
+   ],
+   "loop": true,
+   "volume_db": -6
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "start",
+   "when": {
+    "event": "start"
+   },
+   "do": [
+    {
+     "command": "timer.start",
+     "params": {
+      "id": "tide"
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-dark",
+      "fade_s": 0
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "It is dark. Ring your bell (R) and the cave answers in light. Five chimes hang in the chambers around you.",
+      "seconds": 12
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "ring",
+   "once": false,
+   "when": {
+    "event": "action",
+    "name": "ring",
+    "on": true,
+    "who": "tag:player"
+   },
+   "if": {
+    "var": "rung",
+    "op": "==",
+    "value": 1
+   },
+   "do": [
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "$who",
+      "height_m": 1.2,
+      "level_db": 95,
+      "event": "bell.ring",
+      "echo_rays": 48,
+      "echo_max_m": 30,
+      "reveal_s": 3,
+      "color": [
+       0.35,
+       0.65,
+       1.0
+      ]
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "rung",
+      "value": 0
+     }
+    },
+    {
+     "command": "timer.start",
+     "params": {
+      "id": "ring-again"
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "ring-again",
+   "once": false,
+   "when": {
+    "event": "timer",
+    "timer": "ring-again"
+   },
+   "do": [
+    {
+     "command": "var.set",
+     "params": {
+      "name": "rung",
+      "value": 1
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "enter-east",
+   "once": false,
+   "when": {
+    "event": "enter",
+    "zone": "East chamber",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The East chamber. Something bronze hums in the dark.",
+      "seconds": 6
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Chime East",
+      "level_db": 70,
+      "event": "chime.hum",
+      "echo_rays": 48,
+      "echo_max_m": 12,
+      "reveal_s": 3,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "chime-east",
+   "when": {
+    "event": "interact",
+    "target": "Chime East",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "chime-east",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "found",
+      "add": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "$target",
+      "height_m": 0.0,
+      "level_db": 100,
+      "event": "chime.ring",
+      "echo_rays": 64,
+      "echo_max_m": 14,
+      "reveal_s": 4,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-found",
+      "fade_s": 3
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The chime of the East chamber rings: {var:found} of 5 found.",
+      "seconds": 8
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "open-east",
+   "when": {
+    "event": "action",
+    "name": "ring",
+    "on": true,
+    "who": "tag:player"
+   },
+   "if": {
+    "all": [
+     {
+      "var": "found",
+      "op": ">=",
+      "value": 5
+     },
+     {
+      "expr": "distance($who, \"Chime East\") < 4.5"
+     }
+    ]
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "open-way",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "open",
+      "value": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Gate",
+      "height_m": 2.0,
+      "level_db": 110,
+      "event": "gate.open",
+      "echo_rays": 96,
+      "echo_max_m": 30,
+      "reveal_s": 5,
+      "color": [
+       1.0,
+       0.6,
+       0.2
+      ]
+     }
+    },
+    {
+     "command": "entity.remove",
+     "params": {
+      "id": "Gate"
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-open",
+      "fade_s": 2
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open.",
+      "seconds": 12
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "enter-south-east",
+   "once": false,
+   "when": {
+    "event": "enter",
+    "zone": "South-East chamber",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The South-East chamber. Something bronze hums in the dark.",
+      "seconds": 6
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Chime South-East",
+      "level_db": 70,
+      "event": "chime.hum",
+      "echo_rays": 48,
+      "echo_max_m": 12,
+      "reveal_s": 3,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "chime-south-east",
+   "when": {
+    "event": "interact",
+    "target": "Chime South-East",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "chime-south-east",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "found",
+      "add": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "$target",
+      "height_m": 0.0,
+      "level_db": 100,
+      "event": "chime.ring",
+      "echo_rays": 64,
+      "echo_max_m": 14,
+      "reveal_s": 4,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-found",
+      "fade_s": 3
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The chime of the South-East chamber rings: {var:found} of 5 found.",
+      "seconds": 8
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "open-south-east",
+   "when": {
+    "event": "action",
+    "name": "ring",
+    "on": true,
+    "who": "tag:player"
+   },
+   "if": {
+    "all": [
+     {
+      "var": "found",
+      "op": ">=",
+      "value": 5
+     },
+     {
+      "expr": "distance($who, \"Chime South-East\") < 4.5"
+     }
+    ]
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "open-way",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "open",
+      "value": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Gate",
+      "height_m": 2.0,
+      "level_db": 110,
+      "event": "gate.open",
+      "echo_rays": 96,
+      "echo_max_m": 30,
+      "reveal_s": 5,
+      "color": [
+       1.0,
+       0.6,
+       0.2
+      ]
+     }
+    },
+    {
+     "command": "entity.remove",
+     "params": {
+      "id": "Gate"
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-open",
+      "fade_s": 2
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open.",
+      "seconds": 12
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "enter-south",
+   "once": false,
+   "when": {
+    "event": "enter",
+    "zone": "South chamber",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The South chamber. Something bronze hums in the dark.",
+      "seconds": 6
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Chime South",
+      "level_db": 70,
+      "event": "chime.hum",
+      "echo_rays": 48,
+      "echo_max_m": 12,
+      "reveal_s": 3,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "chime-south",
+   "when": {
+    "event": "interact",
+    "target": "Chime South",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "chime-south",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "found",
+      "add": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "$target",
+      "height_m": 0.0,
+      "level_db": 100,
+      "event": "chime.ring",
+      "echo_rays": 64,
+      "echo_max_m": 14,
+      "reveal_s": 4,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-found",
+      "fade_s": 3
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The chime of the South chamber rings: {var:found} of 5 found.",
+      "seconds": 8
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "open-south",
+   "when": {
+    "event": "action",
+    "name": "ring",
+    "on": true,
+    "who": "tag:player"
+   },
+   "if": {
+    "all": [
+     {
+      "var": "found",
+      "op": ">=",
+      "value": 5
+     },
+     {
+      "expr": "distance($who, \"Chime South\") < 4.5"
+     }
+    ]
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "open-way",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "open",
+      "value": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Gate",
+      "height_m": 2.0,
+      "level_db": 110,
+      "event": "gate.open",
+      "echo_rays": 96,
+      "echo_max_m": 30,
+      "reveal_s": 5,
+      "color": [
+       1.0,
+       0.6,
+       0.2
+      ]
+     }
+    },
+    {
+     "command": "entity.remove",
+     "params": {
+      "id": "Gate"
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-open",
+      "fade_s": 2
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open.",
+      "seconds": 12
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "enter-south-west",
+   "once": false,
+   "when": {
+    "event": "enter",
+    "zone": "South-West chamber",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The South-West chamber. Something bronze hums in the dark.",
+      "seconds": 6
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Chime South-West",
+      "level_db": 70,
+      "event": "chime.hum",
+      "echo_rays": 48,
+      "echo_max_m": 12,
+      "reveal_s": 3,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "chime-south-west",
+   "when": {
+    "event": "interact",
+    "target": "Chime South-West",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "chime-south-west",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "found",
+      "add": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "$target",
+      "height_m": 0.0,
+      "level_db": 100,
+      "event": "chime.ring",
+      "echo_rays": 64,
+      "echo_max_m": 14,
+      "reveal_s": 4,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-found",
+      "fade_s": 3
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The chime of the South-West chamber rings: {var:found} of 5 found.",
+      "seconds": 8
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "open-south-west",
+   "when": {
+    "event": "action",
+    "name": "ring",
+    "on": true,
+    "who": "tag:player"
+   },
+   "if": {
+    "all": [
+     {
+      "var": "found",
+      "op": ">=",
+      "value": 5
+     },
+     {
+      "expr": "distance($who, \"Chime South-West\") < 4.5"
+     }
+    ]
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "open-way",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "open",
+      "value": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Gate",
+      "height_m": 2.0,
+      "level_db": 110,
+      "event": "gate.open",
+      "echo_rays": 96,
+      "echo_max_m": 30,
+      "reveal_s": 5,
+      "color": [
+       1.0,
+       0.6,
+       0.2
+      ]
+     }
+    },
+    {
+     "command": "entity.remove",
+     "params": {
+      "id": "Gate"
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-open",
+      "fade_s": 2
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open.",
+      "seconds": 12
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "enter-west",
+   "once": false,
+   "when": {
+    "event": "enter",
+    "zone": "West chamber",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The West chamber. Something bronze hums in the dark.",
+      "seconds": 6
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Chime West",
+      "level_db": 70,
+      "event": "chime.hum",
+      "echo_rays": 48,
+      "echo_max_m": 12,
+      "reveal_s": 3,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "chime-west",
+   "when": {
+    "event": "interact",
+    "target": "Chime West",
+    "who": "tag:player"
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "chime-west",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "found",
+      "add": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "$target",
+      "height_m": 0.0,
+      "level_db": 100,
+      "event": "chime.ring",
+      "echo_rays": 64,
+      "echo_max_m": 14,
+      "reveal_s": 4,
+      "color": [
+       1.0,
+       0.85,
+       0.4
+      ]
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-found",
+      "fade_s": 3
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The chime of the West chamber rings: {var:found} of 5 found.",
+      "seconds": 8
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "open-west",
+   "when": {
+    "event": "action",
+    "name": "ring",
+    "on": true,
+    "who": "tag:player"
+   },
+   "if": {
+    "all": [
+     {
+      "var": "found",
+      "op": ">=",
+      "value": 5
+     },
+     {
+      "expr": "distance($who, \"Chime West\") < 4.5"
+     }
+    ]
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "open-way",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "open",
+      "value": 1
+     }
+    },
+    {
+     "command": "sound.emit",
+     "params": {
+      "entity": "Gate",
+      "height_m": 2.0,
+      "level_db": 110,
+      "event": "gate.open",
+      "echo_rays": 96,
+      "echo_max_m": 30,
+      "reveal_s": 5,
+      "color": [
+       1.0,
+       0.6,
+       0.2
+      ]
+     }
+    },
+    {
+     "command": "entity.remove",
+     "params": {
+      "id": "Gate"
+     }
+    },
+    {
+     "command": "music.play",
+     "params": {
+      "track": "cave-open",
+      "fade_s": 2
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open.",
+      "seconds": 12
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "escape",
+   "when": {
+    "event": "enter",
+    "zone": "Way out",
+    "who": "tag:player"
+   },
+   "if": {
+    "var": "open",
+    "op": "==",
+    "value": 1
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "reach-exit",
+      "status": "done"
+     }
+    },
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "escape",
+      "status": "done"
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "You step out of the cave into the night. Hollow Bell is won.",
+      "seconds": 30
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "tide",
+   "when": {
+    "event": "timer",
+    "timer": "tide"
+   },
+   "if": {
+    "objective": "escape",
+    "status": "open"
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "escape",
+      "status": "failed"
+     }
+    },
+    {
+     "command": "message.show",
+     "params": {
+      "text": "The spring tide fills the cave. Hollow Bell is lost.",
+      "seconds": 30
+     }
+    }
+   ]
+  }
+ ]
+]
