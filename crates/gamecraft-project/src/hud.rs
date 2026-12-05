@@ -10,13 +10,20 @@
 //! and the field, with the valid values ([`Profile::parse`]). What a profile shows for a set of
 //! bound values is worked out here too, without pixels ([`evaluate`]): `hud.state` of the
 //! engine reports it and the renderer draws it, so a window and a headless picture agree.
+//! Words are a pack's own or a **key** of the language files with its arguments ([`Words`],
+//! `docs/design/locale.md`): what a widget shows is resolved in the language in use through
+//! a [`Translate`]. A colour may name its **role** beside its raw colour, which a colour
+//! palette remaps (`crate::palette`).
+//!
 //! Pure: no files, no clock.
 
 use crate::ProjectError;
+use crate::locale::{self, Translate};
+use crate::palette::Role;
 use crate::paths::is_plain_name;
 use gamecraft_world::CompareOp;
 use gamecraft_world::format::Format;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -124,6 +131,207 @@ fn binding_names(of: Option<&[BindKind]>) -> String {
         .map(|(name, _)| *name)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The words of a text: as a pack writes them, or by key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Words {
+    /// As written: for a text widget's `format`, the widget's own mini-language ([`apply_format`]).
+    Literal(String),
+    /// A key of the language files with its arguments (`docs/design/locale.md`): each a
+    /// literal, or `{"bind": name}` for the value of a binding. The widget's own bound value
+    /// is always the argument `value`.
+    Key {
+        /// The key, as a language file names it (`hud.magazine.full`).
+        key: String,
+        /// The arguments by placeholder name.
+        args: BTreeMap<String, Arg>,
+    },
+}
+
+/// An argument of a keyed text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arg {
+    /// A value as written.
+    Literal(Value),
+    /// The value of a binding of the widget's character (`{"bind": "death.killer"}`).
+    Bind(String),
+}
+
+impl Words {
+    /// The key, for a keyed text.
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Words::Literal(_) => None,
+            Words::Key { key, .. } => Some(key),
+        }
+    }
+
+    /// The words as a profile file gives them.
+    pub fn to_value(&self) -> Value {
+        match self {
+            Words::Literal(text) => Value::String(text.clone()),
+            Words::Key { key, args } => {
+                let mut map = Map::new();
+                map.insert("key".into(), Value::String(key.clone()));
+                if !args.is_empty() {
+                    let mut given = Map::new();
+                    for (name, arg) in args {
+                        given.insert(
+                            name.clone(),
+                            match arg {
+                                Arg::Literal(v) => v.clone(),
+                                Arg::Bind(bind) => json!({"bind": bind}),
+                            },
+                        );
+                    }
+                    map.insert("args".into(), Value::Object(given));
+                }
+                Value::Object(map)
+            }
+        }
+    }
+
+    /// Reads words from a file: text as it is, or `{"key": "...", "args": {...}}` where each
+    /// argument is a scalar or `{"bind": "<binding>"}`. The error names `path`.
+    pub(crate) fn parse(at: &Where<'_>, path: &str, value: &Value) -> Result<Words, ProjectError> {
+        match value {
+            Value::String(text) => {
+                short_text(at, path, value)?;
+                Ok(Words::Literal(text.clone()))
+            }
+            Value::Object(map) => {
+                if let Some(unknown) = map.keys().find(|k| *k != "key" && *k != "args") {
+                    return Err(at.fail(
+                        &format!("{path}.{unknown}"),
+                        "is not a field of a text by key; the fields are key and args",
+                    ));
+                }
+                let key = match map.get("key").and_then(Value::as_str) {
+                    Some(key) if locale::is_key(key) => key.to_string(),
+                    Some(key) => {
+                        return Err(at.fail(
+                            &format!("{path}.key"),
+                            format!(
+                                "{key:?} is not a plain key: 1 to {} ASCII letters, digits,                                  `.`, `_`, `-` and `:`",
+                                locale::MAX_KEY_CHARS
+                            ),
+                        ));
+                    }
+                    None => {
+                        return Err(at.fail(
+                            path,
+                            "is an object without a `key`; it is {\"key\": \"hud.dead\", \"args\": \"{...}\"}",
+                        ));
+                    }
+                };
+                let mut args = BTreeMap::new();
+                if let Some(given) = map.get("args").filter(|v| !v.is_null()) {
+                    let Value::Object(given) = given else {
+                        return Err(at.fail(
+                            &format!("{path}.args"),
+                            format!(
+                                "must be an object from a placeholder's name to its value, got {}",
+                                shown(given)
+                            ),
+                        ));
+                    };
+                    if given.len() > locale::MAX_ARGS {
+                        return Err(at.fail(
+                            &format!("{path}.args"),
+                            format!("names more than {} arguments", locale::MAX_ARGS),
+                        ));
+                    }
+                    for (name, v) in given {
+                        let at_path = format!("{path}.args.{name}");
+                        if !locale::is_placeholder_name(name) {
+                            return Err(at.fail(
+                                &at_path,
+                                format!(
+                                    "{name:?} is not a placeholder's name; it is 1 to {} ASCII \
+                                     letters, digits and `_`",
+                                    locale::MAX_NAME_CHARS
+                                ),
+                            ));
+                        }
+                        let arg = match v {
+                            Value::Object(bind) if bind.len() == 1 => {
+                                let bind =
+                                    bind.get("bind").and_then(Value::as_str).ok_or_else(|| {
+                                        at.fail(
+                                            &at_path,
+                                            "is an object; an argument is a value or {\"bind\": \
+                                             \"<binding>\"}",
+                                        )
+                                    })?;
+                                if binding_kind(bind).is_none() {
+                                    return Err(at.fail(
+                                        &at_path,
+                                        format!(
+                                            "binds {bind:?}, which is not a binding; the bindings \
+                                             are {}",
+                                            binding_names(None)
+                                        ),
+                                    ));
+                                }
+                                Arg::Bind(bind.to_string())
+                            }
+                            Value::Object(_) => {
+                                return Err(at.fail(
+                                    &at_path,
+                                    "is an object; an argument is a value or {\"bind\": \"<binding>\"}",
+                                ));
+                            }
+                            other => Arg::Literal(other.clone()),
+                        };
+                        args.insert(name.clone(), arg);
+                    }
+                }
+                Ok(Words::Key { key, args })
+            }
+            _ => Err(at.fail(
+                path,
+                format!(
+                    "must be text or {{\"key\": \"...\", \"args\": {{...}}}}, got {}",
+                    shown(value)
+                ),
+            )),
+        }
+    }
+
+    /// The words in the language `texts` gives: a literal as it is (a text widget's `format`
+    /// is not expanded here: [`apply_format`] does that); a key with its arguments, where
+    /// `value` is the bound value (`{value}`) and `lookup` a binding's.
+    pub fn resolve(
+        &self,
+        value: &Value,
+        lookup: &dyn Fn(&str) -> Value,
+        texts: &dyn Translate,
+    ) -> String {
+        match self {
+            Words::Literal(text) => text.clone(),
+            Words::Key { key, args } => {
+                let mut given: Vec<(&str, Value)> = vec![("value", value.clone())];
+                for (name, arg) in args {
+                    let v = match arg {
+                        Arg::Literal(v) => v.clone(),
+                        Arg::Bind(bind) => lookup(bind),
+                    };
+                    if name != "value" {
+                        given.push((name.as_str(), v));
+                    }
+                }
+                texts.text(key, &given)
+            }
+        }
+    }
+
+    /// The keys the words name, if any.
+    pub(crate) fn keys(&self, out: &mut BTreeSet<String>) {
+        if let Words::Key { key, .. } = self {
+            out.insert(key.clone());
+        }
+    }
 }
 
 /// Where a widget sits on the frame.
@@ -297,8 +505,8 @@ pub const DEFAULT_BACK_COLOR: Color = [0.0, 0.0, 0.0, 0.45];
 pub struct Band {
     /// The lowest value the band holds.
     pub threshold: f64,
-    /// The words shown.
-    pub text: String,
+    /// The words shown: the pack's own or by key (the bound value is `{value}`).
+    pub text: Words,
 }
 
 /// A condition over bindings, in the scenarios' syntax with `bind` for `var`: `{bind, op,
@@ -369,12 +577,16 @@ pub enum Kind {
     /// A line of text.
     Text {
         /// Where the value goes: `{}`, `{upper}` or `{0}` to `{6}` (decimals). Left out: the
-        /// value as it reads.
-        format: Option<String>,
+        /// value as it reads. By key ([`Words::Key`]) the text is the key's, with the bound
+        /// value as `{value}`.
+        format: Option<Words>,
         /// A number's words: the first band whose threshold the value reaches.
         bands: Vec<Band>,
         /// The text's colour.
         color: Color,
+        /// The colour's role, which a palette remaps (`friend`, `warning`, ...); left out,
+        /// the colour is the pack's own under every palette.
+        role: Option<Role>,
         /// A bar behind the text, so that it reads on a bright ground.
         backing: Option<Color>,
     },
@@ -386,6 +598,8 @@ pub enum Kind {
         image: Option<String>,
         /// What the image is multiplied by.
         color: Color,
+        /// The colour's role ([`Role`]).
+        role: Option<Role>,
     },
     /// A filled bar.
     Bar {
@@ -397,6 +611,8 @@ pub enum Kind {
         vertical: bool,
         /// The fill's colour.
         color: Color,
+        /// The fill's role ([`Role`]).
+        role: Option<Role>,
         /// The colour of the rest.
         back_color: Color,
     },
@@ -410,6 +626,8 @@ pub enum Kind {
         labels: bool,
         /// The tape's colour.
         color: Color,
+        /// The colour's role ([`Role`]).
+        role: Option<Role>,
     },
     /// The interact prompt: the key's name and the bound text.
     Prompt {
@@ -419,6 +637,8 @@ pub enum Kind {
         image: Option<String>,
         /// The text's colour.
         color: Color,
+        /// The colour's role ([`Role`]).
+        role: Option<Role>,
     },
     /// A short-lived mark in the middle of the frame (the hit marker).
     Marker {
@@ -428,6 +648,8 @@ pub enum Kind {
         fade_s: f64,
         /// The mark's colour.
         color: Color,
+        /// The colour's role ([`Role`]): a hit marker is a foe's, a heal a friend's.
+        role: Option<Role>,
     },
     /// An effect over the whole frame.
     ScreenEffect {
@@ -435,6 +657,8 @@ pub enum Kind {
         effect: Effect,
         /// Its colour.
         color: Color,
+        /// The colour's role ([`Role`]).
+        role: Option<Role>,
         /// Value to strength, piecewise linear, clamped at its ends; left out: the value as
         /// it is, 0 to 1 (a boolean is 0 or 1).
         curve: Vec<[f64; 2]>,
@@ -442,6 +666,19 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind's main colour and its role, if the kind has one: what a palette remaps.
+    pub fn color_role(&self) -> Option<(Color, Option<Role>)> {
+        Some(match self {
+            Kind::Text { color, role, .. }
+            | Kind::Icon { color, role, .. }
+            | Kind::Bar { color, role, .. }
+            | Kind::CompassTape { color, role, .. }
+            | Kind::Prompt { color, role, .. }
+            | Kind::Marker { color, role, .. }
+            | Kind::ScreenEffect { color, role, .. } => (*color, *role),
+        })
+    }
+
     /// The kind's name in a file.
     pub fn name(&self) -> &'static str {
         match self {
@@ -499,8 +736,8 @@ impl Widget {
 pub struct Profile {
     /// Its id: 1 to 64 ASCII letters, digits, `-` and `_`.
     pub id: String,
-    /// Its name for people.
-    pub name: String,
+    /// Its name for people: the pack's own words or by key ([`Profile::display_name`]).
+    pub name: Words,
     /// Whether the inventory screen shows a magazine's round count (the assisted profiles).
     pub inventory_rounds: bool,
     /// The widgets.
@@ -942,13 +1179,13 @@ const COMMON_FIELDS: [&str; 7] = ["kind", "anchor", "offset", "size", "bind", "w
 /// The fields of each kind besides the common ones.
 fn own_fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "text" => &["format", "bands", "color", "backing"],
-        "icon" => &["images", "image", "color"],
-        "bar" => &["range", "length", "vertical", "color", "back_color"],
-        "compass_tape" => &["span_deg", "length", "labels", "color"],
-        "prompt" => &["key_action", "image", "color"],
-        "marker" => &["image", "fade_s", "color"],
-        "screen_effect" => &["effect", "color", "curve"],
+        "text" => &["format", "bands", "color", "role", "backing"],
+        "icon" => &["images", "image", "color", "role"],
+        "bar" => &["range", "length", "vertical", "color", "role", "back_color"],
+        "compass_tape" => &["span_deg", "length", "labels", "color", "role"],
+        "prompt" => &["key_action", "image", "color", "role"],
+        "marker" => &["image", "fade_s", "color", "role"],
+        "screen_effect" => &["effect", "color", "role", "curve"],
         _ => &[],
     }
 }
@@ -1113,13 +1350,30 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
             None => Ok(default),
         }
     };
+    let role = match field("role") {
+        Some(v) => {
+            let name = text_of(at, &format!("{here}.role"), v)?;
+            Some(Role::parse(name).ok_or_else(|| {
+                at.fail(
+                    &format!("{here}.role"),
+                    format!(
+                        "{name:?} is not a role; the roles are {}",
+                        Role::NAMES.join(", ")
+                    ),
+                )
+            })?)
+        }
+        None => None,
+    };
     let kind = match kind_name {
         "text" => {
             let format = match field("format") {
                 Some(v) => {
-                    let f = short_text(at, &format!("{here}.format"), v)?;
-                    check_format(at, &format!("{here}.format"), f)?;
-                    Some(f.to_string())
+                    let words = Words::parse(at, &format!("{here}.format"), v)?;
+                    if let Words::Literal(f) = &words {
+                        check_format(at, &format!("{here}.format"), f)?;
+                    }
+                    Some(words)
                 }
                 None => None,
             };
@@ -1146,7 +1400,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                             };
                             bands.push(Band {
                                 threshold: number(at, &format!("{path}[0]"), t, -1e12, 1e12)?,
-                                text: short_text(at, &format!("{path}[1]"), w)?.to_string(),
+                                text: Words::parse(at, &format!("{path}[1]"), w)?,
                             });
                         }
                         _ => {
@@ -1172,6 +1426,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                 format,
                 bands,
                 color: own_color("color", DEFAULT_COLOR)?,
+                role,
                 backing,
             }
         }
@@ -1216,6 +1471,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                 images,
                 image,
                 color: own_color("color", [1.0, 1.0, 1.0, 1.0])?,
+                role,
             }
         }
         "bar" => {
@@ -1250,6 +1506,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                     None => false,
                 },
                 color: own_color("color", DEFAULT_COLOR)?,
+                role,
                 back_color: own_color("back_color", DEFAULT_BACK_COLOR)?,
             }
         }
@@ -1275,6 +1532,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                     None => true,
                 },
                 color: own_color("color", DEFAULT_COLOR)?,
+                role,
             }
         }
         "prompt" => {
@@ -1295,6 +1553,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                     .map(|v| image_path(at, &format!("{here}.image"), v))
                     .transpose()?,
                 color: own_color("color", [1.0, 1.0, 1.0, 1.0])?,
+                role,
             }
         }
         "marker" => {
@@ -1308,6 +1567,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                     None => 0.3,
                 },
                 color: own_color("color", [1.0, 1.0, 1.0, 1.0])?,
+                role,
             }
         }
         _ => {
@@ -1369,6 +1629,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
             Kind::ScreenEffect {
                 effect,
                 color: own_color("color", default_color)?,
+                role,
                 curve,
             }
         }
@@ -1432,8 +1693,8 @@ impl Profile {
             ));
         }
         let name = match map.get("name") {
-            Some(v) => short_text(&at, "name", v)?.to_string(),
-            None => id.to_string(),
+            Some(v) => Words::parse(&at, "name", v)?,
+            None => Words::Literal(id.to_string()),
         };
         let inventory_rounds = match map.get("inventory_rounds") {
             Some(Value::Bool(b)) => *b,
@@ -1495,11 +1756,16 @@ impl Profile {
         out.into_iter().collect()
     }
 
+    /// Its name for people, in the language `texts` gives.
+    pub fn display_name(&self, texts: &dyn Translate) -> String {
+        self.name.resolve(&Value::Null, &|_| Value::Null, texts)
+    }
+
     /// A magazine's weight by feel, as the profile words it: the band of `share` (rounds over
-    /// capacity) of its first text widget that turns `weapon.magazine.share` into words.
-    /// `None` when the profile has no such widget or no band holds the share (the inventory
-    /// screen then shows no feel, never a count).
-    pub fn magazine_feel(&self, share: f64) -> Option<&str> {
+    /// capacity) of its first text widget that turns `weapon.magazine.share` into words, and
+    /// the share as the band's `{value}`. `None` when the profile has no such widget or no
+    /// band holds the share (the inventory screen then shows no feel, never a count).
+    pub fn magazine_feel(&self, share: f64, texts: &dyn Translate) -> Option<String> {
         if !share.is_finite() {
             return None;
         }
@@ -1510,10 +1776,24 @@ impl Profile {
                 bands
                     .iter()
                     .find(|b| share >= b.threshold)
-                    .map(|b| b.text.as_str())
+                    .map(|b| b.text.resolve(&json!(share), &|_| Value::Null, texts))
             }
             _ => None,
         })
+    }
+
+    /// The keys of the language files the profile names: its name's, its widgets' formats'
+    /// and bands'. What `locale.check` counts as used.
+    pub fn keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        self.name.keys(&mut out);
+        for widget in &self.widgets {
+            if let Kind::Text { format, bands, .. } = &widget.kind {
+                format.iter().for_each(|f| f.keys(&mut out));
+                bands.iter().for_each(|b| b.text.keys(&mut out));
+            }
+        }
+        out
     }
 
     /// The bindings the profile reads, each once.
@@ -1540,7 +1820,7 @@ pub fn builtin() -> Arc<Profile> {
     let parsed = Profile::parse(BUILTIN_TEXT, "the built-in HUD profile");
     Arc::new(parsed.unwrap_or_else(|_| Profile {
         id: BUILTIN_ID.to_string(),
-        name: "Built-in".to_string(),
+        name: Words::Literal("Built-in".to_string()),
         inventory_rounds: false,
         widgets: Vec::new(),
     }))
@@ -1565,6 +1845,8 @@ pub struct Shown {
     pub value: Value,
     /// The words drawn, for a text or a prompt.
     pub text: Option<String>,
+    /// The key of the language files `text` came from, for a text by key.
+    pub text_key: Option<String>,
     /// The image drawn, for an icon or a marker.
     pub image: Option<String>,
     /// How strong: a bar's fill, a screen effect's strength, a marker's opacity, 0 to 1.
@@ -1662,19 +1944,21 @@ pub fn curve_strength(curve: &[[f64; 2]], value: &Value) -> Option<f64> {
 }
 
 /// What `profile` shows in `view` for the bound values `lookup` gives (`null` for a binding
-/// with none; a widget bound to null is not drawn) and the key names `keys` gives for the
-/// actions of prompts. One [`Shown`] per widget, in the profile's order.
+/// with none; a widget bound to null is not drawn), the key names `keys` gives for the
+/// actions of prompts and the language `texts` resolves keys in. One [`Shown`] per widget,
+/// in the profile's order.
 pub fn evaluate(
     profile: &Profile,
     view: ViewKind,
     lookup: &dyn Fn(&str) -> Value,
     keys: &dyn Fn(&str) -> Option<String>,
+    texts: &dyn Translate,
 ) -> Vec<Shown> {
     profile
         .widgets
         .iter()
         .enumerate()
-        .map(|(index, widget)| show(index, widget, view, lookup, keys))
+        .map(|(index, widget)| show(index, widget, view, lookup, keys, texts))
         .collect()
 }
 
@@ -1684,6 +1968,7 @@ fn show(
     view: ViewKind,
     lookup: &dyn Fn(&str) -> Value,
     keys: &dyn Fn(&str) -> Option<String>,
+    texts: &dyn Translate,
 ) -> Shown {
     let value = widget.bind.as_deref().map_or(Value::Null, lookup);
     let mut shown = Shown {
@@ -1692,6 +1977,7 @@ fn show(
         bind: widget.bind.clone(),
         value: value.clone(),
         text: None,
+        text_key: None,
         image: None,
         strength: None,
         key: None,
@@ -1702,20 +1988,29 @@ fn show(
     let bound = widget.bind.is_none() || !value.is_null();
     match &widget.kind {
         Kind::Text { format, bands, .. } => {
-            let words = if bands.is_empty() {
-                value.clone()
-            } else {
-                match value.as_f64() {
-                    Some(n) => bands
-                        .iter()
-                        .find(|b| n >= b.threshold)
-                        .map_or(Value::Null, |b| Value::String(b.text.clone())),
-                    None => Value::Null,
-                }
+            // The words a format works on: the value, or a band's words for a number with
+            // bands (the number is the band's `{value}`); a number no band holds gives null.
+            let band = value
+                .as_f64()
+                .filter(|_| !bands.is_empty())
+                .and_then(|n| bands.iter().find(|b| n >= b.threshold).map(|b| (n, b)));
+            if let Some((_, band)) = &band {
+                shown.text_key = band.text.key().map(str::to_string);
+            }
+            let words = match &band {
+                Some((n, band)) => Value::String(band.text.resolve(&json!(n), lookup, texts)),
+                None if bands.is_empty() => value.clone(),
+                None => Value::Null,
             };
             let text = match (format, widget.bind.is_some() && words.is_null()) {
                 (_, true) => None,
-                (Some(f), false) => Some(apply_format(f, &words, lookup)),
+                (Some(f), false) => {
+                    shown.text_key = f.key().map(str::to_string);
+                    match f {
+                        Words::Literal(f) => Some(apply_format(f, &words, lookup)),
+                        Words::Key { .. } => Some(f.resolve(&words, lookup, texts)),
+                    }
+                }
                 (None, false) => Some(display(&words)),
             };
             shown.drawn = allowed && bound && text.as_ref().is_some_and(|t| !t.is_empty());
@@ -1797,6 +2092,180 @@ mod tests {
             assert!(binding_kind(bind).is_some(), "{bind}");
         }
         assert_eq!(*builtin(), profile);
+        // Every key it names is the engine's own, in every language the engine ships.
+        let engine = crate::locale::Catalog::engine();
+        let keys = profile.keys();
+        assert!(keys.len() >= 12, "{keys:?}");
+        for lang in engine.languages() {
+            for key in &keys {
+                let (text, found) = engine.text(&lang, key, &|_| None);
+                assert_eq!(
+                    found,
+                    crate::locale::Fallback::Language,
+                    "{lang} {key}: {text}"
+                );
+            }
+        }
+        assert_eq!(
+            profile.display_name(&(&engine, "nl-BE".to_string())),
+            "Ingebouwd"
+        );
+        // The death screen by key, in English and in Dutch.
+        let lookup = values([
+            ("health.down", json!(true)),
+            ("death.killer", json!("Scout")),
+            ("death.killer_m", json!(42.0)),
+        ]);
+        let keys = |_: &str| None;
+        for (lang, dead, away) in [
+            ("en", "YOU ARE DEAD", "42 M AWAY"),
+            ("nl-BE", "JE BENT DOOD", "42 M VER"),
+            ("de", "YOU ARE DEAD", "42 M AWAY"),
+        ] {
+            let texts = (&engine, lang.to_string());
+            let shown = evaluate(&profile, ViewKind::First, &lookup, &keys, &texts);
+            let words: Vec<&str> = shown.iter().filter_map(|s| s.text.as_deref()).collect();
+            assert!(words.contains(&dead), "{lang}: {words:?}");
+            assert!(words.contains(&away), "{lang}: {words:?}");
+        }
+        // The magazine by feel through a band's key.
+        let texts = (&engine, "nl-BE".to_string());
+        assert_eq!(
+            profile.magazine_feel(0.9, &texts).as_deref(),
+            Some("MAGAZIJN VOL")
+        );
+        assert_eq!(
+            profile.magazine_feel(0.2, &texts).as_deref(),
+            Some("MAGAZIJN SCHRAAL")
+        );
+        assert_eq!(profile.magazine_feel(f64::NAN, &texts), None);
+    }
+
+    #[test]
+    fn words_by_key_take_arguments_and_roles_are_read() {
+        let p = parse(&profile(json!([
+            {"kind": "text", "bind": "death.killer", "format": {"key": "hud.killed_by"}},
+            {"kind": "text", "bind": "weapon.pouch.full", "color": [1, 0.59, 0.35, 1], "role": "warning",
+             "format": {"key": "hud.pouch.full_partly", "args": {"partly": {"bind": "weapon.pouch.partly"}, "n": 3}}},
+            {"kind": "bar", "bind": "health.share", "role": "health"},
+            {"kind": "icon", "bind": "stance", "image": "a.png", "role": "nope"}
+        ])))
+        .unwrap_err();
+        assert!(
+            p.to_string()
+                .contains("widgets[3].role: \"nope\" is not a role; the roles are friend, foe"),
+            "{p}"
+        );
+        let p = parse(&profile(json!([
+            {"kind": "text", "bind": "death.killer", "format": {"key": "hud.killed_by"}},
+            {"kind": "text", "bind": "weapon.pouch.full", "color": [1, 0.59, 0.35, 1], "role": "warning",
+             "format": {"key": "hud.pouch.full_partly", "args": {"partly": {"bind": "weapon.pouch.partly"}, "n": 3}}},
+            {"kind": "bar", "bind": "health.share", "role": "health"},
+            {"kind": "icon", "bind": "stance", "image": "a.png", "role": "friend"},
+            {"kind": "text", "format": {"key": "x.y", "args": {"value": 5}}},
+            {"kind": "text", "format": {"key": "x.z", "args": {"who": "Scout"}}}
+        ])))
+        .unwrap();
+        assert_eq!(
+            p.widgets[1].kind.color_role(),
+            Some(([1.0, 0.59, 0.35, 1.0], Some(Role::Warning)))
+        );
+        assert_eq!(p.widgets[0].kind.color_role(), Some((DEFAULT_COLOR, None)));
+        let keys: Vec<String> = p.keys().into_iter().collect();
+        assert_eq!(
+            keys,
+            ["hud.killed_by", "hud.pouch.full_partly", "x.y", "x.z"]
+        );
+        let lookup = values([
+            ("death.killer", json!("Scout")),
+            ("weapon.pouch.full", json!(2)),
+            ("weapon.pouch.partly", json!(1)),
+        ]);
+        let none = |_: &str| None;
+        // A translator for a test: the key with its arguments.
+        struct Show;
+        impl Translate for Show {
+            fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+                let args: Vec<String> = args
+                    .iter()
+                    .map(|(n, v)| format!("{n}={}", display(v)))
+                    .collect();
+                format!("[{key}: {}]", args.join(" "))
+            }
+        }
+        let shown = evaluate(&p, ViewKind::First, &lookup, &none, &Show);
+        assert_eq!(
+            shown[0].text.as_deref(),
+            Some("[hud.killed_by: value=Scout]")
+        );
+        assert_eq!(
+            shown[1].text.as_deref(),
+            Some("[hud.pouch.full_partly: value=2 n=3 partly=1]")
+        );
+        // `value` is the bound value, never an argument's; a literal argument is as written.
+        assert_eq!(shown[4].text.as_deref(), Some("[x.y: value=]"));
+        assert_eq!(shown[5].text.as_deref(), Some("[x.z: value= who=Scout]"));
+        assert_eq!(p.widgets[5].kind.name(), "text");
+        for (widgets, expect) in [
+            (
+                json!([{"kind": "text", "format": {"key": "bad key"}}]),
+                "widgets[0].format.key: \"bad key\" is not a plain key",
+            ),
+            (
+                json!([{"kind": "text", "format": {"key": "a.b", "args": {"who": {"bind": "nope"}}}}]),
+                "widgets[0].format.args.who: binds \"nope\"",
+            ),
+            (
+                json!([{"kind": "text", "format": {"key": "a.b", "args": {"bad name": 1}}}]),
+                "widgets[0].format.args.bad name: \"bad name\" is not a placeholder's name",
+            ),
+            (
+                json!([{"kind": "text", "format": {"key": "a.b", "args": {"who": {"x": 1}}}}]),
+                "widgets[0].format.args.who: is an object",
+            ),
+            (
+                json!([{"kind": "text", "format": {"key": "a.b", "args": 3}}]),
+                "widgets[0].format.args: must be an object",
+            ),
+            (
+                json!([{"kind": "text", "format": {"key": "a.b", "other": 1}}]),
+                "widgets[0].format.other: is not a field of a text by key",
+            ),
+            (
+                json!([{"kind": "text", "format": {"args": {}}}]),
+                "widgets[0].format: is an object without a `key`",
+            ),
+            (
+                json!([{"kind": "text", "format": 3}]),
+                "widgets[0].format: must be text or {",
+            ),
+            (
+                json!([{"kind": "text", "format": {"key": "a.b", "args": {"a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 1, "h": 1, "i": 1}}}]),
+                "names more than 8 arguments",
+            ),
+        ] {
+            let error = parse(&profile(widgets.clone())).unwrap_err().to_string();
+            assert!(error.contains(expect), "{widgets}: {error}");
+        }
+        // The profile's name by key, and the words as a file writes them.
+        let p = parse(&json!({"id": "a", "name": {"key": "menu.resume"}, "widgets": []})).unwrap();
+        assert_eq!(
+            p.name,
+            Words::Key {
+                key: "menu.resume".into(),
+                args: BTreeMap::new()
+            }
+        );
+        assert_eq!(p.name.to_value(), json!({"key": "menu.resume"}));
+        assert_eq!(Words::Literal("x".into()).to_value(), json!("x"));
+        assert_eq!(p.keys(), ["menu.resume".to_string()].into_iter().collect());
+        let error = parse(&json!({"id": "a", "name": {"keys": "menu.resume"}, "widgets": []}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("name.keys: is not a field of a text by key"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2068,7 +2537,8 @@ mod tests {
             ("damage.flash_s", json!(0.2)),
         ]);
         let keys = |action: &str| (action == "interact").then(|| "F".to_string());
-        let shown = evaluate(&p, ViewKind::First, &lookup, &keys);
+        let texts = (&crate::locale::Catalog::engine(), "en".to_string());
+        let shown = evaluate(&p, ViewKind::First, &lookup, &keys, &texts);
         assert_eq!(shown.len(), 10);
         assert_eq!(shown[0].text.as_deref(), Some("SEMI"));
         assert_eq!(shown[1].text.as_deref(), Some("ABOUT HALF"));
@@ -2082,10 +2552,10 @@ mod tests {
         assert!(!shown[8].drawn, "third person only");
         assert!(!shown[9].drawn, "its condition fails");
         assert!(shown.iter().take(7).all(|s| s.drawn));
-        let third = evaluate(&p, ViewKind::Third, &lookup, &keys);
+        let third = evaluate(&p, ViewKind::Third, &lookup, &keys, &texts);
         assert!(third[8].drawn);
         // Nothing bound: nothing drawn but a text of its own words.
-        let none = evaluate(&p, ViewKind::First, &values([]), &keys);
+        let none = evaluate(&p, ViewKind::First, &values([]), &keys, &texts);
         assert!(none.iter().all(|s| !s.drawn));
     }
 
@@ -2120,7 +2590,7 @@ mod tests {
         let make = |name: &str| {
             Arc::new(Profile {
                 id: "a".into(),
-                name: name.into(),
+                name: Words::Literal(name.into()),
                 inventory_rounds: false,
                 widgets: vec![],
             })
@@ -2129,7 +2599,10 @@ mod tests {
         catalog.add_pack("game", &[make("one"), make("two")][..1], Some("a"));
         catalog.add_pack("mod", &[make("three")], None);
         assert_eq!(catalog.profiles.len(), 1);
-        assert_eq!(catalog.profiles[0].profile.name, "three");
+        assert_eq!(
+            catalog.profiles[0].profile.name,
+            Words::Literal("three".into())
+        );
         assert_eq!(catalog.profiles[0].pack.as_deref(), Some("mod"));
         assert_eq!(catalog.default.as_deref(), Some("a"));
         catalog.check_default("pack.json").unwrap();

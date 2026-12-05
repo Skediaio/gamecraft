@@ -218,7 +218,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      ground within reach) as ui.state reports it, drawn in the window's way with \
                      the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
                      host's controls as ui.state reports it. The answer's `ui` says {screen, \
-                     drawn}. Left out: no screen.",
+                     drawn}: the inventory screen's items, the pause menu's rows (Resume, the \
+                     profiles, the languages, the settings, the controls, the refusal, Quit; \
+                     what fits the picture is the renderer's). Left out: no screen.",
                 )
                 .allowed(&["inventory", "pause"]),
                 param(
@@ -851,6 +853,8 @@ impl Host {
             debug_shapes: self.session.debug_shapes(),
             ui: None,
             pause: None,
+            // Nothing of the interface is drawn here.
+            look: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -1263,7 +1267,7 @@ impl Host {
                 pause.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
-                        "drawn": 2 + m.view.profiles.len() + m.view.mixer.len() + m.view.actions.len(),
+                        "drawn": m.view.rows(),
                     })
                 })
             });
@@ -1273,6 +1277,11 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
+        let look =
+            (hud.is_some() || ui.is_some() || pause.is_some()).then(|| crate::host::UiLook {
+                settings: self.session().settings().clone(),
+                texts: std::sync::Arc::new(self.session().catalog_texts()),
+            });
         let request = RenderRequest {
             width,
             height,
@@ -1306,6 +1315,7 @@ impl Host {
             hud,
             debug_shapes: self.session.debug_shapes(),
             ui,
+            look,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

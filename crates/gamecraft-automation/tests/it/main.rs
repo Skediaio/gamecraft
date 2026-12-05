@@ -21,6 +21,7 @@ mod graphs;
 mod guide_examples;
 mod heightmap;
 mod journal;
+mod locale;
 mod map;
 mod mcp;
 mod model_check;

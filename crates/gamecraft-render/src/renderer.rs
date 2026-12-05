@@ -38,6 +38,7 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
+use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::Emissive;
@@ -50,6 +51,7 @@ use glam::{Mat4, Vec3};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
@@ -1936,6 +1938,11 @@ pub struct WorldRenderer {
     inventory: Option<crate::inventory::InventoryFrame>,
     /// The pause menu, drawn over everything while it is open ([`WorldRenderer::set_pause`]).
     pause: Option<crate::pause::PauseFrame>,
+    /// The palette and the text size of the interface ([`WorldRenderer::set_ui`]).
+    theme: crate::theme::Theme,
+    /// How the engine's own words of the screens become text, in the language in use
+    /// ([`WorldRenderer::set_ui`]).
+    texts: Arc<dyn Translate + Send + Sync>,
     /// The interface layer: egui's context and painters and the pack images it shows.
     ui: crate::ui::Ui,
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
@@ -2583,6 +2590,8 @@ impl WorldRenderer {
             ui: crate::ui::Ui::new(),
             inventory: None,
             pause: None,
+            theme: crate::theme::Theme::default(),
+            texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
             map: None,
             map_problems: Vec::new(),
@@ -2860,6 +2869,20 @@ impl WorldRenderer {
         self.pause = frame;
     }
 
+    /// How the interface looks and speaks beyond the packs, from now on: the colour palette
+    /// and the text size (`theme`, the player's settings, `docs/design/locale.md`) and the
+    /// language the engine's own words of the screens are read in (`texts`: the session's
+    /// catalog and language, [`gamecraft_engine::Session::catalog_texts`]).
+    pub fn set_ui(&mut self, theme: crate::theme::Theme, texts: Arc<dyn Translate + Send + Sync>) {
+        self.theme = theme;
+        self.texts = texts;
+    }
+
+    /// The palette and the text size in use.
+    pub fn theme(&self) -> &crate::theme::Theme {
+        &self.theme
+    }
+
     /// The egui textures of `paths` that the files handed over have, by path.
     fn ui_images(&mut self, paths: Vec<String>) -> BTreeMap<String, (egui::TextureId, [f32; 2])> {
         let mut found = BTreeMap::new();
@@ -2948,6 +2971,7 @@ impl WorldRenderer {
             quads.extend(crate::hud::effect_quads(
                 frame,
                 [f64::from(width.max(1)), f64::from(height.max(1))],
+                &self.theme,
             ));
         }
         let (map_quads, map_problems) = self.map_on(width, height);
@@ -2967,9 +2991,16 @@ impl WorldRenderer {
         if self.map.is_some() {
             return None;
         }
+        let theme = self.theme;
+        let texts = self.texts.clone();
         if let Some(menu) = self.pause.clone() {
             let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
-                crate::pause::paint(painter, &menu, [width.max(1) as f32, height.max(1) as f32]);
+                crate::pause::paint(
+                    painter,
+                    &menu,
+                    [width.max(1) as f32, height.max(1) as f32],
+                    &theme,
+                );
             });
             return Some((built, Vec::new()));
         }
@@ -2982,6 +3013,8 @@ impl WorldRenderer {
                     &screen,
                     [width.max(1) as f32, height.max(1) as f32],
                     &mut |path| found.get(path).copied(),
+                    &theme,
+                    texts.as_ref(),
                 );
             });
             return Some((built, problems));
@@ -2998,6 +3031,7 @@ impl WorldRenderer {
                 &frame,
                 [width.max(1) as f32, height.max(1) as f32],
                 &mut |path| found.get(path).copied(),
+                &theme,
             );
         });
         Some((built, problems))

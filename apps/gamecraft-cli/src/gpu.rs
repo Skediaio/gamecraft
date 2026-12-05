@@ -470,6 +470,14 @@ impl Pictures for GpuPictures {
             }
         }));
         // The pause menu over the picture (`ui: "pause"`): what the host says it shows.
+        // The interface's look and language: the player's settings and the engine's words in
+        // the language in use (`docs/design/locale.md`).
+        if let Some(look) = &request.look {
+            gpu.renderer.set_ui(
+                gamecraft_render::theme::Theme::new(look.settings.palette, look.settings.ui_scale),
+                look.texts.clone(),
+            );
+        }
         gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
             gamecraft_render::pause::PauseFrame {
                 view: std::sync::Arc::new(menu.view.clone()),
