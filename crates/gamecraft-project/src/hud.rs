@@ -2128,6 +2128,14 @@ mod tests {
             assert!(words.contains(&dead), "{lang}: {words:?}");
             assert!(words.contains(&away), "{lang}: {words:?}");
         }
+        // Notices are drawn by the built-in profile: the messages showing, top centre.
+        assert!(
+            profile
+                .widgets
+                .iter()
+                .any(|w| matches!(w.kind, Kind::Notices { .. })),
+            "the built-in profile shows the notices"
+        );
         // The magazine by feel through a band's key.
         let texts = (&engine, "nl-BE".to_string());
         assert_eq!(
@@ -2386,6 +2394,8 @@ mod tests {
             {"kind": "marker", "anchor": "center", "bind": "hit.marker_s", "fade_s": 0.2},
             {"kind": "screen_effect", "effect": "blur", "bind": "health.bleeding",
              "curve": [[0, 0], [1, 0.6]]},
+            {"kind": "notices", "anchor": "top", "offset": [0, 0.1], "size": 0.026, "lines": 2,
+             "fade_s": 1, "color": [1, 1, 1, 0.9], "role": "warning", "backing": [0, 0, 0, 0.5]},
             {"kind": "text", "format": "Static", "when": {"all": [
                 {"bind": "stance", "op": "!=", "value": null},
                 {"any": [{"bind": "health.share", "op": "<", "value": 0.5}]}]}}
@@ -2398,6 +2408,19 @@ mod tests {
         assert_eq!(p.widgets[0].anchor, Anchor::BottomRight);
         assert_eq!(p.widgets[0].views, vec![ViewKind::First]);
         assert_eq!(p.images(), vec!["ui/hud/stand.png"]);
+        assert_eq!(
+            p.widgets[7].kind.color_role(),
+            Some(([1.0, 1.0, 1.0, 0.9], Some(Role::Warning)))
+        );
+        assert!(matches!(
+            &p.widgets[7].kind,
+            Kind::Notices {
+                lines: 2,
+                fade_s: 1.0,
+                backing: Some([0.0, 0.0, 0.0, 0.5]),
+                ..
+            }
+        ));
         assert_eq!(
             p.binds(),
             vec![
@@ -2557,6 +2580,126 @@ mod tests {
         // Nothing bound: nothing drawn but a text of its own words.
         let none = evaluate(&p, ViewKind::First, &values([]), &keys, &texts);
         assert!(none.iter().all(|s| !s.drawn));
+    }
+
+    #[test]
+    fn a_widget_may_bind_a_world_variable_and_a_bad_one_names_the_field() {
+        assert_eq!(binding_kind("var.score"), Some(BindKind::Any));
+        assert_eq!(binding_kind("var.a b"), Some(BindKind::Any), "as the world names them");
+        assert_eq!(binding_kind("var"), None);
+        assert_eq!(binding_kind("vars.score"), None);
+        let long = format!("var.{}", "x".repeat(200));
+        assert_eq!(binding_kind(&long), Some(BindKind::Any));
+        let too_long = format!("var.{}", "x".repeat(201));
+        assert_eq!(binding_kind(&too_long), None);
+        assert!(binding_names(None).contains("var.<name>"), "{}", binding_names(None));
+        assert!(
+            binding_names(Some(NUMERIC)).contains("var.<name>"),
+            "a variable may be a number"
+        );
+        let p = parse(&profile(json!([
+            {"kind": "text", "bind": "var.score", "format": "SCORE {}"},
+            {"kind": "bar", "bind": "var.health_share", "range": [0, 1], "length": 0.2},
+            {"kind": "icon", "bind": "var.stance_word", "images": {"up": "a.png"}, "image": "b.png"},
+            {"kind": "text", "bind": "var.level", "format": "{upper}",
+             "when": {"bind": "var.level", "op": ">", "value": 1}},
+            {"kind": "text", "bind": "stance", "format": "LIVES {var.lives}"},
+            {"kind": "text", "format": {"key": "x.y"}, "bind": "var.who",
+             "bands": [[1, {"key": "x.z", "args": {"other": {"bind": "var.other"}}}]]},
+        ])))
+        .unwrap();
+        assert_eq!(
+            p.binds(),
+            vec![
+                "stance",
+                "var.health_share",
+                "var.level",
+                "var.lives",
+                "var.other",
+                "var.score",
+                "var.stance_word",
+                "var.who"
+            ]
+        );
+        for (bind, expect) in [
+            (json!("var"), "widgets[0].bind: \"var\" is not a binding; the bindings are"),
+            (json!("var."), "widgets[0].bind: `var.` names no variable"),
+            (json!("var.   "), "widgets[0].bind: `var.   ` names no variable"),
+            (
+                json!(format!("var.{}", "x".repeat(201))),
+                "widgets[0].bind: is longer than 200 characters",
+            ),
+        ] {
+            let widgets = json!([{"kind": "text", "bind": bind, "format": "x"}]);
+            let error = parse(&profile(widgets.clone())).unwrap_err().to_string();
+            assert!(error.contains(expect), "{widgets}: {error}");
+        }
+        let count = parse(&profile(json!([
+            {"kind": "bar", "bind": "var.score", "range": [0, 1]}
+        ])))
+        .unwrap()
+        .widgets
+        .len();
+        assert_eq!(count, 1, "a variable may be a number: a bar takes one");
+    }
+
+    #[test]
+    fn a_notices_widget_parses_its_fields_and_refuses_what_is_wrong() {
+        let p = parse(&profile(json!([{"kind": "notices"}])))
+            .unwrap();
+        assert!(matches!(
+            &p.widgets[0].kind,
+            Kind::Notices {
+                lines: DEFAULT_NOTICE_LINES,
+                fade_s: DEFAULT_FADE_S,
+                color: DEFAULT_COLOR,
+                role: None,
+                backing: None,
+            }
+        ));
+        assert_eq!(p.widgets[0].anchor, Anchor::TopLeft);
+        assert_eq!(p.widgets[0].bind, None);
+        for (widget, expect) in [
+            (
+                json!({"kind": "notices", "lines": 0}),
+                "widgets[0].lines: 0 is outside 1 to 8",
+            ),
+            (
+                json!({"kind": "notices", "lines": 9}),
+                "widgets[0].lines: 9 is outside 1 to 8",
+            ),
+            (
+                json!({"kind": "notices", "lines": "three"}),
+                "widgets[0].lines: must be a number from 1 to 8, got \"three\"",
+            ),
+            (
+                json!({"kind": "notices", "fade_s": -1}),
+                "widgets[0].fade_s: -1 is outside 0 to 60",
+            ),
+            (
+                json!({"kind": "notices", "fade_s": 61}),
+                "widgets[0].fade_s: 61 is outside 0 to 60",
+            ),
+            (
+                json!({"kind": "notices", "bind": "var.score"}),
+                "widgets[0].bind: a notices widget reads no binding; it shows the messages \
+                 showing for the character",
+            ),
+            (
+                json!({"kind": "notices", "role": "nope"}),
+                "widgets[0].role: \"nope\" is not a role; the roles are friend, foe",
+            ),
+            (
+                json!({"kind": "notices", "bands": [[1, "x"]]}),
+                "widgets[0].bands: is not a field of a notices widget; the fields are kind, \
+                 anchor, offset, size, bind, when, views, lines, color, role, backing, fade_s",
+            ),
+        ] {
+            let error = parse(&profile(json!([widget.clone()])))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expect), "{widget}: {error}");
+        }
     }
 
     #[test]

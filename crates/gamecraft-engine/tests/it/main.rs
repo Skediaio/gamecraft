@@ -38,6 +38,7 @@ mod healing;
 mod heightmap;
 mod hit_zones;
 mod hud_cmds;
+mod hud_scripts;
 mod impact_marks;
 mod inspect;
 mod inventory;
