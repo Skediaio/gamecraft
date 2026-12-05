@@ -9,7 +9,6 @@ use crate::culling::{self, LodDistance};
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::foot_ik::FootGround;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::glow;
 use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
@@ -39,6 +38,7 @@ use crate::{
     Camera, CameraView, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError,
     WaterStats,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::locale::Translate;
