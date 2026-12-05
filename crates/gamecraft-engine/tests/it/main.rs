@@ -5,6 +5,7 @@ mod aiming;
 mod ambience;
 mod attachments;
 mod audio_mixer;
+mod behaviour_graph;
 mod bleed_out;
 mod bodies;
 mod cables;

@@ -10,6 +10,7 @@ use crate::gm_cmds::order_targets;
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
+use gamecraft_sim::Sim;
 use gamecraft_sim::ai::{self, REACT_KNOWLEDGE};
 use gamecraft_sim::aim::{aim_point, aim_point_at};
 use gamecraft_sim::behaviour::team_of;
@@ -72,7 +73,8 @@ fn set_spec() -> CommandSpec {
          `courage` resists the stress of near misses (1: none); `cover_search_m` above 0 \
          makes it fight from cover in combat; `calm_s` is how long what it knows of an \
          enemy out of sight takes to fade; `state` puts it in an alertness and keeps it at \
-         least that alert. Leaves the rest of the behaviour (team, mode, route, ranges) as \
+         least that alert; `graph` is the state machine it decides with (`behaviour`: the \
+         engine's own). Leaves the rest of the behaviour (team, mode, route, ranges) as \
          it is; a character without a behaviour gets one with the defaults. One command \
          sets a squad: `entity` takes a list and `tag:<tag>`. Works on the running world as \
          on the document (`design/ai.md`).",
@@ -131,17 +133,26 @@ fn set_spec() -> CommandSpec {
                 "The alertness to put it in and keep it at least at.",
             )
             .allowed(&Alertness::NAMES),
+            param(
+                "graph",
+                T::String,
+                "The id of the state machine it decides with: a graph of graph.list with \
+                 `behaviour: true`, or `behaviour` for the engine's own (the default: written \
+                 only when set). Whether the graph is there is said when the simulation starts, \
+                 in its problems (design/state-machines.md).",
+            ),
         ],
-        "{set: [{id, name, behaviour: {skill, precision, spot_time_s, aim_settle_s, \
+        "{set: [{id, name, behaviour: {graph, skill, precision, spot_time_s, aim_settle_s, \
          aim_error_mrad, aim_error_floor_mrad, reaction_s, courage, cover_search_m, calm_s, \
          alertness}}]}",
         json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5}),
     )
 }
 
-/// The AI numbers of a behaviour.
+/// The AI numbers of a behaviour, and the graph it decides with.
 fn numbers_json(b: &Behaviour) -> Value {
     json!({
+        "graph": b.graph,
         "skill": b.skill,
         "precision": b.precision,
         "spot_time_s": b.spot_time_s,
@@ -210,10 +221,11 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         })?),
         None => None,
     };
-    if given.is_empty() && state.is_none() {
+    let graph = p.str("graph")?.map(str::to_owned);
+    if given.is_empty() && state.is_none() && graph.is_none() {
         let names: Vec<&str> = NUMBERS.iter().map(|n| n.0).collect();
         return Err(bad(format!(
-            "nothing to set; give at least one of {} or `state`",
+            "nothing to set; give at least one of {}, `state` or `graph`",
             names.join(", ")
         )));
     }
@@ -230,6 +242,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if let Some(a) = state {
             b.alertness = a;
+        }
+        if let Some(g) = &graph {
+            b.graph = g.clone();
         }
         let summary = json!({"id": id.0, "name": entity.name, "behaviour": numbers_json(&b)});
         entity.set_component(Component::Behaviour(b));
@@ -252,14 +267,20 @@ fn inspect_spec() -> CommandSpec {
          knew it to be, and where the knowledge came from: `from` is the member of its team \
          that told it, null while it knows it by itself) and the cover it chose (the point, \
          the corners on the way, its peek point and what it does there); `squad` is the team \
-         it is a member of, with its role. While editing, the running parts are null; a \
+         it is a member of, with its role; `graph` is the state machine it decides with: the \
+         one the behaviour names (`named`, null for the engine's own), the one it runs or \
+         would run (`id`; the engine's own when the one it names cannot be run: `refused` says \
+         why) and, while playing, its state with the doing, what the last step was fed and \
+         what it found odd (`design/state-machines.md`). While editing, the running parts are \
+         null; a \
          character without a behaviour has `behaviour` null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
         "{id, name, team, playing, behaviour: {skill, precision, ...} | null, effective: \
          {reaction_s, spot_time_s, aim_error_mrad} | null, state: {state, ...} | null, \
          alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
          since_tick}], cover: {point, via, peek, protection, score, phase, left_s} | null, \
-         squad: {id, name, leader, role, rank} | null, taken_over}",
+         squad: {id, name, leader, role, rank} | null, graph: {named, id, own, state: {id, \
+         doing, time_s, since_s}, fed: {name: value}, problems, refused} | null, taken_over}",
         json!({"entity": "Scout"}),
     )
     .query()
@@ -345,8 +366,47 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "knowledge": knowledge,
         "cover": cover,
         "squad": squad,
+        "graph": behaviour.map(|b| graph_json(session, sim, id, b)),
         "taken_over": sim.is_some_and(|s| s.is_taken_over(id)),
     }))
+}
+
+/// The state machine a behaviour decides with ([`gamecraft_sim::GraphRun`]): the graph the
+/// behaviour names (`null`: the engine's own), the one it runs or would run (the engine's own
+/// again when the one it names cannot be run: `refused` says why), and while playing the
+/// state it is in with its doing, what the last step was fed and what it found odd.
+fn graph_json(session: &Session, sim: Option<&Sim>, id: EntityId, b: &Behaviour) -> Value {
+    let run = sim.and_then(|s| s.behaviour_graph(id));
+    let (machine_id, own, refused): (Value, Value, Value) = match run {
+        Some(r) => (json!(r.machine.id), json!(r.own), json!(r.refused)),
+        // While editing: the graph it would run with the graphs there are, and why it would
+        // run the engine's own.
+        None => {
+            let (id, own, refused) = session.graphs.resolves(&b.graph);
+            (json!(id), json!(own), json!(refused))
+        }
+    };
+    let state = run.map(|run| {
+        let state = run
+            .instance
+            .current()
+            .and_then(|s| run.machine.states.get(s));
+        json!({
+            "id": state.map(|s| s.id.as_str()),
+            "doing": state.and_then(|s| s.clip.as_deref()),
+            "time_s": run.instance.layers().last().map(|l| l.time_s),
+            "since_s": run.instance.layers().last().map(|l| l.since_s),
+        })
+    });
+    json!({
+        "named": if b.graph.is_empty() { Value::Null } else { json!(b.graph) },
+        "id": machine_id,
+        "own": own,
+        "state": state,
+        "fed": run.map(|r| r.fed.to_json(&r.machine)),
+        "problems": run.map(|r| json!(r.problems)),
+        "refused": refused,
+    })
 }
 
 fn cover_spec() -> CommandSpec {

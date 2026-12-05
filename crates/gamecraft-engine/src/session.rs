@@ -345,8 +345,8 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
-    /// The state machines the packs give, beside the engine's own locomotion graph: a host's,
-    /// outside the world, the hash and the journal (`graph_cmds`).
+    /// The state machines the packs give, beside the engine's own locomotion and behaviour
+    /// graphs: a host's, outside the world, the hash and the journal (`graph_cmds`).
     pub(crate) graphs: crate::graph_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// What music plays and the fades of the buses under way: the session's, outside the
@@ -478,9 +478,11 @@ impl Session {
     }
 
     /// Plans again the routes of characters that walk the navigation mesh, after the running
-    /// world changed or the simulation started (`walk::sync_walks`).
+    /// world changed or the simulation started (`walk::sync_walks`), and puts every behaviour
+    /// on the graph it names (`graph_cmds::sync_behaviour_graphs`).
     fn sync_walks(&mut self) {
         walk::sync_walks(self);
+        crate::graph_cmds::sync_behaviour_graphs(self);
     }
 
     /// Runs `f` with the spatial index of the current world: the simulation's while playing,

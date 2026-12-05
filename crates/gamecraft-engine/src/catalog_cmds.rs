@@ -1170,6 +1170,15 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          an enemy, is stressed or heard a shot) or `combat` (it reacts to an enemy). Left \
          out: safe. Written only when set (`design/ai.md`).",
     ),
+    field(
+        "graph",
+        "string",
+        None,
+        "The id of the state machine it decides with: a graph of graph.list with `behaviour: \
+         true` (every state names what it does: idle, patrol, guard, alert, engage, search or \
+         return), or `behaviour` for the engine's own. Left out: the engine's own. Written \
+         only when set (`design/state-machines.md`).",
+    ),
 ];
 
 const MATERIAL_FIELDS: &[Field] = &[field(
@@ -1329,7 +1338,8 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "behaviour",
         summary: "A small state machine for a character: patrol, guard or idle; on seeing an \
-                  enemy it reacts and fires, on hearing a shot it searches, then returns. It \
+                  enemy it reacts and fires, on hearing a shot it searches, then returns (the \
+                  engine's own graph, or the one `graph` names, as data). It \
                   writes the same inputs a player does; sim.input takes it over until \
                   sim.release. With the AI numbers (skill, precision, spot_time_s, courage, \
                   cover_search_m, ...) it knows its enemies gradually, settles its aim, feels \

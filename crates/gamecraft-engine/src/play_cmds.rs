@@ -502,12 +502,16 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     }
     needs_ground(session.document(), "a simulation can start")?;
     let world = session.document().clone();
-    let sim = Sim::with_plants(
+    let graphs = session.graphs.behaviour_graphs();
+    let mut sim = Sim::with_plants(
         world.clone(),
         session.document_ground_shared(),
         session.plant_species(),
     )
     .map_err(failed)?;
+    // The graphs the packs gave: a behaviour that names one it cannot run keeps the engine's
+    // own, said in the problems of this answer.
+    let _ = sim.set_behaviour_graphs(graphs);
     let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
     let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
     session.start_live(sim, world);
