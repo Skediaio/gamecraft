@@ -53,6 +53,33 @@ fn add_gun(s: &mut Session) -> u64 {
         .unwrap()
 }
 
+/// A gun on a post at `at`, as the one above, by name.
+fn add_gun_at(s: &mut Session, name: &str, at: [f64; 3]) -> u64 {
+    run(
+        s,
+        "entity.add",
+        json!({"name": name, "position": at, "components": [{"type": "launcher",
+            "muzzle_velocity_mps": 922, "mass_kg": 0.00402, "ballistic_coefficient": 135,
+            "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30, "damage_per_joule": 0.1,
+            "sound_range_m": 0, "diameter_mm": 5.7, "penetrator": 0.6,
+            "tissue_depth_m": 0.2, "muzzle_height_m": 1.0}]}),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A soldier by name at `at`, a plain capsule with `health`.
+fn add_body_at(s: &mut Session, name: &str, at: [f64; 3], health: Value) -> u64 {
+    run(
+        s,
+        "entity.add",
+        json!({"name": name, "position": at, "components": [
+            {"type": "character"}, health]}),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
 /// The target at [0, 0, -10], with `health`, a plain capsule.
 fn add_target(s: &mut Session, health: Value) -> u64 {
     run(
@@ -464,4 +491,42 @@ fn the_same_commands_give_the_same_hash_twice() {
     assert_eq!(second, again_second);
     assert_eq!(revived, again_revived);
     assert_ne!(first, second);
+}
+
+#[test]
+fn a_journal_replays_the_down_the_death_and_the_revive_to_the_same_hash() {
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s);
+    let target = add_target(&mut s, down_and_alive());
+    // A second soldier of the same kind further on, left to die of its clock.
+    let gun_two = add_gun_at(&mut s, "GunTwo", [0.0, 0.0, -20.0]);
+    let second = add_body_at(&mut s, "Second", [0.0, 0.0, -30.0], down_and_alive());
+    add_medic(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.fire", json!({"entity": gun_two}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Medic", "treat": {"target": "Target", "item": "Reviver"}}),
+    );
+    let answer = run(&mut s, "sim.step", json!({"ticks": 600}));
+    assert_eq!(
+        events(&answer, "revived")[0]["tick"],
+        json!(361),
+        "{answer}"
+    );
+    let [died] = events(&answer, "died")[..] else {
+        panic!("{answer}")
+    };
+    assert_eq!((*died)["target"], json!(second), "{answer}");
+    assert_eq!((*died)["tick"], json!(601), "{answer}");
+    assert_eq!(character(&answer, target)["health"]["current"], json!(30.0));
+    // A journal replays the two shots, the steps and the revive to the same hash.
+    let live = run(&mut s, "sim.state", json!({}))["hash"].clone();
+    let journal = s.journal().expect("a journal while playing");
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hash, live.as_str().unwrap());
 }
