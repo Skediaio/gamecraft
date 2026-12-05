@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft_sim::{Input, Sim, Treat, TreatKind};
+use gamecraft_sim::{Input, Sim, Treat};
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, FireMode, Health, HitZone, HitZones, Launcher,
     Terrain, TerrainSource, World,
@@ -83,12 +83,7 @@ fn range_and_shooter() -> (World, EntityId) {
 /// A self-aided tourniquet on the right leg that takes one tick (the seconds are whole ticks,
 /// rounded up).
 fn one_tick_tourniquet(who: EntityId) -> Treat {
-    Treat {
-        target: who,
-        zone: "leg_right".into(),
-        kind: TreatKind::Tourniquet,
-        duration_s: 0.001,
-    }
+    Treat::tourniquet(who, "leg_right", 0.001)
 }
 
 /// One tick of the world, with the tourniquet asked for and the press of the fire mode set

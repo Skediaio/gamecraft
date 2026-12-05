@@ -34,7 +34,8 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
 | `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in six shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `build` waits for all of them. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. |
-| `publish` | One GitHub release with every file and the notes; a pre-release when the tag has a hyphen. It runs only when the three jobs before it passed: a tag never yields half a release. |
+| `export-games` | Every game of `examples/exports.json` (*The games of a release*), checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made, and for Windows when the cross-build works. Then `SHA256SUMS` is written again, over all of it. |
+| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It runs only when the four jobs before it passed: a tag never yields half a release. |
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
@@ -59,10 +60,11 @@ the SHA and the version in the comment together.
 ## A dry run
 
 Push the tag, then start the workflow by hand (Actions, *Run workflow*) with the tag as its
-input. With `dry_run` on, the default, it verifies, checks and builds, and leaves the binaries,
-the AppImage, the checksums and the notes as artefacts of the run: nothing is published. To
-publish what a dry run built, run it again with `dry_run` off: the same jobs run, and the last
-one publishes.
+input. With `dry_run` on, the default, it verifies, checks, builds and exports, and leaves
+what the release would publish as artefacts of the run: `gamecraft-<tag>-release`, the
+binaries, the AppImage, the games and `SHA256SUMS` over all of them (and `gamecraft-<tag>`,
+the engine's files alone), and the notes. Nothing is published. To publish what a dry run
+built, run it again with `dry_run` off: the same jobs run, and the last one publishes.
 
 ## The AppImage
 
@@ -163,9 +165,64 @@ wraps it:
 The same project gives the same bytes: the files are sorted, the zip stores fixed times and
 the AppImage is built with a fixed `SOURCE_DATE_EPOCH`.
 
+Two options of the command serve the release:
+
+- `--zip`, with `--target web`, writes the folder as one `.zip` file instead: `--out` is the
+  new file (`dist/skirmish-web.zip`), and it holds the page in a folder named as the zip
+  (`skirmish-web/`), so two zips unzipped together do not mix their pages. The same sorted
+  files with fixed times, so a release can attach it.
+- `--list` checks and prints the games a release exports, one line each (the id, the project,
+  the world and the targets, tabs between), and exports nothing. Every game is opened with the
+  engine as an export does before it copies anything, so the error is the export's own, naming
+  the file. It uses the release `gamecraft-cli` when it is built, else the debug one.
+
+## The games of a release
+
+A release also ships the example games, each as something a player opens. Which examples are
+games is data, `examples/exports.json`: one entry per example that is a project folder or a
+pack with a world, with its `id`, its `project` folder, the `world` it opens and its
+`targets`. The `export-games` job reads the list (`cargo xtask export --list`), which checks
+every game with the engine, and exports each for **web** and **linux** around the binaries
+`build` made: a game's AppImage holds the window and the CLI of the release, with the window's
+sound, the same bytes as the engine's own AppImage. The files of the release:
+
+- `<game>-<tag>-web.zip`: the static folder of the web export, in a folder named as the zip.
+  Unzip it and serve it (WebGPU in the browser, as for any web export).
+- `<game>-<tag>-linux.AppImage`: the game's AppImage, which opens the game.
+- `<game>-<tag>-windows.zip`: the Windows export, only when the job's cross-build worked. The
+  step installs mingw-w64 and is allowed to fail (`continue-on-error`); a zip is attached only
+  when it was built, and a release without the Windows zips is still a release.
+
+`<game>` is the entry's `id`, the example's folder; `<tag>` the release tag. `SHA256SUMS` is
+written again over everything, and `publish` checks every file against it before the release
+is made.
+
+**Adding a game to the releases.** Make the example a project, a folder with a `pack.json`
+(itself, or its `project/`), with a world, and add an entry to `examples/exports.json`:
+
+```json
+{
+  "id": "my-example",
+  "project": "examples/my-example/project",
+  "world": "village",
+  "targets": ["web", "linux", "windows"]
+}
+```
+
+`id` names the files of the release (1 to 64 letters, digits, `-` and `_`; the example's
+folder), `project` is the folder under `examples/` that has the `pack.json`, `world` the world
+the game opens, and `targets` holds `web` and `linux` always and `windows` when the game
+cross-builds. Then, from the root, `cargo xtask export --list`: it opens every game with the
+engine and prints one line each (`cargo build -p gamecraft-cli` first when no CLI is built).
+A test of xtask (`cargo test -p xtask`) fails when an example with a pack and a world is not in
+the list, and when an entry does not open; CI's `check` job runs it. A folder that only holds
+assets, or a single `.gamecraft` file (`examples/lantern`, `examples/sound-range`), is not a
+game: an export opens a project folder, and the window opens those files directly.
+
 ## Verifying a download
 
-Every file of a release is listed in `SHA256SUMS`. Put the files next to it and run:
+Every file of a release, the games too, is listed in `SHA256SUMS`. Put the files next to it
+and run:
 
 ```sh
 sha256sum -c SHA256SUMS

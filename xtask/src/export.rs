@@ -10,12 +10,14 @@
 //! opens. The engine is asked through `gamecraft-cli` ([`engine`]) before anything is copied
 //! (`project.open`, the checks of a project open, `asset.credits`, `project.export`) and
 //! after the bundle is written (opened again, and its world compared with the project's).
-//! Then the target wraps the tree: a static folder, an AppImage (`appimage`) or a zip
-//! ([`zip`]), each from the same sorted files with fixed times, so the same project gives the
-//! same bytes.
+//! Then the target wraps the tree: a static folder (or, with `--zip`, one zip of it), an
+//! AppImage (`appimage`) or a zip ([`zip`]), each from the same sorted files with fixed times,
+//! so the same project gives the same bytes. `--list` checks the games a release exports
+//! ([`list`]) with the same conversation an export opens a project with.
 
 mod bundle;
 mod engine;
+mod list;
 mod select;
 mod web;
 pub(crate) mod zip;
@@ -29,14 +31,23 @@ use std::process::Command;
 /// The usage, as the error of a missing or unknown argument prints it.
 const USAGE: &str = "\
 usage: cargo xtask export --project <dir> --world <id> --target <web|linux|windows> --out <dir>
-                  [--no-build]
+                  [--no-build] [--zip]
+       cargo xtask export --list
   --project <dir>   the game's project folder (a pack.json): its dependencies are read where
                     project.open reads them, beside it and in its packs/
   --world <id>      the world the game opens; left out: the project's first
   --target <t>      web: a static folder; linux: an AppImage; windows: a zip with gamecraft.exe
-  --out <dir>       a new or empty folder that receives the export (web: the folder itself)
+  --out <dir>       a new or empty folder that receives the export (web: the folder itself);
+                    with --zip, the new .zip file that receives the folder
   --no-build        use the binaries that are built; by default the release binaries the
                     target needs are built first (`cargo build --locked --release`)
+  --zip             with --target web: one .zip file instead of the folder, holding it in a
+                    folder named as the zip (`--out` is the file); the same files, sorted,
+                    with fixed times
+  --list            the games a release exports (examples/exports.json), each checked as an
+                    export checks a project before it copies anything; prints them, one line
+                    each: the id, the project, the world and the targets, tabs between; given
+                    alone, it exports nothing
 
 Needs the wasm target and the wasm-bindgen CLI 0.2.130 for web, and for linux what
 `cargo xtask appimage` needs (docs/development.md, The AppImage); for windows the target
@@ -51,6 +62,24 @@ pub enum Target {
 }
 
 impl Target {
+    /// The name of the target, as the command line and the list of a release's games write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Web => "web",
+            Target::Linux => "linux",
+            Target::Windows => "windows",
+        }
+    }
+
+    /// The place of the target in the order of the targets, the one `--target` prints them in.
+    fn order(self) -> u8 {
+        match self {
+            Target::Web => 0,
+            Target::Linux => 1,
+            Target::Windows => 2,
+        }
+    }
+
     fn parse(text: &str) -> Result<Target, String> {
         match text {
             "web" => Ok(Target::Web),
@@ -72,10 +101,12 @@ pub struct Options {
     /// The world to open; `None` is the project's first.
     pub world: Option<String>,
     pub target: Target,
-    /// The folder that receives the export, as given.
+    /// The folder that receives the export, as given; with `zip`, the `.zip` file.
     pub out: String,
     /// Whether the binaries are built first.
     pub build: bool,
+    /// Whether a web export is written as one zip of its folder.
+    pub zip: bool,
 }
 
 /// The command line of `export`.
@@ -85,6 +116,8 @@ pub fn main<I: IntoIterator<Item = String>>(args: I) -> Result<(), String> {
     let mut target = None;
     let mut out = None;
     let mut build = true;
+    let mut zip = false;
+    let mut listed = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -93,6 +126,8 @@ pub fn main<I: IntoIterator<Item = String>>(args: I) -> Result<(), String> {
             "--target" => target = Some(argument(&mut args, "--target")?),
             "--out" => out = Some(argument(&mut args, "--out")?),
             "--no-build" => build = false,
+            "--zip" => zip = true,
+            "--list" => listed = true,
             other if other.starts_with('-') => {
                 return Err(format!("{USAGE}\nunknown option `{other}`"));
             }
@@ -104,24 +139,48 @@ pub fn main<I: IntoIterator<Item = String>>(args: I) -> Result<(), String> {
             }
         }
     }
-    let options = Options {
-        project: project.ok_or_else(|| {
-            format!("{USAGE}\nthe project is missing, as in `--project examples/skirmish/project`")
-        })?,
-        world: match world {
-            None => None,
-            Some(world) => Some(check_world(&world)?),
-        },
-        target: Target::parse(
-            &target
-                .ok_or_else(|| format!("{USAGE}\nthe target is missing, as in `--target linux`"))?,
-        )?,
-        out: out.ok_or_else(|| {
-            format!("{USAGE}\nthe output folder is missing, as in `--out dist/skirmish`")
-        })?,
-        build,
+    if listed {
+        if project.is_some()
+            || world.is_some()
+            || target.is_some()
+            || out.is_some()
+            || zip
+            || !build
+        {
+            return Err(format!(
+                "{USAGE}\n`--list` is given alone: it exports nothing, so it takes no project, \
+                 world, target, folder, --zip or --no-build"
+            ));
+        }
+        return list::main();
+    }
+    let project = project.ok_or_else(|| {
+        format!("{USAGE}\nthe project is missing, as in `--project examples/skirmish/project`")
+    })?;
+    let world = match world {
+        None => None,
+        Some(world) => Some(check_world(&world)?),
     };
-    run(&options)
+    let target = Target::parse(
+        &target.ok_or_else(|| format!("{USAGE}\nthe target is missing, as in `--target linux`"))?,
+    )?;
+    if zip && target != Target::Web {
+        return Err(format!(
+            "{USAGE}\n`--zip` is for the web target, whose export is a folder; linux is an \
+             AppImage and windows a zip already"
+        ));
+    }
+    let out = out.ok_or_else(|| {
+        format!("{USAGE}\nthe output folder is missing, as in `--out dist/skirmish`")
+    })?;
+    run(&Options {
+        project,
+        world,
+        target,
+        out,
+        build,
+        zip,
+    })
 }
 
 /// The value of the flag just read; the error names the flag.
@@ -164,10 +223,22 @@ fn project_dir(given: &str) -> Result<(PathBuf, PathBuf), String> {
     Ok((dir, read_root))
 }
 
+/// Where an export goes: a folder, made when missing and refused when it holds files already
+/// (every target), or, for the Web with `--zip`, the new `.zip` file that holds the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Output {
+    Folder(PathBuf),
+    Zip(PathBuf),
+}
+
 /// The export of `options`.
 fn run(options: &Options) -> Result<(), String> {
     let (project, read_root) = project_dir(&options.project)?;
-    let out = out_dir(&options.out, &project)?;
+    let output = if options.zip {
+        Output::Zip(zip_file(&options.out, &project)?)
+    } else {
+        Output::Folder(out_dir(&options.out, &project)?)
+    };
     let cargo = crate::cargo();
     let target = crate::wasm_hash::target_dir(&cargo)?;
     if options.build {
@@ -179,7 +250,7 @@ fn run(options: &Options) -> Result<(), String> {
         options,
         &project,
         &read_root,
-        &out,
+        &output,
         &engine,
         &target,
         scratch.path(),
@@ -227,6 +298,47 @@ fn out_dir(given: &str, project: &Path) -> Result<PathBuf, String> {
         )
     })?;
     Ok(path)
+}
+
+/// The `.zip` file a web export with `--zip` writes (`--out`), absolute: a name that ends in
+/// `.zip` and whose stem is a plain folder name, new, not inside the project, its folder made
+/// when missing. The error names the file.
+fn zip_file(given: &str, project: &Path) -> Result<PathBuf, String> {
+    let path = normalized(&crate::appimage::absolute(Path::new(given))?);
+    if path.extension().and_then(|e| e.to_str()) != Some("zip") || zip_folder(&path).is_none() {
+        return Err(format!(
+            "`{given}` is not a new `.zip` file, as in `--out dist/skirmish-web.zip`; with \
+             --zip the out is the file, and it holds the folder in one named as the file"
+        ));
+    }
+    if path.starts_with(project) {
+        return Err(format!(
+            "`{given}` lies inside the project `{}`; an export is written outside it",
+            project.display()
+        ));
+    }
+    refuse_existing(&path)?;
+    if let Some(parent) = path.parent() {
+        crate::appimage::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{e} Check that `{}` is a folder you may write.",
+                parent.display()
+            )
+        })?;
+    }
+    Ok(path)
+}
+
+/// The folder a zip of a web export holds the page in: the zip's own name without `.zip`, a
+/// plain name (not empty, `.` or `..`, no `/` or `\`), or `None` when the file is no zip.
+fn zip_folder(zip: &Path) -> Option<String> {
+    let stem = zip.file_stem()?.to_str()?;
+    let plain = !stem.is_empty()
+        && stem != "."
+        && stem != ".."
+        && !stem.contains('/')
+        && !stem.contains('\\');
+    plain.then(|| stem.to_string())
 }
 
 /// `path` without `.` and `..` components, lexically (a `..` of the root is the root), so a
@@ -290,53 +402,89 @@ fn cargo_run(cargo: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// The whole export, in the scratch folder `scratch` of the target directory.
-fn export(
-    options: &Options,
+/// What the engine said of a project before anything is copied, from one conversation
+/// ([`open`]): `project.open` with the checks of a project open, `asset.credits`, the project's
+/// document (`project.export`), and for the Web the world file with its assets and its ground
+/// (`project.export {with_assets: true}`, renamed to the world's name by the export).
+struct Opened {
+    /// `project.open`'s answer.
+    opened: Value,
+    /// `asset.credits`' answer.
+    credits: Value,
+    /// The project's document, as `project.export` wrote it.
+    text: Vec<u8>,
+    /// `project.export {with_assets: true}`'s answer; the Web only.
+    exported: Option<Value>,
+}
+
+/// Asks the engine about the project in `project` (canonical) before anything is copied, the
+/// checks of `project.open` included: `world` is the world to open (`None`: the project's
+/// first); with `web` the world file is exported with its assets and refused when it shows
+/// models no pack of the project has (the page would draw them as stand-ins). The engine
+/// writes only inside `engine_out`, a folder that exists. The same conversation serves an
+/// export and the list of a release's games (`list::check`).
+fn open(
+    cli: &engine::Engine,
     project: &Path,
     read_root: &Path,
-    out: &Path,
-    cli: &engine::Engine,
-    target: &Path,
-    scratch: &Path,
-) -> Result<(), String> {
-    // The engine writes (the world file of a web export, the documents of the check) only
-    // inside the scratch folder.
-    let engine_out = scratch.join("engine");
-    crate::appimage::create_dir_all(&engine_out)?;
-    let stage = scratch.join("stage");
-    crate::appimage::create_dir_all(&stage)?;
-
-    // One conversation: the project is opened and checked as project.open does, the credits
-    // are taken, the document is exported for the check, and for the Web the world file with
-    // its assets and its ground (`world.gamecraft`, renamed to the world's name below).
-    println!("== export: the project is opened and checked as project.open does");
-    let mut open = json!({"path": project.display().to_string()});
-    if let (Some(world), Some(map)) = (&options.world, open.as_object_mut()) {
+    world: Option<&str>,
+    engine_out: &Path,
+    web: bool,
+) -> Result<Opened, String> {
+    let mut asked_open = json!({"path": project.display().to_string()});
+    if let (Some(world), Some(map)) = (world, asked_open.as_object_mut()) {
         map.insert("world".into(), json!(world));
     }
     let mut asked: Vec<(&str, Value)> = vec![
-        ("project.open", open),
+        ("project.open", asked_open),
         ("asset.credits", json!({})),
         (
             "project.export",
             json!({"path": engine_out.join(SOURCE).display().to_string(), "overwrite": true}),
         ),
     ];
-    if options.target == Target::Web {
+    if web {
         asked.push((
             "project.export",
             json!({"path": engine_out.join(WORLD).display().to_string(), "overwrite": true, "with_assets": true}),
         ));
     }
-    let answers = cli.ask(read_root, &engine_out, &asked)?;
+    let answers = cli.ask(read_root, engine_out, &asked)?;
     let opened = answers.first().cloned().unwrap_or(Value::Null);
-    let world = engine::text_of(&opened, "project.open", "world")?;
     let credits = answers.get(1).cloned().unwrap_or(Value::Null);
-    let source_text = std::fs::read(engine_out.join(SOURCE))
+    let text = std::fs::read(engine_out.join(SOURCE))
         .map_err(|e| format!("project.export wrote no document to read: {e}"))?;
+    let exported = if web {
+        let exported = answers.get(3).cloned().unwrap_or(Value::Null);
+        if let Some(missing) = exported.get("missing").and_then(Value::as_array)
+            && !missing.is_empty()
+        {
+            return Err(format!(
+                "the world `{}` shows models no pack of the project has ({missing:?}); the \
+                 page would draw them as stand-ins",
+                world.unwrap_or("?")
+            ));
+        }
+        Some(exported)
+    } else {
+        None
+    };
+    Ok(Opened {
+        opened,
+        credits,
+        text,
+        exported,
+    })
+}
 
-    // The packs, as the export walks them and as the engine loaded them.
+/// The packs of the project in `project` as the export walks them (`select::packs`), checked
+/// against the packs the engine loaded (the `packs` of `project.open`'s answer `opened`): they
+/// must agree on what the project is made of. The error names both lists.
+fn packs_agree(
+    project: &Path,
+    read_root: &Path,
+    opened: &Value,
+) -> Result<Vec<select::Pack>, String> {
     let packs = select::packs(project, read_root)?;
     let loaded: Vec<String> = opened
         .get("packs")
@@ -358,6 +506,40 @@ fn export(
              disagree on what the project is made of, so nothing was exported"
         ));
     }
+    Ok(packs)
+}
+
+/// The whole export, in the scratch folder `scratch` of the target directory.
+fn export(
+    options: &Options,
+    project: &Path,
+    read_root: &Path,
+    output: &Output,
+    cli: &engine::Engine,
+    target: &Path,
+    scratch: &Path,
+) -> Result<(), String> {
+    // The engine writes (the world file of a web export, the documents of the check) only
+    // inside the scratch folder.
+    let engine_out = scratch.join("engine");
+    crate::appimage::create_dir_all(&engine_out)?;
+    let stage = scratch.join("stage");
+    crate::appimage::create_dir_all(&stage)?;
+
+    // One conversation before anything is copied, the same the list of a release's games makes.
+    println!("== export: the project is opened and checked as project.open does");
+    let source = open(
+        cli,
+        project,
+        read_root,
+        options.world.as_deref(),
+        &engine_out,
+        options.target == Target::Web,
+    )?;
+    let world = engine::text_of(&source.opened, "project.open", "world")?;
+
+    // The packs, as the export walks them and as the engine loaded them.
+    let packs = packs_agree(project, read_root, &source.opened)?;
     let mut dirs: Vec<PathBuf> = packs.iter().map(|p| p.dir.clone()).collect();
     dirs.push(project.to_path_buf());
     let base = select::common_ancestor(&dirs);
@@ -378,15 +560,7 @@ fn export(
     let world_file = bundle::world_file(&world);
     match options.target {
         Target::Web => {
-            let exported = answers.get(3).cloned().unwrap_or(Value::Null);
-            if let Some(missing) = exported.get("missing").and_then(Value::as_array)
-                && !missing.is_empty()
-            {
-                return Err(format!(
-                    "the world `{world}` shows models no pack of the project has ({missing:?}); \
-                     the page would draw them as stand-ins"
-                ));
-            }
+            let exported = source.exported.clone().unwrap_or(Value::Null);
             let mut files = list_files(&engine_out)?;
             let page_build = web::bind(
                 &crate::cargo(),
@@ -468,7 +642,8 @@ fn export(
             }
         })
         .collect();
-    let others: Vec<&Value> = credits
+    let others: Vec<&Value> = source
+        .credits
         .get("other")
         .and_then(Value::as_array)
         .map(|list| list.iter().collect())
@@ -478,7 +653,11 @@ fn export(
         bundle::credits(
             &game,
             &pack_credits,
-            credits.get("text").and_then(Value::as_str).unwrap_or(""),
+            source
+                .credits
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
             &others,
         ),
     )?;
@@ -494,63 +673,86 @@ fn export(
         &marker_path,
         cli,
         &engine_out,
-        &Source {
-            opened,
-            text: source_text,
-        },
+        &source,
     )?;
 
     // The target wraps the same files.
-    match options.target {
-        Target::Web => {
-            tree.write_to(out)?;
+    match output {
+        // The page as one zip: the same sorted files, in a folder named as the zip.
+        Output::Zip(file) => {
+            let folder = zip_folder(file)
+                .ok_or_else(|| format!("`{}` is not a `.zip` file", file.display()))?;
+            let entries: Vec<zip::Entry> = tree
+                .entries()
+                .map(|entry| zip::Entry {
+                    name: format!("{folder}/{}", entry.name),
+                    data: entry.data,
+                })
+                .collect();
+            zip::write(&entries, file)?;
+            let bytes = std::fs::metadata(file)
+                .map_err(|e| format!("Could not read `{}`: {e}.", file.display()))?
+                .len();
             println!(
-                "export: {} files into {} ({} MB); serve the folder and open index.html",
+                "export: {} ({} files, {} MB); unzip it and serve the folder `{}`",
+                file.display(),
                 tree.len(),
-                out.display(),
-                megabytes(tree.entries().map(|e| e.data.len() as u64).sum::<u64>())
+                megabytes(bytes),
+                folder
             );
         }
-        Target::Linux => {
-            let binaries = crate::appimage::binaries(target)?;
-            let name = format!("{}-{}.AppImage", game.stem(), crate::appimage::ARCH);
-            let output = out.join(&name);
-            refuse_existing(&output)?;
-            let desktop = Desktop {
-                id: game.desktop_id(),
-                name: game.name.clone(),
-                comment: format!("{}, a game made with GameCraft", game.name),
-                icon: icon(project, &root.manifest)?,
-                app_run: app_run(&game, &name),
-                files: tree.entries().map(|e| (e.name, e.data)).collect(),
-            };
-            let bytes = crate::appimage::pack(target, &binaries, &desktop, &output, &game.version)?;
-            println!("export: {} ({} MB)", output.display(), megabytes(bytes));
-        }
-        Target::Windows => {
-            let exe = target
-                .join("x86_64-pc-windows-gnu")
-                .join("release")
-                .join("gamecraft.exe");
-            let program = windows_program(&exe)?;
-            let output = out.join(format!(
-                "{}-{}-windows.zip",
-                game.stem(),
-                crate::appimage::ARCH
-            ));
-            refuse_existing(&output)?;
-            // One folder in the zip: the program beside the marker (`bundled::beside_program`).
-            let mut entries = vec![zip::Entry {
-                name: format!("{}/gamecraft.exe", bundle::GAME_DIR),
-                data: program,
-            }];
-            entries.extend(tree.entries());
-            zip::write(&entries, &output)?;
-            let bytes = std::fs::metadata(&output)
-                .map_err(|e| format!("Could not read `{}`: {e}.", output.display()))?
-                .len();
-            println!("export: {} ({} MB)", output.display(), megabytes(bytes));
-        }
+        Output::Folder(out) => match options.target {
+            Target::Web => {
+                tree.write_to(out)?;
+                println!(
+                    "export: {} files into {} ({} MB); serve the folder and open index.html",
+                    tree.len(),
+                    out.display(),
+                    megabytes(tree.entries().map(|e| e.data.len() as u64).sum::<u64>())
+                );
+            }
+            Target::Linux => {
+                let binaries = crate::appimage::binaries(target)?;
+                let name = format!("{}-{}.AppImage", game.stem(), crate::appimage::ARCH);
+                let output = out.join(&name);
+                refuse_existing(&output)?;
+                let desktop = Desktop {
+                    id: game.desktop_id(),
+                    name: game.name.clone(),
+                    comment: format!("{}, a game made with GameCraft", game.name),
+                    icon: icon(project, &root.manifest)?,
+                    app_run: app_run(&game, &name),
+                    files: tree.entries().map(|e| (e.name, e.data)).collect(),
+                };
+                let bytes =
+                    crate::appimage::pack(target, &binaries, &desktop, &output, &game.version)?;
+                println!("export: {} ({} MB)", output.display(), megabytes(bytes));
+            }
+            Target::Windows => {
+                let exe = target
+                    .join("x86_64-pc-windows-gnu")
+                    .join("release")
+                    .join("gamecraft.exe");
+                let program = windows_program(&exe)?;
+                let output = out.join(format!(
+                    "{}-{}-windows.zip",
+                    game.stem(),
+                    crate::appimage::ARCH
+                ));
+                refuse_existing(&output)?;
+                // One folder in the zip: the program beside the marker (`bundled::beside_program`).
+                let mut entries = vec![zip::Entry {
+                    name: format!("{}/gamecraft.exe", bundle::GAME_DIR),
+                    data: program,
+                }];
+                entries.extend(tree.entries());
+                zip::write(&entries, &output)?;
+                let bytes = std::fs::metadata(&output)
+                    .map_err(|e| format!("Could not read `{}`: {e}.", output.display()))?
+                    .len();
+                println!("export: {} ({} MB)", output.display(), megabytes(bytes));
+            }
+        },
     }
     Ok(())
 }
@@ -623,8 +825,9 @@ fn icon(project: &Path, manifest: &Value) -> Result<Vec<u8>, String> {
 }
 
 /// `AppRun` of a game's AppImage: the window starts the game (it finds the marker beside
-/// `usr/bin`); `cli` runs the command line, and `cli` alone inspects the game's world (the
-/// project's folder is the marker's, `game`).
+/// `usr/bin`); `cli` runs the command line, and `cli` alone inspects the game's world: the
+/// project the marker names, read from the marker (a mod's project lies deeper in the mirror
+/// than a game's own, which is `game` itself).
 fn app_run(game: &bundle::Game, file: &str) -> String {
     format!(
         "#!/bin/sh
@@ -635,13 +838,17 @@ fn app_run(game: &bundle::Game, file: &str) -> String {
 here=\"${{APPDIR-$(dirname \"$0\")}}\"
 if [ \"${{1-}}\" = cli ]; then
   shift
-  if [ $# -eq 0 ]; then set -- info \"$here/{game}\"; fi
+  if [ $# -eq 0 ]; then
+    project=$(sed -n 's/.*\"project\": *\"\\([^\"]*\\)\".*/\\1/p' \"$here/{marker}\")
+    set -- info \"$here/${{project:-{game}}}\"
+  fi
   exec \"$here/usr/bin/gamecraft-cli\" \"$@\"
 fi
 exec \"$here/usr/bin/gamecraft\" \"$@\"
 ",
         name = game.name,
         file = file,
+        marker = bundle::MARKER,
         game = bundle::GAME_DIR,
     )
 }
@@ -694,14 +901,6 @@ fn refuse_existing(path: &Path) -> Result<(), String> {
     }
 }
 
-/// What the engine said of the project itself, to compare the bundle with.
-struct Source {
-    /// `project.open`'s answer.
-    opened: Value,
-    /// The project's document, as `project.export` wrote it.
-    text: Vec<u8>,
-}
-
 /// Opens the bundle again with the engine and compares its world with the project's: the
 /// packs, the world, the entity count, and the document byte for byte.
 fn check(
@@ -711,7 +910,7 @@ fn check(
     marker: &str,
     cli: &engine::Engine,
     engine_out: &Path,
-    source: &Source,
+    source: &Opened,
 ) -> Result<(), String> {
     println!("== export: the bundle is opened again and compared with the project");
     let (opened, source_text) = (&source.opened, source.text.as_slice());
@@ -881,6 +1080,7 @@ mod tests {
             let mut target = None;
             let mut out = None;
             let mut build = true;
+            let mut zip = false;
             let mut args = args.iter().map(|arg| (*arg).to_string());
             while let Some(arg) = args.next() {
                 match arg.as_str() {
@@ -889,11 +1089,15 @@ mod tests {
                     "--target" => target = Some(Target::parse(&argument(&mut args, "--target")?)?),
                     "--out" => out = Some(argument(&mut args, "--out")?),
                     "--no-build" => build = false,
+                    "--zip" => zip = true,
                     other if other.starts_with('-') => {
                         return Err(format!("unknown option `{other}`"));
                     }
                     other => return Err(format!("`{other}` is neither an option nor its value")),
                 }
+            }
+            if zip && target != Some(Target::Web) {
+                return Err("`--zip` is for the web target".to_string());
             }
             options = Some(Options {
                 project: project.ok_or("the project is missing")?,
@@ -904,6 +1108,7 @@ mod tests {
                 target: target.ok_or("the target is missing")?,
                 out: out.ok_or("the output folder is missing")?,
                 build,
+                zip,
             });
             Ok(())
         })();
@@ -914,6 +1119,7 @@ mod tests {
                 target: Target::Web,
                 out: String::new(),
                 build: true,
+                zip: false,
             })
         })
     }
@@ -955,6 +1161,7 @@ mod tests {
                 target: Target::Web,
                 out: "o".into(),
                 build: true,
+                zip: false,
             })
         );
         assert_eq!(
@@ -975,8 +1182,106 @@ mod tests {
                 target: Target::Linux,
                 out: "o".into(),
                 build: false,
+                zip: false,
             })
         );
+    }
+
+    #[test]
+    fn the_zip_is_for_the_web_target_and_the_list_is_given_alone() {
+        assert!(
+            cli(&[
+                "--project",
+                "p",
+                "--target",
+                "web",
+                "--out",
+                "o.zip",
+                "--zip"
+            ])
+            .unwrap()
+            .zip
+        );
+        for target in ["linux", "windows"] {
+            let e = real(&[
+                "--project",
+                "p",
+                "--target",
+                target,
+                "--out",
+                "o.zip",
+                "--zip",
+            ])
+            .unwrap_err();
+            assert!(
+                e.contains("`--zip` is for the web target, whose export is a folder"),
+                "{e}"
+            );
+        }
+        let e = real(&["--list", "--project", "p"]).unwrap_err();
+        assert!(e.contains("`--list` is given alone"), "{e}");
+        assert!(e.contains(USAGE), "{e}");
+        let e = real(&["--list", "--zip"]).unwrap_err();
+        assert!(e.contains("`--list` is given alone"), "{e}");
+        let e = real(&["--list", "--no-build"]).unwrap_err();
+        assert!(e.contains("`--list` is given alone"), "{e}");
+        // The targets are named as the list writes them, and ordered as the usage lists them.
+        assert_eq!(
+            [Target::Web, Target::Linux, Target::Windows].map(Target::name),
+            ["web", "linux", "windows"]
+        );
+        assert!(
+            Target::Web.order() < Target::Linux.order()
+                && Target::Linux.order() < Target::Windows.order()
+        );
+    }
+
+    #[test]
+    fn a_zip_is_a_new_zip_file_whose_name_is_the_folder_inside() {
+        let dir = std::env::temp_dir().join(format!("xtask-export-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("examples/skirmish/project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("pack.json"), b"{}").unwrap();
+        let project = std::fs::canonicalize(&project).unwrap();
+        assert_eq!(
+            zip_folder(Path::new("/x/dist/skirmish-v0.1.0-web.zip")).as_deref(),
+            Some("skirmish-v0.1.0-web")
+        );
+        for not in [
+            "",
+            "/x/dist/pages",
+            "/x/dist/pages.tar",
+            "/x/dist/.zip",
+            "/x/dist/..zip",
+        ] {
+            assert!(
+                zip_folder(Path::new(not)).is_none()
+                    || Path::new(not).extension().and_then(|e| e.to_str()) != Some("zip"),
+                "{not:?} is no zip with a folder"
+            );
+        }
+        let file = dir.join("dist/skirmish-web.zip");
+        // Made when missing: the folder, not the file; and only once.
+        let made = zip_file(file.display().to_string().as_str(), &project).unwrap();
+        assert_eq!(normalized(&made), normalized(&file));
+        assert!(dir.join("dist").is_dir() && !file.exists());
+        let e = zip_file("dist/pages.tar", &project).unwrap_err();
+        assert!(
+            e.contains("`dist/pages.tar` is not a new `.zip` file"),
+            "{e}"
+        );
+        let e = zip_file(
+            project.join("g.zip").display().to_string().as_str(),
+            &project,
+        )
+        .unwrap_err();
+        assert!(e.contains("lies inside the project"), "{e}");
+        std::fs::write(&file, b"PK").unwrap();
+        let e = zip_file(file.display().to_string().as_str(), &project).unwrap_err();
+        assert!(e.contains("is there already"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1112,7 +1417,10 @@ mod tests {
             run.contains("exec \"$here/usr/bin/gamecraft\" \"$@\""),
             "{run}"
         );
-        assert!(run.contains("set -- info \"$here/game\""), "{run}");
+        assert!(
+            run.contains("set -- info \"$here/${project:-game}\""),
+            "{run}"
+        );
         assert!(run.contains("\"${1-}\" = cli"), "{run}");
         assert!(
             run.contains("here=\"${APPDIR-$(dirname \"$0\")}\""),
@@ -1126,6 +1434,90 @@ mod tests {
             run.contains("#   ./skirmish-0.1.0-x86_64.AppImage cli COMMAND ..."),
             "{run}"
         );
+    }
+
+    #[test]
+    fn cli_alone_opens_the_project_the_marker_names() {
+        // The script runs as the AppImage runs it: beside a marker and two stand-ins for the
+        // programs, which write their arguments down.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xtask-apprun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let here = dir.join("AppImage");
+        std::fs::create_dir_all(here.join("usr/bin")).unwrap();
+        std::fs::write(
+            here.join("usr/bin/gamecraft-cli"),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args.txt\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            here.join("usr/bin/gamecraft"),
+            "#!/bin/sh\nprintf 'window\\n' > \"$PWD/args.txt\"\n",
+        )
+        .unwrap();
+        for program in ["gamecraft-cli", "gamecraft"] {
+            std::fs::set_permissions(
+                here.join("usr/bin").join(program),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let game = bundle::Game {
+            id: "skirmish-night".into(),
+            name: "Skirmish at night".into(),
+            version: "0.1.0".into(),
+        };
+        let run = dir.join("AppRun");
+        std::fs::write(&run, app_run(&game, "skirmish-night-0.1.0-x86_64.AppImage")).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let apprun = |args: &[&str]| {
+            std::process::Command::new(&run)
+                .args(args)
+                .env("APPDIR", &here)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        };
+        let wrote = || std::fs::read_to_string(dir.join("args.txt")).unwrap();
+
+        // A mod's marker: its project lies deeper than the game's own.
+        std::fs::write(
+            here.join(bundle::MARKER),
+            bundle::marker_of_project(&game, "game/skirmish-night-mod", "village"),
+        )
+        .unwrap();
+        let out = apprun(&["cli"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            wrote(),
+            format!("info\n{}\n", here.join("game/skirmish-night-mod").display())
+        );
+        // A game's own marker: the project is `game` itself.
+        std::fs::write(
+            here.join(bundle::MARKER),
+            bundle::marker_of_project(&game, "game", "village"),
+        )
+        .unwrap();
+        let out = apprun(&["cli"]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), format!("info\n{}\n", here.join("game").display()));
+        // A marker that names no project: `game`, as before.
+        std::fs::write(here.join(bundle::MARKER), "{\"gamecraft_game\": 1}\n").unwrap();
+        let out = apprun(&["cli"]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), format!("info\n{}\n", here.join("game").display()));
+        // With a command, it goes to the CLI as it is; without `cli`, the window starts.
+        let out = apprun(&["cli", "asset.credits"]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), "asset.credits\n");
+        let out = apprun(&[]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), "window\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::model::Model;
 use crate::nav_link::NavLink;
 use crate::road::Road;
 use crate::scale::Scale;
+use crate::treatment::Treatment;
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -91,11 +92,14 @@ pub enum Component {
     /// On which collision layer the entity's colliders are and which layers they collide
     /// with.
     Collision(Collision),
+    /// What treating with an item does: its kind, the zones it goes on, its seconds and its
+    /// effect (`treatment.rs`).
+    Treatment(Treatment),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 27] = [
+    pub const KINDS: [&'static str; 28] = [
         "shape",
         "plant",
         "character",
@@ -123,12 +127,13 @@ impl Component {
         "magazine",
         "container",
         "collision",
+        "treatment",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
-    /// `body`, `audio_zone`, `item`, `magazine`, `container` or `collision`),
+    /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision` or `treatment`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -159,6 +164,7 @@ impl Component {
             Component::Container(_) => "container",
             Component::NavLink(_) => "nav_link",
             Component::Collision(_) => "collision",
+            Component::Treatment(_) => "treatment",
         }
     }
 
@@ -192,6 +198,7 @@ impl Component {
             Component::Container(c) => c.validate(ctx),
             Component::NavLink(l) => l.validate(ctx),
             Component::Collision(c) => c.validate(ctx),
+            Component::Treatment(t) => t.validate(ctx),
         }
     }
 }

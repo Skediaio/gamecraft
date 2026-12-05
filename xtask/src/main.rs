@@ -40,10 +40,15 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 the AppImage of the release binaries, one file with the window and the CLI
                 (docs/releasing.md): builds the AppDir, downloads the pinned appimagetool and
                 runtime, checks their sha256 and runs the tool
-  export --project <dir> --world <id> --target <web|linux|windows> --out <dir> [--no-build]
+  export --project <dir> --world <id> --target <web|linux|windows> --out <dir> [--no-build] [--zip]
                 a game as something a player opens (docs/releasing.md, Exporting a game): the
                 project's packs and credits for linux (an AppImage) and windows (a zip), the
-                world with its assets for web (a static folder); checked through gamecraft-cli";
+                world with its assets for web (a static folder, or one zip of it with --zip);
+                checked through gamecraft-cli
+  export --list
+                the games a release exports (examples/exports.json), each checked as an export
+                checks a project before it copies anything, one line each (docs/releasing.md,
+                The games of a release); exports nothing";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);

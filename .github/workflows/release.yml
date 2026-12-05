@@ -1,16 +1,20 @@
 name: release
 
-# A pushed tag `v*` is a release (docs/releasing.md), in four jobs:
+# A pushed tag `v*` is a release (docs/releasing.md), in five jobs:
 #   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
 #           pre-release of it), it is annotated, a release is on main; it writes the notes.
 #   gate    the gate of ci.yml (check, gpu-tests shards, wasm-hash, deny), on the tagged commit
 #           and without build caches; the job is done when all of those passed.
 #   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
 #           SHA256SUMS over all of them.
+#   export-games
+#           every game of examples/exports.json around the binaries `build` made: a web zip
+#           and a Linux AppImage, a Windows zip when the cross-build works, and SHA256SUMS
+#           written again over all of it.
 #   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It runs
 #           only when everything before it passed: a tag never yields half a release.
 # A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
-# publishing: the binaries, the AppImage and the notes are workflow artefacts then.
+# publishing: the binaries, the AppImage, the games and the notes are workflow artefacts then.
 on:
   push:
     tags: ["v*"]
@@ -119,22 +123,120 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  publish:
+  export-games:
     needs: build
+    runs-on: ubuntu-latest
+    env:
+      # The CLI must be the version of the `wasm-bindgen` crate the workspace pins (ci.yml,
+      # the wasm-hash job, installs it the same way).
+      WASM_BINDGEN_VERSION: 0.2.130
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          # The window for the Web, and for Windows (cross-built).
+          targets: wasm32-unknown-unknown,x86_64-pc-windows-gnu
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}
+          path: dist
+      - name: The binaries, where an export finds them
+        # A game's AppImage holds the window and the CLI of this release, built once in `build`
+        # (with the window's sound): they are put where `cargo xtask export --no-build` reads
+        # them, made executable again whatever the artefact kept of their permissions. The
+        # sums of `build` go: they are written again at the end, over the games too.
+        run: |
+          rm dist/SHA256SUMS
+          mkdir -p target/release
+          cp "dist/gamecraft-cli-${RELEASE_TAG}-x86_64-linux" target/release/gamecraft-cli
+          cp "dist/gamecraft-${RELEASE_TAG}-x86_64-linux" target/release/gamecraft
+          chmod +x target/release/gamecraft target/release/gamecraft-cli
+      - name: The wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --root ~/.wasm-bindgen
+      - run: echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
+      # The packer (appimagetool) runs `desktop-file-validate`, which the runner image does not
+      # always have.
+      - name: The packer's needs
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: The games of the release
+        # The list (examples/exports.json), each opened and checked with the engine as an
+        # export does before it copies anything: a broken example fails here, naming the file.
+        # The lines are the id, the project, the world and the targets, tabs between.
+        run: |
+          cargo xtask export --list > games.tsv
+          cat games.tsv
+      - name: The exports
+        # Every game of the list for web and linux: the page as one zip, the AppImage of the
+        # game, both named `<game>-<tag>-<target>` (docs/releasing.md, The games of a release).
+        # An export refuses a folder that holds files already, so each goes to its own first.
+        run: |
+          mkdir -p exports
+          while IFS=$'\t' read -r game project world targets; do
+            for target in web linux; do
+              case ",$targets," in
+                *",$target,"*) ;;
+                *) echo "::error::$game does not list the $target target" && exit 1 ;;
+              esac
+              case "$target" in
+                web) cargo xtask export --no-build --project "$project" --world "$world" --target web --zip --out "dist/${game}-${RELEASE_TAG}-web.zip" < /dev/null ;;
+                linux)
+                  cargo xtask export --no-build --project "$project" --world "$world" --target linux --out "exports/${game}-linux" < /dev/null
+                  mv "exports/${game}-linux/"*.AppImage "dist/${game}-${RELEASE_TAG}-linux.AppImage"
+                  ;;
+              esac
+            done
+          done < games.tsv
+      - name: The exports for Windows
+        # Cross-built with mingw-w64, the linker of x86_64-pc-windows-gnu. A runner without it,
+        # or a build that fails, leaves the release without the Windows zips that were not
+        # made: the step is allowed to fail, and a zip is attached only when it was built.
+        continue-on-error: true
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          cargo build --locked --release --target x86_64-pc-windows-gnu -p gamecraft
+          mkdir -p exports
+          while IFS=$'\t' read -r game project world targets; do
+            case ",$targets," in
+              *,windows,*) ;;
+              *) continue ;;
+            esac
+            cargo xtask export --no-build --project "$project" --world "$world" --target windows --out "exports/${game}-windows" < /dev/null
+            mv "exports/${game}-windows/"*.zip "dist/${game}-${RELEASE_TAG}-windows.zip"
+          done < games.tsv
+      - name: Checksums
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}-release
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [build, export-games]
     # A pushed tag publishes. A dispatch publishes only with dry_run false.
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      # Everything the release publishes, in one artefact: the binaries, the AppImage, the
+      # games and the sums over all of them (made by export-games).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: gamecraft-${{ env.RELEASE_TAG }}
+          name: gamecraft-${{ env.RELEASE_TAG }}-release
           path: dist
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-notes
           path: notes
+      - name: Every file is in the sums
+        # What a download is checked against (docs/releasing.md, Verifying a download).
+        run: (cd dist && sha256sum -c SHA256SUMS)
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
