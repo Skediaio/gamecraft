@@ -14,9 +14,13 @@ use gamecraft_sim::ai::{self, REACT_KNOWLEDGE};
 use gamecraft_sim::aim::{aim_point, aim_point_at};
 use gamecraft_sim::behaviour::team_of;
 use gamecraft_sim::cover::{
-    self, CoverAsk, DEFAULT_COVER_SEARCH_M, MAX_COVER_CANDIDATES, MAX_COVER_THREATS, Threat,
+    self, CoverAsk, DEFAULT_CONCEALMENT_WEIGHT, DEFAULT_COVER_SEARCH_M, MAX_COVER_CANDIDATES,
+    MAX_COVER_THREATS, MIN_CONCEALMENT, Threat,
 };
-use gamecraft_world::limits::{AIM_ERROR_MAX_MRAD, BEHAVIOUR_TIME_MAX_S, COVER_SEARCH_MAX_M};
+use gamecraft_world::limits::{
+    AIM_ERROR_MAX_MRAD, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
+    COVER_SEARCH_MAX_M,
+};
 use gamecraft_world::{Alertness, Behaviour, Component, Entity, EntityId, World};
 use serde_json::{Value, json};
 
@@ -40,7 +44,7 @@ pub(crate) const SPECS: &[Registration] = &[
 const DEFAULT_COVER_LIMIT: u64 = 20;
 
 /// The numbers `ai.set` takes: name, smallest, largest, unit (for the sentences).
-const NUMBERS: [(&str, f64, f64, &str); 10] = [
+const NUMBERS: [(&str, f64, f64, &str); 15] = [
     ("skill", 0.0, 1.0, ""),
     ("precision", 0.0, 1.0, ""),
     ("courage", 0.0, 1.0, ""),
@@ -56,6 +60,29 @@ const NUMBERS: [(&str, f64, f64, &str); 10] = [
         " milliradians",
     ),
     ("cover_search_m", 0.0, COVER_SEARCH_MAX_M, " metres"),
+    ("concealment_weight", 0.0, 1.0, ""),
+    (
+        "concealed_fire_range_m",
+        0.0,
+        BEHAVIOUR_RANGE_MAX_M,
+        " metres",
+    ),
+    ("wary_pace", BEHAVIOUR_PACE_MIN, 1.0, ""),
+    ("wary_pause_s", 0.0, BEHAVIOUR_TIME_MAX_S, " seconds"),
+    ("wary_s", 0.0, BEHAVIOUR_TIME_MAX_S, " seconds"),
+];
+
+/// The alertness thresholds `ai.set` takes: the parameter, and what it is the threshold of.
+const THRESHOLDS: [(&str, &str); 2] = [
+    (
+        "wary_at",
+        "from which a patrol is wary: it walks slowly, pauses at the corners and looks",
+    ),
+    (
+        "alert_at",
+        "from which a patrol leaves its route to search where it last knew an enemy or heard a \
+         shot",
+    ),
 ];
 
 fn set_spec() -> CommandSpec {
@@ -70,12 +97,20 @@ fn set_spec() -> CommandSpec {
          sight; it reacts from knowledge 0.25 and fires from 1); `aim_settle_s` and \
          `aim_error_floor_mrad` let the aim error shrink while the target stays in view; \
          `courage` resists the stress of near misses (1: none); `cover_search_m` above 0 \
-         makes it fight from cover in combat; `calm_s` is how long what it knows of an \
-         enemy out of sight takes to fade; `state` puts it in an alertness and keeps it at \
-         least that alert. Leaves the rest of the behaviour (team, mode, route, ranges) as \
-         it is; a character without a behaviour gets one with the defaults. One command \
-         sets a squad: `entity` takes a list and `tag:<tag>`. Works on the running world as \
-         on the document (`design/ai.md`).",
+         makes it fight from cover in combat, and `concealment_weight` (0 to 1) how much \
+         the leaves of the plants count against a wall in its choice (0.5: a bush that hides \
+         it all is worth half a wall; 0: it never hides in vegetation); a behaviour hidden in \
+         vegetation fires only within `concealed_fire_range_m` or once the enemy engages it; \
+         `calm_s` is how long what it knows of an enemy out of sight takes to fade; `state` \
+         puts it in an alertness and keeps it at least that alert. A patrol with the numbers \
+         follows its alertness: from `wary_at` (default aware) it walks at `wary_pace`, \
+         pauses `wary_pause_s` at each corner of its route and looks towards the last shot it \
+         heard (remembered for `wary_s`) or the enemy it last knew; from `alert_at` (default \
+         combat) it leaves its route to search there for `search_s`, and returns. Leaves the \
+         rest of the behaviour (team, mode, route, ranges) as it is; a character without a \
+         behaviour gets one with the defaults. One command sets a squad: `entity` takes a \
+         list and `tag:<tag>`. Works on the running world as on the document \
+         (`design/ai.md`).",
         vec![
             param(
                 "entity",
@@ -126,6 +161,52 @@ fn set_spec() -> CommandSpec {
             )
             .unit("s"),
             param(
+                "concealment_weight",
+                T::Number,
+                "How much the leaves of the plants count against a wall in its choice of a \
+                 cover, 0 to 1 (0.5: what hides it fully is worth half a wall; 0: it never \
+                 hides in vegetation).",
+            ),
+            param(
+                "concealed_fire_range_m",
+                T::Number,
+                "From how close to an enemy it fires out of concealment, 0 to 10000.",
+            )
+            .unit("m"),
+            param(
+                "wary_at",
+                T::String,
+                "The alertness from which a patrol is wary (it walks at `wary_pace`, pauses at \
+                 the corners of its route and looks towards the last shot it heard or the enemy \
+                 it last knew).",
+            )
+            .allowed(&Alertness::NAMES),
+            param(
+                "alert_at",
+                T::String,
+                "The alertness from which a patrol leaves its route to search where it last \
+                 knew an enemy or heard a shot, for `search_s`; at least `wary_at`.",
+            )
+            .allowed(&Alertness::NAMES),
+            param(
+                "wary_pace",
+                T::Number,
+                "The pace of a wary patrol, a share of its walking speed, 0.25 to 1.",
+            ),
+            param(
+                "wary_pause_s",
+                T::Number,
+                "How long a wary patrol stands at each corner of its route, 0 to 3600.",
+            )
+            .unit("s"),
+            param(
+                "wary_s",
+                T::Number,
+                "How long a patrol remembers a shot it heard, and is wary of it, 0 to 3600 (0: \
+                 it is forgotten at once).",
+            )
+            .unit("s"),
+            param(
                 "state",
                 T::String,
                 "The alertness to put it in and keep it at least at.",
@@ -133,8 +214,9 @@ fn set_spec() -> CommandSpec {
             .allowed(&Alertness::NAMES),
         ],
         "{set: [{id, name, behaviour: {skill, precision, spot_time_s, aim_settle_s, \
-         aim_error_mrad, aim_error_floor_mrad, reaction_s, courage, cover_search_m, calm_s, \
-         alertness}}]}",
+         aim_error_mrad, aim_error_floor_mrad, reaction_s, courage, cover_search_m, \
+         concealment_weight, concealed_fire_range_m, calm_s, alertness, wary_at, alert_at, \
+         wary_pace, wary_pause_s, wary_s}}]}",
         json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5}),
     )
 }
@@ -151,8 +233,15 @@ fn numbers_json(b: &Behaviour) -> Value {
         "reaction_s": b.reaction_s,
         "courage": b.courage,
         "cover_search_m": b.cover_search_m,
+        "concealment_weight": b.concealment_weight,
+        "concealed_fire_range_m": b.concealed_fire_range_m,
         "calm_s": b.calm_s,
         "alertness": b.alertness.name(),
+        "wary_at": b.wary_at.name(),
+        "alert_at": b.alert_at.name(),
+        "wary_pace": b.wary_pace,
+        "wary_pause_s": b.wary_pause_s,
+        "wary_s": b.wary_s,
     })
 }
 
@@ -189,6 +278,11 @@ fn put(b: &mut Behaviour, name: &str, v: f64) {
         "aim_error_mrad" => b.aim_error_mrad = v,
         "aim_error_floor_mrad" => b.aim_error_floor_mrad = v,
         "cover_search_m" => b.cover_search_m = v,
+        "concealment_weight" => b.concealment_weight = v,
+        "concealed_fire_range_m" => b.concealed_fire_range_m = v,
+        "wary_pace" => b.wary_pace = v,
+        "wary_pause_s" => b.wary_pause_s = v,
+        "wary_s" => b.wary_s = v,
         _ => {}
     }
 }
@@ -210,10 +304,24 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         })?),
         None => None,
     };
-    if given.is_empty() && state.is_none() {
+    let mut thresholds = Vec::new();
+    for (name, _) in THRESHOLDS {
+        let Some(s) = p.str(name)? else {
+            continue;
+        };
+        let level = Alertness::from_name(s).ok_or_else(|| {
+            bad(format!(
+                "`{name}` is \"{}\"; it must be one of {}",
+                excerpt(s),
+                Alertness::NAMES.join(", ")
+            ))
+        })?;
+        thresholds.push((name, level));
+    }
+    if given.is_empty() && state.is_none() && thresholds.is_empty() {
         let names: Vec<&str> = NUMBERS.iter().map(|n| n.0).collect();
         return Err(bad(format!(
-            "nothing to set; give at least one of {} or `state`",
+            "nothing to set; give at least one of {}, `wary_at`, `alert_at` or `state`",
             names.join(", ")
         )));
     }
@@ -227,6 +335,12 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         let mut b: Behaviour = entity.behaviour().cloned().unwrap_or_default();
         for (name, v) in &given {
             put(&mut b, name, *v);
+        }
+        for (name, level) in &thresholds {
+            match *name {
+                "wary_at" => b.wary_at = *level,
+                _ => b.alert_at = *level,
+            }
         }
         if let Some(a) = state {
             b.alertness = a;
@@ -250,16 +364,21 @@ fn inspect_spec() -> CommandSpec {
          aim error they make now, its state, its alertness, its stress from near misses, its \
          knowledge of every enemy it noticed (0 to 1, whether it sees it now, where it last \
          knew it to be, and where the knowledge came from: `from` is the member of its team \
-         that told it, null while it knows it by itself) and the cover it chose (the point, \
-         the corners on the way, its peek point and what it does there); `squad` is the team \
-         it is a member of, with its role. While editing, the running parts are null; a \
-         character without a behaviour has `behaviour` null (`design/ai.md`).",
+         that told it, null while it knows it by itself), the cover it chose (the point, the \
+         corners on the way, its peek point, its protection from the threats, its concealment \
+         by the plants and what it does there) and, for a patrol, its mode: `calm` (it walks \
+         its route), `wary` (it walks at its pace, pauses at the corners and looks towards \
+         the last shot it heard, `noise`, or the enemy it last knew) or `alert` (it left its \
+         route to search there); `squad` is the team it is a member of, with its role. While \
+         editing, the running parts are null; a character without a behaviour has `behaviour` \
+         null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
         "{id, name, team, playing, behaviour: {skill, precision, ...} | null, effective: \
          {reaction_s, spot_time_s, aim_error_mrad} | null, state: {state, ...} | null, \
          alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
-         since_tick}], cover: {point, via, peek, protection, score, phase, left_s} | null, \
-         squad: {id, name, leader, role, rank} | null, taken_over}",
+         since_tick}], cover: {point, via, peek, protection, concealment, score, phase, \
+         left_s} | null, patrol: {mode, pause_left_s, noise} | null, squad: {id, name, leader, \
+         role, rank} | null, taken_over}",
         json!({"entity": "Scout"}),
     )
     .query()
@@ -327,11 +446,21 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "via": via_json(&c.at),
             "peek": c.at.peek,
             "protection": c.at.protection,
+            "concealment": c.at.concealment,
             "score": c.at.score,
             "phase": phase,
             "left_s": left_s,
         })
     });
+    // What a patrol of this behaviour is doing with its alertness, from what it knows now.
+    let patrol = match (ai, behaviour) {
+        (Some(a), Some(b)) => json!({
+            "mode": a.patrol.mode(a, b).name(),
+            "pause_left_s": a.patrol.pause_s,
+            "noise": a.patrol.noise.map(|n| n.point),
+        }),
+        _ => Value::Null,
+    };
     Ok(json!({
         "id": id.0,
         "name": e.name,
@@ -344,6 +473,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "stress": ai.map(|a| a.stress),
         "knowledge": knowledge,
         "cover": cover,
+        "patrol": patrol,
         "squad": squad,
         "taken_over": sim.is_some_and(|s| s.is_taken_over(id)),
     }))
@@ -359,13 +489,19 @@ fn cover_spec() -> CommandSpec {
              where it stands, around every solid shape and model within `radius_m`, and on \
              two rings at half and all of it; `protection` is the share of the threats (at \
              most {MAX_COVER_THREATS}) that cannot see its chest there (terrain, shapes and \
-             models block), `reachable` whether it can walk there (straight or round one or \
-             two corners of the solid in the way, `via`; null when not checked, the 8 best \
-             only), `peek` where it steps to fire at the first threat (the 8 best reachable \
-             only), `crowding` how near friends are. `threat` is a point [x, y, z] or an \
-             entity (a character's chest); left out, the threats the character's behaviour \
-             knows of while playing (knowledge from {REACT_KNOWLEDGE}). A read \
-             (`design/ai.md`)."
+             models block) and `concealment` what the plants along their lines of sight take \
+             away of it, 0 to 1 (the mean over the threats of 1 - visibility, as a \
+             character's sight counts the leaves; 0 with none); a behaviour takes a candidate \
+             with any protection before one that only conceals (at least \
+             {MIN_CONCEALMENT}), and scores `2 * (protection + concealment_weight * \
+             concealment)`: in a bush (source \"plant\": the plant's own place, or behind it \
+             as the first threat sees it) when no cover is in reach. `reachable` whether it \
+             can walk there (straight or round one or two corners of the solid in the way, \
+             `via`; null when not checked, the 8 best only), `peek` where it steps to fire at \
+             the first threat (the 8 best reachable only), `crowding` how near friends are. \
+             `threat` is a point [x, y, z] or an entity (a character's chest); left out, the \
+             threats the character's behaviour knows of while playing (knowledge from \
+             {REACT_KNOWLEDGE}). A read (`design/ai.md`)."
         ),
         vec![
             param(
@@ -395,8 +531,8 @@ fn cover_spec() -> CommandSpec {
                 .default(json!(DEFAULT_COVER_LIMIT)),
         ],
         "{from: [x, y, z], radius_m, threats: [{point, entity}], count, candidates: [{point, \
-         source: \"here\" | \"solid\" | \"ring\", protection, distance_m, via: [[x, y, z], \
-         ...], reachable, peek, crowding, score}]}",
+         source: \"here\" | \"solid\" | \"plant\" | \"ring\", protection, concealment, \
+         distance_m, via: [[x, y, z], ...], reachable, peek, crowding, score}]}",
         json!({"entity": "Scout", "threat": [0, 1.5, -30]}),
     )
     .query()
@@ -551,10 +687,18 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         search_m: radius,
         threats: &threats,
         friends: &friends,
+        concealment_weight: me
+            .and_then(Entity::behaviour)
+            .map_or(DEFAULT_CONCEALMENT_WEIGHT, |b| b.concealment_weight),
     };
     let found = match session.live() {
         Some(sim) => sim.cover(&ask),
-        None => cover::evaluate_world(world, session.current_heights(), &ask),
+        None => cover::evaluate_world(
+            world,
+            session.current_heights(),
+            &session.plant_species(),
+            &ask,
+        ),
     };
     let count = found.len();
     let candidates: Vec<Value> = found
@@ -565,6 +709,7 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "point": c.point,
                 "source": c.source,
                 "protection": c.protection,
+                "concealment": c.concealment,
                 "distance_m": c.distance_m,
                 "via": via_json(c),
                 "reachable": c.reachable,

@@ -1,36 +1,51 @@
 //! Cover: where a character can stand so that the threats it knows of cannot see its chest,
 //! and from where it can step out to fire (`query.cover`; a behaviour with `cover_search_m`,
-//! `docs/design/ai.md`).
+//! `docs/design/ai.md`); and **concealment** (2026-12-04): where the leaves of the plants
+//! along the threats' lines of sight take that sight away, for a character that finds no
+//! cover.
 //!
 //! The query is a position picker, deterministic and on a budget:
 //!
 //! 1. **Candidates**, at most [`MAX_COVER_CANDIDATES`], in this order: where it stands; eight
 //!    points [`COVER_CLEARANCE_M`] beyond its radius around every solid shape and solid model
 //!    near it (a box's four sides and four corners, eight points around a round solid), in
-//!    the solids' id order; and two rings of [`RING_SAMPLES`] points at half and all of the
-//!    search radius (they find the relief of the terrain). Only points within the search
-//!    radius whose circle overlaps no solid count. A point stands on the terrain (or at the
-//!    character's height without one).
+//!    the solids' id order; for at most [`MAX_PLANT_CANDIDATES`] plants near it whose crown
+//!    covers a standing character's chest (a bush, a hedge: not a tree whose leaves begin
+//!    above it, nor grass), in the plants' id order, the plant's own position (in it) and a
+//!    point clear of its crown on the side away from the first threat (behind it); and two
+//!    rings of [`RING_SAMPLES`] points at half and all of the search radius (they find the
+//!    relief of the terrain). Only points within the search radius whose circle overlaps no
+//!    solid count. A point stands on the terrain (or at the character's height without one).
 //! 2. **Protection**: the share of the threats (at most [`MAX_COVER_THREATS`]) whose line of
 //!    sight to the point's chest is blocked, by the terrain or any shape or model
 //!    ([`ray::line_of_sight_in`], through the spatial index).
-//! 3. **A first score**: `2 * protection - 0.5 * distance / radius - crowding`, with crowding
-//!    the sum over the friends of `1 - distance / FRIEND_SPACING_M` within
-//!    [`FRIEND_SPACING_M`].
-//! 4. **The way there**, for the [`MAX_PATH_CHECKS`] best: clear at knee height
+//! 3. **Concealment**, 0 to 1: over the same threats, the mean of what the plants leave of
+//!    the threat's sight of the point: `1 - visibility`, the visibility of
+//!    [`vegetation::visibility`] on the best of the lines from the threat's point to the
+//!    point's eyes and to its chest (as a character's sight counts the leaves), 0 with no
+//!    leaf in the way and without a table of species. A character in a bush is seen from
+//!    outside only within the small share of the range the leaves leave; it sees out better
+//!    than it is seen (the seer's own crown hides little of what it sees outward).
+//! 4. **A first score**: `2 * (protection + w * concealment) - 0.5 * distance / radius -
+//!    crowding`, with `w` the ask's `concealment_weight` (a behaviour's: 0.5 by default, so
+//!    that what hides it fully is worth half a wall), and crowding the sum over the friends
+//!    of `1 - distance / FRIEND_SPACING_M` within [`FRIEND_SPACING_M`].
+//! 5. **The way there**, for the [`MAX_PATH_CHECKS`] best: clear at knee height
 //!    ([`KNEE_HEIGHT_M`], against solids only), straight or round one or two corners of the
 //!    solid in the way; the distance is then the length of that way, and a point it cannot
 //!    reach scores [`UNREACHABLE_PENALTY`] less.
-//! 5. **A peek**, for the [`MAX_PEEK_CHECKS`] best it can reach: the point itself when its
+//! 6. **A peek**, for the [`MAX_PEEK_CHECKS`] best it can reach: the point itself when its
 //!    eyes see the first threat over the cover (it stands up to fire), else the first point
 //!    stepped sideways by [`PEEK_STEPS_M`] (left, then right) from which they do, tested
 //!    [`PEEK_MARGIN_M`] short of it so that it also sees from where it stops; a point with a
 //!    peek scores 1 more.
 //!
-//! The candidates come back best first (equal scores keep the order they were made in). A read:
-//! nothing of it is in the state hash.
+//! The candidates come back best first (equal scores keep the order they were made in). A
+//! behaviour chooses among them with cover before concealment ([`crate::ai::keep_or_switch`]):
+//! the best reachable candidate that protects from any threat, and only without one the best
+//! that conceals at least [`MIN_CONCEALMENT`]. A read: nothing of it is in the state hash.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::Portable;
 use gamecraft_world::{EntityId, HeightField, World};
@@ -39,6 +54,7 @@ use serde::Serialize;
 use crate::index::SpatialIndex;
 use crate::ray;
 use crate::solid::Solids;
+use crate::vegetation::{self, PlantSpecies};
 
 /// How far beyond the character's radius the points around a solid lie, metres.
 pub const COVER_CLEARANCE_M: f64 = 0.3;
@@ -65,6 +81,13 @@ pub const KNEE_HEIGHT_M: f64 = 0.5;
 pub const DEFAULT_COVER_SEARCH_M: f64 = 15.0;
 /// What a point it cannot reach loses of its score.
 pub const UNREACHABLE_PENALTY: f64 = 10.0;
+/// Most plants one query makes candidates of (two points each: in it and behind it).
+pub const MAX_PLANT_CANDIDATES: usize = 16;
+/// The concealment a candidate must give to be taken without any cover: the threats' sight
+/// of it halved at least.
+pub const MIN_CONCEALMENT: f64 = 0.5;
+/// Weight of concealment in the score when the ask gives none (a behaviour's default).
+pub const DEFAULT_CONCEALMENT_WEIGHT: f64 = 0.5;
 /// Weight of protection in the score.
 const W_PROTECTION: f64 = 2.0;
 /// Weight of the way's length (over the search radius) in the score.
@@ -84,6 +107,8 @@ pub enum CoverSource {
     Solid,
     /// A ring sample.
     Ring,
+    /// In a plant, or behind it as seen from the first threat.
+    Plant,
 }
 
 /// A threat a cover is weighed against: a point it sees from (and is fired at), and the entity
@@ -117,6 +142,9 @@ pub struct CoverAsk<'a> {
     pub threats: &'a [Threat],
     /// Where its friends stand (or are going), `[x, z]`.
     pub friends: &'a [[f64; 2]],
+    /// How much concealment counts against protection in the score: the behaviour's
+    /// `concealment_weight` ([`DEFAULT_CONCEALMENT_WEIGHT`] without one).
+    pub concealment_weight: f64,
 }
 
 /// One scored candidate.
@@ -128,6 +156,9 @@ pub struct CoverPoint {
     pub source: CoverSource,
     /// The share of the threats that cannot see its chest there, 0 to 1.
     pub protection: f64,
+    /// What the plants along the threats' lines of sight take away, 0 to 1 (the mean over
+    /// the threats of `1 - visibility`); 0 with no leaf in the way.
+    pub concealment: f64,
     /// The way there, metres (straight until the way is checked).
     pub distance_m: f64,
     /// The corners the way goes round, in order (none when it is straight).
@@ -149,27 +180,31 @@ fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// The whole query (see the module docs) on a world that is not running: the shapes and
-/// models of `world` and an index built for it.
+/// models of `world`, an index built for it with the plants of `plants` (a session's table of
+/// species: what a simulation is handed), and the concealment they give.
 pub fn evaluate_world(
     world: &World,
     heights: Option<&HeightField>,
+    plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
 ) -> Vec<CoverPoint> {
     let mut solids = Solids::default();
     for entity in world.entities() {
         solids.add(world, entity);
     }
-    let index = SpatialIndex::build(world);
-    evaluate(world, heights, Some(&index), &solids, ask)
+    let index = SpatialIndex::build_with_plants(world, std::sync::Arc::new(plants.clone()));
+    evaluate(world, heights, Some(&index), &solids, plants, ask)
 }
 
-/// The whole query (see the module docs) with the shapes and models `solids` of the world and
-/// its index. Empty without threats or with a position or sizes that are not finite.
+/// The whole query (see the module docs) with the shapes and models `solids` of the world, its
+/// index and the plant species `plants` the engine handed over (empty: nothing conceals).
+/// Empty without threats or with a position or sizes that are not finite.
 pub(crate) fn evaluate(
     world: &World,
     heights: Option<&HeightField>,
     index: Option<&SpatialIndex>,
     solids: &Solids,
+    plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
 ) -> Vec<CoverPoint> {
     let threats: Vec<Threat> = ask
@@ -199,6 +234,7 @@ pub(crate) fn evaluate(
         heights,
         index,
         solids,
+        plants,
         ask,
         threats: &threats,
         solid_ids,
@@ -211,6 +247,7 @@ struct Picker<'a> {
     heights: Option<&'a HeightField>,
     index: Option<&'a SpatialIndex>,
     solids: &'a Solids,
+    plants: &'a BTreeMap<String, PlantSpecies>,
     ask: &'a CoverAsk<'a>,
     threats: &'a [Threat],
     solid_ids: BTreeSet<EntityId>,
@@ -225,12 +262,13 @@ impl Picker<'_> {
             .collect();
         sort_best_first(&mut points);
         let search = self.ask.search_m;
+        let w = self.concealment_weight();
         for c in points.iter_mut().take(MAX_PATH_CHECKS) {
             let (reachable, via, length) = self.way(c.point);
             c.reachable = Some(reachable);
             c.via = via;
             c.distance_m = length;
-            c.score = W_PROTECTION * c.protection
+            c.score = W_PROTECTION * (c.protection + w * c.concealment)
                 - W_DISTANCE * length / search
                 - W_CROWDING * c.crowding
                 - if reachable { 0.0 } else { UNREACHABLE_PENALTY };
@@ -279,6 +317,43 @@ impl Picker<'_> {
                 }
             }
         }
+        // In and behind the plants whose crown covers a chest: concealment (the module docs).
+        if !self.plants.is_empty()
+            && let Some(index) = self.index
+        {
+            {
+                let mut plants = 0;
+                for id in index.near([fx, fz], search) {
+                    if plants >= MAX_PLANT_CANDIDATES || out.len() >= MAX_COVER_CANDIDATES {
+                        break;
+                    }
+                    let Some(e) = self.world.entity(id) else {
+                        continue;
+                    };
+                    let Some((centre, axes)) = self.bush(e) else {
+                        continue;
+                    };
+                    plants += 1;
+                    let mut points = vec![[e.position[0], e.position[2]]];
+                    if let Some(t) = self.threats.first() {
+                        let (dx, dz) = (centre[0] - t.point[0], centre[2] - t.point[2]);
+                        let d = (dx * dx + dz * dz).sqrt();
+                        if d.is_finite() && d > 0.0 {
+                            let clear = axes[0] + self.ask.radius_m + COVER_CLEARANCE_M;
+                            points.push([centre[0] + dx / d * clear, centre[2] + dz / d * clear]);
+                        }
+                    }
+                    for p in points {
+                        if out.len() >= MAX_COVER_CANDIDATES {
+                            return out;
+                        }
+                        if within(p) {
+                            out.push((p, CoverSource::Plant));
+                        }
+                    }
+                }
+            }
+        }
         for r in [search / 2.0, search] {
             for i in 0..RING_SAMPLES {
                 if out.len() >= MAX_COVER_CANDIDATES {
@@ -290,6 +365,29 @@ impl Picker<'_> {
             }
         }
         out
+    }
+
+    /// The crown of `e` where a character can hide: a plant of a species the table knows whose
+    /// crown covers a standing character's chest (it begins at or below the chest and ends at
+    /// or above it), as `(centre, semi-axes)`.
+    fn bush(&self, e: &gamecraft_world::Entity) -> Option<([f64; 3], [f64; 3])> {
+        let known = e
+            .plant()
+            .and_then(|plant| self.plants.get(&plant.species))?;
+        let (centre, axes) = vegetation::crown(e, known)?;
+        let chest = e.position[1] + self.ask.chest_m;
+        (centre[1] - axes[1] <= chest && centre[1] + axes[1] >= chest).then_some((centre, axes))
+    }
+
+    /// The weight of concealment in the score: the ask's, within 0 to 1; a number that is not
+    /// one is the default.
+    fn concealment_weight(&self) -> f64 {
+        let w = self.ask.concealment_weight;
+        if w.is_finite() {
+            w.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_CONCEALMENT_WEIGHT
+        }
     }
 
     /// The feet at `[x, z]`: on the terrain, or at the character's height without one.
@@ -324,6 +422,7 @@ impl Picker<'_> {
         let chest = [feet[0], feet[1] + self.ask.chest_m, feet[2]];
         let hidden = self.threats.iter().filter(|t| !self.sees(t, chest)).count();
         let protection = hidden as f64 / self.threats.len().max(1) as f64;
+        let concealment = self.concealment(chest);
         let crowding: f64 = self
             .ask
             .friends
@@ -334,13 +433,14 @@ impl Picker<'_> {
             })
             .sum();
         let distance_m = horizontal(self.ask.feet, feet);
-        let score = W_PROTECTION * protection
+        let score = W_PROTECTION * (protection + self.concealment_weight() * concealment)
             - W_DISTANCE * distance_m / self.ask.search_m
             - W_CROWDING * crowding;
         Some(CoverPoint {
             point: feet,
             source,
             protection,
+            concealment,
             distance_m,
             via: [None, None],
             reachable: None,
@@ -358,6 +458,40 @@ impl Picker<'_> {
             Some(id) == me || Some(id) == t.entity
         })
         .is_some_and(|s| s.blocked_by.is_none())
+    }
+
+    /// What the plants take away from the threats' sight of a character standing with its
+    /// chest at `chest` (the module docs): the mean over the threats of `1 - visibility`, the
+    /// visibility of the better of the lines from the threat's point to its eyes and to its
+    /// chest, as a character's sight counts the leaves; 0 without a table of species.
+    fn concealment(&self, chest: [f64; 3]) -> f64 {
+        if self.plants.is_empty() {
+            return 0.0;
+        }
+        let eyes = [
+            chest[0],
+            chest[1] + self.ask.eye_m - self.ask.chest_m,
+            chest[2],
+        ];
+        let sum: f64 = self
+            .threats
+            .iter()
+            .map(|t| {
+                let seen = [eyes, chest]
+                    .into_iter()
+                    .map(|to| {
+                        vegetation::visibility(self.world, self.index, self.plants, t.point, to)
+                    })
+                    .fold(0.0, f64::max);
+                if seen.is_finite() { 1.0 - seen } else { 0.0 }
+            })
+            .sum();
+        let mean = sum / self.threats.len().max(1) as f64;
+        if mean.is_finite() {
+            mean.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     /// Whether the way from feet `a` to feet `b` at knee height is clear of solids; else the

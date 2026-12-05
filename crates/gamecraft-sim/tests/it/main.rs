@@ -37,6 +37,7 @@ mod movement;
 mod orientation;
 mod pace;
 mod parts;
+mod patrol;
 mod penetration;
 mod plate_wear;
 mod projectile_cells;
