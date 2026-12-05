@@ -3,6 +3,7 @@
   "lang": "nl-BE",
   "messages": {
     "action.aim": "Richten langs het vizier",
+    "action.brake": "Rijden: de remmen, 0 (uit) tot 1 (vol)",
     "action.check_magazine": "Het magazijn controleren (het gewicht voelen: de HUD toont enkele seconden de munitie; door een pack of de speler gebonden)",
     "action.crouch": "Hurken",
     "action.fire": "Vuren",
@@ -54,6 +55,8 @@
     "action.stance_cycle": "Houding wisselen met een tik of ingedrukt houden",
     "action.stance_down": "Houding een stap lager",
     "action.stance_up": "Houding een stap hoger",
+    "action.steer": "Rijden: de stuurwielen, -1 (rechts) tot 1 (links)",
+    "action.throttle": "Rijden: de motor, -1 (achteruit) tot 1 (vol)",
     "action.toggle_view": "Eerste of derde persoon",
     "action.vault": "Over het obstakel ervoor heen springen of erop klimmen",
     "action.weapon_previous": "Het wapen ervoor trekken",

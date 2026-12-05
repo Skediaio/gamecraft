@@ -861,6 +861,9 @@ pub enum Group {
     /// The game master's mode of the window: bound only while the world turns the mode on
     /// (`docs/design/controls.md`, *A mode's layer*).
     GameMaster,
+    /// Driving a vehicle from a driver's seat: bound only by the driving mode's layer
+    /// (`docs/design/controls.md`, *Driving*).
+    Vehicles,
     /// A group the engine does not have, of an action a controls file declares: every such
     /// group shares the device ownership of its held axes ([`Resolver::stick`]).
     Other,
@@ -875,6 +878,7 @@ impl Group {
             Group::View => "view",
             Group::Interface => "interface",
             Group::GameMaster => "game_master",
+            Group::Vehicles => "vehicles",
             Group::Other => "other",
         }
     }
@@ -887,6 +891,7 @@ impl Group {
             "view" => Some(Group::View),
             "interface" => Some(Group::Interface),
             "game_master" => Some(Group::GameMaster),
+            "vehicles" => Some(Group::Vehicles),
             _ => None,
         }
     }
@@ -899,7 +904,8 @@ impl Group {
             Group::View => 2,
             Group::Interface => 3,
             Group::GameMaster => 4,
-            Group::Other => 5,
+            Group::Vehicles => 5,
+            Group::Other => 6,
         }
     }
 }
@@ -1426,6 +1432,37 @@ pub const ACTIONS: &[Action] = &[
         Output::Window,
         false,
         &[Binding::press(Input::KeyP), Binding::press(Input::PadStart)],
+    ),
+    // Driving (`docs/design/controls.md`, *Driving*): what a character seated in a driver's
+    // seat asks of its vehicle, the shares of `sim.input`. Bound by the driving mode's layer
+    // alone ([`driving_layer`]), which the window installs while its character sits there, so
+    // on foot the walking keys stay the walk's.
+    action(
+        "throttle",
+        "Drive: the engine, -1 (reverse) to 1 (full force)",
+        Group::Vehicles,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[],
+    ),
+    action(
+        "steer",
+        "Drive: the steering wheels, -1 (right) to 1 (left)",
+        Group::Vehicles,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[],
+    ),
+    action(
+        "brake",
+        "Drive: the brakes, 0 (off) to 1 (full force)",
+        Group::Vehicles,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[],
     ),
     // The HUD (`docs/design/hud.md`): feeling the weight of the magazine shows the ammunition
     // for a few seconds (`weapon.checking`, `hud.check`), and the inventory action opens and
@@ -2275,6 +2312,49 @@ impl Default for ActionMap {
     fn default() -> ActionMap {
         ActionMap::defaults()
     }
+}
+
+/// The id of the driving mode's layer: a window installs it while the character it plays
+/// sits in a driver's seat, and takes it off when it gets out (`docs/design/controls.md`,
+/// *Driving*).
+pub const DRIVING_MODE: &str = "driving";
+
+/// The driving mode's layer: the walking keys drive there. W and S the engine (reverse), A
+/// and D the steering (left is +1, as `steer` counts), Space the brakes; the pad's left stick
+/// and its south button the same. The layer's bindings sit under a pack's and the user's, so
+/// a game and a player rebind them like any other.
+pub fn driving_layer() -> Layer {
+    let mut layer = Layer::new();
+    layer.set(
+        "throttle",
+        vec![
+            Binding::scaled(Input::KeyW, 1.0),
+            Binding::scaled(Input::KeyS, -1.0),
+            Binding::scaled(Input::PadLeftStickY, 1.0),
+        ],
+    );
+    layer.set(
+        "steer",
+        vec![
+            Binding::scaled(Input::KeyA, 1.0),
+            Binding::scaled(Input::KeyD, -1.0),
+            Binding::scaled(Input::PadLeftStickX, -1.0),
+        ],
+    );
+    layer.set(
+        "brake",
+        vec![
+            Binding::scaled(Input::Space, 1.0),
+            Binding::scaled(Input::PadSouth, 1.0),
+        ],
+    );
+    layer
+}
+
+/// Puts the driving mode's layer into `map` when the character the window plays sits in a
+/// driver's seat, and takes it off when it does not ([`ActionMap::set_mode`]).
+pub fn install_driving(map: &mut ActionMap, driving: bool) {
+    map.set_mode(DRIVING_MODE, driving.then(driving_layer));
 }
 
 impl ActionMap {
