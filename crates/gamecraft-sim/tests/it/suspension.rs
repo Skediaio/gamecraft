@@ -15,8 +15,8 @@
 )]
 
 use crate::common;
-use gamecraft_math::Portable;
-use gamecraft_sim::{GRAVITY_MPS2, Sim};
+use gamecraft_math::{Portable, StateHasher};
+use gamecraft_sim::{GRAVITY_MPS2, Sim, VehicleInput};
 use gamecraft_world::{
     AntiRollBar, Body, Component, EntityDraft, EntityId, Shape, ShapeKind, Vehicle, Wheel,
 };
@@ -358,12 +358,14 @@ fn the_dampers_calm_the_bounce_as_the_quarter_car_says() {
     let second = span(&mut sim, car, 37);
     let third = span(&mut sim, car, 37);
     assert!(first > 0.002 && first < 0.01, "{first}");
-    for ratio in [second / first, third / second] {
-        assert!(
-            (ratio / 3.7e-4 - 1.0).abs() < 0.18,
-            "{first} {second} {third}: {ratio}"
-        );
-    }
+    let ratio = second / first;
+    assert!(
+        (ratio / 3.7e-4 - 1.0).abs() < 0.18,
+        "{first} {second} {third}: {ratio}"
+    );
+    // The second swing moves under a micrometre a second: that is rest, which the physics
+    // holds still, so the third has nothing left.
+    assert!(third < 1e-9, "{third}");
     assert!(((common::pos(&sim, car)[1] - before).abs()) < 0.001);
 }
 
@@ -471,4 +473,108 @@ fn an_anti_roll_bar_keeps_the_body_level_over_a_step_under_one_wheel() {
     assert_ne!(hash_free, hash_soft);
     assert_ne!(hash_free, hash_hard);
     assert_ne!(hash_soft, hash_hard);
+}
+
+/// A settled car on tyres at `pressure` kilopascals, launched at 8 m/s towards a strip 5 cm
+/// high and 20 cm long across its way: the greatest and the least upward acceleration of its
+/// body over the next two seconds, m/s^2, from its velocity as each tick leaves it.
+fn over_a_strip(pressure: f64) -> (f64, f64) {
+    let mut world = common::flat_world(GROUND);
+    common::add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [2.4, 0.05, 0.2],
+        [0.0, 0.0, 90.0],
+        0.0,
+        true,
+    );
+    let car = add_car(&mut world, "Car", [0.0, START_Y, 100.0], |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(pressure);
+        }
+    });
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(240);
+    sim.impulse_body(car, [0.0, 0.0, -MASS_KG * 8.0], [0.0; 3], None)
+        .unwrap();
+    let (mut most, mut least) = (0.0f64, 0.0f64);
+    let mut was = sim.physics().velocity(car).unwrap().linear[1];
+    for _ in 0..120 {
+        sim.step(1);
+        let now = sim.physics().velocity(car).unwrap().linear[1];
+        let acceleration = (now - was) / gamecraft_sim::DT;
+        most = most.max(acceleration);
+        least = least.min(acceleration);
+        was = now;
+    }
+    (most, least)
+}
+
+#[test]
+fn a_bump_at_speed_shakes_the_body_less_on_soft_tyres_than_on_hard() {
+    // The same strip, the same speed: a tyre at twice the pressure is nearly twice as stiff
+    // and passes more of the strip to the body.
+    let (soft_up, soft_down) = over_a_strip(DEFAULT_KPA);
+    let (hard_up, hard_down) = over_a_strip(2.0 * DEFAULT_KPA);
+    eprintln!("soft {soft_up:.2} {soft_down:.2}; hard {hard_up:.2} {hard_down:.2}");
+    assert!(soft_up > 5.0, "the strip is felt: {soft_up}");
+    // A quarter less of the push, measured; the rebound is the damper's more than the tyre's.
+    assert!(soft_up < 0.85 * hard_up, "{soft_up} vs {hard_up}");
+    assert!(
+        soft_down.abs() <= hard_down.abs(),
+        "{soft_down} vs {hard_down}"
+    );
+}
+
+/// A hash of the physics alone: every body's pose, velocity and sleeping flag, and what the
+/// wheels keep. The simulation's state hash counts the tick, so it never holds still.
+fn physics_hash(sim: &Sim) -> u64 {
+    let mut hasher = StateHasher::new();
+    sim.physics().write_state(&mut hasher);
+    hasher.finish()
+}
+
+#[test]
+fn a_car_at_rest_on_its_tyres_stays_bit_identical() {
+    let (mut sim, car) = started(0.0, DEFAULT_KPA, |_| {});
+    sim.step(600);
+    let (hash, before) = (physics_hash(&sim), sim.vehicle(car).unwrap());
+    assert!(
+        before.wheels.iter().all(|wheel| wheel.contact),
+        "{before:?}"
+    );
+    sim.step(600);
+    let after = sim.vehicle(car).unwrap();
+    assert_eq!(physics_hash(&sim), hash, "{before:?} {after:?}");
+    for (was, is) in before.wheels.iter().zip(&after.wheels) {
+        assert_eq!(is.compression_m.to_bits(), was.compression_m.to_bits());
+        assert_eq!(is.rate_mps, 0.0, "{after:?}");
+    }
+    assert_eq!(sim.physics().velocity(car).unwrap().linear, [0.0; 3]);
+    // A push is not rest: the car goes.
+    sim.impulse_body(car, [0.0, 0.0, -MASS_KG * 2.0], [0.0; 3], None)
+        .unwrap();
+    sim.step(1);
+    let going = sim.vehicle(car).unwrap();
+    assert!(going.speed_mps > 1.9 && going.speed_mps < 2.1, "{going:?}");
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+#[test]
+fn a_car_held_at_rest_on_its_tyres_takes_the_throttle_and_goes() {
+    // The engine pushes in the wheel step, after the library's step: a car held at rest must
+    // still take it.
+    let (mut sim, car) = started(0.0, DEFAULT_KPA, |_| {});
+    sim.step(240);
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            throttle: 1.0,
+            ..VehicleInput::default()
+        },
+    )
+    .unwrap();
+    sim.step(120);
+    let going = sim.vehicle(car).unwrap();
+    assert!(going.speed_mps > 2.0, "{going:?}");
 }

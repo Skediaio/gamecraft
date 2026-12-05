@@ -1313,6 +1313,10 @@ pub struct Physics {
     /// change and will be made again: it waits for the vehicle made on the new body, when
     /// that has as many wheels ([`Physics::sync_vehicle`]).
     parked: BTreeMap<EntityId, (Dynamics, Vec<f64>)>,
+    /// The vehicles that stood on all their wheels before this tick's step and were still
+    /// when it ended: where each body was, to be put back exactly by the wheel step of the
+    /// tick ([`REST_SPEED_MPS`]).
+    held: Vec<Held>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// For the tests of the simulation's fence around the terrain
@@ -1350,6 +1354,37 @@ impl fmt::Debug for Physics {
     }
 }
 
+/// A vehicle at rest: under this speed, in metres per second, and under [`REST_TURN_RAD_S`],
+/// with every wheel on the ground, its body is put back where the step found it. What the
+/// wheels give never cancels gravity to the last bit, so a body stepped forever creeps by a
+/// tenth of a nanometre a tick and its state never holds still; the creep measured on the
+/// default car is under a nanometre a second. A touch, a command or a real motion is
+/// thousands of times over these bounds and passes untouched.
+const REST_SPEED_MPS: f64 = 1e-6;
+/// The turn a body at rest may have, radians per second ([`REST_SPEED_MPS`]).
+const REST_TURN_RAD_S: f64 = 1e-5;
+
+/// A vehicle at rest over a step: its chassis, where the library had it before the step,
+/// and how far its wheels' springs were compressed.
+struct Held {
+    chassis: RigidBodyHandle,
+    pose: LibraryPose,
+    compression: Vec<f64>,
+}
+
+/// A vector's squared length.
+fn squared(v: Vector) -> f64 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+/// Whether a body is at rest by [`REST_SPEED_MPS`] and [`REST_TURN_RAD_S`].
+fn at_rest(body: &RigidBody) -> bool {
+    let linear = body.linvel();
+    let angular = body.angvel();
+    squared(linear) < REST_SPEED_MPS * REST_SPEED_MPS
+        && squared(angular) < REST_TURN_RAD_S * REST_TURN_RAD_S
+}
+
 // The library's world is not `Clone` as a whole: its pipelines hold workspace that every step
 // makes again. Everything the steps read is cloned field by field, joints and all, so a copy
 // steps exactly as its original.
@@ -1378,6 +1413,7 @@ impl Clone for Physics {
             anchor: self.anchor,
             vehicles: self.vehicles.clone(),
             parked: self.parked.clone(),
+            held: Vec::new(),
             dynamic: self.dynamic,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
@@ -1403,6 +1439,7 @@ impl Physics {
             anchor: None,
             vehicles: BTreeMap::new(),
             parked: BTreeMap::new(),
+            held: Vec::new(),
             dynamic: 0,
             #[cfg(test)]
             refuse_terrain: false,
@@ -1915,6 +1952,26 @@ impl Physics {
                 body.apply_torque_impulse(*torque, false);
             }
         }
+        // What the vehicles that stand on all their wheels and are still had before the step:
+        // those still after it are held there ([`Physics::step_vehicles`]).
+        self.held = self
+            .vehicles
+            .values()
+            .filter(|vehicle| vehicle.ticks.iter().all(|tick| tick.contact))
+            .filter_map(|vehicle| {
+                let body = self.world.bodies.get(vehicle.chassis)?;
+                at_rest(body).then(|| Held {
+                    chassis: vehicle.chassis,
+                    pose: *body.position(),
+                    compression: vehicle
+                        .state
+                        .wheels
+                        .iter()
+                        .map(|wheel| wheel.compression_m)
+                        .collect(),
+                })
+            })
+            .collect();
         self.world.step();
         for vehicle in self.vehicles.values() {
             let Some(body) = self.world.bodies.get_mut(vehicle.chassis) else {
@@ -1929,6 +1986,10 @@ impl Physics {
                 body.apply_torque_impulse(-*torque, false);
             }
         }
+        // A vehicle still after the step, that stood on all its wheels and was still before
+        // it, is at rest: the wheel step of the tick puts its body back where it was.
+        self.held
+            .retain(|held| self.world.bodies.get(held.chassis).is_some_and(at_rest));
     }
 
     /// Steps every vehicle's wheels ([`Physics::sync_vehicle`]) with the input its entity
@@ -1941,8 +2002,9 @@ impl Physics {
     /// ended: the difference from where the library lands the body under the held force is
     /// lent to it for that step. The tyres' grip of today, the rolling resistance and the
     /// drag of the air are impulses, as before. A body on its wheels is kept awake: asleep,
-    /// it would not be stepped until something touched it. Nothing in a world without a
-    /// vehicle.
+    /// it would not be stepped until something touched it; one at rest on all its wheels
+    /// ([`REST_SPEED_MPS`]) is put back where the step found it, to the bit, so that the
+    /// state holds still. Nothing in a world without a vehicle.
     pub fn step_vehicles(&mut self, inputs: &BTreeMap<EntityId, VehicleInput>) {
         if self.vehicles.is_empty() {
             return;
@@ -2166,7 +2228,41 @@ impl Physics {
             vehicle.frames = frames;
             vehicle.planes = planes;
             vehicle.ends = ends;
+            // At rest ([`Physics::step`]): the body goes back to where it was, to the bit, and
+            // its wheels keep what they had, so the state holds still.
+            // Only when what this step gave it (the tyres' grip, the engine, the brakes) leaves
+            // it at rest too.
+            if let Some(held) = self.held.iter().find(|held| held.chassis == chassis)
+                && self.world.bodies.get(chassis).is_some_and(at_rest)
+                && let Some(body) = self.world.bodies.get_mut(chassis)
+            {
+                body.set_translation(held.pose.translation, false);
+                body.set_rotation(held.pose.rotation, false);
+                body.set_linvel(Vector::ZERO, false);
+                body.set_angvel(Vector::ZERO, false);
+                for (wheel, compression) in vehicle.state.wheels.iter_mut().zip(&held.compression) {
+                    wheel.compression_m = *compression;
+                    wheel.rate_mps = 0.0;
+                }
+                // What the tick read of a tyred wheel says the same (a tyre-less wheel's sag is
+                // read from the ground each tick and is right as it is).
+                for i in 0..vehicle.ticks.len() {
+                    let tyred = vehicle
+                        .model
+                        .wheels
+                        .get(i)
+                        .is_some_and(|wheel| wheel.tyre.is_some());
+                    if let (Some(tick), Some(compression), true) =
+                        (vehicle.ticks.get_mut(i), held.compression.get(i), tyred)
+                    {
+                        tick.compression_m = *compression;
+                        tick.rate_mps = 0.0;
+                    }
+                }
+                vehicle.landing = Landing::NONE;
+            }
         }
+        self.held.clear();
         for id in gone {
             self.vehicles.remove(&id);
         }
