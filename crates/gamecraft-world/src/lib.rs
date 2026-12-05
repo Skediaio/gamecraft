@@ -91,6 +91,7 @@ pub mod held;
 pub mod held_view;
 mod instance;
 pub mod inventory;
+pub mod layers;
 pub mod limits;
 mod material;
 mod model;
@@ -127,8 +128,9 @@ pub use audio::{
 };
 pub use bake::Baked;
 pub use body::{
-    Body, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION, HitZone, HitZones, Limb,
-    PLATE_SIDE_EPSILON, Plate, PlateFacing, PlateSides, Plates,
+    Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
+    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateFacing,
+    PlateSides, Plates,
 };
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
@@ -168,6 +170,10 @@ pub use instance::ChildEdit;
 pub use inventory::{
     AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, ReloadEmpty,
     Slot, expand_pattern, is_tag,
+};
+pub use layers::{
+    Collision, DEFAULT_LAYER, EVERY_LAYER, LayerMasks, LayerTable, Layers, MAX_COLLIDES_WITH,
+    MAX_LAYER_NAME_CHARS, MAX_LAYERS, is_collision_layer,
 };
 pub use limits::is_action_name;
 pub use material::{MadeOf, Material, Wear, is_material_name};

@@ -1111,6 +1111,40 @@ const BODY_FIELDS: &[Field] = &[
         "Restitution, 0 (no bounce) to 1 (bounces back to where it fell from). Left out: 0. \
          Written only when set.",
     ),
+    field(
+        "events",
+        "boolean",
+        None,
+        "Whether a contact of its collider raises `hit` events (once a tick and a pair, on the \
+         tick a contact begins; a body resting on the ground is silent): for a breakable crate, \
+         a pane, a sensor. Left out: false. Written only when true.",
+    ),
+    field(
+        "events_above_impulse_ns",
+        "number",
+        Some("N.s"),
+        "The impulse a contact of a tick must carry for its event; a softer contact is silent. \
+         0 to 1e9. Left out: 50 (heavier than the touch of a resting body, lighter than a box of \
+         10 kg falling from a metre). Written only when set.",
+    ),
+];
+
+const COLLISION_FIELDS: &[Field] = &[
+    field(
+        "layer",
+        "string",
+        None,
+        "The collision layer its colliders are on: a name of the world's `physics.layers` \
+         (physics.set). Left out: `default`. Written only when set.",
+    ),
+    field(
+        "collides_with",
+        "[string]",
+        None,
+        "The layers its colliders collide with: names of the world's `physics.layers`. Two \
+         colliders meet only when each lets the other through. Left out: every layer. `[]`: \
+         none (a ghost). Written only when set.",
+    ),
 ];
 
 const KINDS: &[Kind] = &[
@@ -1325,7 +1359,7 @@ const KINDS: &[Kind] = &[
                   on a prefab's child, nor on an entity with children.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
-        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80}),
     },
     Kind {
         kind: "audio_zone",
@@ -1372,6 +1406,19 @@ const KINDS: &[Kind] = &[
         fields: CONTAINER_FIELDS,
         minimal: || json!({"type": "container"}),
         example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "primary", "weapon_key": 1}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4, "lootable_slot": true}], "held": "primary", "reload_from": ["mag_1"], "reload_empty": "keep", "lootable": "always", "loot_prompt": "Search", "pickup_order": ["main", "mag_1"]}),
+    },
+    Kind {
+        kind: "collision",
+        summary: "On which collision layer the entity's colliders are and which layers they \
+                  collide with: read for a rigid body (its `shape`, or its `model`'s bounding \
+                  box), a solid `shape` or `model`, and the capsule of a `character`. The names \
+                  are layers of the world's `physics.layers` (physics.set). Two colliders meet \
+                  only when each lets the other through; without the component an entity is on \
+                  `default` and collides with every layer. Queries take the same names in \
+                  `layers`.",
+        fields: COLLISION_FIELDS,
+        minimal: || json!({"type": "collision"}),
+        example: || json!({"type": "collision", "layer": "props", "collides_with": ["default", "fx"]}),
     },
 ];
 

@@ -3125,6 +3125,8 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
             mass_kg: Some(50.0),
             friction: Some(0.7),
             restitution: Some(0.1),
+            events: false,
+            events_above_impulse_ns: None,
         },
     )?;
     let mut rng = Rng::new(BODIES_SEED ^ 0xB0D1_B0D1_B0D1_B0D1);

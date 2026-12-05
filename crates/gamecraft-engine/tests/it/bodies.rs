@@ -88,6 +88,8 @@ fn body_add_and_body_remove_are_edits_of_the_document() {
     assert_eq!(
         e.body(),
         Some(&Body {
+            events: false,
+            events_above_impulse_ns: None,
             mass_kg: Some(20.0),
             friction: Some(0.6),
             restitution: Some(0.1),

@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 16] = [
+pub(crate) const WORLD_KEYS: [&str; 17] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -40,6 +40,7 @@ pub(crate) const WORLD_KEYS: [&str; 16] = [
     "timers",
     "materials",
     "audio_environment",
+    "physics",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -221,6 +222,11 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     // keeps its file.
     if let Some(audio) = &world.audio_environment {
         map.insert("audio_environment".into(), to(serde_json::to_value(audio))?);
+    }
+    // The collision layers are written only where the world names some, so a world without
+    // keeps its file.
+    if let Some(layers) = &world.physics {
+        map.insert("physics".into(), to(serde_json::to_value(layers))?);
     }
     Ok(map)
 }

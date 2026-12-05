@@ -42,9 +42,9 @@ fn refused(components: Vec<Component>) -> String {
 fn a_body_is_read_and_written_like_every_component() {
     assert_eq!(Component::Body(Body::default()).kind(), "body");
     assert!(Component::KINDS.contains(&"body"));
-    // The sixteen of M0, then material, hit zones, plates, body, audio_zone, weapons, and the
-    // inventory's item, magazine and container.
-    assert_eq!(Component::KINDS.len(), 25);
+    // The sixteen of M0, then material, hit zones, plates, body, audio_zone, weapons, the
+    // inventory's item, magazine and container, and the collision layers.
+    assert_eq!(Component::KINDS.len(), 26);
     // The component alone, with everything left out: a mass of 500 kg for a box of 1 m.
     let json = serde_json::to_string(&Component::Body(Body::default())).unwrap();
     assert_eq!(json, r#"{"type":"body"}"#);
@@ -54,6 +54,8 @@ fn a_body_is_read_and_written_like_every_component() {
     assert_eq!(
         full,
         Component::Body(Body {
+            events: false,
+            events_above_impulse_ns: None,
             mass_kg: Some(20.0),
             friction: Some(0.7),
             restitution: Some(0.25),
@@ -154,6 +156,8 @@ fn bad_values_name_the_field_and_the_range() {
                 crate_world(vec![
                     shape(ShapeKind::Box),
                     Component::Body(Body {
+                        events: false,
+                        events_above_impulse_ns: None,
                         mass_kg: mass,
                         friction,
                         restitution,
@@ -287,6 +291,8 @@ fn a_body_round_trips_through_the_file_and_belongs_to_its_entity() {
             components: vec![
                 shape(ShapeKind::Cylinder),
                 Component::Body(Body {
+                    events: false,
+                    events_above_impulse_ns: None,
                     mass_kg: Some(120.0),
                     friction: Some(0.8),
                     restitution: None,
@@ -309,6 +315,8 @@ fn a_body_round_trips_through_the_file_and_belongs_to_its_entity() {
     assert_eq!(
         e.body(),
         Some(&Body {
+            events: false,
+            events_above_impulse_ns: None,
             mass_kg: Some(120.0),
             friction: Some(0.8),
             restitution: None,

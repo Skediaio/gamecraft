@@ -4,9 +4,9 @@ use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
-    AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
-    HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape,
-    ShapeCollider, Water, Weapons, WorldError, Zone,
+    AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Health,
+    HitZone, HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale,
+    Shape, ShapeCollider, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -359,6 +359,15 @@ impl Entity {
     pub fn audio_zone(&self) -> Option<&AudioZone> {
         self.components.iter().find_map(|c| match c {
             Component::AudioZone(z) => Some(z),
+            _ => None,
+        })
+    }
+
+    /// The `collision` component, if any: the layer of the entity's colliders and what they
+    /// collide with ([`crate::layers`]).
+    pub fn collision(&self) -> Option<&Collision> {
+        self.components.iter().find_map(|c| match c {
+            Component::Collision(c) => Some(c),
             _ => None,
         })
     }

@@ -6,6 +6,7 @@ use crate::error::Ctx;
 use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
+use crate::layers::{self, Layers};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFABS};
 use crate::material::{Material, unknown_material};
 use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
@@ -107,6 +108,10 @@ pub struct World {
     /// HDR mix (`audio_environment`, `docs/design/sound.md`, *Zones*). `None`: the defaults,
     /// and the file writes none.
     pub audio_environment: Option<AudioEnvironment>,
+    /// The collision layers of the world ([`crate::layers`]): up to 16 names, `default`
+    /// always among them, that a body's, a solid shape's and a character's `layer` and
+    /// `collides_with` name. `None`: only `default`, as every world had.
+    pub physics: Option<Layers>,
     /// The materials of the world, by name: what its surfaces are made of where a projectile
     /// meets them, and how hard each is to go through ([`crate::material`]). Named by a
     /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
@@ -218,6 +223,10 @@ pub struct Document {
     /// it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_environment: Option<AudioEnvironment>,
+    /// Absent when the world names no layer besides `default`, so it writes the text it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<Layers>,
 }
 
 /// The format version of a document that does not say it: the first version.
@@ -439,6 +448,7 @@ impl World {
             scripts: Vec::new(),
             sound: None,
             audio_environment: None,
+            physics: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             entities: EntityMap::default(),
@@ -1302,10 +1312,12 @@ impl World {
 
     /// Checks every invariant of the document and reports the first violation, naming the
     /// entity (if any), the field, the value and what is allowed: the world name, the
-    /// terrain, the environment, the view, the sound, the entity count, `next_entity_id`,
-    /// every entity (in id order) with its components, the scenario: variables, objectives,
-    /// timers and triggers, and the materials: each one's fields, and that every surface that
-    /// names one (a `material` component, the terrain) names one that exists.
+    /// terrain, the environment, the view, the sound, the collision layers (`physics.layers`)
+    /// and that the `layer` and `collides_with` of every body, solid shape and character name
+    /// layers the world has, the entity count, `next_entity_id`, every entity (in id order)
+    /// with its components, the scenario: variables, objectives, timers and triggers, and the
+    /// materials: each one's fields, and that every surface that names one (a `material`
+    /// component, the terrain) names one that exists.
     pub fn validate(&self) -> Result<(), WorldError> {
         self.check(None).map(drop)
     }
@@ -1358,8 +1370,10 @@ impl World {
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
         // A material that came, went or changed can leave any entity's reference dangling.
+        // The layers too: another table gives every named layer another bit.
         if self.prefabs != before.prefabs
             || self.materials != before.materials
+            || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
         {
             return None;
@@ -1424,6 +1438,11 @@ impl World {
         if let Some(audio) = &self.audio_environment {
             audio.validate(Ctx::WORLD)?;
         }
+        if let Some(layers) = &self.physics
+            && before.is_none_or(|b| b.physics.as_ref() != Some(layers))
+        {
+            layers.validate(Ctx::WORLD)?;
+        }
         if self.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
                 count: self.entities.len(),
@@ -1483,6 +1502,10 @@ impl World {
                     }
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                layers::check_entity_layers(
+                    self,
+                    keys.iter().filter_map(|key| self.entities.get(*key)),
+                )?;
                 keys.len()
             }
             None => {
@@ -1493,6 +1516,7 @@ impl World {
                     }
                 }
                 self.check_bodies(self.entities.values())?;
+                layers::check_entity_layers(self, self.entities.values())?;
                 self.entities.len()
             }
         };
@@ -1802,6 +1826,7 @@ impl World {
             materials: self.materials.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
+            physics: self.physics.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1961,6 +1986,7 @@ impl World {
             materials: document.materials,
             sound: document.sound,
             audio_environment: document.audio_environment,
+            physics: document.physics,
             entities,
             next_entity_id,
             model_bounds: BTreeMap::new(),
