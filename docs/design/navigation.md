@@ -343,9 +343,9 @@ A link whose end lies in another tile lands in that tile: the search finds the p
 on the way, the same snapping, so a ladder may stand on a border.
 
 **Searched.** A link is a portal of no width in the A\* (`path::beside`): crossed only by an
-agent whose `can` names its kind, at the cost of the walk to where it starts and of its
-length (over the ground plane and its height) times `COST_DROP` 2, `COST_LADDER` 3 or
-`COST_VAULT` 2, in metres of walking. So a
+agent whose `can` names its kind, at the cost of its length (over the ground plane and its
+height) times `COST_DROP` 2, `COST_LADDER` 3 or `COST_VAULT` 2, in metres of walking; a door's
+link also costs the walk to where it starts (`path::costs_the_walk`). So a
 ledge is taken when walking round costs more, a ladder when nothing else goes up, and a
 character that cannot cross takes the long way or has no way (`nav.path` says `reason`). The
 funnel runs per stretch of walking between two links: both points of a link are corners of
@@ -423,8 +423,10 @@ both sides of a door*). Each way is placed by the tile its start lies in, so a d
 tile's border gives the tile before it one way and the tile behind it the other. The kind is
 not one a character *can* cross (`Can` never lists it, `nav_link.kind` and `character.can`
 refuse it): a path takes a door when the planner's `opens` predicate says so for the door it
-names, at `COST_DOOR` 2 m of walking; the engine's planner passes *not locked*. So a patrol's way runs through a closed, unlocked door, and a
-locked door is planned around or has no way (`gm.order` says which).
+names, at `COST_DOOR` 2 m of walking besides the walk to where its link starts (several doors
+in one wall join the same two polygons: the nearer is taken); the engine's planner passes
+*not locked*. So a patrol's way runs through a closed, unlocked door, and a locked door is
+planned around or has no way (`gm.order` says which).
 
 **Walked.** The link starts at the corner *before* the door. There the behaviour turns to the
 door, asks it open (`door_move`) and waits, facing it, until the swing has turned 70 % of its
@@ -454,6 +456,12 @@ the events and a patrol through a locked and an unlocked gate, natively and in t
   double door: two leaves are two doors.
 - A thin solid that is no door (a plank of 4 cm) still hides from the raster between two column
   centres; only a door's panel takes the columns it crosses.
+- A drop's, a ladder's and a vault's link is costed by its length alone, without the walk to
+  where it starts (a door's link counts that walk): of two such links joining the same two
+  polygons the first on the mesh wins, whichever is nearer. Counting the walk for every kind
+  moves the pinned paths (the `steer-offmesh` walker would jump down at the nearest ledge
+  instead of the shortest link; found 2026-12-05 through the doors), so it is a change to
+  make on purpose, with the pins.
 - The cost of a way over a tile border is the walk to the middle of what may be crossed there,
   and a border of two 32 m tiles is often one wide opening: a path whose way over it lies near
   the border's end looks longer to the search than it is, so a door a metre over the border

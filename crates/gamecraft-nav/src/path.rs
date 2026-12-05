@@ -15,8 +15,8 @@
 //!
 //! An **off-mesh link** (`docs/design/navigation.md`, *Off-mesh links*) is a one-way portal of
 //! no width from the rectangle it starts in to the one it lands on: the search crosses it for
-//! the walk to where it starts and the kind's cost, its length times a factor ([`link_cost`]),
-//! when the agent `can`; the funnel
+//! the kind's cost, its length times a factor ([`link_cost`]), when the agent `can`, and for a
+//! door also the walk to where it starts ([`costs_the_walk`]); the funnel
 //! runs over each stretch of walking between two links, so the path goes through both points of
 //! a link and cuts no corner across it. The landing of a link that lies in another tile is
 //! found there when the search asks for that tile.
@@ -56,6 +56,15 @@ pub fn link_cost(kind: LinkKind) -> f64 {
         LinkKind::Vault => COST_VAULT,
         LinkKind::Door => COST_DOOR,
     }
+}
+
+/// Whether a link of `kind` costs the walk to where it starts, besides its length times
+/// [`link_cost`]. A door's does: doors often come several in one wall, joining the same two
+/// polygons with links as long as each other, and the shorter link is not the nearer door. A
+/// drop's, a ladder's and a vault's is costed by its length alone, as their pinned paths are
+/// (`docs/design/navigation.md`, *What is not here yet*).
+pub fn costs_the_walk(kind: LinkKind) -> bool {
+    matches!(kind, LinkKind::Door)
 }
 
 /// A portal over a border of a tile: the rectangle on this side, the one beyond, and the
@@ -918,13 +927,18 @@ pub fn find_path_opening(
         let next = search.beside(current.node);
         for (there, portal, link) in next {
             let mid = ((portal.p.x + portal.q.x) / 2, (portal.p.z + portal.q.z) / 2);
-            // A link costs the walk to where it starts and its length (heights included) times
-            // its kind's factor; a portal costs the walk from the last one to its middle.
+            // A door's link costs the walk to where it starts besides its length (heights
+            // included) times its kind's factor ([`costs_the_walk`]); the other links their
+            // length alone; a portal the walk from the last one to its middle.
             let g = current.g
                 + match link {
                     Some(use_) => {
-                        distance(here, (portal.p.x, portal.p.z))
-                            + link_length(&portal.p, &portal.q) * link_cost(use_.kind)
+                        let walk = if costs_the_walk(use_.kind) {
+                            distance(here, (portal.p.x, portal.p.z))
+                        } else {
+                            0.0
+                        };
+                        walk + link_length(&portal.p, &portal.q) * link_cost(use_.kind)
                     }
                     None => distance(here, mid),
                 };
