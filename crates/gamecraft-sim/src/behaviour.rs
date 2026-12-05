@@ -57,7 +57,11 @@
 //! the solid in the way, stays down [`ai::HIDE_S`], steps to its peek point and fires for
 //! [`ai::PEEK_S`], and goes back down; from a stress of [`ai::SUPPRESSED_AT`] it stays down.
 //! It fights from where it stands whenever it sees its enemy from the cover or the peek
-//! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`].
+//! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`]. Hidden in
+//! vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
+//! enemy is within `concealed_fire_range_m` or engages it, and is not drawn out by a shot it
+//! hears or by an enemy it still knows but cannot see; once what it knew of it has faded it
+//! searches as anyone does.
 //!
 //! A member of a team, a `team` component that lists it ([`crate::teams`], `docs/design/ai.md`,
 //! *Teams*), is one of a squad before it is on its own. Out of contact a follower keeps its
@@ -82,6 +86,14 @@
 //! team). The state with its data ([`BrainState`]) is kept and hashed as it always was, so a
 //! world whose behaviours run the engine's own graph hashes to the bit as it did; a behaviour
 //! on a pack's graph has what its machine keeps hashed under its own mark ([`HASH_MARK_GRAPHS`]).
+//!
+//! A **patrol** with the numbers has a mode from its alertness ([`crate::patrol`]): calm it
+//! walks its route as before; wary it walks slowly, pauses at the corners of its route and
+//! looks towards the last shot it heard or the enemy it last knew (a shot it hears makes it
+//! wary, where a behaviour without the numbers searches towards it); alert it leaves its
+//! route to search the last place it knew an enemy, or heard a shot, and returns. A behaviour
+//! hidden in vegetation ([`InCover::concealed`]) holds its fire until the enemy is close
+//! (`concealed_fire_range_m`) or engages it: a shot shows the shooter.
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
@@ -98,6 +110,7 @@ use crate::ai::{self, Ai, CoverPhase, InCover, Knowledge};
 use crate::combat::cone_offset;
 use crate::cover::{self, CoverAsk, Threat};
 use crate::index::SpatialIndex;
+use crate::patrol;
 use crate::perception::{self, effective_range_m, sees, sight_of};
 use crate::solid::Solids;
 use crate::steer::Steer;
@@ -994,10 +1007,32 @@ impl Mind<'_> {
         out
     }
 
+    /// Whether the enemy `t` engages the character: it fired within the time a shot shows
+    /// its shooter ([`perception::REVEAL_S`]), holds its trigger now, or a round just missed
+    /// the character close (`stress`, whoever fired it). What makes a behaviour hidden in
+    /// vegetation fire back.
+    fn engaged_by(&self, t: &Entity, stress: f64) -> bool {
+        self.revealed
+            .get(&t.id)
+            .is_some_and(|until| *until > self.tick)
+            || self.inputs.get(&t.id).is_some_and(|i| i.fire)
+            || stress > 0.0
+    }
+
+    /// Whether a behaviour hidden in vegetation (`concealed`) fires at `t` it sees in range:
+    /// only when the enemy is within the behaviour's `concealed_fire_range_m` or engages it
+    /// ([`Mind::engaged_by`]); from cover it fires as it always did.
+    fn fires_from(&self, t: &Entity, concealed: bool, stress: f64) -> bool {
+        !concealed
+            || horizontal(self.me.position, t.position) <= self.behaviour.concealed_fire_range_m
+            || self.engaged_by(t, stress)
+    }
+
     /// Fights from cover ([`crate::cover`]): chooses, keeps or drops a cover and gives the
     /// input of its phase and whether it steers on the mesh; `None` when it has no threat to
     /// hide from, and then it has no cover. Its enemy, when it sees one, is fought from where
-    /// it stands at the cover or at the peek point.
+    /// it stands at the cover or at the peek point; hidden in vegetation, it holds its fire
+    /// until the enemy is close or engages it.
     fn take_cover(
         &self,
         brain: &mut Brain,
@@ -1030,12 +1065,15 @@ impl Mind<'_> {
             ai.cover_eval_in = ai.cover_eval_in.saturating_sub(1);
         }
         let stress = ai.stress;
+        let concealed = ai.cover.is_some_and(|c| c.concealed());
         let mut c = ai.cover?;
         let face = yaw_towards(self.me.position, first.point).unwrap_or(self.me.rotation_y_deg);
         let at = |p: [f64; 3], within: f64| horizontal(self.me.position, p) <= within;
         let engaging = matches!(brain.state, BrainState::Engage { .. });
         let fight = |t: &Entity| {
-            let fire = engaging && horizontal(self.me.position, t.position) <= b.engage_range_m;
+            let fire = engaging
+                && horizontal(self.me.position, t.position) <= b.engage_range_m
+                && self.fires_from(t, concealed, stress);
             self.aim(t, fire, error_mrad)
         };
         let hide_s = ai::HIDE_S * time_factor;
@@ -1094,7 +1132,8 @@ impl Mind<'_> {
                 let left = left_s - DT;
                 let phase = if left > 0.0 {
                     CoverPhase::Hide { left_s: left }
-                } else if stress < ai::SUPPRESSED_AT && c.at.peek.is_some() {
+                } else if stress < ai::SUPPRESSED_AT && c.at.peek.is_some() && !concealed {
+                    // Concealed, it does not step out of the leaves to peek: it waits.
                     CoverPhase::Peek { left_s: ai::PEEK_S }
                 } else {
                     CoverPhase::Hide { left_s: hide_s }
@@ -1126,7 +1165,7 @@ impl Mind<'_> {
     /// behaviour's cover ([`ai::keep_or_switch`]).
     fn choose_cover(&self, ai: &mut Ai, threats: &[Threat]) {
         let found = self.cover_candidates(threats, ai.cover);
-        ai.cover = ai::keep_or_switch(ai.cover, &found);
+        ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
     }
 
     /// The cover query ([`crate::cover::evaluate`]) for this character against `threats`,
@@ -1152,12 +1191,14 @@ impl Mind<'_> {
             search_m: self.behaviour.cover_search_m,
             threats,
             friends: &friends,
+            concealment_weight: self.behaviour.concealment_weight,
         };
         cover::evaluate(
             self.world,
             self.heights,
             Some(self.index),
             self.solids,
+            self.plants,
             &ask,
         )
     }
@@ -1188,7 +1229,7 @@ impl Mind<'_> {
             }) {
                 ai.cover = Some(moving_to(*c));
             } else {
-                ai.cover = ai::keep_or_switch(ai.cover, &found);
+                ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
             }
             return;
         }
@@ -1216,7 +1257,7 @@ impl Mind<'_> {
                 .find(|c| reachable(c) && horizontal(here, c.point) > ai::COVER_ARRIVE_M)
             {
                 Some(c) => Some(moving_to(*c)),
-                None => ai::keep_or_switch(ai.cover, &found),
+                None => ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight),
             },
         };
         // A cover kept from before the bound is walked to again from the start.
@@ -1253,8 +1294,15 @@ impl Mind<'_> {
             (moving, taking)
         });
         let engaging = matches!(brain.state, BrainState::Engage { .. });
+        let stress = brain.ai.as_ref().map_or(0.0, |a| a.stress);
+        let concealed = brain
+            .ai
+            .as_ref()
+            .is_some_and(|a| a.cover.is_some_and(|c| c.concealed()));
         let fight = |t: &Entity| {
-            let fire = engaging && horizontal(self.me.position, t.position) <= b.engage_range_m;
+            let fire = engaging
+                && horizontal(self.me.position, t.position) <= b.engage_range_m
+                && self.fires_from(t, concealed, stress);
             self.aim(t, fire, error_mrad)
         };
         let face = |threat: Option<[f64; 3]>| {
@@ -1355,6 +1403,23 @@ impl Mind<'_> {
         c.phase = phase;
         ai.cover = Some(c);
         (input, steering)
+    }
+
+    /// Whether a patrol on its route stands this tick to look, and which way (`Some(None)`
+    /// keeps its facing): a wary one (`wary`) pausing at a corner or on hearing a shot
+    /// ([`crate::patrol::Patrol::pause`]); `None` without the numbers or when it walks on.
+    fn patrol_pause(&self, brain: &mut Brain, wary: bool) -> Option<Option<f64>> {
+        let home = self.home(brain);
+        let ai = brain.ai.as_mut()?;
+        let look_at = ai.patrol.looks_at(ai);
+        ai.patrol.pause(
+            self.behaviour,
+            wary,
+            self.me.position,
+            home,
+            brain.waypoint,
+            look_at,
+        )
     }
 
     fn eye(&self) -> [f64; 3] {
@@ -1839,9 +1904,13 @@ impl Mind<'_> {
             reaction_s,
             brain.last_seen,
         );
+        // The leaves and a patrol's alertness rule what the graph chose for a behaviour with
+        // the numbers ([`Mind::kept_or_left`]); any other behaviour does what the graph says.
+        brain.state = self.kept_or_left(brain, before, brain.state);
         // What it knows and feels follows from this tick: its aim settles on the enemy it keeps
         // reacting to (a lost one starts it over) and its alertness from its knowledge, its
-        // stress, a shot heard and its state.
+        // stress, a shot heard and its state. Before the input, which may end a return.
+        let mut patrol_wary = false;
         if let Some(ai) = brain.ai.as_mut() {
             match enemy {
                 Some(t) if ai.aim_target == Some(t.id) => {
@@ -1855,10 +1924,33 @@ impl Mind<'_> {
             ai.alertness = ai::alertness_of(
                 ai.best_known(),
                 ai.stress,
-                self.heard.is_some(),
+                self.heard.is_some() || ai.patrol.noise.is_some(),
                 brain.state,
                 b.alertness,
             );
+            // A patrol on its route with the numbers: its mode from its alertness
+            // ([`patrol`]). Alert, it leaves the route for the last place it knew an enemy or
+            // heard a shot, once per place; wary, it walks slowly and pauses at the corners.
+            if patrol::on_the_route(true, b.mode, brain.state) {
+                let mode = ai.patrol.mode(ai, b);
+                patrol_wary = mode == patrol::PatrolMode::Wary;
+                if mode == patrol::PatrolMode::Alert {
+                    match ai.patrol.leaves(ai) {
+                        Some([x, _, z]) => {
+                            brain.state = BrainState::Search {
+                                point: [x, z],
+                                left_s: b.search_s,
+                            };
+                            ai.patrol.searched = Some([x, 0.0, z]);
+                            ai.patrol.pause_s = 0.0;
+                            // The machine with it, so its next step starts from the search.
+                            brain.graph.enter(Doing::Search);
+                        }
+                        None => patrol_wary = true,
+                    }
+                }
+                ai.patrol.tick(mode == patrol::PatrolMode::Calm);
+            }
         }
         // Out of contact, a follower (not reacting to an enemy) keeps its place in the file.
         let follow = match &team {
@@ -1967,16 +2059,34 @@ impl Mind<'_> {
                         }
                     }
                     BrainState::Patrol => {
-                        // A patrol that walks its route over the mesh gives way too ([`avoid`]).
-                        if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
-                            return self.follow(brain, walk);
+                        // Wary, it stands at a corner (or on hearing a shot) and looks
+                        // towards what it noticed; it walks on slowly when it does not.
+                        if let Some(look) = self.patrol_pause(brain, patrol_wary) {
+                            let yaw = look.unwrap_or(self.me.rotation_y_deg);
+                            (self.stand(yaw), false, None, None)
+                        } else {
+                            // A patrol that walks its route over the mesh gives way too
+                            // ([`avoid`]).
+                            if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
+                                let mut decision = self.follow(brain, walk);
+                                if patrol_wary && decision.link.is_none() {
+                                    patrol::slow(&mut decision.input, b);
+                                }
+                                return decision;
+                            }
+                            let mut target = self.home(brain);
+                            if horizontal(self.me.position, target) <= ARRIVE_M
+                                && !b.route.is_empty()
+                            {
+                                brain.waypoint = (brain.waypoint + 1) % b.route.len();
+                                target = self.home(brain);
+                            }
+                            let mut input = self.go(target, false);
+                            if patrol_wary {
+                                patrol::slow(&mut input, b);
+                            }
+                            (input, false, None, None)
                         }
-                        let mut target = self.home(brain);
-                        if horizontal(self.me.position, target) <= ARRIVE_M && !b.route.is_empty() {
-                            brain.waypoint = (brain.waypoint + 1) % b.route.len();
-                            target = self.home(brain);
-                        }
-                        (self.go(target, false), false, None, None)
                     }
                     BrainState::Guard => {
                         if horizontal(self.me.position, brain.post) > ARRIVE_M {
@@ -1996,6 +2106,68 @@ impl Mind<'_> {
             closes_on,
             link,
             problems,
+        }
+    }
+
+    /// What the graph chose (`after`) for a behaviour with the numbers, as the leaves and a
+    /// patrol's alertness rule it; any other behaviour gets `after` as it is. Hidden in
+    /// vegetation it does not follow the graph into a search: it keeps what it did, or
+    /// engages what it knows once its reaction time is over. A patrol on its route does not
+    /// go to search a shot it hears: it remembers where ([`crate::patrol`]) and walks on,
+    /// wary. A patrol with the numbers that lost an enemy it saw goes to search where it
+    /// last knew it only while alert, once per place, and otherwise returns to its route.
+    /// Where this rules otherwise, the machine is put back in the state of what the brain
+    /// does, so its next step starts from there.
+    fn kept_or_left(&self, brain: &mut Brain, before: BrainState, after: BrainState) -> BrainState {
+        let b = self.behaviour;
+        let lost = matches!(before, BrainState::Alert { .. } | BrainState::Engage { .. });
+        let kept = brain.ai.as_mut().and_then(|ai| {
+            if ai.cover.is_some_and(|c| c.concealed()) && (!lost || ai.knows_unseen()) {
+                // It stays hidden: what it knew fades over `calm_s`; its reaction time over,
+                // it engages what it knows, from the leaves.
+                match before {
+                    BrainState::Alert { target, wait_s }
+                        if wait_s <= 0.0 && ai.knows(target) > 0.0 =>
+                    {
+                        Some(BrainState::Engage { target })
+                    }
+                    _ => Some(before),
+                }
+            } else if patrol::on_the_route(true, b.mode, before)
+                && matches!(after, BrainState::Search { .. })
+            {
+                if let Some(at) = self.heard {
+                    ai.patrol.hears(b, at);
+                }
+                Some(BrainState::Patrol)
+            } else if lost
+                && patrol::of_a_route(true, b.mode)
+                && matches!(after, BrainState::Search { .. })
+            {
+                if ai.patrol.mode(ai, b) == patrol::PatrolMode::Alert
+                    && let Some([x, _, z]) = ai.patrol.leaves(ai)
+                {
+                    ai.patrol.searched = Some([x, 0.0, z]);
+                    ai.patrol.pause_s = 0.0;
+                    Some(BrainState::Search {
+                        point: [x, z],
+                        left_s: b.search_s,
+                    })
+                } else {
+                    Some(BrainState::Return)
+                }
+            } else {
+                None
+            }
+        });
+        match kept {
+            Some(state) => {
+                if state.doing() != after.doing() {
+                    brain.graph.enter(state.doing());
+                }
+                state
+            }
+            None => after,
         }
     }
 

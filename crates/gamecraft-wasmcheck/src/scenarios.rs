@@ -4949,6 +4949,226 @@ pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Concealment as cover and a patrol's alertness (`docs/design/ai.md`, *Concealment* and *A
+/// patrol and its alertness*): a red patrol 100 m east and 120 m north of the origin walking
+/// north and south (behind every blue soldier's back), a gun on a post that fires east at tick
+/// 20, a red guard at the origin with a 10 m search for cover and a bush 3 m east of it, a
+/// second red guard 20 m west of it with nothing to hide behind, and a blue soldier 60 m north
+/// of each that sees well but never reacts. The hash every 30 ticks for 15 s; at tick 60 the
+/// patrol's mode, the shot it remembers and the seconds left of its pause (wary, on its
+/// route, or the scenario stops); at tick 300 the
+/// cover of the first guard (hidden in the bush, concealed, or it stops); at tick 660 the
+/// patrol's mode again (calm); at the end the best the blue soldier north of the bush ever
+/// knew of the guard in it (never a quarter, or it stops) and the tick the other blue soldier
+/// first reacted to the guard in the open (never, and it stops).
+pub fn ai_vegetation(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("ai-vegetation", 23));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let tough = json!({"type": "health", "max": 1000000, "current": 1000000});
+    let watcher = json!({"type": "behaviour", "mode": "guard", "team": "blue", "spot_time_s": 30,
+                         "reaction_s": 100, "calm_s": 10});
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gun", "at": [100, -140], "components": [
+            {"type": "launcher", "sound_range_m": 30}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Patrol", "at": [100, -120], "components": [
+            {"type": "character"}, tough.clone(),
+            {"type": "behaviour", "mode": "patrol", "team": "red", "route": [[100, -120], [100, -130]],
+             "spot_time_s": 1, "wary_s": 10},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Bush", "at": [3, 0], "components": [
+            {"type": "plant", "species": "cornus-alba"}]}),
+    )?;
+    for (name, x, calm_s) in [("Hider", 0.0, 60), ("Exposed", -20.0, 30)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, 0], "components": [
+                {"type": "character"}, tough.clone(),
+                {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0,
+                 "spot_time_s": 0.5, "cover_search_m": 10, "calm_s": calm_s},
+                {"type": "tags", "tags": ["team:red"]}]}),
+        )?;
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Blue {name}"), "at": [x, -60], "rotation_y_deg": 180,
+                    "components": [
+                        {"type": "character"}, tough.clone(), watcher.clone(),
+                        {"type": "tags", "tags": ["team:blue"]}]}),
+        )?;
+    }
+    let id = |session: &Session, name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let hider = id(&session, "Hider")?;
+    let exposed = id(&session, "Exposed")?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    // What `who` knows of the entity `of`, 0 without an entry for it.
+    let known = |play: &mut Session, who: &str, of: u64| -> Result<f64, String> {
+        let v = run(play, "ai.inspect", &json!({"entity": who}))?;
+        Ok(v.get("knowledge")
+            .and_then(Value::as_array)
+            .and_then(|known| {
+                known
+                    .iter()
+                    .find(|k| k.get("entity").and_then(Value::as_u64) == Some(of))
+            })
+            .and_then(|k| k.get("knowledge"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0))
+    };
+    // Three decimals of a number, as text.
+    let millis = |v: f64| format!("{:.3}", (v * 1000.0).round() / 1000.0);
+    let mut best_known: f64 = 0.0;
+    let mut reacted = None;
+    for step in 1..=30_u64 {
+        if step == 1 {
+            run(&mut play, "sim.step", &json!({"ticks": 20}))?;
+            run(
+                &mut play,
+                "sim.fire",
+                &json!({"entity": "Gun", "yaw_deg": -90}),
+            )?;
+            run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        } else {
+            run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        }
+        let tick = step * 30;
+        checkpoint(&play, hashes)?;
+        best_known = best_known.max(known(&mut play, "Blue Hider", hider)?);
+        if reacted.is_none() && known(&mut play, "Blue Exposed", exposed)? >= 0.25 {
+            reacted = Some(tick);
+        }
+        if tick == 60 || tick == 660 {
+            let v = run(&mut play, "ai.inspect", &json!({"entity": "Patrol"}))?;
+            let patrol = v
+                .get("patrol")
+                .cloned()
+                .ok_or_else(|| "the patrol reports no patrol state".to_owned())?;
+            let mode = patrol
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let state = v
+                .get("state")
+                .and_then(|s| s.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let wanted = if tick == 60 { "wary" } else { "calm" };
+            if mode != wanted || state != "patrol" {
+                return Err(format!(
+                    "tick {tick}: the patrol is {state}, {mode}, not {wanted} on its route: {patrol}"
+                ));
+            }
+            hashes.push((format!("patrol mode at tick {tick}"), hash_text(&mode)));
+            if tick == 60 {
+                let noise = patrol
+                    .get("noise")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "tick 60: the patrol remembers no shot".to_owned())?;
+                let at: Vec<String> = noise.iter().filter_map(Value::as_f64).map(millis).collect();
+                let pause = patrol
+                    .get("pause_left_s")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                hashes.push((
+                    "patrol's shot at tick 60".to_owned(),
+                    hash_text(&at.join(",")),
+                ));
+                hashes.push((
+                    "patrol pause left at tick 60".to_owned(),
+                    hash_text(&millis(pause)),
+                ));
+            }
+        }
+        if tick == 300 {
+            let v = run(&mut play, "ai.inspect", &json!({"entity": "Hider"}))?;
+            let cover = v
+                .get("cover")
+                .cloned()
+                .filter(|c| !c.is_null())
+                .ok_or_else(|| format!("tick 300: the guard chose no cover: {v}"))?;
+            let phase = cover.get("phase").and_then(Value::as_str).unwrap_or("");
+            let protection = cover
+                .get("protection")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0);
+            let concealment = cover
+                .get("concealment")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let point = cover
+                .get("point")
+                .and_then(Value::as_array)
+                .map(|p| {
+                    p.iter()
+                        .filter_map(Value::as_f64)
+                        .map(millis)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if phase != "hide" || protection > 0.0 || concealment < 0.5 {
+                return Err(format!(
+                    "tick 300: the guard is not hidden in the bush: {cover}"
+                ));
+            }
+            hashes.push((
+                "hider's cover at tick 300".to_owned(),
+                hash_text(&format!(
+                    "{phase},{},{},{}",
+                    millis(protection),
+                    millis(concealment),
+                    point.join(",")
+                )),
+            ));
+        }
+    }
+    hashes.push((
+        "blue's best knowledge of the hider".to_owned(),
+        hash_text(&millis(best_known)),
+    ));
+    hashes.push((
+        "the tick blue reacted to the exposed guard".to_owned(),
+        hash_text(&reacted.map_or_else(|| "never".to_owned(), |t| t.to_string())),
+    ));
+    if best_known >= 0.25 {
+        return Err(format!(
+            "the blue soldier north of the bush knows the hidden guard well enough to react to \
+             it: {best_known}"
+        ));
+    }
+    reacted.ok_or_else(|| "the blue soldier never reacted to the guard in the open".to_owned())?;
+    Ok(())
+}
+
 /// The seed of the vehicles scene.
 const VEHICLES_SEED: u64 = 0xbb67_ae85_84ca_a73b;
 /// Ticks of the vehicles scene: twelve seconds.

@@ -288,6 +288,9 @@ pub const AIM_ERROR_MAX_MRAD: f64 = 1000.0;
 pub const BEHAVIOUR_TIME_MAX_S: f64 = 3600.0;
 /// Farthest a `behaviour` looks around itself for cover, metres.
 pub const COVER_SEARCH_MAX_M: f64 = 100.0;
+/// Slowest pace of a wary patrol of a `behaviour`, as a share of its walking speed: the
+/// slowest pace a character can walk at (`gamecraft_sim::pace::SLOWEST`).
+pub const BEHAVIOUR_PACE_MIN: f64 = 0.25;
 /// Most members of a `team` (a squad that acts together).
 pub const TEAM_MEMBERS_MAX: usize = 32;
 /// Closest a follower of a `team` keeps behind the one in front of it, metres (two characters'

@@ -42,6 +42,13 @@ file only when it is not the default:
 | `cover_search_m` | m | 0 to 100 | 0 | How far around it looks for cover in combat; 0: it fights in the open |
 | `calm_s` | s | 0 to 3600 | 30 | How long what it knew of an enemy out of sight takes to fade |
 | `alertness` | – | `safe`, `aware`, `combat` | `safe` | The alertness it is put in and never reports below |
+| `concealment_weight` | – | 0 to 1 | 0.5 | How much the leaves of the plants count against a wall in its choice of a cover (*Concealment*); 0: it never hides in vegetation |
+| `concealed_fire_range_m` | m | 0 to 10000 | 20 | From how close to an enemy it fires out of concealment, or once the enemy engages it |
+| `wary_at` | – | `safe`, `aware`, `combat` | `aware` | The alertness from which a patrol is wary (*A patrol and its alertness*) |
+| `alert_at` | – | `wary_at` to `combat` | `combat` | The alertness from which a patrol leaves its route to search |
+| `wary_pace` | – | 0.25 to 1 | 0.5 | The pace of a wary patrol, a share of its walking speed |
+| `wary_pause_s` | s | 0 to 3600 | 2 | How long a wary patrol stands at each corner of its route, and on hearing a shot |
+| `wary_s` | s | 0 to 3600 | 15 | How long a patrol remembers a shot it heard |
 
 Two numbers of the behaviour that were already there take part, and `ai.set` sets them too:
 `reaction_s` (seconds between seeing an enemy and firing, 0.6 by default) and `aim_error_mrad`
@@ -113,10 +120,9 @@ Every tick the behaviour's alertness is **derived**, never stored as a decision:
 - and never below the `alertness` of its component: a behaviour put in `aware` by a scenario
   reports `aware` from its first tick.
 
-The level maps *from* the state machine, it does not drive it: a scenario reads it
-(`ai.inspect`) to steer a story, and it is the hook a later rule hangs on (a patrol that walks
-slower while aware, a guard that reports contact to its squad). Nothing of the sort is built
-yet (*What is not here yet*).
+The level maps *from* the state machine; one rule now hangs on it: a **patrol** follows its
+alertness (*A patrol and its alertness*), and a scenario reads it (`ai.inspect`) to steer a
+story. A guard that reports contact to its squad is not built yet (*What is not here yet*).
 
 ## Stress and near misses
 
@@ -147,6 +153,8 @@ cone around the firing solution, as it always was.
 With `cover_search_m` above 0, a behaviour in a fight (alert, engaging or searching with a
 threat known) fights from cover: it asks the simulation where to stand so that the threats it
 knows of cannot see its chest, runs there, stays down, steps out to fire and goes back down.
+Where no such cover is in reach, the leaves of the plants are the next best thing
+(*Concealment*).
 
 ### The query
 
@@ -157,17 +165,24 @@ named constants of `cover.rs`:
 1. **Candidates** (at most 64), in this order: where the character stands; eight points 0.3 m
    beyond its radius around every solid shape and solid model within the search radius (a
    box's sides and corners, eight points around a round solid), in the order of the solids'
-   ids; and two rings of 12 points at half and at all of the search radius, which find the
-   relief of the terrain. A point counts when it lies within the radius, its circle overlaps
-   no solid, and it stands on the terrain. Vegetation is no cover: a trunk hides nobody and
-   leaves only take visibility away ([`ballistics.md`](ballistics.md), *Cover in
-   vegetation*: the decision of 2026-11-28).
+   ids; for the 16 nearest plants of a species the table knows whose crown covers a standing
+   chest, the plant's own place and the point behind it, away from the first threat, just
+   clear of the leaves (`source: "plant"`; none with a `concealment_weight` of 0); and two
+   rings of 12 points at half and at all of the search radius, which find the relief of the
+   terrain. A point counts when it lies within the radius, its circle overlaps no solid, and
+   it stands on the terrain. A trunk hides nobody; the leaves hide (*Concealment*, the
+   decision of 2026-12-04, which replaces that of 2026-11-28).
 2. **Protection**: the share of the threats (the four it knows best) whose line of sight to
    the point's chest is blocked by the terrain or by any shape or model, through the spatial
-   index.
-3. **A first score**: `2 * protection - 0.5 * distance / radius - crowding`, with the
-   crowding the sum over its friends within 3 m of `1 - distance / 3`: a squad spreads out
-   over the cover it has.
+   index. **Concealment**: the mean over the threats of `1 - visibility` of the better of the
+   lines from the threat's point to the point's eyes and to its chest, through the leaves as
+   a character's sight counts them ([`ballistics.md`](ballistics.md), *Perception*); 0 with
+   no table of species, and reported whatever the weight.
+3. **A first score**: `2 * (protection + concealment_weight * concealment) - 0.5 * distance /
+   radius - crowding`, with the crowding the sum over its friends within 3 m of `1 -
+   distance / 3`: a squad spreads out over the cover it has. A wall that protects from every
+   threat scores 2; a bush that hides fully scores 1 at the default weight: hard cover
+   first, and a bush only where there is none in reach.
 4. **The way there**, for the eight best: clear at knee height (0.5 m) against the solids,
    straight or round one or two corners of the solid in the way; the distance is then the
    length of that way, and a point it cannot reach scores 10 less.
@@ -182,7 +197,9 @@ of the query is in the state hash.
 ### The cycle
 
 The behaviour asks for the best **reachable** candidate with some protection every 30 ticks
-(multiplied by the time factor), and not while it peeks. It keeps its cover unless the best
+(multiplied by the time factor), and only without one for the best that conceals
+(concealment 0.5 at least; never with a `concealment_weight` of 0); it asks so while it peeks
+neither. It keeps its cover unless the best
 new one scores 0.5 more, or the one it has lost its protection (a threat it came to know sees
 it: a shooter whose round missed it, an enemy that walked round the wall). The point it
 stands on scores best of all once it is there (no distance), which never has it move. It
@@ -203,6 +220,55 @@ From a stress of 0.6 it does not peek at all: it stays down while the rounds kee
 comes up when they stop and its stress has fallen back below (at 0.1 a second: a few seconds
 after the last near miss). It fights from where it stands whenever it sees its enemy from the
 cover or the peek point, and only walks on to the peek point while it does not.
+
+### Concealment
+
+A character whose cover protects from no threat and hides it in the leaves (concealment 0.5 at
+least; `ai.inspect` says `concealment`) is **concealed**, and acts differently:
+
+- It does not step out to peek: it waits in the leaves.
+- It holds its fire at an enemy farther than `concealed_fire_range_m`, because a shot shows
+  its shooter for two seconds (*Perception*); it fires at one within that range, and at
+  whatever engages it: an enemy revealed by its own shot, one whose trigger is held, or one
+  whose near miss stresses it.
+- A shot it hears does not send it searching, and an enemy it still knows but cannot see
+  from the leaves does not draw it out: it stays hidden while what it knew of that enemy
+  has not faded (over `calm_s`). Once it knows no enemy out of sight, it searches where it
+  last saw it, as anyone does; a guard then returns to its post.
+- Hard cover wins: in a bush, any protecting wall in reach is taken; behind a wall, it never
+  leaves for a bush.
+
+Without the numbers of concealment (all at their defaults, or a weight of 0 for the query
+and the choice) a behaviour takes cover exactly as before: a world without plants, or with
+behaviours that set none of the numbers, hashes as it did.
+
+## A patrol and its alertness
+
+A **patrol with the numbers** (any of the table above) walks its route by its alertness. Its
+**mode** is derived every tick from what it knows, what it hears and what it remembers
+(`ai.inspect`, `patrol.mode`):
+
+| Mode | When | What it does |
+|---|---|---|
+| **calm** | below `wary_at` | Walks its route at its walking speed |
+| **wary** | from `wary_at` (default `aware`): it heard a shot, knows an enemy it cannot see, or is stressed, or was put in that alertness | Walks at `wary_pace`; stands `wary_pause_s` at each corner of its route, once per corner, looking towards the enemy it knows best or the last shot it heard; turns to look at a shot the moment it hears it and stands `wary_pause_s` |
+| **alert** | from `alert_at` (default `combat`), or an enemy it reacts to without seeing it | Leaves its route to search where it last knew that enemy or heard that shot, for `search_s` counted from leaving, and returns to the corner of its route it was walking to; once per place, until it is calm again |
+
+A shot heard is remembered for `wary_s`, then forgotten. A patrol that lost sight of an enemy
+it saw leaves at once (a seen enemy is combat alertness), searches where it last knew it,
+once per place, and returns to the corner it was walking to; where before it searched the
+same place as often as it lost the enemy. What it remembers (the shot, the pause, the corner
+it paused at, the place it searched) is state of the simulation, written to the hash under its
+own mark and only while some patrol remembers something (*The hash*).
+
+The state machine chooses the state as for every behaviour
+(`design/state-machines.md`); what it chose is then ruled by the leaves and by the patrol's
+alertness for a behaviour with the numbers (`behaviour.rs`, `Mind::kept_or_left`): one hidden
+in vegetation keeps its state, a patrol on its route stays there and remembers the shot
+instead of searching it, and a patrol that lost an enemy searches once or returns. Where the
+rule decides otherwise, the machine is put back in the state of what the brain does, so a
+graph of a pack's gets the same rule. A patrol without the numbers searches towards a shot as
+it always did, and guards are not touched by any of this.
 
 ## Teams
 
@@ -276,20 +342,26 @@ found when the world is taken over, so a tick never walks the world for them.
 - **`ai.set`** sets the numbers, on the document and on the running world (rule 6): a
   character by id or name, `tag:<tag>` or a list of those (a squad in one command), and a
   character without a behaviour gets one with the defaults. The rest of the behaviour (team,
-  mode, route, ranges) stays. `graph` names the state machine it decides with (a graph of
+  mode, route, ranges) stays. The numbers of concealment and of a patrol's alertness
+  (`concealment_weight`, `concealed_fire_range_m`, `wary_at`, `alert_at`, `wary_pace`,
+  `wary_pause_s`, `wary_s`) are set the same way; `alert_at` below `wary_at` is refused,
+  naming `behaviour.alert_at`. `graph` names the state machine it decides with (a graph of
   `graph.list` with `behaviour: true`, or `behaviour` for the engine's own): whether it is
   there and can be run is said when the simulation starts, in its problems. Refused, naming
   the number, for one outside its range; refused with nothing to set.
 - **`ai.inspect`** shows what a character's behaviour is made of, the times and the aim error
   they make now, and, while playing, its state, its alertness, its stress, what it knows of
   every enemy (with who told it of it, `from`, when it did not see it itself) and the cover
-  it chose with its phase and the seconds left; `squad` is the team it is a member of, with
-  its role and rank; `graph` is the state machine it decides with: the one it names, the one
+  it chose with its phase, the seconds left, its protection and its concealment; for a
+  patrol, `patrol`: its mode, the seconds left of its pause and where the shot it remembers
+  was heard (`noise`, null without one). `squad` is the team it is a member of, with its
+  role and rank; `graph` is the state machine it decides with: the one it names, the one
   it runs or would run (`refused` says why not the one it names), and while playing its state,
   what it was fed and what it found odd. A read.
 - **`query.cover`**: the query above, best first, for a character or a point and threats
-  given as points or entities, or left out for the ones the character's behaviour knows of. A
-  read.
+  given as points or entities, or left out for the ones the character's behaviour knows of;
+  every candidate says `protection` and `concealment`, and a plant's point has `source:
+  "plant"`. The weight is the character's `concealment_weight` (0.5 for a point). A read.
 
 ## The hash
 
@@ -305,6 +377,14 @@ The teams have a mark of their own (`teams::HASH_MARK_TEAMS`), written only whil
 a member that acts: what each team knows (who told what, and since which tick) and its
 overwatch. Who told is left out of the knowledge of the mark above, so telling changes no
 hash where no team acts; a world without teams hashes as it did.
+
+The patrols have a mark of their own (`patrol::HASH_MARK_PATROL`), written only while some
+patrol remembers something: the shot it heard and for how long, the seconds left of its
+pause, the corner it last paused at and the place it last left its route to search. A patrol
+that remembers nothing writes nothing: a world hashes as it did until a patrol with the
+numbers hears a shot, pauses at a corner or leaves its route to search. So `ai-teams`, whose
+two leaders are patrols with the numbers, hashes differently from its first contact on, with
+the same states, moves and outcomes as before.
 
 The graph a behaviour decides with has a mark of its own too (`behaviour::HASH_MARK_GRAPHS`),
 written only while a behaviour runs a pack's graph: where it is in that machine and what it
@@ -324,7 +404,20 @@ already says, so every world on it hashes as it did.
   behaviour with the numbers.
 - `gamecraft-sim/src/ai.rs` (`keep_or_switch`): the best reachable candidate that protects,
   a cover kept against a better one under the margin, a move over the margin and a move from a
-  point seen into, a cover missing from the list judged by what it was chosen with.
+  point seen into, a cover missing from the list judged by what it was chosen with; cover
+  before concealment and concealment before the open, a bush never taken under a weight of 0.
+- `gamecraft-sim/tests/it/cover_plants.rs`: the query reports concealment in and behind a
+  bush and the document agrees with the running world; hard cover comes before concealment and
+  a weight of 0 gives the list of a world without plants; a guard without hard cover hides in
+  a bush where a distant enemy never gets to know it (counted over 15 s) while with a weight
+  of 0 it does; hidden, it holds its fire beyond 20 m, answers when the enemy engages it,
+  holds again, and fires within 20 m; a heard shot draws a character out of cover but not out
+  of concealment, and it goes to look once what it knew faded.
+- `gamecraft-sim/tests/it/patrol.rs` and `gamecraft-sim/src/patrol.rs`: a patrol that hears
+  a shot is wary (stands and looks, walks at its pace, pauses once at a corner, remembers
+  the shot for `wary_s`); without the numbers it searches as before; the thresholds and the
+  times are data; a patrol that lost sight of an enemy leaves its route once, searches 4 s
+  from leaving and comes back to its corner; the same run gives the same hash.
 - `gamecraft-engine/tests/it/ai_cmds.rs`: the three commands, on the document and on the
   running world, and every refusal naming its parameter.
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
@@ -352,10 +445,10 @@ already says, so every world on it hashes as it did.
   to cover where there is none.
 - **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
   (`ai.inspect` shows who told; no event yet).
-- **Alertness that changes behaviour** beyond the state machine: a slower patrol while aware,
-  reporting contact, a stance from alertness.
-- **Cover that knows vegetation** (a hedge, a fallen trunk) and **peeking by a lean**
-  ([`stance.md`](stance.md)) instead of a sidestep.
+- **Alertness that changes behaviour** beyond the patrol: reporting contact, a stance from
+  alertness.
+- **Cover that knows more of vegetation** (a hedge as a wall, a fallen trunk) and **peeking
+  by a lean** ([`stance.md`](stance.md)) instead of a sidestep.
 - **Moving on under fire**: from cover to cover, a grenade thrown back, smoke.
 - **The numbers of a pack**: a scenario or a game's data that gives a family of soldiers
   their numbers at once (a layer over the world; [`projects.md`](projects.md)).

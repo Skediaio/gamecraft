@@ -373,6 +373,17 @@ metre inside a shrub at 41 m (`exp(-2)` of the range); a metre inside at 5.5 m; 
 of 120 m: 180 m and 240 m). A simulation that was not handed the species (a `Sim` on its own)
 sees through every plant.
 
+**The leaves are cover where there is no wall** (2026-12-04, replacing the decision of
+2026-11-28 that vegetation was no cover; [`ai.md`](ai.md), *Concealment*). `query.cover` and a
+behaviour with `cover_search_m` take the place in a plant whose crown covers a standing chest,
+and the point behind it away from the threat, as candidates: their **concealment** is the mean
+over the threats of `1 - visibility` of the better of the lines to the eyes and to the chest,
+as above. A candidate scores `2 * (protection + concealment_weight * concealment)`, so a wall
+that hides scores twice what a bush that hides fully does at the default weight of 0.5: hard
+cover first, the leaves only where none is in reach. Hidden in the leaves, a character holds
+its fire beyond `concealed_fire_range_m` (20 m) because a shot shows its shooter (above), and
+is not drawn out by a shot it hears or by an enemy it still knows but cannot see.
+
 Not yet: a density of a single plant (a sparse hedge) other than its kind's; the season (a
 deciduous crown out of leaf); what the wind does to the leaves; `query.raycast`, which reports
 a hit, not the leaves along its way.

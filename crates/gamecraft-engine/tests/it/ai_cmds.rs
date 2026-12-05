@@ -501,3 +501,291 @@ fn the_examples_of_the_example_world_run() {
         ok(&mut s, c, p);
     }
 }
+
+/// A shrub of the library 2.5 m wide and tall: 4 per metre (`it/concealment.rs`).
+const BUSH: &str = "cornus-alba";
+
+#[test]
+fn ai_set_takes_the_concealment_and_patrol_numbers() {
+    let mut s = field();
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "concealment_weight": 0.8, "concealed_fire_range_m": 35,
+               "wary_at": "combat", "alert_at": "combat", "wary_pace": 0.7, "wary_pause_s": 3,
+               "wary_s": 40}),
+    );
+    let b = &answer["set"][0]["behaviour"];
+    assert_eq!(b["concealment_weight"], 0.8);
+    assert_eq!(b["concealed_fire_range_m"], 35.0);
+    assert_eq!(b["wary_at"], "combat");
+    assert_eq!(b["alert_at"], "combat");
+    assert_eq!(b["wary_pace"], 0.7);
+    assert_eq!(b["wary_pause_s"], 3.0);
+    assert_eq!(b["wary_s"], 40.0);
+    assert_eq!(b["reaction_s"], 0.5, "the rest stays");
+    // The document: what differs from the default is written, a default is not.
+    let doc = behaviour(&mut s, GUARD);
+    assert_eq!(doc["concealment_weight"], 0.8);
+    assert_eq!(doc["concealed_fire_range_m"], 35.0);
+    assert_eq!(doc["wary_at"], "combat");
+    assert!(
+        doc.get("alert_at").is_none(),
+        "combat is the default: {doc}"
+    );
+    assert_eq!(doc["wary_pace"], 0.7);
+    assert_eq!(doc["wary_pause_s"], 3.0);
+    assert_eq!(doc["wary_s"], 40.0);
+    // A threshold set at its default writes nothing.
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Patrol", "wary_at": "aware"}),
+    );
+    let doc = behaviour(&mut s, PATROL);
+    assert!(doc.get("wary_at").is_none(), "{doc}");
+    assert!(doc.get("concealment_weight").is_none(), "{doc}");
+    assert_eq!(doc["route"].as_array().unwrap().len(), 2, "kept");
+}
+
+#[test]
+fn ai_set_refuses_what_it_cannot_set_of_them_naming_it() {
+    let mut s = field();
+    for (params, needles) in [
+        (
+            json!({"entity": "Guard", "concealment_weight": 1.5}),
+            &["`concealment_weight` is 1.5"][..],
+        ),
+        (
+            json!({"entity": "Guard", "concealed_fire_range_m": -1}),
+            &["`concealed_fire_range_m` is -1"][..],
+        ),
+        (
+            json!({"entity": "Guard", "wary_pace": 0.1}),
+            &["`wary_pace` is 0.1"][..],
+        ),
+        (
+            json!({"entity": "Guard", "wary_pause_s": -2}),
+            &["`wary_pause_s` is -2"][..],
+        ),
+        (
+            json!({"entity": "Guard", "wary_s": 5000}),
+            &["`wary_s` is 5000"][..],
+        ),
+        (
+            json!({"entity": "Guard", "wary_at": "sleepy"}),
+            &[
+                "`wary_at` must be one of",
+                "safe",
+                "aware",
+                "combat",
+                "sleepy",
+            ][..],
+        ),
+        (
+            json!({"entity": "Guard", "alert_at": "sleepy"}),
+            &[
+                "`alert_at` must be one of",
+                "safe",
+                "aware",
+                "combat",
+                "sleepy",
+            ][..],
+        ),
+        // Alert from safe under a patrol that is wary from aware: refused, naming the threshold.
+        (
+            json!({"entity": "Guard", "alert_at": "safe"}),
+            &["behaviour.alert_at"][..],
+        ),
+        (
+            json!({"entity": "Guard", "wary_at": "combat", "alert_at": "aware"}),
+            &["behaviour.alert_at"][..],
+        ),
+    ] {
+        refuse(&mut s, "ai.set", params, needles);
+    }
+    // One that works on its own: wary only from combat.
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "wary_at": "combat"}),
+    );
+}
+
+#[test]
+fn ai_inspect_shows_a_patrol_mode_and_what_makes_it_wary() {
+    // A red patrol walking north and south 30 m east of the origin, and a gun on a post
+    // firing east, away from it: nothing for it to see.
+    let mut s = Session::new(World::new("Field", 9));
+    ok(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut s,
+        "environment.set",
+        json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [30, 0], "components": [{"type": "launcher", "sound_range_m": 400}]}),
+    );
+    let patrol = ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Patrol", "at": [30, -20], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "patrol", "team": "red", "route": [[30, -20], [30, -30]],
+             "spot_time_s": 1, "wary_s": 10}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    // While editing the running parts are null.
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Patrol"}));
+    assert!(v["patrol"].is_null(), "{v}");
+    assert_eq!(v["behaviour"]["wary_s"], 10.0);
+    assert_eq!(v["behaviour"]["wary_at"], "aware");
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 5}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": patrol}));
+    assert_eq!(v["patrol"]["mode"], "calm", "{v}");
+    assert!(v["patrol"]["noise"].is_null());
+    assert_eq!(v["patrol"]["pause_left_s"], 0.0);
+    ok(&mut s, "sim.fire", json!({"entity": "Gun", "yaw_deg": -90}));
+    ok(&mut s, "sim.step", json!({"ticks": 3}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Patrol"}));
+    assert_eq!(v["patrol"]["mode"], "wary", "{v}");
+    assert!(v["patrol"]["pause_left_s"].as_f64().unwrap() > 0.0, "{v}");
+    let noise = v["patrol"]["noise"].as_array().expect("where it heard it");
+    assert!(
+        (noise[0].as_f64().unwrap() - 30.0).abs() < 1e-9,
+        "{noise:?}"
+    );
+    assert!(noise[2].as_f64().unwrap().abs() < 1e-9, "{noise:?}");
+    assert_eq!(
+        v["state"]["state"], "patrol",
+        "a wary patrol keeps its route"
+    );
+    assert_eq!(v["alertness"], "aware");
+    // A query changes nothing.
+    let before = ok(&mut s, "sim.state", json!({}));
+    ok(&mut s, "ai.inspect", json!({"entity": "Patrol"}));
+    assert_eq!(ok(&mut s, "sim.state", json!({}))["hash"], before["hash"]);
+    // Ten seconds on the shot is forgotten.
+    ok(&mut s, "sim.step", json!({"ticks": 620}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Patrol"}));
+    assert_eq!(v["patrol"]["mode"], "calm", "{v}");
+    assert!(v["patrol"]["noise"].is_null(), "{v}");
+    // A character with other numbers is no patrol.
+    let mut other = field();
+    ok(
+        &mut other,
+        "ai.set",
+        json!({"entity": "Guard", "spot_time_s": 1}),
+    );
+    other.run("sim.start", &Value::Null).unwrap();
+    ok(&mut other, "sim.step", json!({"ticks": 5}));
+    let v = ok(&mut other, "ai.inspect", json!({"entity": "Guard"}));
+    assert!(!v["alertness"].is_null(), "{v}");
+    assert!(v["patrol"].is_null(), "a guard has no patrol mode: {v}");
+}
+
+#[test]
+fn ai_inspect_and_query_cover_show_concealment() {
+    // A red guard at the origin with the numbers and a 10 m search for cover, a blue soldier
+    // 60 m to the north, and a bush 3 m east of the guard.
+    let mut s = Session::new(World::new("Field", 7));
+    ok(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut s,
+        "environment.set",
+        json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Hider", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0,
+             "spot_time_s": 0.5, "cover_search_m": 10},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Blue", "at": [0, -60], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    );
+    ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Bush", "at": [3, 0], "components": [{"type": "plant", "species": BUSH}]}),
+    );
+    // On the document: the bush is a candidate that conceals and does not protect, and every
+    // candidate says how much the plants take away.
+    let ask = json!({"entity": "Hider", "threat": [0, 1.17, -60], "radius_m": 6});
+    let v = ok(&mut s, "query.cover", ask.clone());
+    let candidates = v["candidates"].as_array().unwrap();
+    assert!(
+        candidates.iter().all(|c| c.get("concealment").is_some()),
+        "{v}"
+    );
+    let bush = candidates
+        .iter()
+        .find(|c| c["source"] == "plant")
+        .expect("the bush is a candidate");
+    assert_eq!(bush["protection"], 0.0);
+    assert!(bush["concealment"].as_f64().unwrap() > 0.9, "{bush}");
+    assert!(
+        (bush["point"][0].as_f64().unwrap() - 3.0).abs() < 1e-6,
+        "{bush}"
+    );
+    // A behaviour that gives the leaves nothing: no plant is a candidate.
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Hider", "concealment_weight": 0}),
+    );
+    let v = ok(&mut s, "query.cover", ask.clone());
+    assert!(
+        v["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["source"] != "plant"),
+        "{v}"
+    );
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Hider", "concealment_weight": 0.5}),
+    );
+    // Playing: it hides in the bush, and the cover it chose says what hides it.
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 150}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Hider"}));
+    let c = &v["cover"];
+    assert!(!c.is_null(), "{v}");
+    assert_eq!(c["phase"], "hide", "{c}");
+    assert_eq!(c["protection"], 0.0, "{c}");
+    assert!(c["concealment"].as_f64().unwrap() > 0.9, "{c}");
+    assert!((c["point"][0].as_f64().unwrap() - 3.0).abs() < 1e-6, "{c}");
+    assert!(v["patrol"].is_null(), "a guard has no patrol mode: {v}");
+    // While playing, the query asks with the behaviour's weight too.
+    let running = ok(&mut s, "query.cover", ask);
+    assert!(
+        running["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["source"] == "plant" && c["concealment"].as_f64().unwrap() > 0.9),
+        "{running}"
+    );
+}

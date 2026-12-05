@@ -5295,7 +5295,8 @@ The first AI (2026-11-21) was rebuilt in the state machine of the integration li
   every solid within the search radius and on two rings, protection as the share of the
   four threats known best whose line of sight is blocked by the terrain or a solid, the way
   there round at most two corners, a peek point; at most 64 candidates, 8 ways and 8 peeks.
-  Vegetation is no cover (2026-11-28). A behaviour with `cover_search_m` moves there, hides
+  Vegetation was no cover (2026-11-28; since 2026-12-04 the leaves are cover where no wall
+  is, see below). A behaviour with `cover_search_m` moves there, hides
   2 s, peeks 2.5 s and goes back down; from a stress of 0.6 it stays down. It keeps its cover
   while it remembers any enemy at all, changes it only for one 0.5 better or when a threat
   it came to know sees it, and two friends on one point have the higher id move (they
@@ -5485,6 +5486,55 @@ vaults a fence on its way over the mesh (`design/navigation.md`, *Off-mesh links
   walk near each other, and the tiles' (their bytes are `GCNAV02`, with the links).
 - **A wasmcheck scenario, `steer-offmesh`**, pins the paths, the links listed and a patrol
   over a ledge and up a ladder, natively and in the browser.
+
+### 2026-12-04: The leaves are cover where no wall is, and a patrol follows its alertness
+
+The roadmap item *AI vegetation* (M7). Decisions (`design/ai.md`, *Concealment* and *A patrol
+and its alertness*; `design/ballistics.md`, *Cover in vegetation*):
+
+- **Concealment is a second kind of cover, scored below protection.** The cover query takes
+  the place in a plant whose crown covers a standing chest, and the point behind it away from
+  the first threat, as candidates. Their concealment is the mean over the threats of `1 -
+  visibility` of the better of the lines to the eyes and to the chest, as a character's sight
+  counts the leaves. A candidate scores `2 * (protection + concealment_weight * concealment)`
+  with a default weight of 0.5: a wall that hides is worth twice a bush that hides fully, so
+  a behaviour in a bush takes any protecting cover in reach and never leaves a wall for one.
+  Only without any protecting cover in reach does it take one that conceals, 0.5 at least.
+  This replaces the decision of 2026-11-28 that vegetation is no cover: a trunk still hides
+  nobody; the leaves do.
+- **Hidden in the leaves, it behaves as one who is hidden does.** It does not step out to
+  peek, it holds its fire beyond `concealment_fire_range_m` (20 m) until the enemy is that
+  close or engages it (a shot reveals its shooter for two seconds), and neither a shot it
+  hears nor an enemy it still knows but cannot see draws it out of the bush. Once what it
+  knew faded over `calm_s` it searches where it last saw the enemy, as anyone does. A test
+  found the first version too eager: a guard that glimpsed an enemy for three ticks, turned
+  to run for the bush and lost it from view went to look at once, because what it knew of it
+  had faded below the quarter while it ran. It now stays while it knows the enemy at all.
+- **A patrol with the numbers follows its alertness**, the hook the alertness was left with
+  on 2026-12-04 (above). Calm, it walks its route. Wary (`wary_at`, aware by default: it
+  heard a shot, knows an enemy it cannot see, or is stressed), it walks at `wary_pace`, stands
+  `wary_pause_s` at each corner of its route, once, and looks towards the enemy it knows best
+  or the last shot it heard, which it remembers for `wary_s`; where before a heard shot made
+  it search the muzzle at once. Alert (`alert_at`, combat by default: it saw an enemy, or is
+  put in combat), it leaves its route to search where it last knew that enemy or heard that
+  shot, for `search_s` from leaving, and returns to the corner it was walking to; once per
+  place, so a patrol that keeps hearing shots is not sent to the same spot for ever. Since
+  state machines step 2 the graph chooses the state; this rule and the leaves' follow that
+  choice for a behaviour with the numbers (`behaviour.rs`, `Mind::kept_or_left`) and put the
+  machine back in the state of what the brain does.
+- **A patrol without the numbers is not touched**, and neither is any other mode. The seven
+  numbers are optional fields of `behaviour` with defaults that keep every hash: what a patrol
+    remembers is simulation state, hashed under `patrol::HASH_MARK_PATROL` only while some
+  patrol remembers something. One hash moves in `ai-skill`: the label that hashes the cover
+  `ai.inspect` reports gained the field `concealment`. The tick hashes of `ai-teams` move from
+  its first contact on (tick 750 of 1500): its two leaders are patrols with the numbers, and
+  from there each remembers the place it left its route to search, which is hashed. Their
+  states and moves are those of before (the search is the one every behaviour made), and so
+  are the ticks of contact, of the first hits and who leads: the labels at the end are
+  unchanged.
+- **A wasmcheck scenario with an outcome, `ai-vegetation`**: a patrol that hears a shot is
+  wary and has not left its route, a guard without hard cover is in the bush and the enemy
+  that would have spotted it in the open has not; it stops unless both hold.
 
 ## Open
 

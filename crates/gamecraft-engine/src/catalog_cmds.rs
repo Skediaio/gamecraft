@@ -1193,6 +1193,59 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          return), or `behaviour` for the engine's own. Left out: the engine's own. Written \
          only when set (`design/state-machines.md`).",
     ),
+    field(
+        "concealment_weight",
+        "number",
+        None,
+        "How much the leaves of the plants count against a wall in its choice of a cover, 0 to \
+         1 (a candidate scores protection + concealment_weight * concealment; 0.5: a bush that \
+         hides it fully is worth half a wall; 0: it never hides in vegetation). With \
+         cover_search_m. Default 0.5.",
+    ),
+    field(
+        "concealed_fire_range_m",
+        "number",
+        Some("m"),
+        "From how close to an enemy it fires out of concealment (hidden in vegetation, no \
+         cover), 0 to 10000: a shot shows the shooter, so farther off it holds its fire until \
+         the enemy fires or a round misses it close. Default 20.",
+    ),
+    field(
+        "wary_at",
+        "\"safe\"|\"aware\"|\"combat\"",
+        None,
+        "The alertness from which a patrol is wary: it walks at wary_pace, stands \
+         wary_pause_s at each corner of its route and looks towards the last shot it heard or \
+         the enemy it last knew. Default aware. Written only when set.",
+    ),
+    field(
+        "alert_at",
+        "\"safe\"|\"aware\"|\"combat\"",
+        None,
+        "The alertness from which a patrol leaves its route to search where it last knew an \
+         enemy or heard a shot, for search_s, and returns (at least wary_at). Default combat. \
+         Written only when set.",
+    ),
+    field(
+        "wary_pace",
+        "number",
+        None,
+        "The pace of a wary patrol, a share of its walking speed, 0.25 to 1. Default 0.5.",
+    ),
+    field(
+        "wary_pause_s",
+        "number",
+        Some("s"),
+        "How long a wary patrol stands at each corner of its route, looking, 0 to 3600. \
+         Default 2.",
+    ),
+    field(
+        "wary_s",
+        "number",
+        Some("s"),
+        "How long a patrol remembers a shot it heard, and is wary of it, 0 to 3600 (a \
+         behaviour without the AI numbers searches towards the shot instead). Default 15.",
+    ),
 ];
 
 const MATERIAL_FIELDS: &[Field] = &[field(
@@ -1467,11 +1520,12 @@ const KINDS: &[Kind] = &[
                   writes the same inputs a player does; sim.input takes it over until \
                   sim.release. With the AI numbers (skill, precision, spot_time_s, courage, \
                   cover_search_m, ...) it knows its enemies gradually, settles its aim, feels \
-                  near misses and fights from cover (design/ai.md); ai.set sets them, \
-                  ai.inspect shows what it knows.",
+                  near misses, fights from cover or hides in vegetation, and a patrol follows \
+                  its alertness (design/ai.md); ai.set sets them, ai.inspect shows what it \
+                  knows.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "calm_s": 20, "alertness": "aware", "graph": "behaviour"}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8, "skill": 0.7, "precision": 0.8, "spot_time_s": 1.5, "aim_settle_s": 3, "aim_error_mrad": 6, "aim_error_floor_mrad": 2, "courage": 0.6, "cover_search_m": 12, "concealment_weight": 0.4, "calm_s": 20, "alertness": "aware", "wary_at": "safe", "alert_at": "aware", "wary_pace": 0.6, "wary_pause_s": 3, "wary_s": 10, "concealed_fire_range_m": 12, "graph": "behaviour"}),
     },
     Kind {
         kind: "model",

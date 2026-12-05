@@ -96,6 +96,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-skill",
             "treat-wounds",
             "ai-teams",
+            "ai-vegetation",
             "revive-downed",
             "behaviour-graph",
             "save-resume",
@@ -138,6 +139,32 @@ fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
         "blue led by at the end".to_owned(),
     ]);
     assert_eq!(labels, expected);
+}
+
+/// Concealment and a patrol's alertness (`ai-vegetation`) hash every 30 ticks for 15 s; the
+/// patrol's mode, shot and pause come after the checkpoint of tick 60, the hider's cover after
+/// that of tick 300, the patrol's mode again after that of tick 660, and the blue soldiers'
+/// knowledge at the end.
+#[test]
+fn the_ai_vegetation_scenario_hashes_each_thirty_ticks_the_patrol_the_cover_and_the_knowledge() {
+    let mut expected: Vec<String> = (0..=30).map(|i| format!("tick {}", i * 30)).collect();
+    expected.splice(
+        3..3,
+        [
+            "patrol mode at tick 60".to_owned(),
+            "patrol's shot at tick 60".to_owned(),
+            "patrol pause left at tick 60".to_owned(),
+        ],
+    );
+    // After the three labels above, the checkpoint of tick 300 is the 14th entry.
+    expected.splice(14..14, ["hider's cover at tick 300".to_owned()]);
+    // After four more labels, the checkpoint of tick 660 is the 27th entry.
+    expected.splice(27..27, ["patrol mode at tick 660".to_owned()]);
+    expected.extend([
+        "blue's best knowledge of the hider".to_owned(),
+        "the tick blue reacted to the exposed guard".to_owned(),
+    ]);
+    assert_eq!(labels(&outcome("ai-vegetation")), expected);
 }
 
 /// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what

@@ -257,6 +257,7 @@ mod lower;
 mod motion;
 pub mod pace;
 mod parts;
+pub mod patrol;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
@@ -294,6 +295,7 @@ pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
+pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
     Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link, Material, Pose,
     Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec,
@@ -2612,6 +2614,7 @@ impl Sim {
             self.heights.as_deref(),
             Some(&self.index),
             &self.solids,
+            &self.plants,
             ask,
         )
     }
@@ -4694,7 +4697,13 @@ impl Sim {
                 }
             }
             ai.stress = ai::recover(ai.stress, stress);
-            ai.alertness = ai::alertness_of(ai.best_known(), ai.stress, false, state, floor);
+            ai.alertness = ai::alertness_of(
+                ai.best_known(),
+                ai.stress,
+                ai.patrol.noise.is_some(),
+                state,
+                floor,
+            );
             for shooter in shooters {
                 let Some(enemy) = self.world.entity(shooter) else {
                     continue;
@@ -7627,6 +7636,22 @@ impl Sim {
             for (id, mind) in &self.teams {
                 hasher.write_u64(id.0);
                 mind.write_hash(hasher, &self.brains);
+            }
+        }
+        // What the patrols remember, under their own mark and only where a patrol heard a
+        // shot, paused or searched: every other world hashes as it did.
+        let patrols: Vec<(EntityId, &Patrol)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, b)| b.ai.as_ref().map(|ai| (*id, &ai.patrol)))
+            .filter(|(_, p)| !p.is_empty())
+            .collect();
+        if !patrols.is_empty() {
+            hasher.write_u64(patrol::HASH_MARK_PATROL);
+            hasher.write_u64(patrols.len() as u64);
+            for (id, p) in patrols {
+                hasher.write_u64(id.0);
+                p.write_hash(hasher);
             }
         }
         // Where the behaviours on a pack's graph are in it, under their own mark and only
