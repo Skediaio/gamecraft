@@ -90,7 +90,8 @@
 //! range ([`vegetation`]), a moving target is seen farther and a shot reveals its shooter for
 //! a while. Water is [`water`]: a character whose feet are under
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
-//! refused.
+//! refused, unless its `character` has a `swim` block on: then it floats at the surface and
+//! swims across ([`water`], *Swimming*).
 //!
 //! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
 //! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
@@ -136,8 +137,12 @@
 //!    (0.5 m), [`water::WADE_SLOWEST_SHARE`] (0.4) of it from [`water::WADE_MAX_DEPTH_M`]
 //!    (1.5 m), linearly in between. Water deeper than 1.5 m is refused: a character on dry or
 //!    wadeable ground does not step into it (the step is not taken); one that is in it wades
-//!    at the slowest share until it is out. Rays, lines of sight and projectiles pass through
-//!    water unchanged.
+//!    at the slowest share until it is out. A character whose `character` has a `swim` block
+//!    on swims instead ([`water`], *Swimming*): in water deeper than 1.5 m it floats, its
+//!    feet `float_depth_m` under the surface (the water is ground to it: it follows the
+//!    surface, not the bed, lands on it after a fall and stands up as it goes), moves at
+//!    `speed_mps`, fires nothing, and walks out where the water is wadeable again. Rays,
+//!    lines of sight and projectiles pass through water unchanged.
 //! 6. **Solids block.** A solid model with a `box` collider counts as a solid box: its asset's
 //!    bounding box ([`gamecraft_world::ModelBox`], derived by the host), scaled and turned by
 //!    its entity. A model whose asset has no bounds does not collide. A solid box, sphere or
@@ -425,6 +430,11 @@ const HASH_MARK_FLYBY: u64 = 0xF1B7_6B07_F1B7_6B07;
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
 /// The ladders being climbed: written only while somebody climbs.
 const HASH_MARK_CLIMB: u64 = 0xC11B_0C11_B0C1_1B0C;
+
+/// What the state hash writes before the characters that swim, and whether each does
+/// ([`Sim::hash_swim`]): only while the document has a `swim` block, so every world without
+/// one keeps its hash.
+const HASH_MARK_SWIM: u64 = 0x5D1B_5D1B_5A1B_5A1B;
 /// Marks the pace of characters whose input is not at the default pace in the state hash.
 const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
@@ -730,8 +740,12 @@ impl Default for Input {
 pub struct Body {
     /// Metres per second, world axes.
     pub velocity: [f64; 3],
-    /// Standing on the ground or on a solid.
+    /// Standing on the ground or on a solid, or floating in deep water ([`water`], *Swimming*).
     pub grounded: bool,
+    /// Whether the character is swimming: its feet are in water deeper than it wades and it
+    /// floats at the surface ([`water`] docs, *Swimming*). Always false for a character
+    /// without a `swim` block.
+    pub swimming: bool,
     /// How upright the body is, how far it leans and where the head looks ([`stance`] docs).
     pub posture: Posture,
     /// How well its limbs still work: a round that went through a limb's zone lowers it
@@ -962,6 +976,11 @@ pub struct Sim {
     /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
     /// [`Sim::bodies`] names the characters.
     slotted: Vec<EntityId>,
+    /// The characters of the running world whose `character` has a `swim` block, on or off,
+    /// in id order: the ones [`Sim::state_hash`] writes the swimming of, so it never walks the
+    /// world ([`water`], *Swimming*). Listed when the world is taken over, as [`Sim::bodies`]
+    /// names the characters.
+    swimmers: Vec<EntityId>,
     /// The characters by cell for the projectiles of a tick that flies any
     /// ([`cells`]): made again from the bodies after they moved, once per tick.
     character_cells: cells::CharacterCells,
@@ -1417,6 +1436,7 @@ impl Sim {
             dropped: Vec::new(),
             kit_events: Vec::new(),
             slotted: Vec::new(),
+            swimmers: Vec::new(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
             graphs_handed: false,
@@ -2961,6 +2981,16 @@ impl Sim {
         !self.water.is_empty()
     }
 
+    /// Whether the character `id` is swimming: its feet are in water deeper than it wades and
+    /// it floats at the surface ([`water`] docs, *Swimming*). `None` for a character whose
+    /// `character` has no `swim` block (it never swims) and for anything that is not one.
+    pub fn swimming(&self, id: EntityId) -> Option<bool> {
+        self.swimmers
+            .binary_search(&id)
+            .is_ok()
+            .then(|| self.bodies.get(&id).is_some_and(|b| b.swimming))
+    }
+
     /// The sounds of the last [`sound::AUDIBLE_TICKS`] that a listener at `at` would notice
     /// now, in the order they started, within `radius_m` of `at` when it is given: where
     /// each comes from (distance and direction, degrees counter-clockwise from north),
@@ -3699,8 +3729,12 @@ impl Sim {
             // once spent.
             let limbs = self.limbs_of(id);
             let spread = self.spread(id) * limbs.spread_share();
-            // A body on a vault fires nothing and aims at nothing.
-            let vaulting = self.bodies.get(&id).is_some_and(|b| b.vaulting.is_some());
+            // A body on a vault fires nothing and aims at nothing; nor does one in deep water:
+            // it swims, and keeps its weapon up ([`water`] docs, *Swimming*).
+            let off_hands = self
+                .bodies
+                .get(&id)
+                .is_some_and(|b| b.vaulting.is_some() || b.swimming);
             // A switch under way (a character that carries weapons) fires nothing.
             let switching = keeping != Keeping::Own
                 && self
@@ -3711,7 +3745,7 @@ impl Sim {
             let busy = self.kit_busy(id);
             let live = entity.character().is_some()
                 && !entity.is_down()
-                && !vaulting
+                && !off_hands
                 && !switching
                 && !busy
                 && !transferring
@@ -3755,7 +3789,7 @@ impl Sim {
                         number: 0,
                         id: self.next_projectile,
                         spread,
-                        aiming: i.aiming && limbs.may_aim() && !vaulting && !busy && !transferring,
+                        aiming: i.aiming && limbs.may_aim() && !off_hands && !busy && !transferring,
                         elevation_deg,
                     },
                 )
@@ -4361,7 +4395,13 @@ impl Sim {
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
-                landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
+                // A landing in deep water (the body floats from this tick on) hurts nobody:
+                // the water carried it, not the ground ([`water`], *Swimming*).
+                landings.extend(
+                    landing_mps
+                        .filter(|_| !next.body.swimming)
+                        .map(|speed_mps| (id, speed_mps)),
+                );
                 pushes.extend(push);
                 for body in &through {
                     self.solids.update_body(&self.world, *body);
@@ -4528,7 +4568,9 @@ impl Sim {
             };
             let [vx, _, vz] = body.velocity;
             let speed = (vx * vx + vz * vz).sqrt();
-            if !body.grounded {
+            // On the ground, not in the water: a swimmer's strokes are not steps (the sound
+            // of water is not built).
+            if !body.grounded || body.swimming {
                 continue;
             }
             // The pace of its input, when it gave one.
@@ -5364,6 +5406,7 @@ impl Sim {
                 let old_held = std::mem::take(&mut self.part_states);
                 self.characters.clear();
                 self.slotted.clear();
+                self.swimmers.clear();
                 self.rigids.clear();
                 self.joints.clear();
                 self.healths.clear();
@@ -5387,6 +5430,7 @@ impl Sim {
                         &mut self.brains,
                         &mut self.characters,
                         &mut self.slotted,
+                        &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
@@ -5432,6 +5476,7 @@ impl Sim {
                     for list in [
                         &mut self.characters,
                         &mut self.slotted,
+                        &mut self.swimmers,
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.team_entities,
@@ -5452,6 +5497,7 @@ impl Sim {
                             &mut self.brains,
                             &mut self.characters,
                             &mut self.slotted,
+                            &mut self.swimmers,
                             &mut self.rigids,
                             &mut self.healths,
                             &mut self.team_entities,
@@ -6559,6 +6605,7 @@ impl Sim {
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
         self.hash_climb(&mut hasher);
+        self.hash_swim(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()
@@ -6900,6 +6947,23 @@ impl Sim {
             hasher.write_u64(u64::from(v.takeoff_ticks));
             hasher.write_u64(u64::from(v.ticks));
             hasher.write_u64(u64::from(v.done));
+        }
+    }
+
+    /// The characters whose `character` has a `swim` block, in id order, and whether each is
+    /// swimming, written only when the document has the block ([`water`] docs, *Swimming*):
+    /// so every world without it hashes as it did. Whether one floats follows from where it
+    /// stands, which the hash writes too, but a replay that ended with one swimming and one
+    /// wading at the same place would otherwise be the same state.
+    fn hash_swim(&self, hasher: &mut StateHasher) {
+        if self.swimmers.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_SWIM);
+        hasher.write_u64(self.swimmers.len() as u64);
+        for id in &self.swimmers {
+            hasher.write_u64(id.0);
+            hasher.write_bool(self.bodies.get(id).is_some_and(|b| b.swimming));
         }
     }
 
@@ -7543,6 +7607,7 @@ fn gather(
     brains: &mut BTreeMap<EntityId, Brain>,
     characters: &mut Vec<EntityId>,
     slotted: &mut Vec<EntityId>,
+    swimmers: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
     team_entities: &mut Vec<EntityId>,
@@ -7553,7 +7618,7 @@ fn gather(
     graphs: &behaviour::Graphs,
 ) {
     let (body, input, magazine, brain) = kept;
-    if entity.character().is_some() {
+    if let Some(character) = entity.character() {
         insert_sorted(characters, entity.id);
         bodies.insert(entity.id, body.unwrap_or_default());
         if let Some(input) = input {
@@ -7561,6 +7626,9 @@ fn gather(
         }
         if entity.weapons().is_some() {
             insert_sorted(slotted, entity.id);
+        }
+        if character.swim.is_some() {
+            insert_sorted(swimmers, entity.id);
         }
     }
     if entity.body().is_some() {

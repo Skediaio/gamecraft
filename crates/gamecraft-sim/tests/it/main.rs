@@ -54,6 +54,7 @@ mod stair;
 mod stance;
 mod steer;
 mod stowed;
+mod swim;
 mod take_over;
 mod teams;
 mod timers;
