@@ -72,6 +72,7 @@ mod scale;
 mod scatter;
 mod scenario_cmds;
 mod scripts;
+mod seats;
 mod session;
 mod skirmish;
 mod sound;

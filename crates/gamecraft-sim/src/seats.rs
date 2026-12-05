@@ -195,7 +195,7 @@ impl Sim {
 
     /// The vehicle and the seat that `seated` names, as the running world holds them: `None`
     /// once the vehicle, its component or the seat is gone.
-    pub(crate) fn seat_of(&self, seated: Seated) -> Option<(&Entity, &Seat)> {
+    pub fn seat_of(&self, seated: Seated) -> Option<(&Entity, &Seat)> {
         let entity = self.world.entity(seated.vehicle)?;
         let seat = entity.vehicle()?.seats.get(seated.index)?;
         Some((entity, seat))

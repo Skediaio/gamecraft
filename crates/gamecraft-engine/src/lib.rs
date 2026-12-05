@@ -84,6 +84,7 @@ mod road_cmds;
 mod scatter_cmds;
 mod scenario_cmds;
 mod script_cmds;
+mod seat_cmds;
 mod session;
 mod sound_cmds;
 mod span;

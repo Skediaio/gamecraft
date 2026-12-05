@@ -281,6 +281,26 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
     },
+    /// A character took a seat of a vehicle (`vehicle.enter`, or a press of `interact` beside
+    /// it). `who` is the character, `target` the vehicle.
+    Entered {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this vehicle, or vehicles with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character left the seat of a vehicle (`vehicle.exit`, or a press of `interact` while
+    /// seated). `who` is the character, `target` the vehicle.
+    Exited {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this vehicle, or vehicles with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// Simulated time since the start reached `at_s`.
     Time {
         /// Seconds of simulated time, 0 to 1e9.
@@ -534,6 +554,8 @@ impl When {
             When::Enter { .. } => "enter",
             When::Leave { .. } => "leave",
             When::Interact { .. } => "interact",
+            When::Entered { .. } => "entered",
+            When::Exited { .. } => "exited",
             When::Time { .. } => "time",
             When::Timer { .. } => "timer",
             When::Var { .. } => "var",
@@ -568,6 +590,8 @@ impl When {
             When::Enter { .. }
                 | When::Leave { .. }
                 | When::Interact { .. }
+                | When::Entered { .. }
+                | When::Exited { .. }
                 | When::Hit { .. }
                 | When::Down { .. }
                 | When::Heard { .. }
@@ -607,6 +631,8 @@ impl When {
                 }
             }
             When::Interact { target, who }
+            | When::Entered { who, target }
+            | When::Exited { who, target }
             | When::Hit { who, target }
             | When::Down { who, target }
             | When::Heard { who, target }
