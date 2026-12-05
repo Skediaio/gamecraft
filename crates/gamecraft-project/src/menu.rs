@@ -193,6 +193,74 @@ pub enum Kind {
     },
 }
 
+impl Kind {
+    /// The kind as a file names it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::Button { .. } => "button",
+            Kind::Choice { .. } => "choice",
+            Kind::Slider { .. } => "slider",
+            Kind::Bindings => "bindings",
+            Kind::Text { .. } => "text",
+        }
+    }
+
+    /// Whether the item is a list whose rows the layout divides the room between: the
+    /// bindings, or a choice with a row per profile or language.
+    pub fn is_list(&self) -> bool {
+        match self {
+            Kind::Bindings => true,
+            Kind::Choice { setting, .. } => setting.is_list(),
+            Kind::Button { .. } | Kind::Slider { .. } | Kind::Text { .. } => false,
+        }
+    }
+}
+
+impl Item {
+    /// As a file writes it.
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("kind".into(), json!(self.kind.name()));
+        map.insert("id".into(), json!(self.id));
+        match &self.kind {
+            Kind::Button { text, act } => {
+                map.insert("text".into(), text.to_value());
+                map.insert("act".into(), Value::Object(act.clone()));
+            }
+            Kind::Choice {
+                setting,
+                max_rows,
+                min_rows,
+            } => {
+                map.insert("setting".into(), json!(setting.name()));
+                if let Some(n) = max_rows {
+                    map.insert("max_rows".into(), json!(n));
+                }
+                if let Some(n) = min_rows {
+                    map.insert("min_rows".into(), json!(n));
+                }
+            }
+            Kind::Slider { bus, text } => {
+                map.insert("bus".into(), json!(bus));
+                if let Some(text) = text {
+                    map.insert("text".into(), text.to_value());
+                }
+            }
+            Kind::Bindings => {}
+            Kind::Text { text } => {
+                map.insert("text".into(), text.to_value());
+            }
+        }
+        if let Some(heading) = &self.heading {
+            map.insert("heading".into(), heading.to_value());
+        }
+        if let Some(space) = self.space {
+            map.insert("space".into(), json!(space));
+        }
+        Value::Object(map)
+    }
+}
+
 /// An item of a column or of the foot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -204,6 +272,21 @@ pub struct Item {
     pub heading: Option<Words>,
     /// The gap before it, in capitals, instead of the layout's own.
     pub space: Option<f64>,
+}
+
+impl Column {
+    /// As a file writes it.
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        if let Some(width) = self.width {
+            map.insert("width".into(), json!(width));
+        }
+        map.insert(
+            "items".into(),
+            Value::Array(self.items.iter().map(Item::to_json).collect()),
+        );
+        Value::Object(map)
+    }
 }
 
 /// A column of a screen.
@@ -222,6 +305,21 @@ pub struct Foot {
     pub refusal: bool,
     /// The buttons, the last at the bottom.
     pub items: Vec<Item>,
+}
+
+impl Screen {
+    /// As a file writes it.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "title": self.title.to_value(),
+            "columns": self.columns.iter().map(Column::to_json).collect::<Vec<_>>(),
+            "foot": {
+                "refusal": self.foot.refusal,
+                "items": self.foot.items.iter().map(Item::to_json).collect::<Vec<_>>(),
+            },
+        })
+    }
 }
 
 /// A screen of a menu.
@@ -344,6 +442,14 @@ impl Menu {
             Some(id) => self.screens.iter().find(|s| s.id == id),
             None => self.screens.first(),
         }
+    }
+
+    /// The menu as `menu.get` answers it: as a file writes it.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "screens": self.screens.iter().map(Screen::to_json).collect::<Vec<_>>(),
+        })
     }
 
     /// The ids of its screens, in order.
@@ -505,6 +611,7 @@ impl Menu {
             bus: None,
             heading,
             text: String::new(),
+            value: None,
             space: item.space,
             rows: Vec::new(),
             max_rows: usize::MAX,
@@ -548,6 +655,7 @@ impl Menu {
                     None => bus.clone(),
                 };
                 let volume = values.volume_of(bus);
+                element.value = Some(volume);
                 element.act = Some(json!({"op": "volume", "bus": bus, "volume": volume}));
                 element.rows = vec![ElementRow {
                     id: bus.clone(),
@@ -688,6 +796,16 @@ pub struct Entry {
     pub pack: Option<String>,
 }
 
+impl Entry {
+    /// Its file as an error names it: `pack/menus/<id>.json`, or `the engine's <id> menu`.
+    pub fn file(&self) -> String {
+        self.pack.as_ref().map_or_else(
+            || format!("the engine's {} menu", self.menu.id),
+            |pack| format!("{pack}/{}", menu_path(&self.menu.id)),
+        )
+    }
+}
+
 impl Catalog {
     /// The engine's own menus: `start`, `pause` and `settings`, parsed from the files it
     /// ships (a unit test keeps them readable).
@@ -752,11 +870,49 @@ impl Catalog {
         out
     }
 
-    /// Whether every menu's buttons open menus and screens the catalog has (`file` names the
-    /// menu's file when a menu of the catalog was just added and is the one in error).
-    pub fn check_links(&self, file: &str) -> Result<(), ProjectError> {
+    /// Whether every menu's buttons open menus and screens the catalog has; the error names
+    /// the menu's own file.
+    pub fn check_links(&self) -> Result<(), ProjectError> {
         for entry in &self.menus {
-            entry.menu.check_links(self, file)?;
+            entry.menu.check_links(self, &entry.file())?;
+        }
+        Ok(())
+    }
+
+    /// Whether every button that sends a `command` names one `has_command` knows (a host
+    /// hands the whole registry: the engine's and its own); the error names the menu's file.
+    pub fn check_commands(&self, has_command: &dyn Fn(&str) -> bool) -> Result<(), ProjectError> {
+        for entry in &self.menus {
+            for (s, screen) in entry.menu.screens.iter().enumerate() {
+                let columns = screen.columns.iter().enumerate().flat_map(|(c, column)| {
+                    column.items.iter().enumerate().map(move |(i, item)| {
+                        (format!("screens[{s}].columns[{c}].items[{i}]"), item)
+                    })
+                });
+                let foot = screen
+                    .foot
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (format!("screens[{s}].foot.items[{i}]"), item));
+                for (path, item) in columns.chain(foot) {
+                    if let Kind::Button { act, .. } = &item.kind
+                        && let Ok(MenuOp::Command { command, .. }) = MenuOp::from_params(act)
+                        && !has_command(&command)
+                    {
+                        return Err(Where {
+                            file: &entry.file(),
+                        }
+                        .fail(
+                            &format!("{path}.act.command"),
+                            format!(
+                                "{command:?} is no command of this engine or host; the id is the \
+                                 one control-protocol.md lists, like \"view.set\""
+                            ),
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1363,6 +1519,8 @@ pub struct Element {
     pub heading: Option<String>,
     /// Its words: a button's, a slider's label, a line's, or the value a one-row choice shows.
     pub text: String,
+    /// A slider's volume, 0 to 1, as the knob shows it.
+    pub value: Option<f64>,
     /// The gap before it, in capitals, instead of the layout's own.
     pub space: Option<f64>,
     /// Its rows: one per choice, per action of the controls, or the one row of the rest.
@@ -1484,8 +1642,10 @@ pub fn next_name(names: &[String], current: &str) -> String {
 pub fn rows_shown(rows: &[ElementRow], n: usize) -> Vec<usize> {
     let n = n.min(rows.len());
     let mut out: Vec<usize> = (0..n).collect();
+    // The first row always stays: with one row of room the chosen one waits.
     if let Some(chosen) = rows.iter().position(|r| r.chosen)
         && chosen >= n
+        && n >= 2
         && let Some(last) = out.last_mut()
     {
         *last = chosen;
@@ -1866,7 +2026,7 @@ mod tests {
         assert_eq!(screen.foot.items.len(), 2);
         assert!(!screen.foot.refusal);
         assert_eq!(
-            screen.columns[1].items[1].id, "text4",
+            screen.columns[1].items[1].id, "text3",
             "an id of its own when none is given"
         );
         let keys: BTreeSet<String> = [
@@ -1881,6 +2041,24 @@ mod tests {
         assert_eq!(menu.keys(), keys);
         let catalog = Catalog::engine();
         assert!(menu.check_links(&catalog, "f").is_ok());
+        // What `menu.get` answers reads back as the same menu.
+        let again = Menu::parse(&menu.to_json().to_string(), "f").unwrap();
+        assert_eq!(again, menu, "{}", menu.to_json());
+        // A button's `command` is checked against the registry a host hands.
+        let mut with = catalog.clone();
+        with.add_pack("pack", &[Arc::new(menu.clone())]);
+        assert!(
+            with.check_commands(&|id| id == "project.save").is_ok(),
+            "a known command"
+        );
+        let e = with
+            .check_commands(&|id| id == "view.set")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("is no command") && e.contains("project.save"),
+            "{e}"
+        );
         // A button's `open` names a menu and a screen the catalog has.
         let bad = parse(json!({
             "id": "x", "screens": [{"title": "t", "columns": [{"items": [
@@ -1905,7 +2083,11 @@ mod tests {
             ]}]}]
         }))
         .unwrap();
-        let e = bad.check_links(&catalog, "f").unwrap_err().to_string();
+        let _ = bad.check_links(&catalog, "f").unwrap_err();
+        let mut with = catalog.clone();
+        with.add_pack("pack", &[Arc::new(bad.clone())]);
+        let e = with.check_links().unwrap_err().to_string();
+        assert!(e.contains("pack/menus/x.json"), "the menu's own file: {e}");
         assert!(
             e.contains(".act.screen") && e.contains("\"settings\""),
             "{e}"
@@ -1951,7 +2133,11 @@ mod tests {
             ]
         );
         assert_eq!(kinds(2), [ElementKind::Bindings]);
-        assert!(catalog.check_links("the engine's").is_ok());
+        assert!(catalog.check_links().is_ok());
+        assert_eq!(
+            catalog.get("pause").unwrap().file(),
+            "the engine's pause menu"
+        );
         let settings = catalog.get("settings").unwrap();
         assert_eq!(settings.menu.screen(None).unwrap().foot.items[0].id, "back");
         let start = catalog.get("start").unwrap();
@@ -2036,7 +2222,7 @@ mod tests {
             ),
             (
                 item(json!({"kind": "choice", "setting": "mood"})),
-                "screens[0].columns[0].items[0].setting: \"mood\"; the settings are hud_profile",
+                "screens[0].columns[0].items[0].setting: is \"mood\"; the settings are hud_profile",
             ),
             (
                 item(json!({"kind": "choice", "setting": "palette", "max_rows": 3})),
@@ -2109,8 +2295,14 @@ mod tests {
                 json!({"gamecraft_menu": 9, "id": "x", "screens": []}),
                 "a menu",
             ),
-            (Value::String("{".into()), "not valid JSON"),
         ];
+        let e = Menu::parse("{", "pack/menus/x.json")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("pack/menus/x.json") && e.contains("not valid JSON"),
+            "{e}"
+        );
         for (value, needle) in cases {
             let e = parse(value.clone()).expect_err(&value.to_string());
             assert!(e.contains("pack/menus/x.json"), "{e}");
@@ -2122,7 +2314,7 @@ mod tests {
         let e = parse(json!({"id": "x", "screens": too_many}))
             .unwrap_err()
             .to_string();
-        assert!(e.contains("at most 8 screens"), "{e}");
+        assert!(e.contains("a menu has at most 8"), "{e}");
         let items: Vec<Value> = (0..MAX_ITEMS + 1)
             .map(|_| json!({"kind": "text", "text": "x"}))
             .collect();
@@ -2170,7 +2362,11 @@ mod tests {
         );
         assert_eq!(catalog.get("start").unwrap().pack, None);
         assert!(
-            catalog.keys().contains("menu.paused"),
+            !catalog.keys().contains("menu.paused"),
+            "the pack's pause replaced the engine's"
+        );
+        assert!(
+            catalog.keys().contains("menu.quit"),
             "the engine's keys count too"
         );
     }
@@ -2244,6 +2440,7 @@ mod tests {
         assert_eq!(music.kind, ElementKind::Slider);
         assert_eq!(music.bus.as_deref(), Some("music"));
         assert_eq!(music.text, "Music");
+        assert_eq!(music.value, Some(0.25));
         assert_eq!(
             music.act,
             Some(json!({"op": "volume", "bus": "music", "volume": 0.25}))
