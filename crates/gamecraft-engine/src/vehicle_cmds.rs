@@ -755,6 +755,7 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "yaw_rate_dps": state.yaw_rate_dps,
         "sleeping": state.sleeping,
         "substeps": state.substeps,
+        "casts": state.casts,
         "problem": state.problem,
         "input": input,
         "wheels": wheels,

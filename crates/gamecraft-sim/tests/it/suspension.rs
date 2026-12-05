@@ -543,6 +543,9 @@ fn a_car_at_rest_on_its_tyres_stays_bit_identical() {
         before.wheels.iter().all(|wheel| wheel.contact),
         "{before:?}"
     );
+    // The work of a tick, counted: a cast per wheel, whatever the substeps.
+    assert_eq!(before.casts, 4, "{before:?}");
+    assert_eq!(before.substeps, 8, "{before:?}");
     sim.step(600);
     let after = sim.vehicle(car).unwrap();
     assert_eq!(physics_hash(&sim), hash, "{before:?} {after:?}");

@@ -224,6 +224,58 @@ command. Decisions:
 - **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
   time of taking an item out of its slot, and a key of the window.
 
+### 2026-12-04: The wheels are our own model stepped inside the tick, and the library's vehicle controller is retired
+
+Roadmap M4, vehicle dynamics step 1 (`design/vehicle-dynamics.md`, *Step 1* and *As built*;
+`design/physics.md`, *Vehicles*; `design/vehicle-dynamics-research.md`, *For step 1*): the
+wheel model, the tyre fields, the substeps, the anti-roll bars, the fence and the rest. Decisions:
+
+- **Our own wheel model, the body still the library's.** A module of `gamecraft-sim`
+  (`vehicle_dynamics`) resolves, checks and steps the wheels with a copy of the chassis
+  `wheel_substeps` times a tick (8, so 480 Hz) and hands the adapter one mean force and torque.
+  Chosen over tuning the library's ray-cast controller: its impulse scheme rang above a
+  stiffness of 2000 and a damping of 100, it has no wheel mass, no stop and no tyre, and step 2
+  (slip) needs the wheel's own state. The library's controller, its `WheelTuning`, the gravity
+  kick of the old adapter and the caps of 2000 and 100 are retired; the caps are 10 000 and
+  500, and what bounds a spring is the fence.
+- **An old file drives as it did.** A spring left out is `stiffness x` the body's mass, a damper
+  `damping x` the body's mass each way. A wheel without tyre fields is a ray, without tyre
+  spring and without wheel mass, its sag read from the ground each tick: today's closed forms
+  hold and no file's text changes. Any of the tyre fields gives the wheel a tyre.
+- **One cast per wheel per tick, a plane over the tick**, over a cast per substep: four casts
+  for a car instead of 32, counted and reported (`casts`). An edge met mid-tick is seen up to a
+  tick late; the cylinder and the tyre soften it. A second cast at the predicted end of the tick
+  is the way out if a bump oracle ever depends on where in the tick the bump falls.
+- **The landing.** The library's body and the copy are stepped under the same force; where
+  they part, bounded to 1 cm and 0.01 rad, the difference is lent for that one step and taken
+  off after. Chosen over applying the copy's pose: a collision or a command is never corrected
+  away, and nothing else sees the lent velocity.
+- **The tyre forces of today are carried through one function**, sized at the contact and
+  applied towards the centre of mass with the library's roll influence, so the old oracles pass
+  and step 2 replaces one function. Known and written down: they feed the roll of a vehicle
+  without damping.
+- **A change while playing keeps the wheels' state.** Any edit while playing makes the body
+  again at rest where it stands; the springs' travel, their rates, the rim strikes and the roll
+  wait for the vehicle made on the new body when it has as many wheels. Chosen over starting
+  the springs at rest, which slammed a driven car 60 mm at 1.6 m/s when a tyre's pressure
+  changed.
+- **Still at rest.** What the wheels give never cancels gravity to the last bit, so a body
+  stepped forever crept at under a nanometre a second and its state never held still. A vehicle
+  on all its wheels, still before the step, after it and after what the step gave it, is put
+  back where the step found it, to the bit. Chosen over letting the body sleep (asleep it takes
+  nothing from its wheels: it would stand in the air when the ground under a wheel went) and
+  over hashing rounded numbers (a limit cycle under the rounding would hide). A push, a touch,
+  the engine and the brakes are thousands of times over the bounds; the first version of the
+  hold put the engine's own impulse back to zero, which the engine's drive test caught.
+- **A spring too strong for its steps is refused by name**, with the least mass or the least
+  substeps that would do, at the command and at the adapter's fence. While playing it is a
+  problem sentence and the body goes on without its wheels until it is set right: never a
+  crash, never a ring.
+- **Hashes.** The 18 checkpoints of `vehicles-straight-turn-stop` and the 19 of `vehicle-seats`
+  moved on purpose: their cars are stepped by the wheel model and hold still at rest. Re-pinned
+  natively and equal in wasm (45 scenarios, 1284 hashes). The new scene `vehicle-suspension-drop`
+  pins 21. No hash of a world without a vehicle moved.
+
 ### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
 
 Roadmap M8, step 5 (`design/sound.md`, *The flyby*, *What sounds*, *Who hears*, *Ambience*).

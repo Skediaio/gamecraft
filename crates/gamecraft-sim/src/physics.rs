@@ -873,6 +873,10 @@ pub struct VehicleState {
     pub sleeping: bool,
     /// How many steps of the wheels run in each tick.
     pub substeps: u32,
+    /// How many casts the last step made: one per wheel, none before the first step and
+    /// none when the wheels were not stepped (the work of a tick is counted, rule 18: a
+    /// car casts four times a tick whatever its substeps).
+    pub casts: u32,
     /// Why its wheels are not stepped, when the model refuses them at run time; `None`
     /// while they are.
     pub problem: Option<String>,
@@ -3355,6 +3359,7 @@ impl Physics {
             yaw_rate_dps: rad_to_deg(velocity.angular[1]),
             sleeping: chassis.is_sleeping(),
             substeps: vehicle.model.substeps,
+            casts: u32::try_from(vehicle.ticks.len()).unwrap_or(u32::MAX),
             problem: vehicle.problem.clone(),
             wheels,
         };
