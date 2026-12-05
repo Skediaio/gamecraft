@@ -181,7 +181,7 @@ fn parse(text: &str, side: &str) -> Result<Value, String> {
 
 /// The wasm-bindgen CLI: `GAMECRAFT_WASM_BINDGEN`, else `wasm-bindgen` on `PATH`, checked to be
 /// [`WASM_BINDGEN_VERSION`].
-fn wasm_bindgen() -> Result<PathBuf, String> {
+pub(crate) fn wasm_bindgen() -> Result<PathBuf, String> {
     let path = std::env::var_os(WASM_BINDGEN_ENV)
         .map_or_else(|| PathBuf::from("wasm-bindgen"), PathBuf::from);
     let install = format!(

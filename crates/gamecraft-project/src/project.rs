@@ -66,6 +66,9 @@ pub struct PackInfo {
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
     /// The pack's language files (`lang/<bcp47>.json`), parsed: a tag to its texts.
     pub locale: BTreeMap<String, crate::locale::Table>,
+    /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
+    /// ([`crate::graphs`]).
+    pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
 }
 
 impl PackInfo {
@@ -384,6 +387,7 @@ impl Project {
                     hud: p.hud.clone(),
                     inventory_ui: p.inventory_ui.clone(),
                     locale: p.locale.clone(),
+                    graphs: p.graphs.clone(),
                 })
                 .collect(),
             worlds,
@@ -498,6 +502,7 @@ impl Project {
                 hud: Vec::new(),
                 inventory_ui: None,
                 locale: BTreeMap::new(),
+                graphs: BTreeMap::new(),
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -584,6 +589,48 @@ impl Project {
             catalog.add_pack(&pack.manifest.id, &pack.hud, default);
         }
         catalog
+    }
+
+    /// The state machines the packs give, in load order: a later pack's graph of the same id
+    /// replaces an earlier one's and `{"id", "removed": true}` removes it, as a prefab does
+    /// (`docs/design/state-machines.md`). Without the engine's own `locomotion`
+    /// ([`crate::graphs::builtin_locomotion`]), which a host adds. By id.
+    pub fn graphs(&self) -> Vec<crate::graphs::GraphOf> {
+        let mut out: BTreeMap<String, crate::graphs::GraphOf> = BTreeMap::new();
+        for pack in &self.packs {
+            for (id, entry) in &pack.graphs {
+                match entry {
+                    crate::graphs::GraphEntry::Machine(machine) => {
+                        out.insert(
+                            id.clone(),
+                            crate::graphs::GraphOf {
+                                id: id.clone(),
+                                pack: Some(pack.manifest.id.clone()),
+                                machine: std::sync::Arc::clone(machine),
+                            },
+                        );
+                    }
+                    crate::graphs::GraphEntry::Removed => {
+                        out.remove(id);
+                    }
+                }
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// The machine `id`: a pack's ([`Self::graphs`]), else the engine's own `locomotion`.
+    pub fn graph(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<gamecraft_world::statemachine::Machine>> {
+        self.graphs()
+            .into_iter()
+            .find(|g| g.id == id)
+            .map(|g| g.machine)
+            .or_else(|| {
+                (id == crate::graphs::LOCOMOTION_ID).then(crate::graphs::builtin_locomotion)
+            })
     }
 
     /// The layout of the inventory screen: the last pack's in load order that has a

@@ -51,8 +51,7 @@ What is left, per milestone (the details are in each section):
 | M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
-| M11 Mods and distribution | format versions done | version keys of the other readers, a game's own assets, the AppImage, a web export and a Windows build per example, the browser place |
-
+| M11 Mods and distribution | format versions, a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | version keys of the other readers, a Windows build on a runner with its linker, an export of every example in the release workflow, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
@@ -75,7 +74,12 @@ found these gaps, now part of the milestones named:
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
-  (M7), both in pack files.
+  (M7), both in pack files. **Step 1 done 2026-12-04:** a state machine format and a
+  deterministic evaluator in `gamecraft-world`, the locomotion graph in it (a picture to the
+  bit with the code graph's), a pack's `graphs/<id>.json` layered by id, a model naming its
+  graph, `graph.list`, `graph.get`, `graph.check` and the host's `graph.state`
+  (`design/state-machines.md`). Open: step 2, the behaviours (M7) on the same format, and a
+  window answering `graph.state`.
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,
@@ -86,8 +90,12 @@ found these gaps, now part of the milestones named:
 - ~~**Localisation and accessibility** (M10)~~: done 2026-12-04. Text by key in language
   files, a text size, colour-blind palettes and reduced motion for the HUD and the menus
   ([design](design/locale.md)).
-- **Exports** (M11): a web export, an AppImage and a Windows build of a game made with
-  GameCraft, not only of the engine's own apps.
+- **Exports** (M11): **done 2026-12-04** as `cargo xtask export --project <dir> --world <id>
+  --target <web|linux|windows> --out <dir>` (`releasing.md`, *Exporting a game*): one checked
+  bundle (a marker that names the game, the credits, only the files the world uses), wrapped
+  as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. Open under M11:
+  the Windows target on a build machine with its linker (the pool has none), and an export of
+  every example in the release workflow.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -937,8 +945,11 @@ vests, uniforms) is modelled against that body and skinned to the same joints, s
 any pose the body takes. Then the locomotion graph (`design/animation.md`, *Clips by name and
 the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
 blends over eight directions, a crossfade between states, the playback rate from the clip's
-declared speed, and the posture of the stance pose on top (merged 2026-11-30). **Drawn since
-2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
+declared speed, and the posture of the stance pose on top (merged 2026-11-30). **The graph is
+data since 2026-12-04** (`design/state-machines.md`): the engine's own locomotion graph is a
+state machine document, run by a deterministic evaluator, replaced or extended by a pack's
+`graphs/<id>.json` and named by a model; the picture is the old code path's to the bit.
+**Drawn since 2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
 playable cut): a skinned mesh is uploaded with its joints and weights and drawn by a skinned
 item; the stance roles are filled by the canonical names (or a skin's name map); the window and
 `view.render` hand the simulation's body of each character over as plain numbers; the renderer
@@ -1481,6 +1492,21 @@ release workflow only calls it, so a local run and CI build the same file. Proje
 general lives in `xtask`, not in scripts in other languages; the one exception is an offline asset
 generator that wraps a library only Python has (`tools/characters/base_body.py`, over Anny), whose
 output is committed and which neither the engine, the tests nor CI run.
+
+**Exporting a game** (2026-12-04): `cargo xtask export --project <dir> --world <id> --target
+<web|linux|windows> --out <dir>` makes a game of a project as something a player opens
+(`releasing.md`, *Exporting a game*; `decisions.md`, 2026-12-04). The project is opened with
+the checks of `project.open` through the release CLI first; the bundle is the marker
+`game.gamecraft.json` (which the window reads beside its program, or beside the page, and
+which gives the game its name, version and icon from the root pack), `credits.txt` from
+`asset.credits`, and only the files the world uses: natively the packs mirrored under `game/`
+in load order, so a mod's relative paths still resolve; for the Web the world as one file
+with its assets and its ground. The bundle is opened again from inside itself and compared
+with the project before a target wraps it: a static folder (WebGPU in the browser), the
+engine's AppImage with the game in it, or a zip with `gamecraft.exe` cross-built for
+`x86_64-pc-windows-gnu` (which needs that target's linker where the export runs; the pool has
+none, so the Windows target is not exercised there yet). Open under M11: an export of every
+example in the release workflow, and a Windows build on a runner with its linker.
 
 **Done when:** a game and a mod are packaged, a release ships the binaries, an AppImage and a web
 export of every example, every reader carries a format version, and a person in the browser

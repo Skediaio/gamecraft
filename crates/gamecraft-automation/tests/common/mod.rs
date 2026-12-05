@@ -13,7 +13,7 @@ pub mod mounts;
 use gamecraft_automation::{
     Access, Frame, Host, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered, mcp, rpc,
 };
-use gamecraft_world::{HeightField, World};
+use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::io::Cursor;
@@ -191,6 +191,27 @@ impl Pictures for FakePictures {
             weapon: None,
             posed: false,
         })
+    }
+
+    /// The characters of the last picture stand in their idle, as the engine's own graph
+    /// has it (the real report is the renderer's; `gamecraft-cli` and the render crate's
+    /// tests have the true one).
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let seen = self.seen.borrow();
+        let world = &seen.last()?.world;
+        world.entity(entity)?.character()?;
+        drop(seen);
+        Some(json!({
+            "entity": entity.0,
+            "machine": "locomotion",
+            "layers": [{"id": "idle", "name": "stand idle", "clip": null, "share": 1.0,
+                        "time_s": 0.0, "since_s": 0.0}],
+            "parameters": {"speed_mps": 0, "move_dir_deg": 0, "turn_rate_deg": 0,
+                           "upright": 1, "grounded": true, "run": false},
+            "rate": 1.0,
+            "fading": null,
+            "problems": [],
+        }))
     }
 }
 

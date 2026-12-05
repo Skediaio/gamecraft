@@ -524,13 +524,26 @@ pub trait Pictures {
 
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their
-    /// own paths). The host calls it before [`Pictures::render`] for every model asset the
-    /// world shows that it has not handed over yet, and again for a model whose files changed
+    /// own paths), and of a state machine graph the project has, by its path in a pack
+    /// (`graphs/<id>.json`; `docs/design/state-machines.md`). The host calls it before
+    /// [`Pictures::render`] for every model asset the world shows that it has not handed over
+    /// yet, and again for a model whose files changed
     /// on disk since (`asset.reimport` rewrites a pack's models in place): a picture after
     /// that shows the model as its new bytes read, which a reimport makes the same picture.
     /// The default keeps nothing.
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let _ = (path, bytes);
+    }
+
+    /// What the pictures played for the locomotion of the character `entity` at their last
+    /// picture or frame ([`Pictures::render`]): the graph, the states still playing with
+    /// their shares and clocks, and the parameters it was fed, as JSON for `graph.state`
+    /// (`docs/design/state-machines.md`). `None` when the pictures do not pose the entity by
+    /// a locomotion graph (not a character's model with locomotion clips, or nothing drawn
+    /// yet). The default knows nothing.
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let _ = entity;
+        None
     }
 
     /// Names where the cooked far levels of the open project are kept: the folder

@@ -71,6 +71,9 @@ pub(crate) struct Pack {
     /// The pack's language files (`lang/<bcp47>.json`, `docs/design/locale.md`), parsed: a
     /// language tag to its texts. Empty when the pack has none.
     pub locale: BTreeMap<String, crate::locale::Table>,
+    /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
+    /// ([`crate::graphs`]).
+    pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
 }
 
 impl Pack {
@@ -126,6 +129,7 @@ pub(crate) fn parse_pack(
         hud: Vec::new(),
         inventory_ui: None,
         locale: crate::locale::pack_tables(&source.files, &source.location)?,
+        graphs: BTreeMap::new(),
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
         let file = pack.file(crate::inventory_ui::LAYOUT_FILE);
@@ -162,6 +166,20 @@ pub(crate) fn parse_pack(
         }
         match classify(path, &source.location)? {
             FileKind::Manifest | FileKind::Other => {}
+            FileKind::Graph(id) => {
+                if pack.graphs.len() >= crate::graphs::MAX_GRAPHS && !pack.graphs.contains_key(&id)
+                {
+                    return Err(ProjectError::in_file(
+                        &file,
+                        format!(
+                            "a pack gives at most {} state machines",
+                            crate::graphs::MAX_GRAPHS
+                        ),
+                    ));
+                }
+                let entry = crate::graphs::graph_entry(text, &file, &id)?;
+                pack.graphs.insert(id, entry);
+            }
             FileKind::Prefab(id) => {
                 let entry = prefab_entry(text, &file, &id)?;
                 if pack.prefabs.len() >= gamecraft_world::limits::MAX_PREFABS {

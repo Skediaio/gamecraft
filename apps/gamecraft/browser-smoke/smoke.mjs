@@ -7,7 +7,7 @@
 //
 //   node apps/gamecraft/browser-smoke/smoke.mjs --dist apps/gamecraft/dist \
 //     [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
-//     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240]
+//     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240] [--title "GameCraft: "]
 //
 // Writes <out>/window-browser.png (after the first frames) and <out>/window-browser-walked.png
 // (after the walk); exits 1 when a check failed. --software-gpu is for a machine without a GPU
@@ -29,6 +29,10 @@ const OUT = path.resolve(opt('out', 'out'));
 const QUERY = opt('query', '');
 const [W, H] = opt('size', '1280x720').split('x').map(Number);
 const LOAD_TIMEOUT_S = Number(opt('timeout', '240'));
+// What the title starts with once the window runs: `GameCraft: <world>`; a bundled game (an
+// export made with `cargo xtask export --target web`) is titled with its name, so its check
+// passes `--title "<name>"`.
+const TITLE = opt('title', 'GameCraft: ');
 const FRAMES = Number(opt('frames', '60'));
 // With --software-gpu Chromium draws with SwiftShader on every path (a machine without a GPU).
 const SOFTWARE_GPU = args.includes('--software-gpu');
@@ -161,7 +165,7 @@ check('the page shows no error card', !state.failed,
   state.failed ? await evaluate("document.getElementById('gc-card').innerText") : '');
 check(`at least ${FRAMES} frames were presented`, state.frames >= FRAMES, `${state.frames} frames`);
 const title = await evaluate('document.title');
-check('the title names the world', title.startsWith('GameCraft: '), JSON.stringify(title));
+check('the title names the game', title.startsWith(TITLE), JSON.stringify(title));
 // Which adapter drew: a fallback adapter (SwiftShader) where there is no GPU.
 const adapter = await evaluate("(async () => { const a = await navigator.gpu.requestAdapter(); " +
   "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');

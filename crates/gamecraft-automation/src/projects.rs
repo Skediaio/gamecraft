@@ -547,6 +547,20 @@ fn read_pack(
             .map_err(|e| format!("{relative}: {e}"))?;
         }
     }
+    // The state machine graphs the pack gives (`docs/design/state-machines.md`):
+    // `graphs/<id>.json`, small text files read with the rest; the project layers them by id.
+    for name in json_files(&dir.join(gamecraft_project::graphs::GRAPHS_DIR))? {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::graphs::MAX_GRAPH_BYTES as u64),
+            &gamecraft_project::graphs::graph_path(id),
+            &mut source,
+            budget,
+        )?;
+    }
     read_pack_rest(dir, &mut source, budget, cap, worlds)?;
     Ok((source, manifest))
 }
@@ -1426,6 +1440,7 @@ impl Host {
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
+        self.session.set_graphs(project.graphs());
         self.session
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());

@@ -5064,6 +5064,99 @@ The first AI (2026-11-21) was rebuilt in the state machine of the integration li
   more at tick 30, has chosen cover by then and hits first, so the hashes alone are not the
   only oracle.
 
+### 2026-12-04: A game is exported as a bundle that is checked, then wrapped for a target
+
+The roadmap's M11 gap of 2026-12-04 (a web export, an AppImage and a Windows build of a game
+made with GameCraft, not only of the engine's own apps). Decisions:
+
+- **One bundle, three wrappings.** `cargo xtask export --project <dir> --world <id> --target
+  <web|linux|windows> --out <dir>` makes the same files every time: a marker that names the
+  game (`game.gamecraft.json`, a new format `gamecraft_game` 1), the credits of its assets
+  from `asset.credits`, and the game itself. The target only wraps them: a static folder for
+  the Web, the engine's AppImage with the game in it for Linux, a zip for Windows. The same
+  project gives the same bytes (sorted files, fixed times in the zip and the AppImage).
+- **The window finds the game by the marker, not by an argument.** Started without a world,
+  the window looks for the marker beside its program and one folder up (an AppImage's
+  `usr/bin`), and in the browser beside the page. A player double-clicks; an agent's `cli`
+  remains the command line. The engine has no new command: the export drives the release
+  `gamecraft-cli` over `serve` (`project.open`, `asset.credits`, `project.export`), so the
+  export cannot know a rule the engine does not.
+- **Checked before and after.** The project is opened with the checks of `project.open`
+  before anything is copied; a missing licence record or a failing pack is an error naming
+  the file. The bundle is then written apart, opened again with the engine from inside it,
+  and compared with the project: the packs, the world, the entity count, and the document
+  byte for byte. A file the world uses that was not copied fails there, not at a player's.
+- **Natively the packs are mirrored, not merged.** The project's packs are copied in load
+  order, each in the folder it had relative to the others (their common ancestor is the
+  bundle's `game/`), so a mod's `../skirmish/project` still resolves and the engine reads the
+  bundle exactly as it reads the project. Only the files the world uses go: `pack.json`, the
+  prefabs, the assets with their records, the world's layers and terrain edits, the HUD
+  profiles and map sheets the manifest names, `ammo.json`, `controls.json`,
+  `ui/inventory.json`; not the caches. A merge into one document would have lost the layering
+  a mod depends on.
+- **For the Web the world is one file.** The page in a browser cannot read a project folder
+  as the host does, so a web export ships `project.export {with_assets: true}`: the world
+  file with its models, their records and its ground beside it, which the page opens through
+  its `?world=` reader (the bundled file is kept as the page's world URL). Its models are
+  missing from every pack (`missing`), the export refuses: the page would draw stand-ins.
+- **The game's name, version and icon are its root pack's.** `pack.json` has a new optional
+  `icon` (a PNG under `assets/`); the name falls back to the project folder's name, the icon
+  to the engine's. No second manifest: a game is a pack.
+- **Windows is cross-built**, for `x86_64-pc-windows-gnu`, where the export runs; the error
+  names the target and the linker when they are missing. The release workflow does not export
+  the examples yet: the pool has no linker for Windows, and a Windows build per example waits
+  for a runner that has one (roadmap, M11).
+
+### 2026-12-04: State machines are data: the format, the evaluator and the locomotion graph in it
+
+Decided by the orchestrator's brief of 2026-12-04 for M6's *Found by comparing with other
+engines* (`feat/state-machines`, step 1); built by a worker. `design/state-machines.md` has the
+whole.
+
+- **A general format in L1.** A machine is named parameters (number or bool, with a default),
+  states that name what they play (a clip, a fallback chain, a rate rule, loop or once, a last
+  resort, a band) and transitions with conditions on the parameters, a least time, a crossfade
+  and a priority (the file's order breaks ties); hysteresis is two transitions with different
+  thresholds. It has no animation word in it beyond what a locomotion state needs, so a
+  behaviour (step 2) is a document of the same shape. The format and the evaluator live in
+  `gamecraft-world::statemachine`, not in a new crate: both the renderer and the simulation
+  need the evaluator and neither may depend on the other, and L1 is the lowest layer with
+  serde. Chosen over an animation graph in the renderer (which a behaviour could not share)
+  and over a new crate (one more registration in the layers for a module's worth of code).
+- **The evaluator is a pure step in f64:** the same machine, clips, values and `dt_s` give the
+  same bits on every platform, natively and as wasm. The crossfade is as the renderer's was
+  (four layers, shares that sum to one, a state at share one drops the rest exactly, a gait
+  that follows a gait keeps the cycle's phase), so no picture moves; the hops of one step are
+  bounded to eight and a cycle without conditions or a least time is reported, never spun on.
+- **The built-in locomotion graph is a file in the engine**, `crates/gamecraft-project/src/
+  locomotion.graph.json`, included in the binary with `include_str!` and parsed once. Chosen
+  over a loose file under `assets/` (which a host would read from disk, in the browser
+  fetch, and a pack could not replace byte for byte) and over a `const` JSON string broken
+  over lines (which an author could not copy into a pack as it is). Its thresholds are the
+  renderer's `f32` constants widened, written out, so a picture taken before is a picture
+  taken after: `tests/locomotion_equiv.rs` replays 718 recorded steps against a fixture the
+  old code path wrote before it was removed, to the bit, and the locomotion tests are
+  unchanged. Only the idles end in the stance pose; a gait without a clip is never entered,
+  as the code had it.
+- **A pack layers graphs by id** as it layers prefabs, and a model names its graph in
+  `asset.extras.gamecraft.locomotion_graph`. The host hands every graph of the open project to
+  the pictures through `provide_asset` by its path in a pack, as a model's files are handed,
+  rather than adding a method to `Pictures`: the graph is a file a model is read from, so a
+  new version of it reads the model again by the rule every other file follows, and the
+  window's hand-over needed no change of its own. A named graph that was not handed or is not
+  valid plays the engine's own, said.
+- **`optional` on a state** says the file may lack its clips without a word (the turns, the
+  jump, the landing): the old code decided that by the kind of state, which a document cannot.
+  A parameter no transition reads is not a warning: the host feeds some for its own use
+  (`move_dir_deg` picks the directional variants).
+- **What is exposed today:** `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
+  `grounded`, `run`. Wounded and bleeding are the simulation's but not on the host's motion;
+  a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
+  them on the motion. Nothing of a graph is in the world, the state hash or the journal.
+- **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
+  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
+  for step 2 with the behaviours.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
