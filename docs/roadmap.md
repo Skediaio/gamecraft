@@ -46,7 +46,7 @@ What is left, per milestone (the details are in each section):
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 6 done | joints (7), vehicles (8), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
-| M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
+| M6 Characters and animation | skinning, poses, clips and the feet on the ground built | the weapon's states and slots, models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
 | M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
@@ -968,14 +968,24 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 `walk`, `run`, `crouch_idle`, `crouch_walk`; `tools/characters/README.md`), so a character in it
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
-follow their joint (the palette remap by name is ready), the hidden-under-layer rules, foot
-IK, retargeted mocap for the clips, and `anim.*`.
+follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
+feet on uneven ground, retargeted mocap for the clips, and `anim.*`.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
 wearer's palette, rigid gear on its socket, layers, `hides`, `covers`, variants,
 `first_person`; a soldier holds his weapon by its grip, low and aimed in every stance, the
 support hand on `socket_handguard`. Left of this paragraph: (b), (c), (d).
+
+**Done 2026-12-04: the feet on uneven ground** (`design/animation.md`, *Feet on uneven
+ground*; `feat/foot-ik`): after the stance pose or the locomotion clip, each foot is moved onto
+the ground the host hands over as data (the window casts a ray down under the feet of the
+picture before every frame; `view.render` poses the bodies once, casts the same rays and draws
+the picture at the same instant): the ankle to the ground's height keeping the clip's own lift,
+the foot turned to its normal by at most 30 degrees, the pelvis lowered by the larger drop, the
+leg solved by two bones and never stretched; the correction fades out for a foot in its swing,
+in the air and prone, and is nothing on level ground, to the bit. The stills of the mannequin
+on a slope and on a step, before and after, are the evidence.
 
 **Done 2026-12-04: the first-person body** (asked for by the sandbox game, requests 47 and
 53; `design/held-weapon.md`, *The body in the first person*): the character the view looks

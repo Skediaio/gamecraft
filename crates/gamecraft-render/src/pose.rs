@@ -24,6 +24,8 @@
 //! - [`Skeleton::in_posture`]: the same posture (the lean, the look, a lying body's eyes at the
 //!   simulation's reach, the character's height) on a pose that came from a clip, as the
 //!   locomotion graph's clips do (`crate::locomotion`), planting and shifting nothing.
+//! - After either, [`crate::foot_ik`] plants the feet on uneven ground, as the host hands it
+//!   over; what it did is in the [`StanceReport`] too.
 //!
 //! Everything is `f32` `glam` with `libm`, as `keyframes` is, so the same inputs give the same
 //! palette on every platform. Nothing here is hashed, written to a document or fed back: the
@@ -136,7 +138,7 @@ impl Default for Limits {
 /// The nodes (indices into the rig) of the joints a posture acts on, each `None` when the
 /// file names no such joint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Joints {
+pub(crate) struct Joints {
     hips: Option<usize>,
     chest: Option<usize>,
     head: Option<usize>,
@@ -348,6 +350,12 @@ pub struct StanceReport {
     pub eye_miss_m: f32,
     /// Each leg's ankle, from the foot its clip planted.
     pub foot_miss_m: Vec<f32>,
+    /// The feet on uneven ground ([`crate::foot_ik`], [`Skeleton::feet_on`]): one entry per leg
+    /// in the order of the roles, once the feet were corrected; empty otherwise.
+    pub feet: Vec<crate::foot_ik::FootCorrection>,
+    /// How far the pelvis came down so that the foot on the lowest ground reaches, metres at
+    /// the character's size; 0 when it did not.
+    pub pelvis_drop_m: f32,
     /// The head was asked to turn further than [`Limits`] allows, and stopped there.
     pub head_limited: bool,
     /// The lean asked for more roll than [`Limits`] allows.
@@ -1104,7 +1112,7 @@ impl Skeleton {
     /// The model's scale for a character `height_m` tall (0 or not finite: the model's own
     /// height): the height the character is drawn at, and the uniform scale that makes the
     /// model's stand height it (1 when the model has no stand height to speak of).
-    fn scale_for(&self, height_m: f32) -> (f32, f32) {
+    pub(crate) fn scale_for(&self, height_m: f32) -> (f32, f32) {
         let stand = self.stand_height();
         let height = if height_m > 0.0 { height_m } else { stand };
         let scale = if stand.is_finite() && stand > 1e-3 && height.is_finite() && height > 0.0 {
@@ -1117,7 +1125,7 @@ impl Skeleton {
 
     /// The nodes of the joints a posture acts on, each `None` when the file names no such
     /// joint or the joint is beyond the rig.
-    fn joints(&self) -> Joints {
+    pub(crate) fn joints(&self) -> Joints {
         Joints {
             hips: self.node(self.roles.hips),
             chest: self.node(self.roles.chest),
@@ -1237,7 +1245,7 @@ impl Skeleton {
     /// the head (a sphere: its centre carried by the head's joint, or the hips without a
     /// head, plus its radius) from `upright` times `height` over the feet, and the eye joint
     /// from the simulation's eye ([`Motion::eye`]). 0 where there is no such joint.
-    fn misses(
+    pub(crate) fn misses(
         &self,
         globals: &[Mat4],
         fit: Mat4,
