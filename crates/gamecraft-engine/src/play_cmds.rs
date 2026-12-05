@@ -99,6 +99,11 @@ const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump,
     fire_mode, zero_adjust, hold_breath, flashlight, weapon?: \"next\" | \"previous\" | <slot name> \
     | <index>, actions?: {name: value}}";
 
+/// The notation of a vehicle in `sim.state`, as `vehicle.inspect` shows one.
+const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, \
+    position, contact, on, point, normal, suspension_m, steer_deg, force_n, slip_mps, \
+    spin_deg, forward_impulse_ns, side_impulse_ns}]}";
+
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \
     character applies, itself allowed (self-aid), to the zone `zone` of `target`'s body (a heal \
@@ -785,13 +790,32 @@ fn input_spec() -> CommandSpec {
         a body, or to a whole body, over a number of ticks (a tourniquet, a dressing, a splint or \
         a heal: an item's data or a tourniquet's seconds; design/ballistics.md, Treatment and \
         healing); it is not kept in the stored input: it starts the application at once, with a \
-        `treating` event, and `sim.state` lists it under the one treated and under the treater.",
+        `treating` event, and `sim.state` lists it under the one treated and under the treater. \
+        A vehicle, an entity with a `vehicle` component, takes `throttle`, `steer` and `brake` \
+        instead, by its own id, and none of the character's fields: they hold until replaced, \
+        like a character's (design/physics.md, Vehicles).",
         vec![
-            param("entity", T::Entity, "The character: its id or name.").required(),
+            param("entity", T::Entity, "The character or the vehicle: its id or name.").required(),
             param(
                 "forward",
                 T::Number,
                 "-1 (back) to 1 (forward), along the facing.",
+            ),
+            param(
+                "throttle",
+                T::Number,
+                "Of a vehicle: the engine, -1 (reverse) to 1 (full force).",
+            ),
+            param(
+                "steer",
+                T::Number,
+                "Of a vehicle: the steering wheels, -1 (right) to 1 (left), times the vehicle's \
+                 `max_steer_deg`.",
+            ),
+            param(
+                "brake",
+                T::Number,
+                "Of a vehicle: the brakes, 0 (off) to 1 (full force).",
             ),
             param(
                 "right",
@@ -1181,10 +1205,31 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id} in the running world")))?;
     if entity.character().is_none() {
+        if entity.vehicle().is_some() {
+            return vehicle_input(sim, id, &p);
+        }
+        if let Some(field) = ["throttle", "steer", "brake"]
+            .into_iter()
+            .find(|field| p.has(field))
+        {
+            return Err(bad(format!(
+                "`{field}` is a vehicle's input, for an entity with a `vehicle` component; \
+                 entity {id} has neither a character nor a vehicle, so it takes no input"
+            )));
+        }
         return Err(failed(format!(
             "entity {id} (\"{}\") has no `character` component, so it takes no input; add one \
              with entity.set_component",
             entity.name
+        )));
+    }
+    if let Some(field) = ["throttle", "steer", "brake"]
+        .into_iter()
+        .find(|field| p.has(field))
+    {
+        return Err(bad(format!(
+            "`{field}` is a vehicle's input, for an entity with a `vehicle` component; entity \
+             {id} takes a character's input"
         )));
     }
     // What is refused comes before anything changes: the input and the treatment of one
@@ -1390,6 +1435,44 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(input_json(id.0, &stored))
 }
 
+/// The input of a vehicle (`docs/design/physics.md`, *Vehicles*): `throttle`, `steer` and
+/// `brake`, by the vehicle's own id, held until replaced; a field left out keeps its value.
+/// Any other field is a character's and refused.
+fn vehicle_input(sim: &mut Sim, id: EntityId, p: &Params<'_>) -> Result<Value, CommandError> {
+    if let Some(map) = p.map_of() {
+        for field in map.keys() {
+            if !matches!(field.as_str(), "entity" | "throttle" | "steer" | "brake") {
+                return Err(bad(format!(
+                    "`{field}` is a character's input; a vehicle takes `throttle`, `steer` and \
+                     `brake`"
+                )));
+            }
+        }
+    }
+    let mut record = sim.vehicle_input(id).copied().unwrap_or_default();
+    if let Some(v) = p.f64("throttle")? {
+        record.throttle = v;
+    }
+    if let Some(v) = p.f64("steer")? {
+        record.steer = v;
+    }
+    if let Some(v) = p.f64("brake")? {
+        record.brake = v;
+    }
+    sim.set_vehicle_input(id, record).map_err(failed)?;
+    Ok(vehicle_input_json(id.0, &record))
+}
+
+/// The input of a vehicle as the answers show it: its entity and its three fields.
+pub(crate) fn vehicle_input_json(id: u64, input: &gamecraft_sim::VehicleInput) -> Value {
+    json!({
+        "entity": id,
+        "throttle": input.throttle,
+        "steer": input.steer,
+        "brake": input.brake,
+    })
+}
+
 /// The actions a pack declares that an input says are on, from the object `given` of the
 /// parameter `name`: a name and `true`, `false` or a number each. `false` is off, so left out;
 /// a name that is not an action's name or a value that is not a boolean or a finite number is
@@ -1475,7 +1558,8 @@ fn state_spec() -> CommandSpec {
          behaviour, magazine, stance, lean, head, eye and pace, the tick a wound's clock will \
          down one at while it runs, what it has bled, the zones a tourniquet is on and the \
          treatment being applied to it; a launcher's `magazine` names the round it fires next), \
-         the rigid bodies \
+         the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
+         vehicle.inspect reads one), the rigid bodies \
          (pose, velocity, sleeping), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
@@ -1496,7 +1580,8 @@ fn state_spec() -> CommandSpec {
         ],
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
-             {CHARACTERS_DOC}, bodies: [{BODY_DOC}], problems: [sentences], problems_omitted?, \
+             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], bodies: [{BODY_DOC}], problems: \
+             [sentences], problems_omitted?, \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
@@ -1535,6 +1620,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "tick": sim.tick(),
         "time_s": sim.time_s(),
         "characters": characters(sim),
+        "vehicles": crate::vehicle_cmds::vehicles_json(sim)?,
         "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
         "loose": crate::parts_cmds::loose_json(sim),
