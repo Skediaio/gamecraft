@@ -118,7 +118,8 @@ fn squad(
 /// The horizontal distance between two characters.
 fn between(w: &World, a: EntityId, b: EntityId) -> f64 {
     let (a, b) = (w.entity(a).unwrap().position, w.entity(b).unwrap().position);
-    ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+    (dx * dx + dz * dz).sqrt()
 }
 
 /// A leader patrolling north from the origin with three followers behind it, in a team of the
@@ -584,10 +585,10 @@ fn in_contact_the_team_takes_cover_then_bounds_one_half_at_a_time_and_both_halve
         let overwatch = sim.overwatch(team).unwrap_or(Overwatch::None);
         let members = sim.team_members(team).map_or_else(Vec::new, |(m, _)| m);
         assert_eq!(members, red, "nobody goes down");
-        if let Overwatch::Bound { step, .. } = overwatch {
-            if steps_seen.last() != Some(&step) {
-                steps_seen.push(step);
-            }
+        if let Overwatch::Bound { step, .. } = overwatch
+            && steps_seen.last() != Some(&step)
+        {
+            steps_seen.push(step);
         }
         let half = |id: EntityId| members.iter().position(|&m| m == id).unwrap_or(0) % 2;
         // Who fired this tick, by half.
@@ -599,7 +600,8 @@ fn in_contact_the_team_takes_cover_then_bounds_one_half_at_a_time_and_both_halve
         let mut moved = [false; 2];
         for (i, &r) in red.iter().enumerate() {
             let at = sim.world().entity(r).unwrap().position;
-            let d = ((at[0] - last[i][0]).powi(2) + (at[2] - last[i][2]).powi(2)).sqrt();
+            let (dx, dz) = (at[0] - last[i][0], at[2] - last[i][2]);
+            let d = (dx * dx + dz * dz).sqrt();
             if d > 1e-3 {
                 moved[i % 2] = true;
             }

@@ -71,6 +71,7 @@ mod spatial_index;
 mod stance_cmds;
 mod steer;
 mod take_over;
+mod teams;
 mod terrain_bake;
 mod terrain_cmds;
 mod tick_walks;

@@ -163,7 +163,7 @@ fn remove_spec() -> CommandSpec {
         "Removes a team: its `team` component, and its entity when it carries nothing else. \
          The members stay where they are, each on its own behaviour again.",
         vec![param("team", T::Entity, "The team: its entity's id or name.").required()],
-        "{removed: {id, name}}",
+        "{removed: {id, name, entity (whether the team's own entity was removed too)}}",
         json!({"team": "Section"}),
     )
 }
@@ -258,9 +258,13 @@ fn members_param(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, Command
                 )));
             }
             for id in found {
-                if !out.contains(&EntityId(id.0)) {
-                    out.push(id);
-                }
+                push_member(world, &mut out, id, &reference)?;
+            }
+            if out.len() > TEAM_MEMBERS_MAX {
+                return Err(bad(format!(
+                    "`members` lists {} characters; give 1 to {TEAM_MEMBERS_MAX}",
+                    out.len()
+                )));
             }
             continue;
         }
@@ -268,9 +272,7 @@ fn members_param(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, Command
             Ok(id) => id,
             Err(e) => return Err(failed(format!("`members`: {e}"))),
         };
-        if !out.contains(&id) {
-            out.push(id);
-        }
+        push_member(world, &mut out, id, &reference)?;
         if out.len() > TEAM_MEMBERS_MAX {
             return Err(bad(format!(
                 "`members` lists {} characters; give 1 to {TEAM_MEMBERS_MAX}",
@@ -281,8 +283,29 @@ fn members_param(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, Command
     Ok(out)
 }
 
-/// Checks the members of a team in `world`: each is a character, none is in another team
-/// (`except`), and they are of one side (the leader's).
+/// Adds `id` to the members named so far, once: a character named twice is a mistake the
+/// command names rather than silently dropping.
+fn push_member(
+    world: &World,
+    out: &mut Vec<EntityId>,
+    id: EntityId,
+    reference: &str,
+) -> Result<(), CommandError> {
+    if out.contains(&id) {
+        let name = world
+            .entity(id)
+            .map_or_else(|| id.to_string(), |e| e.name.clone());
+        return Err(bad(format!(
+            "`members` names character {} (\"{}\") twice, as \"{reference}\"; give each once",
+            id.0, name
+        )));
+    }
+    out.push(id);
+    Ok(())
+}
+
+/// Checks the members of a team in `world`: each is a character, all are of one side (the
+/// leader's), and none is in another team (`except`).
 fn check_members(
     world: &World,
     members: &[EntityId],
@@ -300,17 +323,6 @@ fn check_members(
                 e.id, e.name
             )));
         }
-        if let Some((other, _)) = world
-            .entities()
-            .filter_map(|t| t.team().map(|team| (t, team)))
-            .find(|(t, team)| Some(t.id) != except && team.members.contains(&id))
-        {
-            return Err(bad(format!(
-                "`members` names entity {} (\"{}\"), which is already in team {} (\"{}\"); \
-                 remove it there first",
-                e.id, e.name, other.id, other.name
-            )));
-        }
     }
     let side = world.entity(leader).and_then(team_of);
     if let Some(wrong) = members.iter().find_map(|&id| {
@@ -324,6 +336,22 @@ fn check_members(
              together on one side (the behaviour's `team` or a `team:<tag>`)",
             wrong.0, wrong.1
         )));
+    }
+    for &id in members {
+        let Some(e) = world.entity(id) else {
+            continue;
+        };
+        if let Some((other, _)) = world
+            .entities()
+            .filter_map(|t| t.team().map(|team| (t, team)))
+            .find(|(t, team)| Some(t.id) != except && team.members.contains(&id))
+        {
+            return Err(bad(format!(
+                "`members` names entity {} (\"{}\"), which is already in team {} (\"{}\"); \
+                 remove it there first",
+                e.id, e.name, other.id, other.name
+            )));
+        }
     }
     Ok(())
 }
@@ -400,7 +428,9 @@ fn team_json(entity: &Entity, team: &Team, given: u64) -> Value {
 
 /// The team entity `p` names under `field`, with its component.
 fn team_entity(world: &World, p: &Params<'_>, field: &str) -> Result<(Entity, Team), CommandError> {
-    let id = p.required_entity(field, world)?;
+    let id = p
+        .entity_named(field, world)?
+        .ok_or_else(|| bad(format!("missing `{field}` (id or name)")))?;
     let e = world
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id}")))?;
@@ -474,13 +504,19 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if !new_members.is_empty() {
         team.members = new_members;
     }
-    if let Some(leader) = p.entity_named("leader", &edit.world)?
-        && !team.members.contains(&leader)
-    {
-        return Err(bad(format!(
-            "`leader` is entity {leader}, which is not among the members; give one of them or \
-             leave it out"
-        )));
+    match p.is_null("leader") {
+        true => team.leader = None,
+        _ => {
+            if let Some(leader) = p.entity_named("leader", &edit.world)? {
+                if !team.members.contains(&leader) {
+                    return Err(bad(format!(
+                        "`leader` is entity {leader}, which is not among the members; give one \
+                         of them or leave it out"
+                    )));
+                }
+                team.leader = Some(leader);
+            }
+        }
     }
     let leader = team.leader.or(team.members.first().copied()).unwrap_or(id);
     check_members(&edit.world, &team.members, leader, Some(id))?;
@@ -525,12 +561,12 @@ fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if empty {
         edit.world.remove_entity(id);
     }
-    Ok(json!({"removed": {"id": id.0, "name": entity.name, "entity": !empty }}))
+    Ok(json!({"removed": {"id": id.0, "name": entity.name, "entity": empty }}))
 }
 
 fn overwatch_json(o: Overwatch) -> Value {
     match o {
-        Overwatch::None => Value::Null,
+        Overwatch::None => json!({"phase": "none"}),
         Overwatch::TakeCover { left_s } => json!({"phase": "take_cover", "left_s": left_s}),
         Overwatch::Bound { step, left_s } => json!({
             "phase": "bound", "step": step, "left_s": left_s,
@@ -580,7 +616,9 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             .filter(|&&id| world.entity(id).is_none())
             .map(|id| id.0)
             .collect();
-        let overwatch = sim.and_then(|s| s.overwatch(entity.id));
+        let overwatch = sim.map_or(Overwatch::None, |s| {
+            s.overwatch(entity.id).unwrap_or(Overwatch::None)
+        });
         teams.push(json!({
             "id": entity.id.0,
             "name": entity.name,
@@ -593,8 +631,8 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "share_loss": team.share_loss,
             "bound_s": team.bound_s,
             "playing": sim.is_some(),
-            "contact": overwatch.is_some_and(Overwatch::in_contact),
-            "overwatch": overwatch.map(overwatch_json),
+            "contact": overwatch.in_contact(),
+            "overwatch": overwatch_json(overwatch),
         }));
     }
     if let Some(id) = wanted

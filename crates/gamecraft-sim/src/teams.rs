@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_math::StateHasher;
-use gamecraft_world::{Entity, EntityId, Team, World};
+use gamecraft_world::{Entity, EntityId, World};
 use serde::Serialize;
 
 use crate::ai::{CoverPhase, Knowledge};
@@ -210,12 +210,15 @@ impl TeamMind {
 }
 
 /// Whether the member's behaviour is in contact: it reacts to an enemy (alert, engaging) or
-/// knows one, however little.
+/// knows one well enough to react to it, seen or told.
 fn in_contact(brain: &Brain) -> bool {
     matches!(
         brain.state,
         BrainState::Alert { .. } | BrainState::Engage { .. }
-    ) || brain.ai.as_ref().is_some_and(|a| a.best_known() > 0.0)
+    ) || brain
+        .ai
+        .as_ref()
+        .is_some_and(|a| a.best_known() >= crate::ai::REACT_KNOWLEDGE)
 }
 
 /// Tells every team what its members know ([`share`], the module docs). A member an agent
@@ -375,6 +378,10 @@ fn settled_member(world: &World, brains: &BTreeMap<EntityId, Brain>, m: &EntityI
         .map_or(0.0, |b| b.cover_search_m);
     if cover_search_m <= 0.0 || ai.threats().is_empty() {
         return true;
+    }
+    // Still reacting to what it saw: it takes cover once it engages.
+    if matches!(brain.state, BrainState::Alert { .. }) {
+        return false;
     }
     match ai.cover {
         Some(c) => matches!(c.phase, CoverPhase::Hide { .. }),
