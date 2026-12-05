@@ -40,8 +40,10 @@
 
 use crate::canonical::{self, HIPS, ROOT};
 use crate::skin::{self, IDENTITY_TOLERANCE, Skeleton, WEIGHT_SUM_TOLERANCE, is_identity};
+use gamecraft_world::format::Format;
 use gltf::Document;
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The least share of the joints that carry weight that must be canonical (after the map)
@@ -50,6 +52,8 @@ pub const MATCHED_SHARE_MIN: f64 = 0.5;
 /// The file a joint map is read from, beside the model: the model's file name with this
 /// after it (`soldier.glb.joints.json`).
 pub const JOINT_MAP_SUFFIX: &str = ".joints.json";
+/// The key that holds the format version of a joint map.
+pub const JOINT_MAP_KEY: &str = "gamecraft_joint_map";
 /// Most entries a joint map may have.
 pub const MAX_JOINT_MAP_ENTRIES: usize = 1024;
 /// Most characters of a name in a joint map.
@@ -162,34 +166,52 @@ pub struct RigCheck {
     pub notes: Vec<String>,
 }
 
+/// The joint map's format (`gamecraft_joint_map`): its version key, the version this engine
+/// reads, and the steps from older versions (there are none). The file is a bare object of
+/// entries, so the key sits beside them; a file without it is version 1. The engine never
+/// writes the file: a pack brings it beside a model.
+pub const JOINT_MAP_FORMAT: Format = Format {
+    kind: "a joint map",
+    key: JOINT_MAP_KEY,
+    current: 1,
+    steps: &[],
+};
+
 /// Reads a joint map file ([`JOINT_MAP_SUFFIX`]): a JSON object from the file's joint names
-/// to canonical names. `Err` names what is wrong; an entry whose value is not a canonical name
-/// is left out with a sentence in `problems`.
+/// to canonical names, and first its format version ([`JOINT_MAP_FORMAT`]: a file without the
+/// key is version 1, a newer one is refused whole, naming both versions and the engine).
+/// `Err` names what is wrong; an entry whose value is not a canonical name is left out with a
+/// sentence in `problems`.
 pub fn read_joint_map(
     bytes: &[u8],
     problems: &mut Vec<String>,
 ) -> Result<BTreeMap<String, String>, String> {
-    let value: serde_json::Value =
+    let bad = |why: &str| format!("the joint map is not one: {why}");
+    let value: Value =
         serde_json::from_slice(bytes).map_err(|e| format!("the joint map is not JSON: {e}"))?;
-    let Some(object) = value.as_object() else {
+    let Value::Object(mut map) = value else {
         return Err(
             "the joint map is not a JSON object; give {\"their_name\": \"canonical_name\", ...}"
                 .into(),
         );
     };
-    if object.len() > MAX_JOINT_MAP_ENTRIES {
+    JOINT_MAP_FORMAT
+        .read(&mut map)
+        .map_err(|e| bad(&e.to_string()))?;
+    map.remove(JOINT_MAP_KEY);
+    if map.len() > MAX_JOINT_MAP_ENTRIES {
         return Err(format!(
             "the joint map has {} entries, more than the {MAX_JOINT_MAP_ENTRIES} it may have",
-            object.len()
+            map.len()
         ));
     }
     let mut out = BTreeMap::new();
-    for (theirs, canonical) in object {
+    for (theirs, canonical) in map {
         let Some(canonical) = canonical.as_str() else {
             problems.push(format!(
                 "the joint map gives `{}` a value that is not a name; give a canonical joint \
                  name such as \"pelvis\"",
-                clip(theirs)
+                clip(&theirs)
             ));
             continue;
         };
@@ -197,7 +219,7 @@ pub fn read_joint_map(
             problems.push(format!(
                 "the joint map maps `{}` to `{}`, which is not a joint of the canonical \
                  skeleton (docs/design/skeleton.md, *The joints*); the entry is left out",
-                clip(theirs),
+                clip(&theirs),
                 clip(canonical)
             ));
             continue;

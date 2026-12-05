@@ -1,4 +1,5 @@
 {
+  "gamecraft_prefab": 1,
   "id": "grenade_a",
   "name": "Grenade A",
   "components": [

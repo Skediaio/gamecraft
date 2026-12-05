@@ -1055,7 +1055,7 @@ impl Project {
                 )));
             }
             plan.writes
-                .insert(prefab_path(&prefab.id), pretty_typed(prefab)?);
+                .insert(prefab_path(&prefab.id), prefab_file(prefab)?);
             own.prefab_files.insert(prefab.id.clone());
             provenance
                 .prefabs
@@ -1067,10 +1067,8 @@ impl Project {
             }
             provenance.prefabs.remove(&prefab.id);
             if self.base.prefabs.contains(&prefab.id) {
-                plan.writes.insert(
-                    prefab_path(&prefab.id),
-                    pretty_typed(&json!({"id": prefab.id, "removed": true}))?,
-                );
+                plan.writes
+                    .insert(prefab_path(&prefab.id), removal_file(&prefab.id)?);
                 own.prefab_files.insert(prefab.id.clone());
             } else if own.prefab_files.remove(&prefab.id) {
                 plan.removes.push(prefab_path(&prefab.id));
@@ -1286,6 +1284,39 @@ impl Project {
 /// without overrides. The world took the line's fields as they are (a tilt of `-0.0` is the 0
 /// the file leaves out). A line without `components` is not: the world gives the entity `[]`,
 /// and a save writes that.
+/// A prefab file's text: the format version first ([`crate::pack::PREFAB_FILE_FORMAT`]),
+/// then the prefab as the world document holds it. The key is written by a wrapper around
+/// the prefab, never by `Prefab` itself, so the world document's text, and with it the state
+/// hash, is as it was.
+fn prefab_file(prefab: &gamecraft_world::Prefab) -> Result<String, ProjectError> {
+    #[derive(serde::Serialize)]
+    struct File<'a> {
+        gamecraft_prefab: u32,
+        #[serde(flatten)]
+        prefab: &'a gamecraft_world::Prefab,
+    }
+    pretty_typed(&File {
+        gamecraft_prefab: crate::pack::PREFAB_VERSION,
+        prefab,
+    })
+}
+
+/// The text of the marker that removes the prefab `id` of a pack below: a prefab file, so it
+/// says the format version too.
+fn removal_file(id: &str) -> Result<String, ProjectError> {
+    #[derive(serde::Serialize)]
+    struct Marker<'a> {
+        gamecraft_prefab: u32,
+        id: &'a str,
+        removed: bool,
+    }
+    pretty_typed(&Marker {
+        gamecraft_prefab: crate::pack::PREFAB_VERSION,
+        id,
+        removed: true,
+    })
+}
+
 fn settled_by_line(raw: &LayerEntity) -> bool {
     matches!(
         (&raw.prefab, &raw.components, &raw.overrides),

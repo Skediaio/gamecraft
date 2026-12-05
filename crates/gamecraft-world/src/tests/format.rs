@@ -2,7 +2,7 @@
 //! and the refusals.
 
 use crate::format::{
-    ENGINE_VERSION, Format, Read, UNKNOWN_KEY_HINT, VersionError, with_unknown_key_hint,
+    ENGINE_VERSION, Format, Read, UNKNOWN_KEY_HINT, VersionError, present, with_unknown_key_hint,
 };
 use serde_json::{Map, Value, json};
 
@@ -196,4 +196,33 @@ fn the_hint_is_added_to_an_unknown_key_only() {
         "unknown variant `x`"
     );
     assert!(UNKNOWN_KEY_HINT.contains(ENGINE_VERSION));
+}
+
+/// A typed reader's probe of its version key, as [`present`] is meant to be used.
+#[derive(serde::Deserialize)]
+struct Probe {
+    #[serde(default, deserialize_with = "present")]
+    test: Option<Value>,
+}
+
+#[test]
+fn a_probe_tells_a_key_saying_null_from_no_key() {
+    let probe = |text: &str| serde_json::from_str::<Probe>(text).unwrap().test;
+    assert_eq!(probe(r#"{"name": "A"}"#), None);
+    assert_eq!(probe(r#"{"test": null}"#), Some(json!(null)));
+    assert_eq!(probe(r#"{"test": 2, "other": 1}"#), Some(json!(2)));
+    assert_eq!(probe(r#"{"test": "1"}"#), Some(json!("1")));
+    // So a typed reader refuses a document whose key says `null`, as the framework does of a
+    // value, and reads one without the key as version 1.
+    assert_eq!(
+        TEST.check(probe(r#"{"test": null}"#).as_ref())
+            .unwrap_err()
+            .to_string(),
+        "test (the format version of a test document) is null; it must be a whole number, 1 to \
+         3, and this engine reads version 3 only"
+    );
+    assert_eq!(
+        TEST.check(probe(r#"{"name": "A"}"#).as_ref()),
+        Ok(Read::Older(1))
+    );
 }

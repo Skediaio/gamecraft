@@ -519,7 +519,11 @@ fn removing_a_dependency_prefab_writes_a_removal_marker() {
     let saving = project.plan_save(&world).unwrap();
     let marker: serde_json::Value =
         serde_json::from_str(&saving.plan.writes["prefabs/house.json"]).unwrap();
-    assert_eq!(marker, json!({"id": "house", "removed": true}));
+    // A marker is a prefab file, so it says the format version first.
+    assert_eq!(
+        marker,
+        json!({"gamecraft_prefab": 1, "id": "house", "removed": true})
+    );
     let mut all = all;
     apply(all.get_mut("night").unwrap(), &saving.plan);
     let (_, reloaded) = Project::load("night", &all, None).unwrap();
