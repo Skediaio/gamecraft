@@ -23,6 +23,7 @@ mod files;
     clippy::indexing_slicing
 )]
 mod fixtures;
+mod fonts;
 mod fuzz;
 mod geodata;
 mod geotiff;

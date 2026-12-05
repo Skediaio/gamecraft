@@ -5,6 +5,7 @@ mod colliders;
 #[path = "../common/mod.rs"]
 mod common;
 mod features;
+mod fonts;
 mod formats;
 mod held;
 mod hidden_nodes;

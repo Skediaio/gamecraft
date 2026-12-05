@@ -576,6 +576,16 @@ pub trait Pictures {
         None
     }
 
+    /// The fonts of the open project's interface, by their paths inside a pack's `assets/`
+    /// folder (`fonts/round.ttf`; `docs/design/ui.md`, *Fonts*): the body's and the titles',
+    /// `None` each when no pack names them and the engine's fonts are used. The host calls it
+    /// before every [`Pictures::render`] of a project, after the assets are handed over, and
+    /// again when the bytes of a font arrived. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_fonts`. The default draws with its own fonts.
+    fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
+        let _ = (body, title);
+    }
+
     /// Names where the cooked far levels of the open project are kept: the folder
     /// (`gamecraft_automation::far_cache::cache_dir` of the root pack and the world) and whether the
     /// host may keep files in it; `None` for a world that is no project. Called before every

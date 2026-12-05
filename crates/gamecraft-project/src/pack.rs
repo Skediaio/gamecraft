@@ -3,6 +3,7 @@
 use crate::assets::{PackAsset, check_assets};
 use crate::cells::Cell;
 use crate::fields::parse_world;
+use crate::fonts::Fonts;
 use crate::hud::Profile;
 use crate::layer::Layer;
 use crate::manifest::Manifest;
@@ -48,6 +49,11 @@ pub struct PackSource {
     /// Every file under `assets/` (pack-relative path, `assets/...`) with its size in bytes:
     /// the assets, the files `.gltf` models refer to and the licence records.
     pub assets: BTreeMap<String, u64>,
+    /// The bytes of the font files under `assets/` the manifest may name (`fonts/*.ttf`,
+    /// `fonts/*.otf`; `docs/design/ui.md`, *Fonts*), by pack-relative path, each under
+    /// [`crate::fonts::MAX_FONT_BYTES`]. The project checks a font whole before a renderer
+    /// reads it; a host reads them as it lists the assets.
+    pub binary: BTreeMap<String, Vec<u8>>,
 }
 
 /// A prefab file: a prefab, or a marker that removes the prefab of an earlier pack.
@@ -95,6 +101,9 @@ pub(crate) struct Pack {
     /// The menus the pack gives (`menus/<id>.json`, `docs/design/ui.md`), parsed, in the
     /// order of their ids; a later pack's menu of the same id replaces an earlier one's.
     pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
+    /// The fonts its manifest names for its interface, resolved to their files and checked;
+    /// `None` when it names none (the engine's fonts).
+    pub fonts: Option<Fonts>,
 }
 
 impl Pack {
@@ -137,12 +146,25 @@ pub(crate) fn parse_pack(
     only: Option<&BTreeSet<Cell>>,
     manifest: Manifest,
 ) -> Result<Pack, ProjectError> {
+    // The assets through the licence gate, and the fonts the manifest names among them, each
+    // checked whole (`docs/design/ui.md`, *Fonts*).
+    let assets = check_assets(source)?;
+    let fonts = match &manifest.fonts {
+        Some(spec) => Some(crate::fonts::resolve(
+            spec,
+            &assets,
+            &source.assets,
+            &source.binary,
+            &source.location,
+        )?),
+        None => None,
+    };
     let mut pack = Pack {
         manifest,
         location: source.location.clone(),
         prefabs: BTreeMap::new(),
         worlds: BTreeMap::new(),
-        assets: check_assets(source)?,
+        assets,
         ammo: match source.files.get(AMMO_FILE) {
             Some(text) => AmmoCatalog::parse(text, &format!("{}/{AMMO_FILE}", source.location))?,
             None => AmmoCatalog::default(),
@@ -152,6 +174,7 @@ pub(crate) fn parse_pack(
         locale: crate::locale::pack_tables(&source.files, &source.location)?,
         graphs: BTreeMap::new(),
         menus: Vec::new(),
+        fonts,
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
         let file = pack.file(crate::inventory_ui::LAYOUT_FILE);

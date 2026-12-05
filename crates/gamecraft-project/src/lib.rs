@@ -23,7 +23,7 @@
 //! stable, and saving an unchanged world writes nothing.
 //!
 //! A pack's **assets** live under `assets/`, each with a licence record beside it
-//! ([`assets`]: CC0, CC-BY or OFL for bitmap fonts); [`Project::assets`] gives the assets of all packs, a later
+//! ([`assets`]: any licence a game's own, CC0, CC-BY or OFL for bitmap fonts here); [`Project::assets`] gives the assets of all packs, a later
 //! pack's asset replacing an earlier one's of the same path. [`model::inspect`] reads a glTF
 //! model's triangle count and bounding box from its bytes, and [`model::resolve_uri`] names the
 //! file a model refers to inside `assets/`. Its **levels of detail** ([`lod`]: the
@@ -50,6 +50,7 @@ pub mod cells;
 mod error;
 pub mod features;
 mod fields;
+pub mod fonts;
 pub mod geodata;
 pub mod geotiff;
 pub mod graphs;
@@ -89,6 +90,10 @@ pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BAKE_RECORD_FORMAT, Ba
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
+pub use fonts::{
+    FONT_EXTENSIONS, FONTS_DIR, FontFile, FontInfo, FontSpec, Fonts, MAX_FONT_BYTES, check,
+    is_font_path,
+};
 pub use graphs::{
     GRAPHS_DIR, GraphEntry, GraphOf, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion,
     builtin_locomotion_text, graph_path, is_graph_id,

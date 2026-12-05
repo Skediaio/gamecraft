@@ -58,6 +58,7 @@ fn pack_of(dir: &Path) -> gamecraft_project::PackSource {
             })
             .collect(),
         assets: BTreeMap::new(),
+        binary: BTreeMap::new(),
     }
 }
 
@@ -607,6 +608,7 @@ fn the_committed_layer_and_prefab_files_are_in_the_form_a_save_writes() {
             })
             .collect(),
         assets: BTreeMap::new(),
+        binary: BTreeMap::new(),
     };
     let packs = BTreeMap::from([("skirmish".to_string(), source.clone())]);
     let (project, mut world) = gamecraft_project::Project::load("skirmish", &packs, None).unwrap();
