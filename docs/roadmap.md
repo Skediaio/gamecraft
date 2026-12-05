@@ -47,7 +47,7 @@ What is left, per milestone (the details are in each section):
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive` (2026-12-05) | the rest of step 8 (a slope, the glTF conventions, wheels drawn), vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming and doors that open (2026-12-05) built | doors that close behind a character, a key holder that unlocks |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
@@ -1105,13 +1105,20 @@ Open, in this order:
   a Blender (never in CI), and `the_mannequin_stands_where_the_base_body_stood` prints the
   joints' deviation (0 m). The base body and its script stay in the repository for now
   (`tools/characters/README.md`).
-- **Import guarantees** (first, because every later item stands on them): state and test what
+- ~~**Import guarantees**~~ (first, because every later item stands on them): state and test what
   is assumed (Y up, metres, -Z forward, no conversion); read `KHR_texture_transform`, emissive
   textures and `KHR_materials_transmission` instead of ignoring them silently; read the file's
   `TANGENT` attribute for normal maps (the exporter writes MikkTSpace tangents) and generate
   MikkTSpace tangents when it is missing; a warning that names the file, the mesh and the
   feature for anything left out (an unread extension, a `data:` URI, WebP/KTX2, Draco or
   meshopt), never a silent grey or placeholder result.
+  Done 2026-12-05, but for two pieces: the conventions stated and tested (`design/projects.md`,
+  *What a glTF file may assume*), `KHR_texture_transform` applied, `KHR_materials_transmission`
+  drawn as thin glass, and one pass over a file (`gamecraft_project::features`) that `model.check`,
+  `asset.list` and a picture's `problems` share, naming the mesh, material, texture and feature
+  left out or approximated. Open: emissive textures and the file's tangents need VisionCraft
+  first (an emissive map on a material, a tangent per vertex on a mesh); until then each is a
+  note per material, never silent.
 - ~~**A model check command**~~ done 2026-12-03: `model.check {path, picture?}` (a host
   command, native only) and `gamecraft-cli model check FILE [--picture PNG]` load a single
   model file headlessly and report what the engine will do with it: nodes, sockets, clips,
