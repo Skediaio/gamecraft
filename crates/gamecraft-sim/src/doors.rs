@@ -16,8 +16,19 @@
 //! ([`gamecraft_world::check_move`]); a closing panel that would meet a character stops and
 //! says who holds it ([`Sim::door_blocked_by`]); an opening panel pushes, as any solid does.
 //! When the panel arrives the event `door_opened` or `door_closed` is raised for whoever set
-//! it going.
+//! it going. A character that holds the key of a locked door unlocks it as it opens it
+//! (`door_unlocked`).
+//!
+//! **Doors that close** (`docs/design/navigation.md`, *Closing by itself* and *Closing
+//! behind*). A door with `close_after_s` closes by itself that long after it stood open: the
+//! same swing back, never on a character (it waits, saying who keeps it, until nobody stands
+//! where the panel sweeps), and never before a behaviour that opened it on its way has passed
+//! it and left the sweep, or went away ([`DoorMind::pass`]). A behaviour with `close_behind`
+//! closes the door it opened on its way once it is through and clear ([`DoorMind::closes_by`]):
+//! the event `door_closed` names it. The countdown, the opener waited for and who will close
+//! are in the state hash, and only when there is one, so a world without keeps its hashes.
 
+use gamecraft_math::Portable;
 use gamecraft_world::{
     DoorPose, DoorRefusal, DoorWant, EntityId, Panel, check_move, sweep_meets_from,
 };
@@ -62,6 +73,16 @@ pub(crate) struct Pass {
     pub(crate) who: EntityId,
     /// The side it is headed for, +1 or -1.
     pub(crate) far_side: f64,
+}
+
+/// What a behaviour asks of a door this tick: the door it reached on its route, and where
+/// the way through it lands (behind the panel): the side the behaviour is headed for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DoorAsk {
+    /// The door.
+    pub(crate) door: EntityId,
+    /// Where its way lands, with the height of the ground there.
+    pub(crate) landing: [f64; 3],
 }
 
 impl DoorMind {
@@ -121,6 +142,19 @@ impl DoorMind {
     pub(crate) fn closes_in_s(&self, tick: u64) -> Option<f64> {
         let at = self.closes_at?;
         Some(at.saturating_sub(tick) as f64 / f64::from(TICK_HZ))
+    }
+
+    /// Whether the door will close by itself: its time is set, or a character closes it
+    /// behind itself.
+    pub(crate) fn closes_by_itself(&self) -> bool {
+        self.close_ticks.is_some() || self.closes_by.is_some()
+    }
+
+    /// Nothing will close the door any more: it is closing, or was closed, by somebody.
+    pub(crate) fn nothing_will_close(&mut self) {
+        self.closes_at = None;
+        self.closes_by = None;
+        self.pass = None;
     }
 }
 
@@ -275,7 +309,8 @@ impl Sim {
 
     /// Makes door `door` do `want` as the character `who` tries it from where it stands: a
     /// door `who` does not reach, or a locked door without the key, is refused with the
-    /// sentence (for a locked door the event `door_locked_refused` says so too); a door that
+    /// sentence (for a locked door the event `door_locked_refused` says so too); a locked
+    /// door is unlocked by the key holder that opens it (`door_unlocked`); a door that
     /// is already where `want` puts it does nothing. The panel swings from the next tick on;
     /// who asked is kept for the event when it arrives.
     pub fn door_move(
@@ -291,6 +326,7 @@ impl Sim {
             return Err(not_a_door(door));
         };
         let key = component.key;
+        let locked = component.locked;
         let want = want.resolves_to(component.open);
         if let Err(why) = check_move(&self.world, door, Some(who), want) {
             if why == (DoorRefusal::Locked { key }) {
@@ -303,6 +339,20 @@ impl Sim {
                 );
             }
             return Err(refused(door, why));
+        }
+        // A key holder unlocks the door as it opens it: from here on it is a door like any
+        // other, until door.lock.
+        if locked && want == DoorWant::Open {
+            if let Some(component) = self.world.entity_mut(door).and_then(|e| e.door_mut()) {
+                component.locked = false;
+            }
+            self.push_event(
+                self.tick.saturating_add(1),
+                EventKind::DoorUnlocked {
+                    who: Some(who),
+                    target: door,
+                },
+            );
         }
         self.set_door_target(door, want, Some(who));
         Ok(())
@@ -325,18 +375,41 @@ impl Sim {
             mind.target = if open { swing } else { 0.0 };
             mind.asked_by = who;
             mind.held_by = None;
+            if !open {
+                mind.nothing_will_close();
+            }
         }
     }
 
     /// The asks of the behaviours this tick: each character opens the door it reached on its
-    /// route. A refusal is the event's to say (a locked door: `door_locked_refused`); the
-    /// stretch is blocked when the landing is not reached in time, as for any link.
+    /// route. A refusal is the event's to say (a locked door: `door_locked_refused`; a key
+    /// holder unlocks instead); the stretch is blocked when the landing is not reached in
+    /// time, as for any link. A door that closes by itself waits for the behaviour until it
+    /// passed, and one with `close_behind` is closed by it behind itself.
     fn open_asked_doors(&mut self) {
-        let asks: Vec<(EntityId, EntityId)> =
-            self.door_asks.iter().map(|(a, b)| (*a, *b)).collect();
+        let asks: Vec<(EntityId, DoorAsk)> = self.door_asks.iter().map(|(a, b)| (*a, *b)).collect();
         self.door_asks.clear();
-        for (who, door) in asks {
-            let _ = self.door_move(who, door, DoorWant::Open);
+        for (who, ask) in asks {
+            if self.door_move(who, ask.door, DoorWant::Open).is_err() {
+                continue;
+            }
+            let habit = self
+                .world
+                .entity(who)
+                .and_then(|e| e.behaviour())
+                .is_some_and(|b| b.close_behind);
+            let Some(mind) = self.doors.get_mut(&ask.door) else {
+                continue;
+            };
+            if habit {
+                mind.closes_by = Some(who);
+            }
+            if habit || mind.closes_by_itself() {
+                mind.pass = Some(Pass {
+                    who,
+                    far_side: side_of(&mind.closed, ask.landing),
+                });
+            }
         }
     }
 
@@ -353,8 +426,17 @@ impl Sim {
                 continue;
             };
             if mind.angle == mind.target {
-                continue;
+                // Standing open: a door that will close by itself does so now when its time
+                // is up and the way is free; one just asked closes, and swings at once.
+                let due =
+                    mind.closes_at.is_some() || mind.closes_by.is_some() || mind.pass.is_some();
+                if !due || !self.close_when_due(id) {
+                    continue;
+                }
             }
+            let Some(mind) = self.doors.get(&id) else {
+                continue;
+            };
             let Some(door) = self.world.entity(id).and_then(|e| e.door()).copied() else {
                 continue;
             };
@@ -391,11 +473,18 @@ impl Sim {
                 EventKind::DoorOpened { who, target: id }
             });
             let pose = door.pose_from(&mind.closed, &mind.panel, next);
+            let stepping = self.tick.saturating_add(1);
             if let Some(mind) = self.doors.get_mut(&id) {
                 mind.held_by = None;
                 mind.angle = next;
                 if arrived {
                     mind.asked_by = None;
+                    if next == 0.0 {
+                        mind.nothing_will_close();
+                    } else if let Some(ticks) = mind.close_ticks {
+                        // Open from this tick on: the countdown starts here.
+                        mind.closes_at = Some(stepping.saturating_add(ticks));
+                    }
                 }
             }
             self.write_door(id, pose);
@@ -403,6 +492,87 @@ impl Sim {
                 self.push_event(self.tick.saturating_add(1), event);
             }
         }
+    }
+
+    /// A door standing open that will close by itself: whether it was just asked closed, by
+    /// the character that closes it behind itself or by its own time (the panel then swings
+    /// from this tick on). It waits, and says who keeps it ([`DoorMind::held_by`]), while a
+    /// character stands where the panel sweeps; its own time also waits for the behaviour
+    /// that opened it on its way until it passed ([`DoorMind::pass`]), and a behaviour that
+    /// cannot pass anymore (gone, or down) is waited for no longer.
+    fn close_when_due(&mut self, id: EntityId) -> bool {
+        let Some((door, mind)) = self
+            .world
+            .entity(id)
+            .and_then(|e| Some((e.door().copied()?, self.doors.get(&id).copied()?)))
+        else {
+            return false;
+        };
+        if mind.angle != mind.target || mind.target == 0.0 {
+            return false;
+        }
+        if let Some(pass) = mind.pass {
+            match self.opener_passed(&door, &mind, pass) {
+                Some(false) => return false,
+                Some(true) => {
+                    if let Some(mind) = self.doors.get_mut(&id) {
+                        mind.pass = None;
+                    }
+                }
+                None => {
+                    if let Some(mind) = self.doors.get_mut(&id) {
+                        mind.pass = None;
+                        if mind.closes_by == Some(pass.who) {
+                            mind.closes_by = None;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(mind) = self.doors.get(&id).copied() else {
+            return false;
+        };
+        let by = if mind.closes_by.is_some() {
+            mind.closes_by
+        } else if mind.closes_at.is_some_and(|at| self.tick >= at) {
+            None
+        } else {
+            return false;
+        };
+        if let Some(holder) = self.sweep_meets(&door, &mind, mind.angle, 0.0) {
+            if let Some(mind) = self.doors.get_mut(&id) {
+                mind.held_by = Some(holder);
+            }
+            return false;
+        }
+        self.set_door_target(id, DoorWant::Close, by);
+        true
+    }
+
+    /// Whether the behaviour `pass` that opened the door on its way has passed it: `Some`
+    /// once its disc is wholly on the far side of the closed panel's plane and out of the
+    /// sweep of the closing panel, `Some(false)` while it is not there yet, and `None` when
+    /// it cannot pass anymore (not a character of the world, or down).
+    fn opener_passed(
+        &self,
+        door: &gamecraft_world::Door,
+        mind: &DoorMind,
+        pass: Pass,
+    ) -> Option<bool> {
+        let entity = self.world.entity(pass.who)?;
+        let character = entity.character()?;
+        if entity.is_down() {
+            return None;
+        }
+        let posture = self.posture_or_default(pass.who);
+        let disc = gamecraft_world::Disc {
+            centre: entity.position,
+            radius_m: character.radius_m,
+            height_m: posture.collider_height(character),
+        };
+        let across = across_of(&mind.closed, entity.position) * pass.far_side;
+        let through = across >= character.radius_m + mind.panel.thickness_m / 2.0;
+        Some(through && !sweep_meets_from(door, &mind.closed, &mind.panel, mind.angle, 0.0, disc))
     }
 
     /// Writes where the panel of door `id` stands into the running world, and brings its
@@ -475,6 +645,21 @@ impl Sim {
                 if let Some(mind) = self.doors.get_mut(&id) {
                     mind.panel = panel;
                     mind.target = if door.open { door.swing_deg } else { 0.0 };
+                    if !door.open {
+                        // Closed by the change: whatever would have closed it is moot.
+                        mind.nothing_will_close();
+                    }
+                    let ticks = door.close_after_ticks(TICK_HZ);
+                    if ticks != mind.close_ticks {
+                        // Another time: the countdown starts again from now for a door that
+                        // stands open; one on its way arms when it arrives.
+                        mind.close_ticks = ticks;
+                        mind.closes_at = ticks
+                            .filter(|_| {
+                                door.open && mind.angle == mind.target && mind.target != 0.0
+                            })
+                            .map(|n| self.tick.saturating_add(n));
+                    }
                 }
             } else {
                 let mind = DoorMind::taken_over(
@@ -499,7 +684,7 @@ impl Sim {
             }
         }
         self.door_asks
-            .retain(|who, door| self.bodies.contains_key(who) && self.doors.contains_key(door));
+            .retain(|who, ask| self.bodies.contains_key(who) && self.doors.contains_key(&ask.door));
     }
 
     /// Gives every door its solid where its panel stands, and takes the solid of a door that
@@ -569,6 +754,24 @@ impl Sim {
                 }
             }
         }
+    }
+}
+
+/// Where the point lies through the door, in the panel's own frame (its z, the entity's
+/// back positive), in metres.
+fn across_of(closed: &DoorPose, point: [f64; 3]) -> f64 {
+    let (sin, cos) = gamecraft_math::deg_to_rad(closed.rotation_y_deg).psin_cos();
+    let (dx, dz) = (point[0] - closed.position[0], point[2] - closed.position[2]);
+    dx * sin + dz * cos
+}
+
+/// The side of the doorway the point lies on: +1 (the entity's back) or -1 (its front); a
+/// point in the plane of the closed panel counts as the back.
+fn side_of(closed: &DoorPose, point: [f64; 3]) -> f64 {
+    if across_of(closed, point) >= 0.0 {
+        1.0
+    } else {
+        -1.0
     }
 }
 

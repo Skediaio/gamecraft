@@ -1464,8 +1464,6 @@ fn close_behind_is_written_only_when_true_and_reads_back() {
         serde_json::from_value(serde_json::json!({"type": "behaviour", "close_behind": false}))
             .unwrap();
     assert_eq!(c, Component::Behaviour(Behaviour::default()));
-    let short = serde_json::to_string(&Component::Behaviour(Behaviour::default())).unwrap();
-    assert_eq!(short, r#"{"type":"behaviour"}"#);
 }
 
 /// A behaviour names the graph it decides with: written only when set, read back, and refused

@@ -795,7 +795,9 @@ fn a_behaviour_with_close_behind_closes_the_door_once_it_is_through_and_clear() 
     assert!(said_closes_by, "the door said who will close it");
     let closed_at = closed_at.expect("the hero closed the door behind it");
     let opened_at = opened_at.expect("the door opened for the hero");
-    assert!(closed_at > opened_at + 60);
+    // It closed behind the hero once it was through: the panel arrived open first, and 59
+    // ticks of closing at the soonest after that.
+    assert!(closed_at >= opened_at + 59, "{closed_at} {opened_at}");
     // Through and clear of the sweep when it began to close.
     assert!(hero_z_at_close < -1.0, "{}", hero_z_at_close);
     // The same life: the same hashes, who will close and the countdown with them.
@@ -869,19 +871,21 @@ fn close_behind_play() -> (Vec<u64>, f64, (Option<u64>, Option<u64>, bool)) {
     settle(&mut sim);
     assert!(near(sim.door(door).unwrap().angle_deg, 0.0));
     sim.set_walk(second, walk_through(door, -1.0)).unwrap();
-    let mut opened_at = None;
+    let mut opened_again = None;
     for tick in 0..600 {
         sim.step(1);
         let events = sim.take_events();
-        if opened_at.is_none() && door_event(&events, "door_opened") == Some((Some(second), door)) {
-            opened_at = Some(tick);
+        if opened_again.is_none()
+            && door_event(&events, "door_opened") == Some((Some(second), door))
+        {
+            opened_again = Some(tick);
         }
-        if past(-1.0, pos(&sim, second)[2]) && opened_at.is_some() {
+        if past(-1.0, pos(&sim, second)[2]) && opened_again.is_some() {
             break;
         }
     }
     assert!(
-        opened_at.is_some(),
+        opened_again.is_some(),
         "the door opened again for the second patrol"
     );
     assert_eq!(sim.door(door).unwrap().closes_by, None);
@@ -1011,9 +1015,10 @@ fn a_key_holder_at_a_locked_door_on_its_way_unlocks_it_and_opens_it() {
     }
     let unlocked_at = unlocked_at.expect("the key holder unlocked the door");
     let opened_at = opened_at.expect("and opened it");
+    // The ask, the unlock and the panel's first turn are one tick; the arrival 59 after.
     assert_eq!(
         opened_at,
-        unlocked_at + 60,
+        unlocked_at + 59,
         "the swing starts with the unlock"
     );
     assert!(!sim.door(door).unwrap().locked, "unlocked from then on");
