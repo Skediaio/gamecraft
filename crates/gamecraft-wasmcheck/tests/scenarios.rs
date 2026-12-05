@@ -49,6 +49,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "hit-zones",
             "sound-heard",
             "bodies-600-ticks",
+            "joints-hinge-rope-chain",
             "character-body-lanes",
             "vault-wall",
             "hurting-fall",
@@ -886,4 +887,53 @@ fn the_treat_wounds_scenario_hashes_as_pinned() {
         ("wounds", "2fd0161a57fd1bb4"),
     ];
     assert_eq!(got, pinned, "{got:?}");
+}
+
+/// The joints scene's checkpoints, every 60 ticks for ten seconds. They move only when the
+/// Rapier version moves (the root `Cargo.toml`) or when joints, the body commands or the tick
+/// change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const JOINTS_HASHES: [&str; 11] = [
+    "6defb18156c884d5",
+    "3bf26e3d23cc8100",
+    "91e647e9307d220e",
+    "8f98cc87d239de80",
+    "a152a74488d65b0e",
+    "4772b1d586ec4aad",
+    "fe2010c09b93a9a9",
+    "16e9f202f43882b8",
+    "437aa7504b4d8163",
+    "e643a6cf54e7d3b9",
+    "daf250d433bb9edd",
+];
+
+#[test]
+fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
+    let o = outcome("joints-hinge-rope-chain");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        [
+            "widest door angle, thousandths of a degree",
+            "longest rope, thousandths of a metre",
+            "widest chain swing, thousandths of a metre",
+            "door angle at the end, thousandths of a degree",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, JOINTS_HASHES, "golden hash changed");
+    // The door slammed to its limit (a little past it) and stayed open; the rope never
+    // passed its length; the chain swung; nothing went wrong.
+    let widest: i64 = o.hashes[11].1.parse().unwrap();
+    let end: i64 = o.hashes[14].1.parse().unwrap();
+    assert!((85_000..=91_500).contains(&widest), "{widest}");
+    assert!(end >= 85_000, "{end}");
+    let rope: i64 = o.hashes[12].1.parse().unwrap();
+    assert!(rope <= 2_030, "{rope}");
+    let swing: i64 = o.hashes[13].1.parse().unwrap();
+    assert!(swing >= 30, "{swing}");
+    assert_eq!(o.hashes[15].1, "", "{:?}", o.hashes[15]);
 }

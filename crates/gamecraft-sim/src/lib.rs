@@ -289,8 +289,8 @@ pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use physics::{
-    Dynamic, Groups, Impulse, Kind, Material, Pose, Probe, Shape, Strike, Touch, Velocity, meet,
-    on_layers,
+    Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link, Material, Pose,
+    Probe, Shape, Strike, Touch, Velocity, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
@@ -775,6 +775,8 @@ pub enum SimError {
     BadSteer(String),
     /// The entity has no rigid body in the physics world ([`physics`]).
     NoBody(EntityId),
+    /// The entity has no joint in the physics world ([`physics`]).
+    NoJoint(EntityId),
 }
 
 impl fmt::Display for SimError {
@@ -820,6 +822,11 @@ impl fmt::Display for SimError {
                 f,
                 "entity {id} has no rigid body in the physics world; give it a `body` \
                  component with body.add"
+            ),
+            Self::NoJoint(id) => write!(
+                f,
+                "entity {id} has no joint in the physics world; give it a `joint` component \
+                 with joint.add"
             ),
         }
     }
@@ -1103,6 +1110,11 @@ pub struct Sim {
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
     rigids: Vec<EntityId>,
+    /// The entities with a joint, in id order ([`Sim::sync_joints`]).
+    joints: Vec<EntityId>,
+    /// What each joint measures from: the frames it was made with, kept from one take-over
+    /// to the next while the joint's anchors, axis and other stay the same.
+    joint_frames: BTreeMap<EntityId, Frames>,
     /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
     /// made at every take-over.
     layers: LayerTable,
@@ -1354,6 +1366,8 @@ impl Sim {
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
+            joints: Vec::new(),
+            joint_frames: BTreeMap::new(),
             layers: LayerTable::default(),
             touching_before: None,
             statics: Vec::new(),
@@ -5044,6 +5058,7 @@ impl Sim {
                 self.characters.clear();
                 self.slotted.clear();
                 self.rigids.clear();
+                self.joints.clear();
                 self.healths.clear();
                 self.team_entities.clear();
                 self.watch = events::Watch::default();
@@ -5313,6 +5328,18 @@ impl Sim {
     /// running world iterates to find its bodies.
     pub fn rigid_bodies(&self) -> impl Iterator<Item = Rigid> + '_ {
         self.rigids.iter().filter_map(|id| self.rigid_body(*id))
+    }
+
+    /// The entities with a joint in the running world, in id order: those with a `joint`
+    /// component and a `body` the physics holds a joint for.
+    pub fn jointed(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.physics.joint_ids()
+    }
+
+    /// The joint of entity `id` as the last step left it: what it measures and what it
+    /// carried ([`JointState`]). [`SimError::NoJoint`] when the physics holds none.
+    pub fn joint(&self, id: EntityId) -> Result<JointState, SimError> {
+        self.physics.joint(id)
     }
 
     /// The rigid body of entity `id`, `None` when the physics holds none for it.
@@ -5631,8 +5658,21 @@ impl Sim {
         self.solids.remove_body(id);
         self.written.remove(&id);
         self.rigids.retain(|rigid| *rigid != id);
+        // Its joints went with its body, its own and those of entities held to it.
+        self.joints.retain(|joint| *joint != id);
+        self.joint_frames.remove(&id);
+        // A joint joins two bodies: its own joint, and those that held other bodies to it,
+        // go with the body, so the running world stays one a document may hold.
+        let held_to_it = self.world.jointed_to(&[id]);
         if let Some(entity) = self.world.entity_mut(id) {
             entity.remove_component("body");
+            entity.remove_component("joint");
+        }
+        for jointed in held_to_it {
+            if let Some(entity) = self.world.entity_mut(jointed) {
+                entity.remove_component("joint");
+            }
+            self.joint_frames.remove(&jointed);
         }
         self.solids.renew(&self.world, &[id]);
         if self.statics_made {
@@ -5641,7 +5681,8 @@ impl Sim {
         self.problem(format!(
             "entity {id}'s rigid body is no longer at a finite place within the world and was \
              taken out of the physics; its entity keeps its last pose and no longer has a \
-             `body` component"
+             `body` component, and the joints that held it, or held other bodies to it, went \
+             with it"
         ));
     }
 
@@ -5666,6 +5707,7 @@ impl Sim {
     /// the whole world, so both give the same state to the bit.
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
+        self.sync_joints(before, touched);
         self.solids.clear_bodies();
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
@@ -5759,6 +5801,102 @@ impl Sim {
         for id in stray {
             self.physics.remove(id);
             self.written.remove(&id);
+        }
+    }
+
+    /// The joints of the world, in id order, after the bodies ([`Sim::sync_rigids`]): each
+    /// one whose entity no longer has it, or whose body went, is taken out; each one made
+    /// again when the change touched its entity or the other it holds on to, or when the
+    /// physics holds none for it (its bodies could not be made before), is made with the
+    /// frames it was made with before as long as its anchors, axis and other are the same,
+    /// so what it measures goes on counted from the same pose; a new one joins the list.
+    /// Whole, the list is every joint of the world again. A joint that could not be made
+    /// stays among them, to be tried again at the next take-over.
+    fn sync_joints(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        let jointed = |entity: &Entity| entity.joint().is_some() && entity.body().is_some();
+        match touched {
+            Some(touched) => {
+                for &id in touched {
+                    if !sorted_has(&self.joints, id)
+                        && let Some(entity) = self.world.entity(id)
+                        && jointed(entity)
+                    {
+                        insert_sorted(&mut self.joints, id);
+                    }
+                }
+            }
+            None => {
+                self.joints = self
+                    .world
+                    .entities()
+                    .filter(|entity| jointed(entity))
+                    .map(|entity| entity.id)
+                    .collect();
+            }
+        }
+        let ids = std::mem::take(&mut self.joints);
+        let mut kept = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(entity) = self.world.entity(id) else {
+                self.joint_frames.remove(&id);
+                continue;
+            };
+            let Some(joint) = entity.joint().filter(|_| entity.body().is_some()) else {
+                self.physics.remove_joint(id);
+                self.joint_frames.remove(&id);
+                continue;
+            };
+            let other = joint.other;
+            let again = !self.physics.has_joint(id)
+                || match touched {
+                    Some(touched) => {
+                        sorted_has(touched, id) || other.is_some_and(|o| sorted_has(touched, o))
+                    }
+                    None => {
+                        before.entity(id) != Some(entity)
+                            || other.is_some_and(|o| before.entity(o) != self.world.entity(o))
+                    }
+                };
+            if !again {
+                kept.push(id);
+                continue;
+            }
+            let frames = self
+                .joint_frames
+                .get(&id)
+                .copied()
+                .filter(|_| same_joint(before.entity(id).and_then(Entity::joint), Some(joint)));
+            match self.physics.set_joint(id, other, joint_spec(joint), frames) {
+                Ok(()) => {
+                    if frames.is_none()
+                        && let Some(made) = self.physics.joint_frames(id)
+                    {
+                        self.joint_frames.insert(id, made);
+                    }
+                    kept.push(id);
+                }
+                Err(why) => {
+                    // Said once for the same thing gone wrong; tried again next time.
+                    let to = match other {
+                        Some(other) => format!("entity {other}"),
+                        None => "the world".to_owned(),
+                    };
+                    self.problem(format!("entity {id}'s joint to {to} was not made: {why}"));
+                    kept.push(id);
+                }
+            }
+        }
+        self.joints = kept;
+        self.joint_frames
+            .retain(|id, _| sorted_has(&self.joints, *id));
+        // Out what is a joint in the physics but no longer one of the world.
+        let stray: Vec<EntityId> = self
+            .physics
+            .joint_ids()
+            .filter(|id| !sorted_has(&self.joints, *id))
+            .collect();
+        for id in stray {
+            self.physics.remove_joint(id);
         }
     }
 
@@ -7238,6 +7376,73 @@ struct Bent {
 }
 
 /// Puts `id` in the list of ids in id order, once.
+/// The joint component as the simulation hands it over to the physics ([`JointSpec`]):
+/// degrees become radians.
+fn joint_spec(joint: &gamecraft_world::Joint) -> JointSpec {
+    use gamecraft_world::{JointKind, JointMotor};
+    let limits = |limits: Option<[f64; 2]>| {
+        limits.map(|[least, most]| [deg_to_rad(least), deg_to_rad(most)])
+    };
+    let motor = |motor: &JointMotor| Drive {
+        target_radps: deg_to_rad(motor.target_dps),
+        max_torque_nm: motor.max_torque_nm,
+    };
+    let link = match &joint.kind {
+        JointKind::Fixed(_) => Link::Fixed,
+        JointKind::Revolute(revolute) => Link::Revolute {
+            axis: revolute.axis,
+            limits: limits(revolute.limits_deg),
+            motor: revolute.motor.as_ref().map(motor),
+        },
+        JointKind::Prismatic(prismatic) => Link::Prismatic {
+            axis: prismatic.axis,
+            limits: prismatic.limits_m,
+        },
+        JointKind::Spherical(spherical) => Link::Spherical {
+            axis: spherical.axis.unwrap_or([0.0, 1.0, 0.0]),
+            cone: spherical.cone_deg.map(deg_to_rad),
+        },
+        JointKind::Distance(distance) => Link::Distance {
+            limits: [distance.min_m.unwrap_or(0.0), distance.max_m],
+        },
+    };
+    JointSpec {
+        link,
+        anchor: joint.anchor,
+        other_anchor: joint.other_anchor,
+    }
+}
+
+/// Whether two joints of one entity measure from the same pose: the same kind, axis, other
+/// and anchors (what sets the frames), whatever their limits, cone or motor.
+fn same_joint(
+    before: Option<&gamecraft_world::Joint>,
+    now: Option<&gamecraft_world::Joint>,
+) -> bool {
+    use gamecraft_world::JointKind;
+    let (Some(before), Some(now)) = (before, now) else {
+        return false;
+    };
+    if before.other != now.other
+        || before.anchor != now.anchor
+        || before.other_anchor != now.other_anchor
+    {
+        return false;
+    }
+    let same_axis = |a: [f64; 3], b: [f64; 3]| a == b;
+    match (&before.kind, &now.kind) {
+        (JointKind::Fixed(_), JointKind::Fixed(_))
+        | (JointKind::Distance(_), JointKind::Distance(_)) => true,
+        (JointKind::Revolute(a), JointKind::Revolute(b)) => same_axis(a.axis, b.axis),
+        (JointKind::Prismatic(a), JointKind::Prismatic(b)) => same_axis(a.axis, b.axis),
+        (JointKind::Spherical(a), JointKind::Spherical(b)) => {
+            // The frame's z is the cone's middle only when there is a cone.
+            a.cone_deg.is_some() == b.cone_deg.is_some() && a.axis == b.axis
+        }
+        _ => false,
+    }
+}
+
 fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     let at = list.partition_point(|&there| there < id);
     if list.get(at) != Some(&id) {

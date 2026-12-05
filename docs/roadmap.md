@@ -23,7 +23,7 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built on branches not yet merged; then M4's joints and vehicles (its queries and collision
+   built on branches not yet merged; then M4's vehicles (its joints, queries and collision
    layers are done).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
@@ -44,7 +44,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 6 done (step 6, queries and collision layers, 2026-12-05) | joints (7), vehicles (8), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-04) | vehicles (8), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05) built | cover from vegetation, swimming and doors |
@@ -795,7 +795,19 @@ runs, `query.raycast` meets the rigid bodies and the characters, `query.shape_ca
 box, a sphere or a capsule, `query.overlap` lists what a placed shape overlaps, and
 `query.contacts` says what touches a body; each takes `layers` except the last. A body with
 `events: true` raises a `hit` event when a contact begins. In a world nothing moves in the
-queries answer from the document's own shapes. No pinned hash moved. Next are joints.
+queries answer from the document's own shapes. No pinned hash moved.
+
+Step 7, joints, is done (2026-12-04). A joint is a component, document data beside the `body`
+it needs: `fixed`, `revolute` (with limits and a motor), `prismatic`, `spherical` (a cone) and
+`distance` (a rope has no minimum), from an entity to another or to the world, with an anchor
+in each. `joint.add`, `joint.set` and `joint.remove` edit it and the running world takes the
+change over from the next tick; `joint.inspect` reads a joint's angle, offset, swing, length
+and the force and torque it carries. A joint is made where the bodies stand, so nothing snaps,
+and what a hinge measures stays from one change to the next while its anchor, axis and other
+do. `docs/design/physics.md`, *Joints*. The `joints-hinge-rope-chain` scenario (a door on a
+hinge pushed open at its limit, a pendulum on a rope, a chain of three boxes, a `joint.set`
+while it plays) is pinned natively and compared in wasm; no earlier pinned hash moved. A
+motor-driven hinge matches its closed form to a tenth of a degree. Next are vehicles.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:

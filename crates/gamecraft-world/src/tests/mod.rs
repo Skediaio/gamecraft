@@ -17,6 +17,7 @@ mod fuzz;
 mod held_view;
 mod hit_zones;
 mod instance;
+mod joint;
 mod layer;
 mod materials;
 mod mixer;
