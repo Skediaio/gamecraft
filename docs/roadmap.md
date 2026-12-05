@@ -23,8 +23,8 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built on branches not yet merged; then M4's queries (with collision layers), joints and
-   vehicles.
+   built on branches not yet merged; then M4's joints and vehicles (its queries and collision
+   layers are done).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
@@ -44,7 +44,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 4 done | characters and bodies (5), queries (6), joints (7), vehicles (8), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 6 done | joints (7), vehicles (8), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
@@ -770,7 +770,17 @@ bodies, climb tilted boxes and ride their supports. Kinematic capsules contact b
 100 kg, and a blocked step can apply a bounded push. The command tests cover climbing a ramp,
 riding a crate, pushing 20 kg and stopping against 2000 kg, with journal replay. The
 `character-body-lanes` scenario checks a one-metre crate's footing and compares checkpoints
-natively and in wasm. Next are queries (including rigid-collider raycasts) and joints.
+natively and in wasm.
+
+Step 6, the queries and the collision layers, is done (2026-12-04). `physics.set` gives a world
+up to 16 collision layers; a `collision` component puts an entity on one and names those it
+collides with, and two colliders meet only when each lets the other through (bodies, solids,
+the terrain, a character's capsule and a walking character's circle alike). While a simulation
+runs, `query.raycast` meets the rigid bodies and the characters, `query.shape_cast` sweeps a
+box, a sphere or a capsule, `query.overlap` lists what a placed shape overlaps, and
+`query.contacts` says what touches a body; each takes `layers` except the last. A body with
+`events: true` raises a `hit` event when a contact begins. In a world nothing moves in the
+queries answer from the document's own shapes. No pinned hash moved. Next are joints.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
