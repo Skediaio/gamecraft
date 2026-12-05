@@ -60,8 +60,31 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-kit-chamber",
             "weapon-downed",
             "plate-worn",
+            "ai-skill",
         ]
     );
+}
+
+/// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what
+/// the first guard of each knew at tick 30, the cover the third red guard chose by then, and
+/// the tick of each team's first hit (the skilled team hits first, or the scenario stops).
+#[test]
+fn the_ai_skill_scenario_hashes_each_ten_ticks_knowledge_cover_and_the_first_hits() {
+    let mut expected: Vec<String> = (0..=60).map(|i| format!("tick {}", i * 10)).collect();
+    // The knowledge and the cover come after the checkpoint of tick 30.
+    expected.splice(
+        4..4,
+        [
+            "red's knowledge".to_owned(),
+            "blue's knowledge".to_owned(),
+            "cover at tick 30".to_owned(),
+        ],
+    );
+    expected.extend([
+        "skilled team's first hit tick".to_owned(),
+        "unskilled team's first hit tick".to_owned(),
+    ]);
+    assert_eq!(labels(&outcome("ai-skill")), expected);
 }
 
 /// The two plays with weapons as items hash what they say: the ticks every second, the burst,

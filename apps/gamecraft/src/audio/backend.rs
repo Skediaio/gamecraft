@@ -1,22 +1,23 @@
 //! How a cue reaches a speaker: the browser's Web Audio, a speaker through `cpal` (the cargo
 //! feature `native-audio`), or nothing ([`NullBackend`]: tests, and a build without an output).
 //! The window computes what to play and when before any of them is asked
-//! ([`super::Audio`]): a backend only plays a [`Cue`], a sample at a time, a gain, a pan, a
-//! low-pass and a rate.
+//! ([`super::Audio`]): a backend only plays a [`Cue`], a sample at a time, at a gain, from a
+//! side, through the air's low-pass, at a rate, through the gain of its bus; and a music voice,
+//! a track read ahead ([`super::stream`]) by the native mixer or handed over in pieces to the
+//! browser.
 
+use super::sample::Sample;
+use super::stream::Shared;
 use std::sync::Arc;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 use std::sync::Mutex;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 use std::time::Instant;
 
-use super::sample::Sample;
+pub use super::MAX_VOICES;
 
-/// Most samples sounding at once through the native mixer; a cue beyond them is left out.
-pub const MAX_VOICES: usize = 48;
-
-/// One voice asked of a [`Backend`]: a sample at a time, at a gain, from a side, through the
-/// air's low-pass, at a rate.
+/// One voice asked of a [`Backend`]: a sample at a time, at a gain, from a side, through
+/// the air's low-pass, at a rate, on a bus.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
     /// What plays.
@@ -32,11 +33,15 @@ pub struct Cue {
     pub lowpass_hz: Option<f32>,
     /// The rate the file plays at: 1 is its own, 1.03 a third of a semitone up.
     pub rate: f32,
+    /// The bus it sounds through: a bus of the world (`effects` for every simulated sound
+    /// unless a layer names another).
+    pub bus: Arc<str>,
 }
 
 impl Cue {
-    /// The cue of `sample` at `when_s`, `gain` and `pan`, as it is: no filter, its own rate.
-    pub fn plain(sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32) -> Cue {
+    /// The cue of `sample` at `when_s`, `gain` and `pan`, as it is, on `bus`: no filter, its
+    /// own rate.
+    pub fn plain(sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32, bus: &str) -> Cue {
         Cue {
             sample,
             when_s,
@@ -44,8 +49,72 @@ impl Cue {
             pan,
             lowpass_hz: None,
             rate: 1.0,
+            bus: Arc::from(bus),
         }
     }
+}
+
+/// A music voice that starts ([`Backend::play_music`]): the track is read from its frame
+/// `at_frame` from `when_s` on the backend's clock, through `bus`, at `gain`, and loops or
+/// ends at its lap. Natively the mixer reads `stream` itself; the browser's backend waits
+/// for the window to hand it the pieces ([`Backend::feed_music`]).
+#[derive(Clone, Debug)]
+pub struct MusicStart<'a> {
+    /// The voice's number ([`super::Audio`]'s); 0 is nobody's.
+    pub voice: u64,
+    /// The bus it sounds through.
+    pub bus: &'a str,
+    /// The track, decoded ahead.
+    pub stream: Shared,
+    /// The frame the voice is at when it starts.
+    pub at_frame: u64,
+    /// On the backend's clock.
+    pub when_s: f64,
+    pub gain: f32,
+    /// Whether it starts over at its lap's end.
+    pub loop_: bool,
+}
+
+/// A piece of a music voice for the backend that mixes itself ([`Backend::feed_music`]):
+/// `channels` from the track's frame `at_frame`, which sounds at `when_s` on the backend's
+/// clock; the pieces of a voice follow each other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MusicPiece {
+    pub voice: u64,
+    /// Frames a second of the frames.
+    pub rate_hz: u32,
+    /// The absolute frame of the track the piece starts at.
+    pub at_frame: u64,
+    /// On the backend's clock.
+    pub when_s: f64,
+    /// One or two channels, as long as each other.
+    pub channels: Vec<Vec<f32>>,
+}
+
+/// What the null output was asked of a music voice, for the tests.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MusicEvent {
+    Start {
+        voice: u64,
+        bus: String,
+        at_frame: u64,
+        when_s: f64,
+        gain: f32,
+        loop_: bool,
+    },
+    Piece {
+        voice: u64,
+        at_frame: u64,
+        when_s: f64,
+        frames: usize,
+    },
+    Gain {
+        voice: u64,
+        gain: f32,
+    },
+    Stop {
+        voice: u64,
+    },
 }
 
 /// An output: what [`super::Audio`] plays through.
@@ -60,6 +129,23 @@ pub trait Backend {
     /// that cannot says so on the console once and goes on: sound is never a reason to stop
     /// a game.
     fn play(&mut self, cue: Cue);
+
+    /// The gain of a bus from now, 0 to 1 (0: silence), and the bus it feeds (`None`: the
+    /// output): every cue and track on it sounds through it, and what it adds through the
+    /// bus it feeds. The window sets them every frame it mixes ([`super::Audio::poll`]).
+    fn set_bus(&mut self, _bus: &str, _gain: f32, _parent: Option<&str>) {}
+
+    /// A music voice starts ([`MusicStart`]).
+    fn play_music(&mut self, _start: MusicStart<'_>) {}
+
+    /// A piece of a music voice, for a backend that mixes itself ([`MusicPiece`]).
+    fn feed_music(&mut self, _piece: MusicPiece) {}
+
+    /// The gain of a music voice from now (a crossfade moves it every frame).
+    fn set_music_gain(&mut self, _voice: u64, _gain: f32) {}
+
+    /// Ends a music voice at once.
+    fn stop_music(&mut self, _voice: u64) {}
 
     /// What it was asked to play, for the tests: only the null backend keeps it.
     fn played(&self) -> &[Played] {
@@ -83,6 +169,10 @@ pub struct NullBackend {
     now_s: f64,
     /// What was asked of it, in order.
     pub played: Vec<Played>,
+    /// The gains of the buses, the latest each.
+    pub buses: Vec<(String, f32, Option<String>)>,
+    /// What was asked of its music voices, in order.
+    pub music: Vec<MusicEvent>,
 }
 
 /// One play asked of a [`NullBackend`]: the [`Cue`] by the sample's name.
@@ -98,6 +188,9 @@ pub struct Played {
     pub lowpass_hz: Option<f32>,
     /// The rate asked.
     pub rate: f32,
+    /// The bus it was asked on, and that bus's gain at the time.
+    pub bus: String,
+    pub bus_gain: f32,
 }
 
 impl NullBackend {
@@ -114,6 +207,26 @@ impl NullBackend {
     /// Forgets what it played.
     pub fn clear(&mut self) {
         self.played.clear();
+        self.buses.clear();
+        self.music.clear();
+    }
+
+    /// The gain of the bus `name`, as it was last set (1 for one never set).
+    pub fn bus_gain(&self, name: &str) -> f32 {
+        self.buses
+            .iter()
+            .rev()
+            .find(|(b, _, _)| b == name)
+            .map_or(1.0, |(_, g, _)| *g)
+    }
+
+    /// The bus `name` feeds, as it was last set.
+    pub fn bus_parent(&self, name: &str) -> Option<String> {
+        self.buses
+            .iter()
+            .rev()
+            .find(|(b, _, _)| b == name)
+            .and_then(|(_, _, p)| p.clone())
     }
 }
 
@@ -127,6 +240,8 @@ impl Backend for NullBackend {
     }
 
     fn play(&mut self, cue: Cue) {
+        let bus = cue.bus.to_string();
+        let bus_gain = self.bus_gain(&bus);
         self.played.push(Played {
             sample: cue.sample.name.clone(),
             when_s: cue.when_s,
@@ -134,7 +249,42 @@ impl Backend for NullBackend {
             pan: cue.pan,
             lowpass_hz: cue.lowpass_hz,
             rate: cue.rate,
+            bus,
+            bus_gain,
         });
+    }
+
+    fn set_bus(&mut self, bus: &str, gain: f32, parent: Option<&str>) {
+        self.buses
+            .push((bus.to_owned(), gain, parent.map(str::to_owned)));
+    }
+
+    fn play_music(&mut self, start: MusicStart<'_>) {
+        self.music.push(MusicEvent::Start {
+            voice: start.voice,
+            bus: start.bus.to_owned(),
+            at_frame: start.at_frame,
+            when_s: start.when_s,
+            gain: start.gain,
+            loop_: start.loop_,
+        });
+    }
+
+    fn feed_music(&mut self, piece: MusicPiece) {
+        self.music.push(MusicEvent::Piece {
+            voice: piece.voice,
+            at_frame: piece.at_frame,
+            when_s: piece.when_s,
+            frames: piece.channels.first().map_or(0, Vec::len),
+        });
+    }
+
+    fn set_music_gain(&mut self, voice: u64, gain: f32) {
+        self.music.push(MusicEvent::Gain { voice, gain });
+    }
+
+    fn stop_music(&mut self, voice: u64) {
+        self.music.push(MusicEvent::Stop { voice });
     }
 
     fn played(&self) -> &[Played] {
@@ -143,6 +293,8 @@ impl Backend for NullBackend {
 
     fn clear(&mut self) {
         self.played.clear();
+        self.buses.clear();
+        self.music.clear();
     }
 
     fn advance_to(&mut self, now_s: f64) {
@@ -177,7 +329,7 @@ pub fn make() -> Result<Box<dyn Backend>, String> {
 
 /// Mixes into `data` (f32 frames); silence when the mixer's lock is poisoned.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-fn render_into(mixer: &Mutex<Mixer>, data: &mut [f32]) {
+fn render_into(mixer: &Mutex<super::mix::Mixer>, data: &mut [f32]) {
     match mixer.lock() {
         Ok(mut mixer) => mixer.render(data),
         Err(_) => data.fill(0.0),
@@ -189,7 +341,7 @@ fn render_into(mixer: &Mutex<Mixer>, data: &mut [f32]) {
 /// grown) and converts with `convert`.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 fn converting<T: Copy + Send + 'static>(
-    mixer: &Arc<Mutex<Mixer>>,
+    mixer: &Arc<Mutex<super::mix::Mixer>>,
     convert: fn(f32) -> T,
 ) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
     let mixer = Arc::clone(mixer);
@@ -202,7 +354,7 @@ fn converting<T: Copy + Send + 'static>(
 /// The body of [`converting`]: one block of the mixer, converted into `data`.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 fn convert_block<T: Copy>(
-    mixer: &Mutex<Mixer>,
+    mixer: &Mutex<super::mix::Mixer>,
     scratch: &mut Vec<f32>,
     data: &mut [T],
     convert: fn(f32) -> T,
@@ -240,19 +392,29 @@ fn to_i32(v: f32) -> i32 {
     (unit(v) * f64::from(i32::MAX)).round() as i32
 }
 
-/// Equal-power gains of a pan from -1 (left) to 1 (right).
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-fn pan_gains(pan: f32) -> (f32, f32) {
-    let angle = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-    (angle.cos(), angle.sin())
-}
-
-/// The browser's Web Audio: a context, a master gain, and a node chain per cue. The browser
-/// mixes, resamples (a buffer keeps its own rate) and starts each source on time.
+/// The browser's Web Audio: a context, a master gain, a gain node per bus between the voices
+/// and the master, and a node chain per cue; a music voice is a gain node the window feeds
+/// buffer sources piece by piece. The browser mixes, resamples (a buffer keeps its own rate)
+/// and starts each source on time.
 #[cfg(target_arch = "wasm32")]
 pub struct WebAudio {
     context: web_sys::AudioContext,
     master: web_sys::GainNode,
+    /// A gain node per bus, into the master.
+    buses: std::cell::RefCell<std::collections::HashMap<String, web_sys::GainNode>>,
+    /// The music voices: their gain node, the sources keeping them sounding and when the last
+    /// of them ends.
+    music: std::cell::RefCell<std::collections::HashMap<u64, MusicNodes>>,
+    /// The bus each bus feeds, as the window last said of it.
+    parents: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
+}
+
+/// A music voice's nodes in the browser.
+#[cfg(target_arch = "wasm32")]
+struct MusicNodes {
+    gain: web_sys::GainNode,
+    /// The sources started, and when each ends on the context's clock.
+    sources: Vec<(web_sys::AudioBufferSourceNode, f64)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -268,7 +430,13 @@ impl WebAudio {
         master
             .connect_with_audio_node(&context.destination())
             .map_err(|_| "Web Audio's output cannot be reached".to_owned())?;
-        Ok(WebAudio { context, master })
+        Ok(WebAudio {
+            context,
+            master,
+            buses: std::cell::RefCell::new(std::collections::HashMap::new()),
+            music: std::cell::RefCell::new(std::collections::HashMap::new()),
+            parents: std::cell::RefCell::new(std::collections::HashMap::new()),
+        })
     }
 
     /// Asks the browser to let the context sound (it waits for the user's first click or
@@ -280,6 +448,27 @@ impl WebAudio {
     /// The master gain, 0 to 1.
     pub fn set_master(&self, gain: f32) {
         self.master.gain().set_value(gain.clamp(0.0, 1.0));
+    }
+
+    /// The gain node of the bus `bus`, made on first use and wired into the bus it feeds
+    /// (`None`: the master), whose node is made first.
+    fn bus_node(&self, bus: &str, parent: Option<&str>) -> Option<web_sys::GainNode> {
+        if let Some(node) = self.buses.borrow().get(bus) {
+            return Some(node.clone());
+        }
+        let out = match parent {
+            Some(parent) => self.bus_node(parent, self.parent_of(parent).as_deref())?,
+            None => self.master.clone(),
+        };
+        let node = self.context.create_gain().ok()?;
+        node.connect_with_audio_node(&out).ok()?;
+        self.buses.borrow_mut().insert(bus.to_owned(), node.clone());
+        Some(node)
+    }
+
+    /// The bus `bus` feeds, as the window last said of it.
+    fn parent_of(&self, bus: &str) -> Option<String> {
+        self.parents.borrow().get(bus).cloned().flatten()
     }
 }
 
@@ -305,6 +494,7 @@ impl Backend for WebAudio {
             pan,
             lowpass_hz,
             rate,
+            bus,
         } = cue;
         let frames = u32::try_from(sample.frames()).unwrap_or(u32::MAX);
         let channels = u32::try_from(sample.channels.len().clamp(1, 2)).unwrap_or(1);
@@ -330,6 +520,7 @@ impl Backend for WebAudio {
             return;
         };
         source.set_buffer(Some(&buffer));
+        source.set_loop(false);
         source.playback_rate().set_value(rate.clamp(0.25, 4.0));
         node_gain.gain().set_value(gain.clamp(0.0, 4.0));
         panner.pan().set_value(pan.clamp(-1.0, 1.0));
@@ -343,7 +534,10 @@ impl Backend for WebAudio {
                 node.q().set_value(std::f32::consts::FRAC_1_SQRT_2);
                 Some(node)
             });
-        // source -> gain -> (the air) -> panner -> master.
+        // source -> gain -> (the air) -> panner -> the bus -> master.
+        let out = self
+            .bus_node(&bus, self.parent_of(&bus).as_deref())
+            .unwrap_or_else(|| self.master.clone());
         let mut wired = source.connect_with_audio_node(&node_gain).is_ok();
         wired &= match &filter {
             Some(filter) => {
@@ -352,21 +546,119 @@ impl Backend for WebAudio {
             }
             None => node_gain.connect_with_audio_node(&panner).is_ok(),
         };
-        if !wired || panner.connect_with_audio_node(&self.master).is_err() {
+        if !wired || panner.connect_with_audio_node(&out).is_err() {
             return;
         }
         let start = when_s.max(self.context.current_time());
         let _ = source.start_with_when(start);
     }
+
+    fn set_bus(&mut self, bus: &str, gain: f32, parent: Option<&str>) {
+        // Smooth over ten milliseconds: a fade moves it every frame.
+        if let Some(node) = self.bus_node(bus, parent) {
+            self.parents
+                .borrow_mut()
+                .insert(bus.to_owned(), parent.map(str::to_owned));
+            let _ = node.gain().set_target_at_time(
+                gain.clamp(0.0, 4.0),
+                self.context.current_time(),
+                0.01,
+            );
+        }
+    }
+
+    fn play_music(&mut self, start: MusicStart<'_>) {
+        let Ok(gain) = self.context.create_gain() else {
+            return;
+        };
+        gain.gain().set_value(start.gain.clamp(0.0, 4.0));
+        let out = self
+            .bus_node(start.bus, self.parent_of(start.bus).as_deref())
+            .unwrap_or_else(|| self.master.clone());
+        if gain.connect_with_audio_node(&out).is_err() {
+            return;
+        }
+        self.music.borrow_mut().insert(
+            start.voice,
+            MusicNodes {
+                gain,
+                sources: Vec::new(),
+            },
+        );
+    }
+
+    fn feed_music(&mut self, piece: MusicPiece) {
+        let channels = piece.channels.len().clamp(1, 2);
+        let frames = u32::try_from(piece.channels.first().map_or(0, Vec::len)).unwrap_or(u32::MAX);
+        if frames == 0 {
+            return;
+        }
+        let Ok(buffer) = self
+            .context
+            .create_buffer(channels as u32, frames, piece.rate_hz as f32)
+        else {
+            return;
+        };
+        for (index, data) in piece.channels.iter().take(2).enumerate() {
+            if buffer.copy_to_channel(data, index as i32).is_err() {
+                return;
+            }
+        }
+        let Ok(source) = self.context.create_buffer_source() else {
+            return;
+        };
+        source.set_buffer(Some(&buffer));
+        let mut music = self.music.borrow_mut();
+        let Some(nodes) = music.get_mut(&piece.voice) else {
+            return;
+        };
+        if source.connect_with_audio_node(&nodes.gain).is_err() {
+            return;
+        }
+        let now = self.context.current_time();
+        let start = piece.when_s.max(now);
+        if source.start_with_when(start).is_err() {
+            return;
+        }
+        let end = start + f64::from(frames) / f64::from(piece.rate_hz.max(1));
+        nodes.sources.push((source, end));
+        // What ended is let go of.
+        let before = now - 1.0;
+        nodes.sources.retain(|(_, end)| *end > before);
+    }
+
+    fn set_music_gain(&mut self, voice: u64, gain: f32) {
+        if let Some(nodes) = self.music.borrow().get(&voice) {
+            // Smooth over twenty milliseconds: a crossfade moves it every frame.
+            let _ = nodes.gain.gain().set_target_at_time(
+                gain.clamp(0.0, 4.0),
+                self.context.current_time(),
+                0.02,
+            );
+        }
+    }
+
+    // web-sys marks `stop` deprecated without giving another binding for it.
+    #[allow(deprecated)]
+    fn stop_music(&mut self, voice: u64) {
+        if let Some(nodes) = self.music.borrow_mut().remove(&voice) {
+            for (source, _) in nodes.sources {
+                let _ = source.stop();
+                let _ = source.disconnect();
+            }
+            let _ = nodes.gain.disconnect();
+        }
+    }
 }
 
 /// A speaker through cpal: the default output device at its own format, mixed by
-/// [`Mixer`] in the stream's callback. The clock is the time since the stream started.
+/// [`super::mix::Mixer`] in the stream's callback. The clock is the time since the stream
+/// started.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 pub struct Cpal {
     /// Kept alive: dropping the stream stops the sound.
     _stream: cpal::Stream,
-    mixer: Arc<Mutex<Mixer>>,
+    mixer: Arc<Mutex<super::mix::Mixer>>,
     started: Instant,
 }
 
@@ -384,7 +676,10 @@ impl Cpal {
             .map_err(|e| format!("the output device has no format: {e}"))?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
-        let mixer = Arc::new(Mutex::new(Mixer::new(config.sample_rate, config.channels)));
+        let mixer = Arc::new(Mutex::new(super::mix::Mixer::new(
+            config.sample_rate,
+            config.channels,
+        )));
         let told = Arc::new(Mutex::new(false));
         // A stream error (a device that went away, an xrun) is told once and the stream
         // goes on: the mixer keeps the clock, the speaker is silent until the device is back.
@@ -450,188 +745,79 @@ impl Backend for Cpal {
     }
 
     fn play(&mut self, cue: Cue) {
+        use super::mix::{Source, Voice, air_of};
         let Ok(mut mixer) = self.mixer.lock() else {
             return;
         };
         let wait_s = (cue.when_s - self.now_s()).max(0.0);
-        let rate_hz = mixer.rate_hz;
-        mixer.push(Voice {
-            sample: cue.sample,
-            at: 0.0,
-            step: 0.0,
-            wait: (wait_s * f64::from(rate_hz)) as u64,
-            gain: cue.gain,
-            pan: cue.pan,
-            // Per channel, two one-pole sections at 1.55 times the cutoff: -3 dB there and
-            // 12 dB an octave beyond, as the browser's second-order filter.
-            air: cue
-                .lowpass_hz
-                .filter(|hz| hz.is_finite() && *hz > 0.0)
-                .map(|hz| [AirFilter::new(hz, rate_hz), AirFilter::new(hz, rate_hz)]),
-            rate: cue.rate.clamp(0.25, 4.0),
-        });
+        let rate_hz = mixer.rate_hz();
+        mixer.push(
+            &cue.bus,
+            Voice {
+                id: 0,
+                source: Source::Sample(cue.sample),
+                at: 0.0,
+                step: 0.0,
+                wait: (wait_s * f64::from(rate_hz)) as u64,
+                gain: cue.gain,
+                pan: cue.pan,
+                air: air_of(cue.lowpass_hz, rate_hz),
+                rate: cue.rate,
+                bus: 0,
+                loop_: false,
+                done: false,
+            },
+        );
     }
-}
 
-/// One sample sounding in the [`Mixer`].
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-struct Voice {
-    sample: Arc<Sample>,
-    /// Where it is, in frames of the sample.
-    at: f64,
-    /// Frames of the sample per frame of the output (set when pushed: the rates' ratio).
-    step: f64,
-    /// Frames of the output to wait before it starts.
-    wait: u64,
-    gain: f32,
-    pan: f32,
-    /// The air's low-pass through the voice, per channel, if any.
-    air: Option<[AirFilter; 2]>,
-    /// The rate the file plays at.
-    rate: f32,
-}
-
-/// Two one-pole low-pass sections in cascade at `cutoff_hz / 1.55`: -3 dB at `cutoff_hz`
-/// and 12 dB an octave beyond, the native form of a cue's `lowpass_hz`.
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-struct AirFilter {
-    a: f32,
-    y1: f32,
-    y2: f32,
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-impl AirFilter {
-    fn new(cutoff_hz: f32, rate_hz: u32) -> AirFilter {
-        let a =
-            1.0 - (-2.0 * std::f32::consts::PI * cutoff_hz / rate_hz.max(1) as f32 * 0.6436).exp();
-        AirFilter {
-            a: a.clamp(0.0, 1.0),
-            y1: 0.0,
-            y2: 0.0,
+    fn set_bus(&mut self, bus: &str, gain: f32, parent: Option<&str>) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.set_bus(bus, gain, parent);
         }
     }
 
-    fn feed(&mut self, x: f32) -> f32 {
-        self.y1 += (x - self.y1) * self.a;
-        self.y2 += (self.y1 - self.y2) * self.a;
-        self.y2
-    }
-}
-
-/// The native mixer: sums its voices into interleaved frames, resampling each voice linearly
-/// (a sample keeps its own rate) and panning it with equal power. Of more than two output
-/// channels only the first two sound.
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-pub struct Mixer {
-    /// Frames a second of the output.
-    rate_hz: u32,
-    /// Channels of the output, interleaved.
-    channels: u16,
-    voices: Vec<Voice>,
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
-impl Mixer {
-    /// An empty mixer for a stream of `rate_hz` hertz and `channels` channels.
-    pub fn new(rate_hz: u32, channels: u16) -> Mixer {
-        Mixer {
-            rate_hz: rate_hz.max(1),
-            channels: channels.max(1),
-            voices: Vec::new(),
-        }
-    }
-
-    /// A voice to play; `step` follows from the sample's rate. Beyond [`MAX_VOICES`] the
-    /// oldest voice makes way for it.
-    fn push(&mut self, mut voice: Voice) {
-        voice.step = f64::from(voice.sample.rate_hz) / f64::from(self.rate_hz);
-        if voice.step <= 0.0 || !voice.step.is_finite() {
+    fn play_music(&mut self, start: MusicStart<'_>) {
+        use super::mix::{Source, Voice};
+        let Ok(mut mixer) = self.mixer.lock() else {
             return;
-        }
-        voice.step *= f64::from(voice.rate);
-        if self.voices.len() >= MAX_VOICES {
-            self.voices.remove(0);
-        }
-        self.voices.push(voice);
+        };
+        let wait_s = (start.when_s - self.now_s()).max(0.0);
+        let rate_hz = mixer.rate_hz();
+        mixer.push(
+            start.bus,
+            Voice {
+                id: start.voice,
+                source: Source::Stream(start.stream),
+                at: start.at_frame as f64,
+                step: 0.0,
+                wait: (wait_s * f64::from(rate_hz)) as u64,
+                gain: start.gain,
+                pan: 0.0,
+                air: None,
+                rate: 1.0,
+                bus: 0,
+                loop_: start.loop_,
+                done: false,
+            },
+        );
     }
 
-    /// Adds what is due to the interleaved `out` (zeroed first) and moves the voices on.
-    pub fn render(&mut self, out: &mut [f32]) {
-        out.fill(0.0);
-        let channels = usize::from(self.channels);
-        let frames = out.len() / channels;
-        for frame in 0..frames {
-            let (mut left, mut right) = (0.0f32, 0.0f32);
-            for voice in &mut self.voices {
-                if voice.wait > 0 {
-                    voice.wait -= 1;
-                    continue;
-                }
-                let (l, r) = voice.sample.at(voice.at as usize);
-                voice.at += voice.step;
-                let (l, r) = match voice.air.as_mut() {
-                    Some([left_air, right_air]) => (left_air.feed(l), right_air.feed(r)),
-                    None => (l, r),
-                };
-                let (gl, gr) = pan_gains(voice.pan);
-                left += l * gl * voice.gain;
-                right += r * gr * voice.gain;
-            }
-            let base = frame * channels;
-            if let Some(first) = out.get_mut(base) {
-                *first += left.clamp(-1.0, 1.0);
-            }
-            if channels > 1
-                && let Some(second) = out.get_mut(base + 1)
-            {
-                *second += right.clamp(-1.0, 1.0);
-            }
+    fn set_music_gain(&mut self, voice: u64, gain: f32) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.set_gain(voice, gain);
         }
-        self.voices.retain(|v| v.at < v.sample.frames() as f64);
+    }
+
+    fn stop_music(&mut self, voice: u64) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.stop(voice);
+        }
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "native-audio"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_mixer_sums_resamples_and_pans() {
-        let a = Arc::new(Sample::mono("a", 10, vec![0.5, 0.5, 0.5, 0.5]));
-        let b = Arc::new(Sample::mono("b", 20, vec![-0.25, -0.25]));
-        let mut mixer = Mixer::new(20, 2);
-        mixer.push(Voice {
-            sample: a,
-            at: 0.0,
-            step: 0.0,
-            wait: 0,
-            gain: 1.0,
-            pan: -1.0,
-            air: None,
-            rate: 1.0,
-        });
-        mixer.push(Voice {
-            sample: b,
-            at: 0.0,
-            step: 0.0,
-            wait: 2,
-            gain: 1.0,
-            pan: 1.0,
-            air: None,
-            rate: 1.0,
-        });
-        // Eight frames of two channels: a's four frames at half the mixer's rate last eight.
-        let mut out = vec![9.0f32; 16];
-        mixer.render(&mut out);
-        // a (half the rate: each frame twice) on the left for all eight frames, b (waiting two
-        // frames) on the right in the third and fourth.
-        assert_eq!(&out[..8], &[0.5, 0.0, 0.5, 0.0, 0.5, -0.25, 0.5, -0.25]);
-        assert_eq!(&out[8..], &[0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0]);
-        assert!(mixer.voices.is_empty(), "both ended");
-        let (l, r) = pan_gains(0.0);
-        assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3 && (r - l).abs() < 1e-6);
-    }
 
     #[test]
     fn samples_convert_to_the_devices_formats() {
@@ -650,18 +836,26 @@ mod tests {
 
     #[test]
     fn a_block_converts_and_a_poisoned_mixer_is_silent() {
-        let mixer = Arc::new(Mutex::new(Mixer::new(10, 2)));
+        use super::super::mix::{Source, Voice};
+        let mixer = Arc::new(Mutex::new(super::super::mix::Mixer::new(10, 2)));
         if let Ok(mut m) = mixer.lock() {
-            m.push(Voice {
-                sample: Arc::new(Sample::mono("a", 10, vec![0.5; 4])),
-                at: 0.0,
-                step: 0.0,
-                wait: 0,
-                gain: 1.0,
-                pan: -1.0,
-                air: None,
-                rate: 1.0,
-            });
+            m.push(
+                "master",
+                Voice {
+                    id: 0,
+                    source: Source::Sample(Arc::new(Sample::mono("a", 10, vec![0.5; 4]))),
+                    at: 0.0,
+                    step: 0.0,
+                    wait: 0,
+                    gain: 1.0,
+                    pan: -1.0,
+                    air: None,
+                    rate: 1.0,
+                    bus: 0,
+                    loop_: false,
+                    done: false,
+                },
+            );
         }
         let mut scratch = Vec::new();
         let mut out = [7i16; 4];

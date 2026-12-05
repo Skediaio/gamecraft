@@ -442,6 +442,10 @@ drops the earlier layer of its name).
   draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
   entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
   takes one off, which shows the nodes again (`docs/design/attachments.md`).
+  `attachment.list` is the document's view; `attachment.posed {entity, sockets?}` says where
+  the sockets of a character's model are as a picture drawn now would pose them (the right hand
+  on the grip of what it holds, aimed or at the low ready; `weapon` is the frame of what it
+  holds), each beside its `rest` frame; it needs a renderer, and nothing is drawn or kept.
 - `asset.list` says of a model its levels of detail: `lods` (`level`, `triangles`, `until_m`,
   one row per level that draws), `draw_distance_m`, `lod_source` and `lod_warnings`. A glTF node
   (or mesh) named `<object>_LOD<n>` is level `n` of its object, and at a level only that level
@@ -518,6 +522,14 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
   shooter; none of that changes an event or a hash (`design/sound.md`, *Layers*).
+- **The mixer and music.** A world's `audio` lists buses beside the engine's `master`,
+  `effects`, `music`, `ui` and `voice` (`audio.bus.add`, under one of them), each with a volume
+  and a mute that `audio.bus.set` changes, at once or over a fade, and ducks (`audio.duck`: the
+  music under speech). Tracks are data too (`music.add`: files under `assets/`, with their
+  licences); `music.play {track, fade_s}` crossfades to one and `music.stop` fades out, from a
+  trigger's `do`, a script or you; `music.state` and `audio.bus.list` tell what sounds without
+  a sound device. Music is not simulation state: it changes no hash and is in no journal
+  (`design/sound.md`, *Music and the mixer*).
 - **Seeing.** A character sees another within its view range, its field of view and a clear
   line of sight (the ray maths of `query.line_of_sight`). The range is
   `min(view_range_m * light, 3.912 / extinction)`: `light` is 1 by day and 0.15 at night (sun

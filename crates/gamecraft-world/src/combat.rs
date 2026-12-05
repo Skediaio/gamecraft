@@ -3,16 +3,17 @@
 //! They name no weapon or soldier: a pack fills them in for a rifle, a bow or a mortar
 //! (`docs/design/ballistics.md`).
 
+use crate::attachments::Attachment;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
     BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML, BODY_MASS_MAX_KG,
-    BODY_MASS_MIN_KG, DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, EJECT_SPEED_MAX_MPS,
-    EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG, FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S,
-    LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX, MAX_COORDINATE_M,
-    MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX,
-    PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M,
-    SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD,
+    EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG, FRAGMENTS_MAX, HEALTH_MAX,
+    LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
+    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
+    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
+    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use crate::{AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,11 @@ fn one() -> f64 {
 /// Bit equality: only the exact default is left out.
 fn is_one(v: &f64) -> bool {
     v.to_bits() == 1.0f64.to_bits()
+}
+
+/// Bit equality: only the exact 0 is left out.
+fn is_zero(v: &f64) -> bool {
+    v.to_bits() == 0.0f64.to_bits()
 }
 
 /// `value` must be finite, above 0 and at most `max`.
@@ -241,6 +247,12 @@ pub struct WeaponSlot {
     /// Optional socket used while stowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stowed_socket: Option<String>,
+    /// What is mounted on the slot's model's own sockets, in the order given, exactly as a
+    /// `model` component's `attachments` ([`crate::attachments`]): the slot's model is drawn as
+    /// a model with its attachments, in the hands and stowed. Picture only: nothing of it
+    /// reaches the simulation or the state hash. Default none; written only when there is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     /// How long switching to this slot takes, seconds, above 0 and at most
     /// [`WeaponSlot::SWITCH_S_MAX`]: from the tick the simulation takes a `weapon` input
     /// naming this slot to the tick the slot's launcher can fire, during which the character
@@ -354,11 +366,29 @@ impl Weapons {
             })?;
             let field = format!("weapons.slots[{i}].switch_s");
             above_zero(ctx, &field, slot.switch_s, WeaponSlot::SWITCH_S_MAX, " s")?;
+            // What is mounted on the slot's model, as a model component validates its own.
+            let mut count = 0usize;
+            for (j, a) in slot.attachments.iter().enumerate() {
+                a.validate(
+                    ctx,
+                    SLOT_ATTACHMENT_DEPTH,
+                    &format!("weapons.slots[{i}].attachments[{j}]"),
+                    &mut count,
+                )?;
+            }
+            crate::model::check_siblings(
+                ctx,
+                &format!("weapons.slots[{i}].attachments"),
+                &slot.attachments,
+            )?;
         }
         Ok(())
     }
 }
 
+/// How deep what is mounted on a weapon slot's model may go, below that model: a base with
+/// an optic on it (a suppressor and a sight on a rifle), no more.
+pub const SLOT_ATTACHMENT_DEPTH: usize = 2;
 /// Most fire modes a launcher declares.
 pub const FIRE_MODES_MAX: usize = 4;
 /// Most settings of a zero a launcher declares.
@@ -1445,6 +1475,97 @@ pub struct Behaviour {
     /// Seconds it searches after losing sight of an enemy or hearing a shot, 0 to 3600.
     /// Default 15.
     pub search_s: f64,
+    /// General skill, 0 to 1: scales its reaction time and its spot time (at 1 the numbers as
+    /// given; at 0 twice as long). Default 1.
+    #[serde(skip_serializing_if = "is_one")]
+    pub skill: f64,
+    /// Precision, 0 to 1: scales its aim error only (at 1 the errors as given; at 0 four
+    /// times as large). Default 1.
+    #[serde(skip_serializing_if = "is_one")]
+    pub precision: f64,
+    /// Seconds an enemy in plain view at half its effective view range takes to be fully
+    /// known (spotted), 0 to 3600; closer, moving or firing it is known sooner, in darkness,
+    /// mist or leaves later. 0: known at first sight. Default 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub spot_time_s: f64,
+    /// Seconds of keeping a target in view over which its aim error falls from
+    /// `aim_error_mrad` to `aim_error_floor_mrad`, 0 to 3600. 0: the aim does not settle.
+    /// Default 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub aim_settle_s: f64,
+    /// The aim error a settled aim reaches, milliradians, 0 to 1000 (at most
+    /// `aim_error_mrad` counts). Default 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub aim_error_floor_mrad: f64,
+    /// Courage, 0 to 1: how much of the stress of a near miss it shrugs off (1: all of it).
+    /// Default 1.
+    #[serde(skip_serializing_if = "is_one")]
+    pub courage: f64,
+    /// How far around itself it looks for cover in combat, metres, 0 to 100. 0: it does not
+    /// take cover. Default 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cover_search_m: f64,
+    /// Seconds out of sight in which what it knew of an enemy fades away, 0 to 3600. Default
+    /// [`DEFAULT_CALM_S`].
+    #[serde(skip_serializing_if = "is_default_calm")]
+    pub calm_s: f64,
+    /// The alertness it starts in and never drops below: `safe`, `aware` or `combat`. Default
+    /// `safe`.
+    #[serde(skip_serializing_if = "Alertness::is_safe")]
+    pub alertness: Alertness,
+}
+
+/// The default of [`Behaviour::calm_s`], seconds.
+pub const DEFAULT_CALM_S: f64 = 30.0;
+
+/// Bit equality: only the exact default is left out.
+fn is_default_calm(v: &f64) -> bool {
+    v.to_bits() == DEFAULT_CALM_S.to_bits()
+}
+
+/// How alert a [`Behaviour`] is: `safe` (nothing noticed), `aware` (it searches, knows an
+/// enemy or heard a shot) or `combat` (it reacts to an enemy, or a near miss has it
+/// suppressed). The simulation derives it every tick from what the behaviour knows; the
+/// behaviour's `alertness` is the floor it never drops below (`docs/design/ai.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Alertness {
+    /// Nothing noticed.
+    #[default]
+    Safe,
+    /// Something noticed.
+    Aware,
+    /// In contact.
+    Combat,
+}
+
+impl Alertness {
+    /// Every alertness, as in JSON.
+    pub const NAMES: [&'static str; 3] = ["safe", "aware", "combat"];
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Alertness::Safe => "safe",
+            Alertness::Aware => "aware",
+            Alertness::Combat => "combat",
+        }
+    }
+
+    /// The alertness of a name as in JSON.
+    pub fn from_name(name: &str) -> Option<Alertness> {
+        match name {
+            "safe" => Some(Alertness::Safe),
+            "aware" => Some(Alertness::Aware),
+            "combat" => Some(Alertness::Combat),
+            _ => None,
+        }
+    }
+
+    /// Whether it is the default, `safe` (serde's `skip_serializing_if` passes the value).
+    fn is_safe(&self) -> bool {
+        *self == Alertness::Safe
+    }
 }
 
 impl Default for Behaviour {
@@ -1460,6 +1581,15 @@ impl Default for Behaviour {
             aim_error_mrad: 3.0,
             reaction_s: 0.6,
             search_s: 15.0,
+            skill: 1.0,
+            precision: 1.0,
+            spot_time_s: 0.0,
+            aim_settle_s: 0.0,
+            aim_error_floor_mrad: 0.0,
+            courage: 1.0,
+            cover_search_m: 0.0,
+            calm_s: DEFAULT_CALM_S,
+            alertness: Alertness::Safe,
         }
     }
 }
@@ -1527,6 +1657,50 @@ impl Behaviour {
             0.0,
             BEHAVIOUR_TIME_MAX_S,
             " seconds",
+        )?;
+        for (field, value) in [
+            ("behaviour.skill", self.skill),
+            ("behaviour.precision", self.precision),
+            ("behaviour.courage", self.courage),
+        ] {
+            ctx.range(field, value, 0.0, 1.0, "")?;
+        }
+        for (field, value) in [
+            ("behaviour.spot_time_s", self.spot_time_s),
+            ("behaviour.aim_settle_s", self.aim_settle_s),
+            ("behaviour.calm_s", self.calm_s),
+        ] {
+            ctx.range(field, value, 0.0, BEHAVIOUR_TIME_MAX_S, " seconds")?;
+        }
+        ctx.range(
+            "behaviour.aim_error_floor_mrad",
+            self.aim_error_floor_mrad,
+            0.0,
+            AIM_ERROR_MAX_MRAD,
+            " milliradians",
+        )?;
+        ctx.range(
+            "behaviour.cover_search_m",
+            self.cover_search_m,
+            0.0,
+            COVER_SEARCH_MAX_M,
+            " metres",
         )
+    }
+
+    /// Whether any of skill, precision, detection, settling, courage, cover, calm and
+    /// alertness is not at its default. A behaviour of a world that sets none of them decides
+    /// as it always did, and the simulation keeps no knowledge, stress or alertness for it.
+    pub fn uses_ai_numbers(&self) -> bool {
+        let d = Behaviour::default();
+        self.skill != d.skill
+            || self.precision != d.precision
+            || self.spot_time_s != d.spot_time_s
+            || self.aim_settle_s != d.aim_settle_s
+            || self.aim_error_floor_mrad != d.aim_error_floor_mrad
+            || self.courage != d.courage
+            || self.cover_search_m != d.cover_search_m
+            || self.calm_s != d.calm_s
+            || self.alertness != d.alertness
     }
 }

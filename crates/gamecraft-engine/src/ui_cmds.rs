@@ -984,15 +984,16 @@ fn act_spec() -> CommandSpec {
          `text_size` with `ui_scale`, `palette` with `palette` and `reduce_motion` with `on` \
          are ui.setting; `rebind` with `action` makes the menu wait for the key pressed, and \
          with `key` too (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; \
-         `scroll` moves the controls list `by` rows; `quit` asks the window to close. Each \
-         change is the command, answered under `sent`.",
+         `scroll` moves the controls list `by` rows; `volume` sets the player's own volume of a \
+         `bus` (0 to 1, as the sliders do); `quit` asks the window to close. Each change is the \
+         command, answered under `sent`.",
         vec![
             param(
                 "op",
                 T::String,
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
                  drop or scroll; on the pause menu resume, hud, language, text_size, palette, \
-                 reduce_motion, rebind, cancel_rebind, scroll or quit.",
+                 reduce_motion, rebind, cancel_rebind, scroll, volume or quit.",
             )
             .required()
             .allowed(&[
@@ -1011,6 +1012,7 @@ fn act_spec() -> CommandSpec {
                 "reduce_motion",
                 "rebind",
                 "cancel_rebind",
+                "volume",
                 "quit",
             ]),
             param(
@@ -1071,6 +1073,16 @@ fn act_spec() -> CommandSpec {
                 T::Integer,
                 "For scroll: the rows to move the list down by, a whole number; negative moves \
                  it up.",
+            ),
+            param(
+                "bus",
+                T::String,
+                "For volume: the bus whose slider moved, as ui.state's mixer lists it.",
+            ),
+            param(
+                "volume",
+                T::Number,
+                "For volume: the player's own volume of the bus, 0 (silence) to 1.",
             ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \

@@ -358,14 +358,52 @@ pub fn list_sockets(sockets: &BTreeMap<String, Socket>) -> String {
 /// The attachment `path` points to below `model` (each name a socket of the attachment it is
 /// on; empty: the model itself), with the chain of attachments along it.
 pub fn walk<'a>(model: &'a Model, path: &[String]) -> Option<Vec<&'a Attachment>> {
+    walk_in(&model.attachments, path)
+}
+
+/// [`walk`] below a model that is not an entity's own: `mounts` is what is mounted on it, in
+/// the order given (a `model` component's `attachments`, or those of a slot of a character's
+/// `weapons`).
+pub fn walk_in<'a>(mounts: &'a [Attachment], path: &[String]) -> Option<Vec<&'a Attachment>> {
     let mut chain = Vec::with_capacity(path.len());
-    let mut below = &model.attachments;
+    let mut below = mounts;
     for socket in path {
         let found = below.iter().find(|a| a.socket == *socket)?;
         chain.push(found);
         below = &found.attachments;
     }
     Some(chain)
+}
+
+/// The frame of the attachment at `path` below the model `asset` with `mounts` mounted on it,
+/// relative to that model's own axes: for each attachment of the chain the frame of its socket
+/// on the model it is mounted on, then the attachment's scale (the chain of [`compose`]
+/// without the entity's frame). `Some` the identity for an empty `path` (the model itself); `None` when the
+/// path names no attachment or a socket of the chain was not measured.
+pub fn frame_below(
+    asset: &str,
+    mounts: &[Attachment],
+    sockets: &Sockets,
+    path: &[String],
+) -> Option<DMat4> {
+    let chain = walk_in(mounts, path)?;
+    let mut frame = DMat4::IDENTITY;
+    let mut parent_asset = asset;
+    for attachment in chain {
+        let socket = sockets.get(parent_asset)?.get(&attachment.socket)?;
+        frame *= socket_frame(socket);
+        frame *= DMat4::from_scale(DVec3::splat(attachment.scale));
+        parent_asset = attachment.asset.as_str();
+    }
+    Some(frame)
+}
+
+/// Every attachment of a list, depth first, in the order it is given ([`shown`] below a model
+/// that is not an entity's own, as [`walk_in`] is [`walk`]).
+pub fn shown_in(mounts: &[Attachment]) -> Vec<Shown> {
+    let mut out = Vec::new();
+    shown_below(&[], mounts, &mut out);
+    out
 }
 
 /// The entity's model frame: its position, how it is turned and its scale, and the model's
@@ -380,7 +418,7 @@ pub fn entity_frame(entity: &Entity, model: &Model) -> DMat4 {
 }
 
 /// The socket's frame as a matrix: its rotation, then its position.
-fn socket_frame(socket: &Socket) -> DMat4 {
+pub(crate) fn socket_frame(socket: &Socket) -> DMat4 {
     DMat4::from_rotation_translation(
         DQuat::from_array(socket.rotation),
         DVec3::from_array(socket.position),
@@ -446,6 +484,50 @@ pub fn place(entity: &Entity, model: &Model, sockets: &Sockets, path: &[String])
         return None;
     }
     let (frame, rotation) = compose(entity, model, sockets, path)?;
+    placed(frame, rotation)
+}
+
+/// Where the socket `path` names lands, world axes: the chain of attachments below `entity`'s
+/// model (every name but the last, as [`place`] walks them) to the model that has the socket,
+/// then the socket's own frame there: the rest frame a mount on it gets before its own scale
+/// (where [`place`] puts a mount, less that scale), and what a posed body moves. `None` for an
+/// empty `path`, and as [`place`] when a name names no attachment or socket, or a socket was
+/// not measured.
+pub fn socket_place(
+    entity: &Entity,
+    model: &Model,
+    sockets: &Sockets,
+    path: &[String],
+) -> Option<Placed> {
+    let (name, below) = path.split_last()?;
+    let chain = walk(model, below)?;
+    let (mut frame, mut turn) = (
+        entity_frame(entity, model),
+        entity.orientation().quaternion(),
+    );
+    let mut asset = model.asset.as_str();
+    for attachment in chain {
+        let socket = sockets.get(asset)?.get(&attachment.socket)?;
+        frame *= socket_frame(socket);
+        frame *= DMat4::from_scale(DVec3::splat(attachment.scale));
+        turn *= DQuat::from_array(socket.rotation);
+        asset = attachment.asset.as_str();
+    }
+    let socket = sockets.get(asset)?.get(name)?;
+    frame *= socket_frame(socket);
+    turn *= DQuat::from_array(socket.rotation);
+    let length_sq = turn.length_squared();
+    if !length_sq.is_finite() || length_sq <= 0.0 {
+        return None;
+    }
+    if length_sq != 1.0 {
+        turn *= 1.0 / length_sq.sqrt();
+    }
+    placed(frame, turn)
+}
+
+/// [`Placed`] of a chain's matrix and turn, `None` when a number is not finite.
+fn placed(frame: DMat4, rotation: DQuat) -> Option<Placed> {
     let position = frame.w_axis.truncate().to_array();
     let matrix = frame.to_cols_array();
     // The frame's axes: their lengths are the scale along the attachment's own axes when the
@@ -502,6 +584,12 @@ pub fn hidden_nodes(model: &Model, sockets: &Sockets, path: &[String]) -> Vec<St
             None => return Vec::new(),
         },
     };
+    hidden_nodes_in(asset, mounts, sockets)
+}
+
+/// [`hidden_nodes`] below a model that is not an entity's own: `mounts` is what is mounted on
+/// the model `asset` (as [`walk_in`] takes them).
+pub fn hidden_nodes_in(asset: &str, mounts: &[Attachment], sockets: &Sockets) -> Vec<String> {
     let mut names = BTreeSet::new();
     for mount in mounts {
         if let Some(declared) = sockets
@@ -539,21 +627,21 @@ pub fn in_the_way<'a>(
 /// Every attachment of `model`, depth first, in the order the file lists them: what the
 /// renderer and the browser fetch, each once.
 pub fn shown(model: &Model) -> Vec<Shown> {
-    let mut out = Vec::new();
-    fn below(prefix: &[String], list: &[Attachment], out: &mut Vec<Shown>) {
-        for a in list {
-            let mut path = prefix.to_vec();
-            path.push(a.socket.clone());
-            out.push(Shown {
-                path: path.clone(),
-                asset: a.asset.clone(),
-                scale: a.scale,
-            });
-            below(&path, &a.attachments, out);
-        }
+    shown_in(&model.attachments)
+}
+
+/// [`shown_in`] below `prefix`.
+fn shown_below(prefix: &[String], list: &[Attachment], out: &mut Vec<Shown>) {
+    for a in list {
+        let mut path = prefix.to_vec();
+        path.push(a.socket.clone());
+        out.push(Shown {
+            path: path.clone(),
+            asset: a.asset.clone(),
+            scale: a.scale,
+        });
+        shown_below(&path, &a.attachments, out);
     }
-    below(&[], &model.attachments, &mut out);
-    out
 }
 
 /// Calls `visit` with the asset of every attachment of `model`, depth first, in the order the
@@ -561,13 +649,13 @@ pub fn shown(model: &Model) -> Vec<Shown> {
 /// besides its own. An asset mounted twice is visited twice; the model's own asset is not
 /// visited.
 pub fn visit_assets<'a>(model: &'a Model, visit: &mut impl FnMut(&'a str)) {
-    fn below<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
+    fn visit_below<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
         for a in list {
             visit(&a.asset);
-            below(&a.attachments, visit);
+            visit_below(&a.attachments, visit);
         }
     }
-    below(&model.attachments, visit);
+    visit_below(&model.attachments, visit);
     // The gear a character wears is shown besides its own model too: each item's mesh and the
     // meshes of its variants.
     for worn in &model.wears {

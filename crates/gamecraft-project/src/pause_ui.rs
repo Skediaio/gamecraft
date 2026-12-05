@@ -82,6 +82,28 @@ pub struct SettingsView {
     pub reduce_motion: bool,
 }
 
+/// A slider of the menu: the player's own volume of a bus, 0 to 1 (1: as the world mixes it).
+/// The player's settings keep it, never the world (`design/sound.md`, *Music and the mixer*).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixRow {
+    /// The bus (`master`, `music`, `effects`, `ui`).
+    pub bus: String,
+    /// Its name as the menu shows it (`Music`).
+    pub label: String,
+    /// The player's volume, 0 to 1.
+    pub volume: f64,
+}
+
+/// The buses the menu has a slider for, and the key of each one's name in the language files
+/// (`menu.volume.master`: Master, Hoofdvolume, ...), so the menu names them in the language
+/// in use (`design/locale.md`).
+pub const MIXER: [(&str, &str); 4] = [
+    ("master", "menu.volume.master"),
+    ("music", "menu.volume.music"),
+    ("effects", "menu.volume.effects"),
+    ("ui", "menu.volume.ui"),
+];
+
 /// What the pause menu shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PauseView {
@@ -106,12 +128,17 @@ pub struct PauseView {
     /// The engine's own words for the menu, by key of the language files, in the language in
     /// use (`menu.paused`, `palette.deuteranopia`, ...).
     pub texts: BTreeMap<String, String>,
+    /// The sliders: the player's own volume of `master`, `music`, `effects` and `ui`, their
+    /// names in the language in use.
+    #[serde(default)]
+    pub mixer: Vec<MixRow>,
 }
 
 impl PauseView {
     /// The rows the menu has: Resume, the HUD profiles (at most [`MAX_PROFILE_ROWS`]), the
     /// languages ([`languages_shown`]: the system's and at most [`MAX_LANGUAGE_ROWS`]
-    /// others), the three settings, the controls, the refusal when there is one, and Quit.
+    /// others), the three settings, the sliders of the volumes, the controls, the refusal
+    /// when there is one, and Quit.
     /// What fits the picture is the renderer's (`docs/design/ui.md`): a bigger text size
     /// leaves room for fewer rows.
     pub fn rows(&self) -> usize {
@@ -124,6 +151,7 @@ impl PauseView {
         1 + self.profiles.len().min(MAX_PROFILE_ROWS)
             + languages
             + 3
+            + self.mixer.len()
             + self.actions.len()
             + usize::from(self.refusal.is_some())
             + 1
@@ -186,13 +214,20 @@ pub enum PauseOp {
         /// The rows to move the list down by.
         by: i64,
     },
+    /// Set the player's own volume of a bus: `audio.player.set`.
+    Volume {
+        /// The bus.
+        bus: String,
+        /// 0 to 1.
+        volume: f64,
+    },
     /// Leave the game: the window closes.
     Quit,
 }
 
 impl PauseOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 10] = [
+    pub const OPS: [&'static str; 11] = [
         "resume",
         "hud",
         "language",
@@ -202,6 +237,7 @@ impl PauseOp {
         "rebind",
         "cancel_rebind",
         "scroll",
+        "volume",
         "quit",
     ];
 
@@ -225,6 +261,9 @@ impl PauseOp {
             }
             PauseOp::CancelRebind => serde_json::json!({"op": "cancel_rebind"}),
             PauseOp::Scroll { by } => serde_json::json!({"op": "scroll", "by": by}),
+            PauseOp::Volume { bus, volume } => {
+                serde_json::json!({"op": "volume", "bus": bus, "volume": volume})
+            }
             PauseOp::Quit => serde_json::json!({"op": "quit"}),
         }
     }
@@ -320,6 +359,15 @@ impl PauseOp {
                     .ok_or("`by` (the rows to scroll down by, a whole number; negative to scroll up) is needed for scroll")?;
                 Ok(PauseOp::Scroll { by })
             }
+            "volume" => {
+                let bus = text("bus")?;
+                let volume = map
+                    .get("volume")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                    .ok_or("`volume` (0 to 1) is needed for the op volume")?;
+                Ok(PauseOp::Volume { bus, volume })
+            }
             "quit" => Ok(PauseOp::Quit),
             other => Err(format!(
                 "`op` is {:?}; on the pause screen it is {}",
@@ -389,7 +437,14 @@ mod tests {
             read(json!({"op": "reduce_motion", "on": true})),
             Ok(PauseOp::ReduceMotion { on: true })
         );
-        assert_eq!(PauseOp::OPS.len(), 10);
+        assert_eq!(PauseOp::OPS.len(), 11);
+        assert_eq!(
+            read(json!({"op": "volume", "bus": "music", "volume": 0.5})),
+            Ok(PauseOp::Volume {
+                bus: "music".into(),
+                volume: 0.5
+            })
+        );
         for (params, field) in [
             (json!({}), "op"),
             (json!({"op": "nope"}), "op"),
@@ -401,6 +456,12 @@ mod tests {
             (json!({"op": "rebind"}), "action"),
             (json!({"op": "rebind", "action": "fire", "key": 3}), "key"),
             (json!({"op": "scroll"}), "by"),
+            (json!({"op": "volume", "volume": 0.5}), "bus"),
+            (json!({"op": "volume", "bus": "music"}), "volume"),
+            (
+                json!({"op": "volume", "bus": "music", "volume": 1.5}),
+                "volume",
+            ),
         ] {
             let error = read(params).unwrap_err();
             assert!(error.contains(&format!("`{field}`")), "{error}");

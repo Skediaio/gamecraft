@@ -19,8 +19,12 @@ gamecraft-render = { workspace = true }
 # The project index (project.query) and the project type it is built from.
 gamecraft-project = { workspace = true }
 gamecraft-index = { workspace = true }
+# The renderer's matrices, read back as a position and a turn (attachment.posed).
+glam = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 # Decodes the pictures the tests draw.
 png = { workspace = true }
+# The turn of a frame a test expects (attachment.posed).
+gamecraft-math = { workspace = true }

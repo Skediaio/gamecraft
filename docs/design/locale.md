@@ -130,9 +130,10 @@ menus' chrome to the packs.
 The menu (`design/ui.md`) lists, in three columns: Resume, the HUD profiles and the languages
 (the system's first, then the chosen one when it would fall off, then the others; as many rows as
 the text size leaves room for, and the profiles give way entirely when fewer than three rows
-remain); the refusal line spans the panel over Quit; the text size, the colours (with a swatch of what the palette
-makes of friend and foe) and reduced motion, each one row a click steps to the next choice of;
-the controls, the refusal line and Quit. Its words are the engine's keys (`menu.*`,
+remain); the text size, the colours (with a swatch of what the palette
+makes of friend and foe) and reduced motion, each one row a click steps to the next choice of,
+then the player's volumes (`menu.volume.*`), a slider a bus in the language in use too; the
+controls, the refusal line and Quit. Its words are the engine's keys (`menu.*`,
 `palette.*`) in the language in use; its rows grow with the text size. Every operation is a
 `ui.act` op: `language`, `text_size`, `palette` and `reduce_motion` are `ui.setting`.
 

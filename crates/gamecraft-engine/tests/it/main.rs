@@ -1,7 +1,9 @@
 mod actions;
+mod ai_cmds;
 mod aim;
 mod aiming;
 mod attachments;
+mod audio_mixer;
 mod bleed_out;
 mod bodies;
 mod cables;
@@ -40,6 +42,7 @@ mod lantern;
 mod layers;
 mod lower;
 mod models;
+mod music;
 mod nav;
 mod nav_flatten;
 mod orientation;

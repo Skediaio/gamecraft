@@ -311,7 +311,8 @@ pose it plays through the palette; `extras.gamecraft` is read for `speed_mps` an
 (`gamecraft_project::skin::clip_extras`). The body (the mannequin since 2026-12-03) has
 procedural locomotion clips since the same day (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`;
 `tools/characters/README.md`), so a character in it walks, runs, crouches and stands at ease;
-prone plays the stance pose, still.
+since 2026-12-04 also `prone_idle` and `crawl`, so it lies at ease, breathing, and crawls
+(a forearm reaching ahead as the knee across from it is pulled up, in place, at 0.32 m/s).
 
 ### The weapon pose (2026-12-03)
 

@@ -11,7 +11,7 @@
 use crate::host::Host;
 use gamecraft_engine::controls::unknown_action;
 use gamecraft_engine::pause::action_rows;
-use gamecraft_project::pause_ui::{PauseOp, PauseView, SCREEN};
+use gamecraft_project::pause_ui::{MixRow, PauseOp, PauseView, SCREEN};
 use serde_json::{Value, json};
 
 impl Host {
@@ -22,8 +22,19 @@ impl Host {
         let actions = action_rows(&self.controls);
         let (profiles, current, default) = self.session().pause_profiles();
         let (rebinding, refusal, scroll) = self.session().pause_memory();
+        let mixer = self
+            .session()
+            .pause_mixer()
+            .into_iter()
+            .map(|(bus, label, volume)| MixRow {
+                bus: bus.to_owned(),
+                label: label.to_owned(),
+                volume,
+            })
+            .collect();
         PauseView {
             screen: SCREEN.into(),
+            mixer,
             profiles,
             current,
             default,
@@ -126,6 +137,16 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         PauseOp::Scroll { by } => {
             let rows = action_rows(host.controls()).len();
             host.session_mut().pause_scroll(by, rows);
+        }
+        // The player's own volume of a bus: the session's mixer, never the world.
+        PauseOp::Volume { bus, volume } => {
+            let (entry, error) = sent(
+                host,
+                "audio.player.set",
+                json!({"bus": bus, "volume": volume}),
+            );
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
         }
         PauseOp::Quit => host.session_mut().pause_ask_quit(),
     }

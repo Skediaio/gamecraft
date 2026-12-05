@@ -294,11 +294,13 @@ fn the_left_palm_cups_the_handguard() {
             assert!(report.supported);
             // Within a centimetre where the arm reaches; prone the arm is short of the
             // handguard at the nearest eye relief that keeps the weapon off the head, and
-            // says so (`left_reached` false) within 3 cm.
+            // says so (`left_reached` false) within 3.5 cm (3.0 cm measured since the prone
+            // stance lies on the ground as high as its chest is thick; the hand reached, 7 mm
+            // short, where the stance lay in the ground).
             if report.left_reached {
                 assert!(miss < 0.01, "{name} aim {aim}: {miss} m");
             } else {
-                assert!(miss < 0.03, "{name} aim {aim}: fallback {miss} m");
+                assert!(miss < 0.035, "{name} aim {aim}: fallback {miss} m");
             }
         }
     }
@@ -1277,14 +1279,16 @@ fn aimed_the_butt_is_in_the_shoulder_pocket() {
     // stance leans the chest so far forward that the head is 24 cm ahead of the pocket and
     // the sight would be behind the eye for a stock in it, so the relief bottoms out and the
     // butt ends ahead of the pocket; prone, the support arm cannot reach the handguard with
-    // the stock that far back (it was short of it before the weld too).
+    // the stock that far back (it was short of it before the weld too), 15 degrees up at
+    // most: 14.0 cm since the prone stance lies on the ground as high as its chest is thick
+    // (11.5 cm where it lay in the ground).
     let allowed = |upright: f32| {
         if upright >= 1.0 {
             WELD_TOLERANCE_M
         } else if upright >= 0.5 {
             0.065
         } else {
-            0.12
+            0.15
         }
     };
     let mut worst = 0.0f32;

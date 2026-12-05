@@ -48,7 +48,7 @@ What is left, per milestone (the details are in each section):
 | M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
-| M8 Audio | three steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
+| M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
 | M11 Mods and distribution | format versions done | version keys of the other readers, a game's own assets, the AppImage, a web export and a Windows build per example, the browser place |
@@ -76,7 +76,13 @@ found these gaps, now part of the milestones named:
   ([design](design/debug-draw.md)).
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
   (M7), both in pack files.
-- **Music and a mixer** (M8): music tracks and buses with volumes, set by commands and scripts.
+- **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
+  five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
+  session plays and crossfades music on its own clock (`music.play`, `music.stop`,
+  `music.state`: in no state hash and no journal, a trigger may run them), the window mixes by
+  the buses through Web Audio and its native mixer, and the pause menu has the player's own
+  volumes (`audio.player.set`), kept in the player's settings
+  (`decisions.md`, *Music is not simulation state*; `design/sound.md`, *Music and the mixer*).
 - ~~**Localisation and accessibility** (M10)~~: done 2026-12-04. Text by key in language
   files, a text size, colour-blind palettes and reduced motion for the HUD and the menus
   ([design](design/locale.md)).
@@ -1110,6 +1116,13 @@ hash moves where nobody steers on the mesh). Open: off-mesh links (what they nee
 obstacle; avoidance for a patrol and a player's character; AI teams that act together
 (squads with a leader, bounding overwatch, shared knowledge of threats).
 
+The AI numbers are done (2026-12-04, `design/ai.md`): skill, precision, spot time, settling
+aim, courage, cover search, calm and alertness as optional fields of `behaviour`; knowledge of
+an enemy that builds up, derived alertness, stress from near misses, cover with a hide and peek
+cycle; `ai.set`, `ai.inspect` and `query.cover`; the `ai-skill` scenario. A behaviour that
+sets none of them decides as before, and no hash moved. Open: teams that act together, cover
+from vegetation, alertness that changes what a patrol does.
+
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
 agent outside the engine drives one character by the same input records as a player; the top-down
@@ -1144,6 +1157,15 @@ beyond each layer's design distance, the HDR window and a voice budget, the firs
 shot; the first game's draft loads as it is. Open: the flyby (the simulation has no flyby
 event), ~~sound in the release binaries~~ (done 2026-12-03; development builds opt in), surfaces for steps, bands, ambience that follows
 weather and place, arrival times in `sound.audible`.
+Step 4, music and the mixer, built 2026-12-04 (`design/sound.md`, *Music and the mixer*):
+buses as data of the world (`audio.bus.add/set/remove/list`, beside the engine's `master`,
+`effects`, `music`, `ui` and `voice`), fades, ducks under a bus that sounds (`audio.duck`),
+tracks as data (`music.add/remove`); the session plays music with an equal-power crossfade
+(`music.play/stop/state`) on its own clock, in no state hash and no journal, from a trigger's
+`do` too; the window mixes every voice through its chain of buses up to master (Web Audio in
+the browser, a native mixer behind `cpal`), decodes a track ahead and loops it as one stream,
+applies the ducks, and the pause menu has the player's own volumes (`audio.player.set`), kept
+in the player's settings with the controls.
 
 **Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
 follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival

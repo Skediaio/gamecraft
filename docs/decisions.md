@@ -39,6 +39,35 @@ words. The ICU subset rather than the whole of MessageFormat: a plural and a nam
 are what a HUD, a menu and a notice need, and a file that uses more is refused, naming the key,
 rather than half understood. Left to the developer: pack fonts for scripts egui's default font
 lacks, and a right-to-left layout.
+### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
+
+Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
+
+- **Buses are data of the world.** A world's `audio` lists buses (`name`, `parent`, `volume_db`,
+  `muted`) beside the engine's five (`master`, `effects` for every simulated sound, `music`,
+  `ui`, `voice`), so a document diffs and merges, a pack ships a bus and an agent can ask for
+  every one (`audio.bus.list`). A bus's gain is its chain's up to `master`; a parent that does
+  not exist, a loop and a chain deeper than 16 are errors naming the bus, as the world validates
+  every other reference. Ducks (one bus down while another sounds) are data for the same reason.
+- **Music is not simulation state.** A listener's ears are not the world: which track plays,
+  how far it is and what crossfade runs move no state hash, are in no journal, are not undone,
+  and `sim.stop` keeps them. A replay that ends on another hash is a bug, and a music command
+  must never be one. The session keeps it beside its debug drawings, on the session's clock
+  (simulation ticks while playing, the host's wall time otherwise). The consequence: `music.play`
+  and `music.stop` run while playing only, from a trigger's `do`, a script or a game master
+  (AGENTS.md rule 6), like `timer.start`; a trigger that fires every tick does not restart the
+  track it plays.
+- **Tracks are data**: `audio.music` lists them (`id`, `files` under `assets/` with their licence
+  records, `loop`, `volume_db`, `bus`), so `music.play {track}` needs no path in a script and
+  a pack ships its music as it ships its sounds. A track is decoded whole, however long: the
+  ten-second cap is a sound sample's, not a track's.
+- **Fades are the window's.** `audio.bus.set {fade_s}` writes the document at once (the
+  command is one transaction, undoable) and the session remembers the fade from the level that
+  sounded; `audio.bus.list` shows both. So an agent sets what it means and still sees what a
+  player hears mid-fade.
+- **Not built now** (`design/sound.md`, *What is left out*): a position within a track, a
+  seamless join between files, streaming, and a player's own volume slider in the window (the
+  `--volume` flag and the `mute` action stay the player's master).
 
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
@@ -4060,8 +4089,8 @@ stance clips. Built in `tools/characters/base_body.py` (`tools/characters/README
   length. The head's top per clip is reported: the walk keeps it within 7 cm of standing, the
   run 16 cm (the engine warns at 20 cm).
 - **Not yet:** prone clips (`prone_idle`, `crawl`: the stance pose plays, still, and the two
-  fallbacks are said at load), directional variants, turns, jumps and landings, arm twist, a
-  run without foot sliding, and all of mocap.
+  fallbacks are said at load; authored 2026-12-04, below), directional variants, turns, jumps
+  and landings, arm twist, a run without foot sliding, and all of mocap.
 
 ### 2026-12-01: Gear is an attachment whose model is skinned on the wearer's skeleton
 
@@ -4930,6 +4959,110 @@ weapon should lower on a toggle; a run should have its pose). Decisions:
 - **The poses' numbers are estimates** (how far down and across, the grip's move, the first
   person's drop and turn), stated as such, for the play test; the stills of
   `tests/weapon_states.rs` show them in both persons.
+
+### 2026-12-04: A slot's model with its mounts, posed sockets, prone clips
+
+Three engine requests from a game built on the engine, each its own commit. Decisions:
+
+- **A weapon slot's model is drawn with what is mounted on it (request 46), through the one
+  code path that draws an entity's mounts.** `WeaponSlot.attachments` is the same tree as a
+  model component's, at most two levels under the slot, each mount validated and placed as
+  `attachment.add` would: an optic on the slot model's top rail is the rifle's sight, so a
+  red dot's reticle is drawn in the first person and the held frame and muzzle are those of a
+  plain `launcher` character with the same mounts on its own model. A slot without a model
+  holds what the character's own model mounts at the slot's `held_socket` (`hand_r` by
+  default), nothing when nothing is mounted there. The weapon pose follows the selected
+  slot's model: a launcher's for a launcher. A red dot was drawn once more on every rebuild
+  of the scene because its reticle rows were never cleared with the scene's rows; they are.
+- **`attachment.posed` is a host command (request 48), beside `view.render`.** Only a
+  renderer poses a body (the animation, the weapon pose), and the engine knows nothing of
+  it, so the command asks the host's `Pictures::pose`, whose default refuses, as a host
+  without a renderer does. The body is posed by the smallest picture there is (16 by 16,
+  drawn for its pose and kept by nobody); every socket asked for is answered with its
+  `posed` frame, world axes, beside its `rest` frame from the document (the new
+  `World::socket_place`, `place` without the mount's own scale), and `weapon` is the frame
+  of what the character holds. `attachment.list` stays the document's view. A socket under
+  no joint of the body, or of a model that is not skinned on the canonical skeleton, has
+  its rest frame as the posed one. The document does not change.
+- **The mannequin's prone clips are authored in its maths (request 49).** `prone_idle` is a
+  breath, 4 s: the chest rises a centimetre and settles, the head with it. `crawl` moves the
+  diagonal pairs together (the left forearm with the right knee, then the other two), 2 s a
+  cycle for 0.32 m/s (a fifth of the walk), the body rolling 2 degrees with each reach, the
+  legs keeping 96 % of their reach so a knee never locks; the prone height of the stance is
+  bisected from the lowest skinned vertex, 4 mm over the ground, through a callback so the
+  stance maths stays usable without the mesh. The file is rebuilt on the build host, twice
+  into the same bytes; `base-body.glb` is not rebuilt (its generator needs the Anny body and
+  torch, which the build host has not, and nothing reads its clips).
+
+### 2026-12-04: A switch lowers the weapon about its own origin; only a vault turns it about the stock's end
+
+From the release gate of `integration/s57` (2026-12-04): three GPU tests that passed at
+showcase.25 failed once the weapon states and the sights were merged. Decisions:
+
+- **A switch of slot lowers the weapon in the hands about its own origin**
+  (`Held::switching`), as at showcase.25: dropped `LOWER_M`, its muzzle down `LOWER_DEG`, in
+  the first person as in the third, out of the view at the half of the switch and in it until
+  well on, so the `holster` and `draw` clips are seen. The vault's lowering (`Held::lower`)
+  alone turns about the end of its stock (`LOWER_PIVOT_M`), as the fix of the stock in the eye
+  decided: a switch is the hands carrying the weapon down, not a shouldered weapon pivoting.
+  Lowered about the stock's end, the weapon had left the view by a fifth of the switch, so
+  `tests/slots.rs` found no weapon at a quarter (`switching_lowers_the_weapon_in_the_hands`)
+  and no clip of a part (`switch_animation_of_a_part_parent_keeps_the_held_part_state`).
+- **The third person's `held::lowered` had a wrong pivot.** Turned about a "stock's end"
+  counted from the parent's origin instead of the mount's, it swung a model at a socket 1.7 m
+  up (a helmet at a head) more than a metre away from where it was: `tests/skinned.rs` saw
+  none of its clip (`bone_mounted_slot_keeps_its_authored_animation_and_part_state`, 0
+  pixels). It lowers about the weapon's own origin again, wherever it is mounted; unit tests
+  of `held.rs` pin both lowerings.
+
+### 2026-12-04: How good a soldier is, is nine optional numbers of its behaviour; a world that sets none keeps every hash
+
+The first AI (2026-11-21) was rebuilt in the state machine of the integration line
+(`design/ai.md`). Decisions:
+
+- **Skill is data on the behaviour, not a new component.** `skill`, `precision`,
+  `spot_time_s`, `aim_settle_s`, `aim_error_floor_mrad`, `courage`, `cover_search_m`,
+  `calm_s` and `alertness` are optional fields of `behaviour`, each with a unit, a range and
+  an error that names it, written to the file only when set. A scenario sets them with
+  `ai.set` on the document and on the running world, for a character, a squad by tag or a
+  list; `ai.inspect` shows what the behaviour is made of and what it knows and feels.
+- **A behaviour that sets none of them decides exactly as before, and a world that sets none
+  keeps every state hash.** The state that comes with the numbers (knowledge, alertness,
+  stress, the settling of the aim, the cover) is kept only for a behaviour that uses them
+  and is hashed under its own mark only while any does: `cargo xtask wasm-hash` shows the
+  scenarios that set none bit-identical, and the new `ai-skill` pins a fight between a
+  skilled and an unskilled team.
+- **The numbers scale what is given, they do not replace it.** `skill` multiplies the
+  reaction and spot times (at 0 twice as long), `precision` the aim error (at 0 four times
+  as large), `courage` the stress of a near miss (at 0 all of it). The two numbers that were
+  already there (`reaction_s`, `aim_error_mrad`) stay the ones a world gives.
+- **Knowledge is a level per enemy, built from the perception that exists.** It rises by the
+  range the light, mist and rain leave, the distance, the leaves, motion and a shot (the
+  reveal after a shot still applies), and fades over `calm_s`. A behaviour reacts from a
+  quarter and engages only once the enemy is spotted. A spot time of 0 knows at first sight,
+  as before.
+- **Alertness is derived every tick, never stored as a decision**: combat while it reacts or
+  is stressed, aware while it searches, knows, is stressed or heard a shot, else safe, and
+  never below the level the behaviour gives. The level maps from the state machine and does
+  not drive it; what a level makes a behaviour do beyond it is open (`design/ai.md`).
+- **A near miss is a round of someone else that passes within 3 m of the chest, once a
+  round.** It stresses by its closeness and the courage, and makes the shooter known where it
+  stands. The stress is derived again after the rounds of a tick, so a character an agent
+  took over feels it too.
+- **Cover is the simulation's own query, on a budget** (`query.cover`): candidates around
+  every solid within the search radius and on two rings, protection as the share of the
+  four threats known best whose line of sight is blocked by the terrain or a solid, the way
+  there round at most two corners, a peek point; at most 64 candidates, 8 ways and 8 peeks.
+  Vegetation is no cover (2026-11-28). A behaviour with `cover_search_m` moves there, hides
+  2 s, peeks 2.5 s and goes back down; from a stress of 0.6 it stays down. It keeps its cover
+  while it remembers any enemy at all, changes it only for one 0.5 better or when a threat
+  it came to know sees it, and two friends on one point have the higher id move (they
+  swapped in step for ever otherwise). A close cover used to be dropped before the first
+  peek because what it knew had faded below the quarter: found by a test, fixed the same
+  day.
+- **A wasmcheck scenario with an outcome.** `ai-skill` stops unless the skilled team knows
+  more at tick 30, has chosen cover by then and hits first, so the hashes alone are not the
+  only oracle.
 
 ## Open
 

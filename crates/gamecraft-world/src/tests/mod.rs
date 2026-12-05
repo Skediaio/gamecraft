@@ -19,6 +19,7 @@ mod hit_zones;
 mod instance;
 mod layer;
 mod materials;
+mod mixer;
 mod model;
 mod night;
 mod orientation;

@@ -423,6 +423,7 @@ fn slot() -> WeaponSlot {
         model: Some(WEAPON.into()),
         held_socket: Some("hand_r".into()),
         stowed_socket: Some("back".into()),
+        attachments: Vec::new(),
         switch_s: WeaponSlot::DEFAULT_SWITCH_S,
     }
 }

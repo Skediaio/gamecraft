@@ -8,6 +8,7 @@ use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFABS};
 use crate::material::{Material, unknown_material};
+use crate::mixer::Audio;
 use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
@@ -107,6 +108,10 @@ pub struct World {
     /// HDR mix (`audio_environment`, `docs/design/sound.md`, *Zones*). `None`: the defaults,
     /// and the file writes none.
     pub audio_environment: Option<AudioEnvironment>,
+    /// The mixer as data (`audio`, `docs/design/sound.md`, *Music and the mixer*): the buses
+    /// beyond the built-in ones, the music tracks and the ducks. `None`: the built-in buses
+    /// alone, and the file writes none.
+    pub audio: Option<Audio>,
     /// The materials of the world, by name: what its surfaces are made of where a projectile
     /// meets them, and how hard each is to go through ([`crate::material`]). Named by a
     /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
@@ -218,6 +223,9 @@ pub struct Document {
     /// it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_environment: Option<AudioEnvironment>,
+    /// Absent when the world says nothing of its mixer, so it writes the text it always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<Audio>,
 }
 
 /// The format version of a document that does not say it: the first version.
@@ -439,6 +447,7 @@ impl World {
             scripts: Vec::new(),
             sound: None,
             audio_environment: None,
+            audio: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             entities: EntityMap::default(),
@@ -1424,6 +1433,9 @@ impl World {
         if let Some(audio) = &self.audio_environment {
             audio.validate(Ctx::WORLD)?;
         }
+        if let Some(mixer) = &self.audio {
+            mixer.validate()?;
+        }
         if self.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
                 count: self.entities.len(),
@@ -1802,6 +1814,8 @@ impl World {
             materials: self.materials.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
+            // An entry with nothing in it is not written, as one with lists left empty.
+            audio: self.audio.clone().filter(|a| !a.is_empty()),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1961,6 +1975,7 @@ impl World {
             materials: document.materials,
             sound: document.sound,
             audio_environment: document.audio_environment,
+            audio: document.audio,
             entities,
             next_entity_id,
             model_bounds: BTreeMap::new(),

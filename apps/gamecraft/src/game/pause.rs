@@ -12,11 +12,13 @@
 //!
 //! **The mouse.** A click on Resume closes the menu, on a HUD profile chooses it, on a language
 //! chooses it, on the text size and the colours steps to the next choice, on reduced motion
-//! turns it on or off, on a control makes the menu wait for its key, on Quit asks the window to
-//! close. The wheel scrolls the controls list, three rows a notch, and no further than its last
-//! row. Every one of these is a [`PauseOp`], sent as `ui.act` to the host: a profile is
-//! `hud.set`, a setting is `ui.setting` and a rebind is `input.bind`, as an agent would send
-//! them. The menu has no other door.
+//! turns it on or off, on a control makes the menu wait for its key, on a slider of the
+//! volumes sets it where the pointer is (and keeps setting it while the button is held), on
+//! Quit asks the window to close. The wheel scrolls the controls list, three rows a notch, and
+//! no further than its last row (and the settings column too, at a text size of 200 %, where
+//! they do not all fit). Every one of these is a [`PauseOp`], sent as `ui.act` to the
+//! host: a profile is `hud.set`, a setting is `ui.setting`, a rebind is `input.bind` and a
+//! volume is `audio.player.set`, as an agent would send them. The menu has no other door.
 
 use super::Game;
 use gamecraft_engine::controls::Input;
@@ -59,6 +61,8 @@ pub(super) struct PauseMenu {
     cursor: Option<([f64; 2], [f64; 2])>,
     /// The picture's size in pixels as the renderer last drew the menu.
     picture: [f64; 2],
+    /// The slider whose button is held, and the volume last asked for it.
+    dragging: Option<(String, f64)>,
 }
 
 impl Game {
@@ -81,11 +85,36 @@ impl Game {
         self.session_mut().ui_open_pause();
     }
 
-    /// The cursor moved: where it is, in the window's logical pixels and its size.
+    /// The cursor moved: where it is, in the window's logical pixels and its size. On a
+    /// slider whose button is held, the volume follows the pointer.
     pub(super) fn pause_cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
         if x.is_finite() && y.is_finite() {
             self.pause.cursor = Some(([x, y], [width, height]));
         }
+        self.pause_drag();
+    }
+
+    /// The slider that is held, if any, takes the volume at the pointer (a change of a
+    /// hundredth at least).
+    fn pause_drag(&mut self) {
+        let Some((bus, last)) = self.pause.dragging.clone() else {
+            return;
+        };
+        let Some(at) = self.pause_cursor_px() else {
+            return;
+        };
+        let Some(volume) = self
+            .pause_placed()
+            .and_then(|placed| placed.slider_volume(&bus, [at[0] as f32, at[1] as f32]))
+        else {
+            return;
+        };
+        let volume = (volume * 100.0).round() / 100.0;
+        if (volume - last).abs() < 0.005 {
+            return;
+        }
+        self.pause.dragging = Some((bus.clone(), volume));
+        self.pause_op(&PauseOp::Volume { bus, volume }).ok();
     }
 
     /// The key or button pressed while a rebind waits: bound to the waiting action, and taken
@@ -120,7 +149,12 @@ impl Game {
         if !self.pause_open() {
             return false;
         }
-        if input != Input::MouseLeft || !pressed {
+        if input != Input::MouseLeft {
+            return true;
+        }
+        if !pressed {
+            // The slider is let go of.
+            self.pause.dragging = None;
             return true;
         }
         if let Some(at) = self.pause_cursor_px() {
@@ -158,14 +192,21 @@ impl Game {
                 action: id,
                 key: None,
             },
+            Some(Target::Mixer(bus)) => {
+                let volume = placed.slider_volume(&bus, [at[0] as f32, at[1] as f32])?;
+                let volume = (volume * 100.0).round() / 100.0;
+                self.pause.dragging = Some((bus.clone(), volume));
+                PauseOp::Volume { bus, volume }
+            }
             Some(Target::Quit) => PauseOp::Quit,
             None => return Some(Ok(Value::Null)),
         };
         Some(self.pause_op(&op))
     }
 
-    /// Does `op` on the open menu, as `ui.act` to the host: the host sends `hud.set` and
-    /// `input.bind` as an agent would, and the window's controls follow the host's map. The
+    /// Does `op` on the open menu, as `ui.act` to the host: the host sends `hud.set`,
+    /// `input.bind` and `audio.player.set` as an agent would, and the window's controls and
+    /// volumes follow the host. The
     /// answer is the command's (what was sent, under `sent`); a refusal in it is the menu's to
     /// show, and anything else that goes wrong is told.
     pub fn pause_op(&mut self, op: &PauseOp) -> Result<Value, String> {
@@ -180,18 +221,21 @@ impl Game {
 
     /// One notch of the wheel while the menu is open: the controls list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
-    /// bottom of the list. The pace's axis does not step meanwhile.
+    /// bottom of the list, or than the scroll that brings the settings column's last block
+    /// into view where they do not all fit. The pace's axis does not step meanwhile.
     pub(super) fn pause_wheel(&mut self, up: bool) {
-        let Some(window) = self.pause_placed().map(|p| p.list) else {
+        let Some(placed) = self.pause_placed() else {
             return;
         };
+        let window = placed.list;
+        let max = window.max_scroll().max(placed.settings_list.max_scroll()) as i64;
         let now = window.first as i64;
         let to = if up {
             now - WHEEL_ROWS
         } else {
             now + WHEEL_ROWS
         }
-        .clamp(0, window.max_scroll() as i64);
+        .clamp(0, max);
         if to != now {
             self.pause_op(&PauseOp::Scroll { by: to - now }).ok();
         }

@@ -380,7 +380,8 @@ like any asset of the pack, CC0 or CC-BY). The tests draw one of their own makin
 `apps/gamecraft-cli/tests/sights.rs`): a 1 m cube 10 m ahead is 30.2 pixels at 1x and 120.8
 through a 4x lens over 360 lines; the eyepiece's edge is where the formula puts it, within
 the polygon's 48 sides; the corners of the picture are black; the centre of the reticle is the
-target through the gap of the cross.
+target through the gap of the cross. The same through a scope on a slot's rifle
+(`crates/gamecraft-render/tests/slots.rs`, `a_scope_on_a_slot_s_rifle_is_looked_through_as_a_telescope`).
 
 ## An aperture sight
 
@@ -760,13 +761,29 @@ that never switched. The document is not changed by a switch: a command that set
 while the world plays is followed again (nothing is kept from then on).
 
 **The picture.** The window and `view.render` draw the selected slot's model in the hands and
-the other slots' models at their `stowed_socket`, if declared. A slot without a model draws
-nothing. In first person the selected model uses its own hold, sight and muzzle, including for
-the reticle, muzzle flash and own tracers; in third person it follows its `held_socket`.
+the other slots' models at their `stowed_socket`, if declared. A slot's `attachments` (the
+`attachments` of a model component, since 2026-12-04) are drawn on its model, by the one code
+path an entity's own mounts go through: an optic on the rifle's rail is the rifle's sight (the
+red dot is looked through), what it hides of the rifle is hidden, and the hold, the sight, the
+muzzle, the held frame and the picture are those of the same weapon mounted on a plain
+`launcher` character, number for number and pixel for pixel; a telescopic optic is looked
+through as *Magnification* says, its model the one left out of the first person, below the
+slot. A slot without a model holds what
+the character's own model mounts at its `held_socket` (else `hand_r`), as a `launcher`
+character's weapon is held, and draws nothing when nothing is mounted there. A slot held
+without a `held_socket` is at `hand_r`. In first person the selected model uses its own hold,
+sight and muzzle, including for the reticle, muzzle flash and own tracers; in third person it
+follows its `held_socket`, and on a body with the canonical skeleton the weapon pose (the
+right hand on its grip) is the selected slot's, following the switch.
 During a switch the outgoing model lowers, then the incoming model rises, using authored
 `holster` and `draw` clips when present. The outgoing parts stay visible for the first half,
-then the incoming parts take over. Plain launchers and mounted attachments keep their existing
-picture. The window's sound of a shot takes the launcher and model of the slot in the hands.
+then the incoming parts take over. Lowered over a switch the weapon in the hands drops
+`LOWER_M` about its own origin, its muzzle coming down `LOWER_DEG`, in the first person as in
+the third (`Held::switching`): out of the view at the half of the switch and in it until well
+on, so the clips are seen. Only a vault's lowering turns it about the end of its stock
+(`LOWER_PIVOT_M`), which is the first person's alone (`decisions.md`, 2026-12-04). Plain
+launchers and mounted attachments keep their existing picture. The window's sound of a shot
+takes the launcher and model of the slot in the hands.
 
 ## Open
 

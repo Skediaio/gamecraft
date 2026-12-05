@@ -30,22 +30,16 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const BODY: &str = "characters/mannequin.glb";
-/// What the mannequin's file says of itself at load: the prone states fall back to the stance
-/// pose, as the first cut authors no prone clips (`idle`, `walk`, `run`, `crouch_idle` and
-/// `crouch_walk` are there). `prefix` is what a sync puts before a model's sentences.
-fn prone_fallbacks(prefix: &str) -> Vec<String> {
-    [
-        "the file has no clip `prone_idle` for prone idle: the stance pose plays, still; author \
-         `prone_idle`",
-        "the file has no clip `crawl` for prone crawl: the stance pose plays, still; author \
-         `crawl`",
-    ]
-    .iter()
-    .map(|s| format!("{prefix}{s}"))
-    .collect()
+/// What the mannequin's file says of itself at load: nothing, since it has every clip of the
+/// locomotion graph (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk` since 2026-12-03,
+/// `prone_idle` and `crawl` since 2026-12-04; until then it said two fallbacks, the prone
+/// states falling back to the stance pose). `prefix` is what a sync puts before a model's
+/// sentences.
+fn prone_fallbacks(_prefix: &str) -> Vec<String> {
+    Vec::new()
 }
 
-/// What a sync says of the mannequin: its two prone fallbacks, and nothing else.
+/// What a sync says of the mannequin: nothing.
 fn body_problems() -> Vec<String> {
     prone_fallbacks(&format!("Model `{BODY}`: "))
 }
@@ -519,6 +513,7 @@ fn bone_mounted_slot_keeps_its_authored_animation_and_part_state() {
                             model: Some("models/animated.glb".into()),
                             held_socket: Some("head".into()),
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 1.0,
                         },
                         WeaponSlot {
@@ -527,6 +522,7 @@ fn bone_mounted_slot_keeps_its_authored_animation_and_part_state() {
                             model: None,
                             held_socket: None,
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 1.0,
                         },
                     ],
@@ -1508,6 +1504,196 @@ fn the_mannequin_has_its_locomotion_clips() {
         .collect();
     assert!(said.is_empty(), "{:?}", set.sentences());
     println!("locomotion sentences: {:?}", set.sentences());
+}
+
+/// How far two palettes are apart: the largest difference of their columns.
+fn palettes_apart(a: &[Mat4], b: &[Mat4]) -> f32 {
+    a.iter()
+        .zip(b)
+        .flat_map(|(x, y)| std::iter::zip(x.to_cols_array(), y.to_cols_array()))
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The lowest vertex of the body under a palette, metres: over every prim, as the engine
+/// skins it.
+fn lowest_vertex(data: &ModelData, palette: &[Mat4]) -> f32 {
+    let mut lowest = f32::INFINITY;
+    for prim in &data.prims {
+        for ((p, j), w) in prim
+            .positions
+            .iter()
+            .zip(prim.joints.iter())
+            .zip(prim.weights.iter())
+        {
+            let v = glam::Vec4::new(p[0], p[1], p[2], 1.0);
+            let mut sum = glam::Vec4::ZERO;
+            for k in 0..4 {
+                let m = palette
+                    .get(usize::from(j[k]))
+                    .copied()
+                    .unwrap_or(Mat4::IDENTITY);
+                sum += m * v * w[k];
+            }
+            lowest = lowest.min(sum.y / sum.w);
+        }
+    }
+    lowest
+}
+
+/// A 1280x720 still of a picture, written under `out/prone-clips-evidence/`.
+fn evidence(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR")
+        .map_or_else(
+            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out"),
+            std::path::PathBuf::from,
+        )
+        .join("prone-clips-evidence");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(
+        &path,
+        gamecraft_render::encode_png(&p.rgba, p.width, p.height).unwrap(),
+    )
+    .unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// A prone body plays the mannequin's own clips, and nothing is said of the file: still,
+/// `prone_idle` (a breath: over half its cycle the palette changes by a few centimetres at
+/// the most, never a crawl's reach, and the body stays on the ground); moving, `crawl` (half
+/// a cycle on, the palette has changed by more than the breath, and the body stays on the
+/// ground all through). The stills are the evidence.
+#[test]
+fn a_prone_body_plays_its_idle_and_crawls() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let bytes = body();
+    r.provide_asset(BODY, bytes.clone());
+    let data = parse(&bytes);
+    let rig = data.rig.as_ref().expect("the body has a rig");
+    let set = rig
+        .locomotion
+        .as_ref()
+        .expect("the body has locomotion clips");
+    let clip = |name: &str| {
+        set.clips()
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("the mannequin has `{name}`"))
+    };
+    let idle = clip("prone_idle");
+    let crawl = clip("crawl");
+    assert!(
+        (f64::from(idle.duration) - 4.0).abs() < 1e-3,
+        "{}",
+        idle.duration
+    );
+    assert!(
+        (f64::from(crawl.duration) - 2.0).abs() < 1e-3,
+        "{}",
+        crawl.duration
+    );
+    let (mut world, hf) = flat();
+    let id = add(&mut world, "Lier", BODY, true, [0.0; 3]);
+    let (bare, _) = flat();
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    let _ = picture(&mut r, side(), 0.0);
+    // Nothing is said: the file has its prone clips (it said two fallbacks before
+    // 2026-12-04).
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let mut t = 0.0;
+    let step = |r: &mut WorldRenderer, t: &mut f64, seconds: usize| {
+        for _ in 0..seconds {
+            *t += 1.0 / 60.0;
+            let _ = picture(r, side(), *t);
+        }
+    };
+    let at = |r: &mut WorldRenderer, t: f64| {
+        let _ = picture(r, side(), t);
+        r.character_palette(id).expect("posed").to_vec()
+    };
+    // The stills are drawn at the clock's own moment: a picture at the same time moves nothing.
+    let still_of = |r: &mut WorldRenderer, name: &str, t: f64| {
+        let p = r
+            .render(&PictureRequest {
+                width: 1280,
+                height: 720,
+                camera: side(),
+                time_s: t,
+                shadow_filter: None,
+                exposure: None,
+            })
+            .unwrap();
+        evidence(name, &p);
+    };
+    // Prone, still: the clips fade in over 0.2 s, then the idle breathes: half its 4 s cycle
+    // on, the palette has moved by millimetres, not by a gait's swing.
+    r.set_bodies(BTreeMap::from([(
+        id,
+        BodyMotion {
+            upright: 0.2,
+            ..BodyMotion::default()
+        },
+    )]));
+    step(&mut r, &mut t, 30);
+    let first = at(&mut r, t);
+    still_of(&mut r, "prone-idle-0.png", t);
+    step(&mut r, &mut t, 120);
+    let still = at(&mut r, t);
+    still_of(&mut r, "prone-idle-2.png", t);
+    let breath = palettes_apart(&first, &still);
+    println!("prone idle, half a breath apart: {breath:+.4}");
+    assert!(breath > 1e-4, "the idle is still: nothing breathes");
+    assert!(breath < 0.08, "the idle moves like a gait: {breath}");
+    assert!(lowest_vertex(&data, &still) > -0.01, "under the ground");
+    // Prone, crawling ahead at the clip's speed.
+    let forward = gamecraft_math::yaw_forward(0.0);
+    let crawl_speed = f64::from(
+        set.info("crawl")
+            .and_then(|info| info.speed_mps)
+            .unwrap_or(0.32),
+    );
+    assert!((crawl_speed - 0.32).abs() < 1e-6, "{crawl_speed}");
+    r.set_bodies(BTreeMap::from([(
+        id,
+        BodyMotion {
+            upright: 0.2,
+            velocity: [forward.x * crawl_speed, 0.0, forward.z * crawl_speed],
+            ..BodyMotion::default()
+        },
+    )]));
+    step(&mut r, &mut t, 30);
+    let a = at(&mut r, t);
+    still_of(&mut r, "crawl-0.png", t);
+    let mut lowest_all = lowest_vertex(&data, &a);
+    // A cycle is 2 s: every quarter of it the body is on the ground.
+    for quarter in 1..=4 {
+        step(&mut r, &mut t, 30);
+        let low = lowest_vertex(&data, r.character_palette(id).expect("posed"));
+        lowest_all = lowest_all.min(low);
+        if quarter == 2 {
+            still_of(&mut r, "crawl-1.png", t);
+        }
+    }
+    let b = at(&mut r, t);
+    let swung = palettes_apart(&a, &b);
+    println!("crawl, a cycle apart: {swung:+.4}; lowest vertex {lowest_all:+.4}");
+    // A cycle later the crawl is where it was (it loops); half a cycle it is not.
+    step(&mut r, &mut t, 60);
+    let half = at(&mut r, t);
+    let reached = palettes_apart(&b, &half);
+    println!("crawl, half a cycle on: {reached:+.4}");
+    assert!(
+        reached > 0.08,
+        "the crawl moves the body less than a breath: {reached}"
+    );
+    assert!(swung < 0.02, "a cycle on the crawl is elsewhere: {swung}");
+    assert!(
+        lowest_all > -0.015,
+        "the crawl puts the body under the ground: {lowest_all}"
+    );
 }
 
 /// A character told its body walks plays the `walk` clip: at a known frame the palette the

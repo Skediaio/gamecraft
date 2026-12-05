@@ -125,6 +125,7 @@ fn slot(held: &str) -> WeaponSlot {
         model: Some(WEAPON.into()),
         held_socket: Some(held.into()),
         stowed_socket: Some("back".into()),
+        attachments: Vec::new(),
         switch_s: WeaponSlot::DEFAULT_SWITCH_S,
     }
 }
@@ -212,9 +213,11 @@ fn check_hold(r: &WorldRenderer, id: EntityId, pitch_deg: f32, aimed: bool) {
     println!("bore {:?} report {:?}", bore, held.report);
     assert!(held.report.supported);
     assert!(held.report.right_miss_m < 0.003, "{:?}", held.report);
-    // The support palm is on the handguard; prone it may fall a little short, and says so.
+    // The support palm is on the handguard; prone it may fall a little short, and says so:
+    // 3.7 cm aiming 5 degrees up since the prone stance lies on the ground as high as its
+    // chest is thick (the stance lay in the ground when it was 3 cm).
     assert!(
-        held.report.left_reached || held.report.left_miss_m < 0.03,
+        held.report.left_reached || held.report.left_miss_m < 0.04,
         "{:?}",
         held.report
     );
@@ -633,6 +636,196 @@ fn gear_that_does_not_fit_the_rig_is_named() {
         problems.iter().any(|p| p.contains("`twin` is not worn")),
         "{problems:?}"
     );
+}
+
+/// A second weapon, a launcher: a rigid tube on its bore from the stock's end (35 cm behind
+/// the origin) to 80 cm ahead of it, its grip under the origin and its sight point 12 cm over
+/// it, a handguard socket 20 cm ahead: other places than the example weapon's, so it is held
+/// in another pose.
+fn tube() -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut doc = json!({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [], "meshes": [], "materials": [], "bufferViews": [], "accessors": []});
+    let mesh = box_mesh(
+        &mut doc,
+        &mut bin,
+        "tube",
+        ([-0.025, -0.025, -0.8], [0.025, 0.025, 0.35], [0.0; 3]),
+        (None, [0.2, 0.2, 0.2]),
+    );
+    doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3, 4]);
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    nodes.push(json!({"name": "tube", "mesh": mesh}));
+    for (name, at) in [
+        ("socket_grip_r", [0.0, -0.02, 0.12]),
+        ("socket_handguard", [0.0, -0.02, -0.2]),
+        ("socket_sight", [0.0, 0.12, 0.25]),
+        ("socket_muzzle", [0.0, 0.0, -0.8]),
+    ] {
+        nodes.push(json!({"name": name, "translation": at}));
+    }
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+const TUBE: &str = "gear/tube.glb";
+
+/// A soldier at the origin facing -Z with a weapon in each of two slots, both held at the
+/// right hand and stowed on the back: `slots` says which weapon each holds; the slot
+/// `active` is in its hands.
+fn gunner(slots: [&str; 2], active: usize) -> (World, gamecraft_world::HeightField, EntityId) {
+    let (mut world, hf) = flat();
+    world.set_model_sockets(sockets_of(&[
+        (BODY, &read("examples/characters/mannequin.glb")),
+        (WEAPON, &read("examples/models/example-weapon.glb")),
+        (TUBE, &tube()),
+    ]));
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Gunner".into(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of(BODY)),
+                Component::Weapons(Weapons {
+                    slots: slots
+                        .iter()
+                        .map(|model| WeaponSlot {
+                            name: (*model).to_owned(),
+                            launcher: Launcher::default(),
+                            model: Some((*model).to_owned()),
+                            held_socket: Some("hand_r".into()),
+                            stowed_socket: Some("back".into()),
+                            attachments: Vec::new(),
+                            switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+                        })
+                        .collect(),
+                    active,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf, id)
+}
+
+/// Writes a still under `out/slots-evidence/`.
+fn evidence(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || repo().join("out/slots-evidence"),
+        |d| PathBuf::from(d).join("slots-evidence"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// The frame the weapon of the soldier of `world` was drawn at, standing, aiming level,
+/// after the clips faded in, with `hands` saying its slots; the still goes to `still` when
+/// given. A renderer of its own each time, so the clips start from the same frame for every
+/// pose compared.
+fn weapon_frame(
+    adapter: &Adapter,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    id: EntityId,
+    hands: gamecraft_render::held::Hands,
+    camera: Camera,
+    still: Option<&str>,
+) -> Mat4 {
+    let mut r = adapter.renderer();
+    r.provide_asset(TUBE, tube());
+    let problems = r.sync(world, Some(hf));
+    // The body's own notes (the prone clips it lacks) are not this test's.
+    assert!(problems.iter().all(|p| !p.contains(TUBE)), "{problems:?}");
+    r.set_bodies(BTreeMap::from([(id, body(1.0, true, 0.0))]));
+    r.set_hands(BTreeMap::from([(id, hands)]));
+    let (picture, _) = settle(&mut r, camera, 0.0);
+    if let Some(name) = still {
+        evidence(name, &picture);
+    }
+    r.hold_of(id).expect("the soldier holds a weapon").weapon
+}
+
+/// How far two frames are apart: the largest difference of their columns.
+fn frames_apart(a: Mat4, b: Mat4) -> f32 {
+    a.to_cols_array()
+        .iter()
+        .zip(b.to_cols_array())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The pose follows the switch between two slots: over a switch from the rifle (the example
+/// weapon) to the launcher the drawn weapon is the rifle's, lowered as far as the switch
+/// lowers it, until the half, and the launcher's after it: each on the frame the same weapon
+/// has alone in the hands, lowered as far. The two are held in different poses.
+#[test]
+fn the_weapon_pose_follows_the_switch() {
+    use gamecraft_render::held::{Hands, Switch};
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let (both, hf, id) = gunner([WEAPON, TUBE], 1);
+    let camera = views(0.95, 0.0, 3.0)[0].1;
+    let alone = |slot: usize, progress: f64, still: Option<&str>| {
+        // The weapon alone in the hands, lowered as far as the switch lowers it.
+        let (world, hf, id) = gunner([WEAPON, TUBE], slot);
+        weapon_frame(
+            &adapter,
+            &world,
+            &hf,
+            id,
+            Hands {
+                active: slot,
+                switching: Some(Switch {
+                    from: slot,
+                    to: slot,
+                    progress,
+                }),
+            },
+            camera,
+            still,
+        )
+    };
+    let rifle = alone(0, 0.0, Some("third-person-pose-rifle.png"));
+    let launcher = alone(1, 0.0, Some("third-person-pose-launcher.png"));
+    let apart = frames_apart(rifle, launcher);
+    println!("the two weapons are held {apart} apart");
+    assert!(apart > 0.01, "the two weapons are held alike");
+    for (progress, held, still) in [
+        (0.25, 0, "third-person-pose-quarter.png"),
+        (0.75, 1, "third-person-pose-three-quarters.png"),
+    ] {
+        let mine = weapon_frame(
+            &adapter,
+            &both,
+            &hf,
+            id,
+            Hands {
+                active: 1,
+                switching: Some(Switch {
+                    from: 0,
+                    to: 1,
+                    progress,
+                }),
+            },
+            camera,
+            Some(still),
+        );
+        let theirs = alone(held, progress, None);
+        let apart = frames_apart(mine, theirs);
+        println!("at {progress}: slot {held}'s pose, {apart} apart");
+        assert!(
+            apart < 1e-4,
+            "at {progress}: the pose is not slot {held}'s: {mine:?} against {theirs:?}"
+        );
+        let other = if held == 0 { launcher } else { rifle };
+        let apart_other = frames_apart(mine, other);
+        assert!(
+            apart_other > 0.01,
+            "at {progress}: the pose is the other weapon's"
+        );
+    }
 }
 
 /// The picture never feeds the simulation: a run of a holding, aiming character ends on the

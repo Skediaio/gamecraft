@@ -47,7 +47,8 @@ engine's example valley opens.
                      character by id); a name no character has is refused
   --fov <deg>        your own vertical field of view, 30 to 120 degrees, in both views (default:
                      the world's, `view.fov_y_deg`, else 70)
-  --volume <v>       how loud the window sounds what its listener hears, 0 to 1 (default 1);
+  --volume <v>       how loud the window sounds what its listener hears, 0 to 1 (default: the
+                     Master volume the pause menu kept, else 1);
                      M mutes and unmutes while it runs
   --mute             start muted
   --lang <tag>       the language of the interface, a tag such as nl-BE, for this run only: it
@@ -124,8 +125,10 @@ pub struct Args {
     pub palette: Option<gamecraft_project::Palette>,
     /// Reduced motion (`--reduce-motion`), over the player's settings; `None` leaves them.
     pub reduce_motion: Option<bool>,
-    /// How loud the window sounds what its listener hears, 0 to 1. Default 1.
-    pub volume: f32,
+    /// How loud the window sounds what its listener hears, 0 to 1 (`--volume`), over the
+    /// player's own saved Master volume (the pause menu's slider); `None` is the saved one,
+    /// else 1.
+    pub volume: Option<f32>,
     /// Start muted.
     pub mute: bool,
     /// Print the usage and stop.
@@ -152,7 +155,7 @@ impl Default for Args {
             ui_scale: None,
             palette: None,
             reduce_motion: None,
-            volume: 1.0,
+            volume: None,
             mute: false,
             help: false,
             version: false,
@@ -181,7 +184,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 if !(0.0..=1.0).contains(&volume) {
                     return Err(format!("--volume {value} must be from 0 to 1"));
                 }
-                out.volume = volume;
+                out.volume = Some(volume);
             }
             "--control" => {
                 let value = args.next().ok_or_else(|| {
@@ -538,9 +541,9 @@ mod tests {
     fn the_sound_flags_are_read_and_refused_when_wrong() {
         let args = parse(["--mute", "--volume", "0.25"].map(str::to_owned)).unwrap();
         assert!(args.mute);
-        assert_eq!(args.volume, 0.25);
+        assert_eq!(args.volume, Some(0.25));
         let args = parse(Vec::new()).unwrap();
-        assert_eq!(args.volume, 1.0);
+        assert_eq!(args.volume, None);
         assert!(!args.mute);
         for raw in [
             vec!["--volume"],

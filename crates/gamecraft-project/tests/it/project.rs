@@ -903,6 +903,118 @@ fn materials_are_a_field_of_world_json_merged_by_name_across_packs() {
 }
 
 #[test]
+fn audio_is_a_field_of_world_json_merged_key_by_key_across_packs() {
+    // The game names a bus and a track; the mod adds a duck and, because a list replaces the
+    // list below it, repeats the bus it keeps beside its own.
+    let game = pack(
+        "game",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "audio": {
+                    "buses": [{"name": "ambience", "volume_db": -6.0}],
+                    "music": [{"id": "menu", "files": ["assets/music/menu.ogg"]}]}}"#,
+            ),
+            (
+                "worlds/w/layers/main.json",
+                r#"{"gamecraft_layer": 1, "entities": [
+                    {"id": "crate", "name": "Crate", "position": [0, 0, 0], "components": [
+                        {"type": "shape", "kind": "box", "size": [1, 1, 1]}]} ]}"#,
+            ),
+        ],
+    );
+    let module = pack(
+        "mod",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "mod", "depends": [{"id": "game"}], "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "audio": {
+                    "buses": [{"name": "ambience", "volume_db": -6.0},
+                              {"name": "rain", "parent": "ambience"}],
+                    "ducks": [{"bus": "music", "under": "voice", "amount_db": -12.0,
+                               "attack_s": 0.2, "release_s": 1.0}]}}"#,
+            ),
+        ],
+    );
+    let all = packs(vec![("game", game), ("mod", module)]);
+    let (project, mut world) = Project::load("mod", &all, None).unwrap();
+    let mixer = gamecraft_world::Audio::of(&world);
+    assert_eq!(mixer.gain_db("rain"), Some(-6.0), "both packs' buses");
+    assert_eq!(
+        mixer.track("menu").map(|t| t.files.len()),
+        Some(1),
+        "the game's track"
+    );
+    assert_eq!(
+        mixer.duck("music", "voice").map(|d| d.amount_db),
+        Some(-12.0)
+    );
+    assert_eq!(project.provenance().world_fields["audio"], "mod");
+    // An unchanged save writes nothing: the hand-written files stay as they are.
+    assert!(project.plan_save(&world).unwrap().plan.is_empty());
+    // A track added by command: the mod's file gains it beside the game's, as a patch of the
+    // world the packs give together over what the dependencies alone give (so its own buses
+    // and ducks are in it too).
+    let audio = world
+        .audio
+        .get_or_insert_with(gamecraft_world::Audio::default);
+    audio.music.push(gamecraft_world::Track {
+        id: "alarm".into(),
+        files: vec!["assets/music/alarm.wav".into()],
+        ..gamecraft_world::Track::default()
+    });
+    world.validate().unwrap();
+    let saving = project.plan_save(&world).unwrap();
+    let text = &saving.plan.writes["worlds/w/world.json"];
+    let patch: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        patch,
+        json!({"gamecraft_world": 1, "audio": {
+            "buses": [{"name": "ambience", "volume_db": -6.0},
+                      {"name": "rain", "parent": "ambience"}],
+            "ducks": [{"bus": "music", "under": "voice", "amount_db": -12.0,
+                       "attack_s": 0.2, "release_s": 1.0}],
+            "music": [
+                {"id": "menu", "files": ["assets/music/menu.ogg"]},
+                {"id": "alarm", "files": ["assets/music/alarm.wav"]}]}}),
+        "{text}"
+    );
+    // A bus whose parent no pack names is refused as the world is assembled.
+    let orphan = packs(vec![(
+        "game",
+        pack(
+            "game",
+            &[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+                ),
+                (
+                    "worlds/w/world.json",
+                    r#"{"gamecraft_world": 1, "audio": {
+                        "buses": [{"name": "rain", "parent": "ambience"}]}}"#,
+                ),
+            ],
+        ),
+    )]);
+    let e = Project::load("game", &orphan, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("audio.buses[0].parent is ambience; the name of a bus that exists"),
+        "{e}"
+    );
+}
+
+#[test]
 fn scripts_survive_project_saves_and_can_be_removed_from_a_pack() {
     let path = "worlds/w/world.json";
     let mut source = pack(
