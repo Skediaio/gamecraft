@@ -98,7 +98,9 @@ Per voxel column, in the order of height:
 - **Solid shapes** (`shape` with `solid: true`): a box or a cylinder is a span from the entity's
   base to its top, over its footprint (scaled and turned as the simulation turns it); a sphere
   is taken as the cylinder around it, which blocks a little more than the ball does. The top of
-  a box or cylinder is a surface to walk on; a sphere's is not.
+  a box or cylinder is a surface to walk on; a sphere's is not. A door's panel, 4 cm as a rule
+  and so thinner than a voxel, takes every column whose square it crosses, not only those whose
+  centre it holds (2026-12-04): the only way through a doorway is the door's link.
 - **Solid models** (`model` with `solid: true`): one span per box of its collider, as the
   simulation collides with them (`World::model_boxes`): the asset's bounding box, or with the
   `mesh` collider each part of its own geometry.
@@ -341,8 +343,9 @@ A link whose end lies in another tile lands in that tile: the search finds the p
 on the way, the same snapping, so a ladder may stand on a border.
 
 **Searched.** A link is a portal of no width in the A\* (`path::beside`): crossed only by an
-agent whose `can` names its kind, at the cost of its length (over the ground plane and its
-height) times `COST_DROP` 2, `COST_LADDER` 3 or `COST_VAULT` 2, in metres of walking. So a
+agent whose `can` names its kind, at the cost of the walk to where it starts and of its
+length (over the ground plane and its height) times `COST_DROP` 2, `COST_LADDER` 3 or
+`COST_VAULT` 2, in metres of walking. So a
 ledge is taken when walking round costs more, a ladder when nothing else goes up, and a
 character that cannot cross takes the long way or has no way (`nav.path` says `reason`). The
 funnel runs per stretch of walking between two links: both points of a link are corners of
@@ -409,16 +412,18 @@ fails). The swing's state is hashed under `HASH_MARK_DOORS`, apart from the stat
 sees a door where the document puts it. `interact` within reach toggles a door; the HUD's
 prompt says `Open door`, `Close door` or `Locked`.
 
-**On the mesh.** A door is an off-mesh link of the kind `door` (`LinkKind::Door`), placed by
-the tile whose ground holds the panel, both ways, from the walkable ground before the panel
-to the ground behind it, each a metre or so from the panel (`Door::sides`: the agent's radius,
+**On the mesh.** The panel blocks the raster's columns it crosses, though it be thinner than a
+voxel, so no way is planned straight through a closed door. A door is an off-mesh link of the
+kind `door` (`LinkKind::Door`), from the walkable ground before the panel to the ground behind
+it, each a metre or so from the panel (`Door::sides`: the agent's radius,
 half the panel's thickness and two voxels). A side that is not walkable ground within 1 m
 keeps the door as a rejected link with its reason (`nav.links`: *the ground before its panel,
 at [x, y, z], is not walkable for this agent within 1 m: leave the character's width free on
-both sides of a door*). The kind is not one a character *can* cross (`Can` never lists it,
-`nav_link.kind` and `character.can` refuse it): a path takes a door when the planner's
-`opens` predicate says so for the door it names, at `COST_DOOR` 2 m of walking; the engine's
-planner passes *not locked*. So a patrol's way runs through a closed, unlocked door, and a
+both sides of a door*). Each way is placed by the tile its start lies in, so a door on a
+tile's border gives the tile before it one way and the tile behind it the other. The kind is
+not one a character *can* cross (`Can` never lists it, `nav_link.kind` and `character.can`
+refuse it): a path takes a door when the planner's `opens` predicate says so for the door it
+names, at `COST_DOOR` 2 m of walking; the engine's planner passes *not locked*. So a patrol's way runs through a closed, unlocked door, and a
 locked door is planned around or has no way (`gm.order` says which).
 
 **Walked.** The link starts at the corner *before* the door. There the behaviour turns to the
@@ -447,6 +452,14 @@ the events and a patrol through a locked and an unlocked gate, natively and in t
   with the key works for `interact`, `door.open` and a behaviour that reaches it.
 - A door found by the mesh from the world's shapes (a `door` component is declared), and a
   double door: two leaves are two doors.
+- A thin solid that is no door (a plank of 4 cm) still hides from the raster between two column
+  centres; only a door's panel takes the columns it crosses.
+- The cost of a way over a tile border is the walk to the middle of what may be crossed there,
+  and a border of two 32 m tiles is often one wide opening: a path whose way over it lies near
+  the border's end looks longer to the search than it is, so a door a metre over the border
+  may be planned round (found 2026-12-05 through a door: a patrol west of the border went
+  round the wall, one east of it through the door). The cost of the crossing by its nearest
+  point would fix it, and moves the pinned paths.
 - A squad that jumps a fence together: the landing is not checked for characters, which
   avoidance does not foresee; they land on each other and are pushed apart afterwards.
 - A ladder and a vault found by the mesh from the world's shapes (a rungs component, a fence
