@@ -216,6 +216,7 @@ pub(super) fn with_notice(
         image: None,
         strength: None,
         key: None,
+        lines: Vec::new(),
         drawn: true,
     });
     frame
