@@ -1387,6 +1387,30 @@ const KINDS: &[Kind] = &[
     },
 ];
 
+/// An example of a component, as the catalog lists it.
+type Example = fn() -> Value;
+
+/// More examples of a component, by kind: for one whose fields exclude one another, so
+/// that no single valid example shows them all (a treatment's effect belongs to its kind),
+/// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
+/// component that has none.
+const MORE_EXAMPLES: &[(&str, &[Example])] = &[(
+    "treatment",
+    &[
+        || json!({"type": "treatment", "kind": "splint", "applies_to": ["limb"], "duration_s": 8, "function_share": 0.5}),
+        || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5, "blood_ml_per_s": 20, "up_to": 0.75}),
+        || json!({"type": "treatment", "kind": "tourniquet", "applies_to": ["limb", "junctional"], "duration_s": 5}),
+    ],
+)];
+
+/// The more examples of the component `kind` ([`MORE_EXAMPLES`]).
+fn more_examples(kind: &str) -> &'static [Example] {
+    MORE_EXAMPLES
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(&[], |(_, more)| more)
+}
+
 const ITEM_FIELDS: &[Field] = &[
     field(
         "mass_kg",
@@ -1719,12 +1743,22 @@ fn components(_session: &Session, _p: Params<'_>) -> Result<Value, CommandError>
                 json!({"name": f.name, "type": f.ty, "unit": f.unit, "default": default, "doc": f.doc})
             })
             .collect();
-        list.push(json!({
+        let mut listed = json!({
             "type": kind.kind,
             "summary": kind.summary,
             "fields": fields,
             "example": (kind.example)(),
-        }));
+        });
+        let more = more_examples(kind.kind);
+        if !more.is_empty()
+            && let Value::Object(fields) = &mut listed
+        {
+            fields.insert(
+                "examples".to_owned(),
+                Value::Array(more.iter().map(|example| example()).collect()),
+            );
+        }
+        list.push(listed);
     }
     Ok(json!({"components": list}))
 }
@@ -1756,26 +1790,33 @@ mod tests {
                 .copied()
                 .filter(|f| !keys.contains(f))
                 .collect();
-            let example = (kind.example)();
+            let examples: Vec<Value> = std::iter::once((kind.example)())
+                .chain(more_examples(kind.kind).iter().map(|example| example()))
+                .collect();
             for field in &unset {
                 assert!(
-                    example.get(field).is_some(),
-                    "{}: `{field}` is neither written by default nor in the example",
+                    examples.iter().any(|e| e.get(*field).is_some()),
+                    "{}: `{field}` is neither written by default nor in an example",
                     kind.kind
                 );
                 keys.push(field);
             }
             keys.sort_unstable();
             assert_eq!(keys, documented, "{}", kind.kind);
-            let parsed: Component = serde_json::from_value(example.clone()).unwrap();
-            assert_eq!(parsed.kind(), kind.kind);
-            // What the example sets is written back, and reads the same again.
-            let written = serde_json::to_value(&parsed).unwrap();
-            for field in &unset {
-                assert!(written.get(*field).is_some(), "{}.{}", kind.kind, field);
+            // Every example parses; what it sets is written back, and reads the same again.
+            for example in examples {
+                let parsed: Component = serde_json::from_value(example.clone()).unwrap();
+                assert_eq!(parsed.kind(), kind.kind);
+                let written = serde_json::to_value(&parsed).unwrap();
+                for field in &unset {
+                    // (Numbers may come back as 1.0 for 1: what was set is there.)
+                    if example.get(*field).is_some() {
+                        assert!(written.get(*field).is_some(), "{}.{}", kind.kind, field);
+                    }
+                }
+                let again: Component = serde_json::from_value(written).unwrap();
+                assert_eq!(again, parsed, "{}", kind.kind);
             }
-            let again: Component = serde_json::from_value(written).unwrap();
-            assert_eq!(again, parsed, "{}", kind.kind);
         }
     }
 

@@ -66,8 +66,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      one runs: `design/ballistics.md`, *Bodies*), blood_lost_ml?: number, bleed_ml_per_min?: \
      number (what its bleeding wounds cost so far and how fast it bleeds; from its first \
      bleeding wound or tourniquet until it is down: `design/ballistics.md`, *Bleeding*), \
-     wounds?: [{zone, ml_per_min, lost_ml, tourniquet, dressed}] (its bleeding wounds, each \
-     with how fast it bleeds now and whether a tourniquet or a dressing is on it), \
+     wounds?: [{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}] (its bleeding \
+     wounds, each with how fast it bleeds now and whether a tourniquet or a dressing is on it \
+     and whether its limb is splinted: `splinted` only while it is), \
      tourniquets?: [zone, ...], dressings?: [zone, ...] (only while it has one), treating?: \
      {treater, zone, kind, started_tick, done_at_tick, progress, remove?} (the treatment on it \
      that will be done first; only while one is applied), applying?: {target, zone, kind, \
@@ -321,13 +322,26 @@ fn characters(sim: &Sim) -> Vec<Value> {
             let wounds: Vec<Value> = sim
                 .wounds(id)
                 .map(|w| {
-                    json!({
+                    let mut wound = json!({
                         "zone": w.zone,
                         "ml_per_min": w.ml_per_min,
                         "lost_ml": w.lost_ml,
                         "tourniquet": w.tourniquet,
                         "dressed": w.dressed,
-                    })
+                    });
+                    // A splint is on the limb the wound's zone is a zone of.
+                    let splinted = sim.world().entity(id).is_some_and(|e| {
+                        e.zones().iter().any(|z| {
+                            z.name == w.zone
+                                && z.limb.is_some_and(|limb| {
+                                    sim.body(id).is_some_and(|b| b.limbs.is_splinted(limb))
+                                })
+                        })
+                    });
+                    if splinted && let Value::Object(fields) = &mut wound {
+                        fields.insert("splinted".to_owned(), json!(true));
+                    }
+                    wound
                 })
                 .collect();
             if let Value::Object(fields) = &mut listed {

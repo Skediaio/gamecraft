@@ -283,6 +283,12 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
                "broken": ["leg_right"], "splinted": ["leg_right"]}),
         "{answer}"
     );
+    assert_eq!(
+        c["wounds"],
+        json!([{"zone": "leg_right", "ml_per_min": 20.0, "lost_ml": 49.338,
+                "tourniquet": false, "dressed": true, "splinted": true}]),
+        "{answer}"
+    );
     // A medkit on the whole body (no zone): the health up to three quarters of 100, the blood
     // given back.
     run(
@@ -302,13 +308,14 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
     assert_eq!(treated.len(), 1, "{answer}");
     assert_eq!(treated[0]["kind"], json!("heal"), "{answer}");
     assert_eq!(treated[0]["zone"], json!(""), "{answer}");
-    assert!(
-        treated[0]["tick"].as_u64().unwrap() < 1921,
-        "done early: {answer}"
-    );
+    // Done early, when the health is at its cap: (75 - 49.898) / 10 a second is 150.6 ticks
+    // of 60 a second, so at the start of tick 1472. The blood was all back long before (49.3
+    // mL at 100 mL a second), and the tenth bled on from the tick the heal was spent: 450
+    // ticks of 20,000 is 2.5 mL by the end of 1921.
+    assert_eq!(treated[0]["tick"], json!(1472), "{answer}");
     let c = character(&answer, target);
     assert_eq!(c["health"]["current"], json!(75.0), "{answer}");
-    assert_eq!(c["blood_lost_ml"], json!(0.0), "{answer}");
+    assert_eq!(c["blood_lost_ml"], json!(2.5), "{answer}");
     assert_eq!(c["bleed_ml_per_min"], json!(20.0), "{answer}");
     assert!(
         c.get("treating").is_none() && c.get("dressings") == Some(&json!(["leg_right"])),
@@ -316,7 +323,9 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
     );
     assert_eq!(kit(&mut s, medic).len(), 0, "all three used up");
     // A tourniquet by kind over the dressing on the other leg, and off again: the event says
-    // `remove` only for the removal.
+    // `remove` only for the removal. The leg under it has no wound, so the rate does not
+    // change, and the event says where the dressed thigh's line stands: from 15,000,000 lost
+    // by the tick before 2222, at 20,000 a tick, 314,250 ticks on.
     run(
         &mut s,
         "sim.input",
@@ -344,7 +353,8 @@ fn a_dressing_a_splint_and_a_heal_go_on_through_commands_and_a_journal_replays_t
     assert_eq!(
         (*treated).clone(),
         json!({"tick": 2222, "event": "treated", "who": medic, "target": target,
-               "zone": "leg_left", "kind": "tourniquet", "down_at_tick": null, "remove": true}),
+               "zone": "leg_left", "kind": "tourniquet", "down_at_tick": 316472,
+               "remove": true}),
         "{answer}"
     );
     assert!(
@@ -485,6 +495,26 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
                    "components": [{"type": "item"}, treatment]}),
         )
     };
+    // A treatment's kinds' effects exclude one another, so no one example shows them all:
+    // the catalog lists one of each other kind as `examples`, and no other component has
+    // them. Every example is an item a pack can declare: each goes on as one.
+    let more = treatment["examples"].as_array().expect("the other kinds");
+    let kinds: Vec<&str> = more.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["splint", "heal", "tourniquet"], "{treatment}");
+    for component in list["components"].as_array().unwrap() {
+        assert_eq!(
+            component.get("examples").is_some(),
+            component["type"] == "treatment",
+            "{}",
+            component["type"]
+        );
+    }
+    let mut examples = vec![treatment["example"].clone()];
+    examples.extend(more.iter().cloned());
+    for example in examples {
+        let answer = add(&mut s, example.clone());
+        assert!(answer["id"].as_u64().is_some(), "{example}: {answer}");
+    }
     refuse(
         &mut s,
         "entity.add",
@@ -512,8 +542,8 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
         &mut s,
         "entity.add",
         json!({"name": "Item", "position": [20.0, 0.0, 20.0], "components": [
-            {"type": "item"}, {"type": "treatment", "kind": "dressing", "duration_s": 4,
-             "stop_share": 1.5}]}),
+            {"type": "item"}, {"type": "treatment", "kind": "dressing",
+             "applies_to": ["limb"], "duration_s": 4, "stop_share": 1.5}]}),
         &["treatment.stop_share", "1.5"],
     );
     refuse(
@@ -528,8 +558,9 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
         &mut s,
         "entity.add",
         json!({"name": "Item", "position": [20.0, 0.0, 20.0], "components": [
-            {"type": "item"}, {"type": "treatment", "kind": "dressing", "duration_s": 4,
-             "stop_share": 0.9, "health_per_s": 5}]}),
+            {"type": "item"}, {"type": "treatment", "kind": "dressing",
+             "applies_to": ["limb"], "duration_s": 4, "stop_share": 0.9,
+             "health_per_s": 5}]}),
         &["treatment.health_per_s", "heal"],
     );
     refuse(
@@ -592,7 +623,7 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
         &mut s,
         "sim.input",
         input(json!({"target": target, "zone": "leg_right", "item": "Bandage"})),
-        &["`treat.item` is \"Bandage\"", "Dressing, Medkit, Splint"],
+        &["`treat.item` is \"Bandage\"", "Dressing, Splint, Medkit"],
     );
     refuse(
         &mut s,
@@ -606,7 +637,8 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
     refuse(
         &mut s,
         "sim.input",
-        input(json!({"target": target, "zone": "leg_right", "item": "Splint"})),
+        // (The round broke the right leg; the left one has nothing to splint.)
+        input(json!({"target": target, "zone": "leg_left", "item": "Splint"})),
         &["`treat.zone`", "nothing to splint"],
     );
     refuse(
