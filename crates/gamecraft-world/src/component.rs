@@ -9,6 +9,7 @@ use crate::combat::{Behaviour, Health, Launcher, Weapons};
 use crate::decal::Decal;
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
+use crate::joint::Joint;
 use crate::layers::Collision;
 use crate::limits::{
     INTERACT_REACH_MAX_M, LIGHT_FLUX_MAX_LM, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M,
@@ -91,11 +92,13 @@ pub enum Component {
     /// On which collision layer the entity's colliders are and which layers they collide
     /// with.
     Collision(Collision),
+    /// What holds the entity's rigid body to another, or to the world, while playing.
+    Joint(Joint),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 27] = [
+    pub const KINDS: [&'static str; 28] = [
         "shape",
         "plant",
         "character",
@@ -123,12 +126,13 @@ impl Component {
         "magazine",
         "container",
         "collision",
+        "joint",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
-    /// `body`, `audio_zone`, `item`, `magazine`, `container` or `collision`),
+    /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision` or `joint`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -159,6 +163,7 @@ impl Component {
             Component::Container(_) => "container",
             Component::NavLink(_) => "nav_link",
             Component::Collision(_) => "collision",
+            Component::Joint(_) => "joint",
         }
     }
 
@@ -192,6 +197,7 @@ impl Component {
             Component::Container(c) => c.validate(ctx),
             Component::NavLink(l) => l.validate(ctx),
             Component::Collision(c) => c.validate(ctx),
+            Component::Joint(j) => j.validate(ctx),
         }
     }
 }
