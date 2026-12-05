@@ -142,15 +142,26 @@ impl PictureShadowFilter {
     }
 }
 
-/// The frame a window shows, for `view.screenshot`: the window gives its host the picture of
-/// its latest frame, drawn as the person at the window sees it. A host without one (the
-/// command line, the browser) cannot take one, and says so.
+/// The frame a window shows: for `view.screenshot` the window gives its host the picture of
+/// its latest frame, drawn as the person at the window sees it, and for `graph.state` what
+/// that frame played for a character's locomotion. A host without one (the command line, the
+/// browser) cannot take one, and says so.
 pub trait Frame {
     /// The window's latest frame: the PNG in [`Rendered::png`], and in
     /// [`Rendered::info`] what the window says of it (its `view`, whom it `follows`,
     /// its `time_s`; the width and height come from the PNG). The error says why there is
     /// no frame yet.
     fn frame(&mut self) -> Result<Rendered, String>;
+
+    /// What the window's latest frame played for the locomotion of the character `entity`:
+    /// the same JSON [`Pictures::locomotion_state`] answers, for `graph.state`
+    /// (`docs/design/state-machines.md`). `None` when the frame did not pose the entity by a
+    /// locomotion graph (not a character's model with locomotion clips, or no frame yet).
+    /// The default knows nothing.
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let _ = entity;
+        None
+    }
 }
 
 /// The character whose body a picture leaves out: the one the camera is in the eyes of, since

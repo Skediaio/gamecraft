@@ -5292,8 +5292,13 @@ whole.
   a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
   them on the motion. Nothing of a graph is in the world, the state hash or the journal.
 - **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
-  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
-  for step 2 with the behaviours.
+  frames did not answer it at first, which needed the frame hook `view.screenshot` has.
+  **Done 2026-12-05:** the frame hook (`gamecraft_automation::Frame`) says what the window's
+  latest frame played for a character, and the control asks the window for it right before a
+  line that runs the command, as it takes a frame for `view.screenshot`; one method
+  (`LocomotionReport::to_json`) makes the JSON, so a picture and a frame cannot drift apart.
+  The report is a snapshot of the frame before the line, not a pose per command: a window
+  draws for itself, and `graph.state` never makes it draw.
 
 ### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
 

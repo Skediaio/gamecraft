@@ -116,7 +116,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              picture or frame, as the renderer has it: the state machine (the engine's own or \
              the one the character's model names), the states still playing with their shares \
              and clocks (the last is the one now), and the parameters it was fed. Needs \
-             pictures (the command line's renderer); the document does not change.",
+             pictures (the command line's renderer) or a window's own frames; the document \
+             does not change.",
             vec![param("entity", T::Entity, "The character: its id or name.").required()],
             "{entity, machine, layers: [{id, name, clip, share, time_s, since_s}], parameters: \
              {name: value}, rate, fading, problems}",
@@ -1390,10 +1391,9 @@ impl Host {
         self.session.set_hud_keys(keys);
     }
 
-    /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
-    /// path: base64, with the size from the PNG itself and what the window says of it.
     /// `graph.state`: what the pictures played for a character's locomotion
-    /// ([`Pictures::locomotion_state`]).
+    /// ([`Pictures::locomotion_state`]), or what a window's latest frame played
+    /// ([`Frame::locomotion_state`]).
     fn graph_state(&mut self, p: &Fields) -> Result<Value, String> {
         let world = self.session.current_world();
         let Some(value) = p.get("entity") else {
@@ -1406,21 +1406,39 @@ impl Host {
                  `character` component makes one)"
             ));
         }
-        let pictures = self.pictures.as_mut().ok_or_else(|| {
-            "this host has no pictures, so nothing poses a character: the command line's \
-             renderer has (a GPU or a software adapter); a window draws its own frames, and \
-             graph.state there is a later step"
-                .to_string()
-        })?;
-        pictures.locomotion_state(entity).ok_or_else(|| {
+        // A picture's renderer says, or a window's own frames ([`Frame::locomotion_state`]).
+        let (said, by, have) = match (self.pictures.as_mut(), self.frame.as_mut()) {
+            (Some(pictures), _) => (pictures.locomotion_state(entity), "the pictures", "have"),
+            (None, Some(frame)) => (
+                frame.locomotion_state(entity),
+                "the window's latest frame",
+                "has",
+            ),
+            (None, None) => {
+                return Err(
+                    "this host has no pictures, so nothing poses a character: the command \
+                     line's renderer has (a GPU or a software adapter), and a window answers \
+                     from its own frames (gamecraft-cli mcp --bridge)"
+                        .to_string(),
+                );
+            }
+        };
+        // Said by name and by id: the name is what the caller gave, the id what the answer holds.
+        let named = world.entity(entity).map_or_else(
+            || format!("`{entity}`"),
+            |e| format!("`{}` ({entity})", e.name),
+        );
+        said.ok_or_else(|| {
             format!(
-                "the pictures have not posed `{entity}` by a locomotion graph yet: view.render \
-                 first, and its model must be a character's with locomotion clips (asset.list \
-                 says what a model's file holds, and why a clip is not played)"
+                "{by} {have} not posed {named} by a locomotion graph yet: draw first, and its \
+                 model must be a character's with locomotion clips (asset.list says what a \
+                 model's file holds, and why a clip is not played)"
             )
         })
     }
 
+    /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
+    /// path: base64, with the size from the PNG itself and what the window says of it.
     fn view_screenshot(&mut self) -> Result<Value, String> {
         let rendered = self
             .frame

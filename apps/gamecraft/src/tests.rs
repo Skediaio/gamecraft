@@ -14,6 +14,7 @@ use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
 use gamecraft_project::pause_ui::PauseOp;
+use gamecraft_render::locomotion::{LocomotionLayer, LocomotionReport};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -22,6 +23,7 @@ use gamecraft_world::{
     View, ViewMode, World,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -3985,14 +3987,62 @@ fn a_line_asks_for_the_frame_only_when_it_runs_the_screenshot_command() {
     assert!(!asks_for_frame(""));
 }
 
+/// A stand-in for the window the control asks ([`crate::control::Window`]): counts its frames
+/// and what it says to have played, and has the player standing in its idle from the second
+/// time it is asked on.
+struct StandIn {
+    frames: Cell<usize>,
+    plays: Cell<usize>,
+    scout: EntityId,
+}
+
+impl crate::control::Window for StandIn {
+    fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
+        self.frames.set(self.frames.get() + 1);
+        Ok(gamecraft_automation::Rendered {
+            png: PNG_1X1.to_vec(),
+            info: json!({"view": "third_person"}),
+        })
+    }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.plays.set(self.plays.get() + 1);
+        let mut played = BTreeMap::new();
+        if self.plays.get() > 1 {
+            played.insert(self.scout, idle_report());
+        }
+        played
+    }
+}
+
+/// What a frame played for a character standing in its idle: the report `graph.state` says.
+fn idle_report() -> LocomotionReport {
+    use gamecraft_world::statemachine::Value;
+    LocomotionReport {
+        machine: "locomotion".to_string(),
+        layers: vec![LocomotionLayer {
+            id: "idle".to_string(),
+            name: "stand idle".to_string(),
+            clip: None,
+            share: 1.0,
+            time_s: 0.0,
+            since_s: 0.5,
+        }],
+        parameters: vec![("speed_mps".to_string(), Value::Number(0.0))],
+        rate: 1.0,
+        fading: None,
+        problems: Vec::new(),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     use crate::control::{Control, LatestFrame};
-    use gamecraft_automation::Rendered;
     use std::sync::mpsc::channel;
-    let frame = LatestFrame::new();
     let mut game = Game::new(example_world());
+    let scout = game.player().unwrap();
+    let frame = LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
     let (send, lines) = channel();
     let mut control = Control::new(frame).with_stdin(lines);
@@ -4008,32 +4058,43 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     ))
     .unwrap();
     send.send(Ok("  ".to_string())).unwrap();
+    // What the latest frame played: asked of the window right before each line that runs it.
+    send.send(Ok(
+        r#"{"id": 3, "method": "engine.execute", "params": {"command": "graph.state", "params": {"entity": "Scout"}}}"#
+            .to_string(),
+    ))
+    .unwrap();
+    send.send(Ok(
+        r#"{"id": 4, "method": "engine.execute", "params": {"command": "graph.state", "params": {"entity": "Scout"}}}"#
+            .to_string(),
+    ))
+    .unwrap();
     drop(send);
-    let mut asked = 0;
+    let mut window = StandIn {
+        frames: Cell::new(0),
+        plays: Cell::new(0),
+        scout,
+    };
     let mut sink = Vec::new();
-    let answered = control.serve(
-        &mut game,
-        &mut |_: &mut Game| {
-            asked += 1;
-            Ok(Rendered {
-                png: PNG_1X1.to_vec(),
-                info: json!({"view": "third_person"}),
-            })
-        },
-        &mut sink,
-    );
-    // Four lines handled; the blank one gets no reply.
-    assert_eq!(answered, 4, "every line is handled, the blank one too");
+    let answered = control.serve(&mut game, &mut window, &mut sink);
+    // Six lines handled; the blank one gets no reply.
+    assert_eq!(answered, 6, "every line is handled, the blank one too");
     assert_eq!(
-        asked, 1,
+        window.frames.get(),
+        1,
         "the frame is taken for the one line that asks for it"
+    );
+    assert_eq!(
+        window.plays.get(),
+        2,
+        "what the frame played is asked for each line that runs graph.state"
     );
     let sink = String::from_utf8(sink).unwrap();
     let replies: Vec<serde_json::Value> = sink
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(replies.len(), 3, "{sink}");
+    assert_eq!(replies.len(), 5, "{sink}");
     assert_eq!(replies[0]["ok"], true, "{}", replies[0]);
     assert_eq!(replies[1]["ok"], false, "{}", replies[1]);
     assert!(
@@ -4048,15 +4109,29 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     assert_eq!(step["result"]["width"], 1, "{step}");
     assert_eq!(step["result"]["view"], "third_person", "{step}");
     assert_eq!(step["result"]["mime"], "image/png", "{step}");
-    // Nothing left to answer.
-    assert_eq!(
-        control.serve(
-            &mut game,
-            &mut |_: &mut Game| Err("no".into()),
-            &mut Vec::new()
-        ),
-        0
+    // What the frame played reaches `graph.state` the same way: nothing the first time (an
+    // error that names the character and where to look), then the report.
+    let third = &replies[3];
+    assert_eq!(third["ok"], false, "{third}");
+    assert!(
+        third["error"]
+            .as_str()
+            .unwrap()
+            .contains("the window's latest frame has not posed `Scout`"),
+        "{third}"
     );
+    let fourth = &replies[4];
+    assert_eq!(fourth["ok"], true, "{fourth}");
+    let state = &fourth["result"];
+    assert_eq!(state["entity"], scout.0, "{state}");
+    assert_eq!(state["machine"], "locomotion", "{state}");
+    assert_eq!(state["layers"][0]["id"], "idle", "{state}");
+    assert_eq!(state["layers"][0]["since_s"], 0.5, "{state}");
+    assert_eq!(state["parameters"]["speed_mps"], 0.0, "{state}");
+    assert_eq!(state["fading"], serde_json::Value::Null, "{state}");
+    // Nothing left to answer.
+    assert_eq!(control.serve(&mut game, &mut window, &mut Vec::new()), 0);
+    assert_eq!(window.plays.get(), 2, "no line, nothing asked");
 }
 
 // ---- the size of the window's surface (app.rs) ----

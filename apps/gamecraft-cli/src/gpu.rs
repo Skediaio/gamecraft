@@ -131,35 +131,8 @@ impl Pictures for GpuPictures {
     fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
         let gpu = self.gpu.as_ref()?.as_ref().ok()?;
         let report = gpu.renderer.locomotion_of(entity)?;
-        let parameters: serde_json::Map<String, Value> = report
-            .parameters
-            .iter()
-            .map(|(name, value)| (name.clone(), value.to_json()))
-            .collect();
-        Some(json!({
-            "entity": entity.0,
-            "machine": report.machine,
-            "layers": report
-                .layers
-                .iter()
-                .map(|l| json!({
-                    "id": l.id,
-                    "name": l.name,
-                    "clip": l.clip,
-                    "share": l.share,
-                    "time_s": l.time_s,
-                    "since_s": l.since_s,
-                }))
-                .collect::<Vec<_>>(),
-            "parameters": parameters,
-            "rate": report.rate,
-            "fading": report.fading,
-            "problems": report
-                .problems
-                .iter()
-                .map(|p| p.text().to_string())
-                .collect::<Vec<_>>(),
-        }))
+        // The one JSON of `graph.state`: a window's own frames answer from the same method.
+        Some(report.to_json(entity))
     }
 
     fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {

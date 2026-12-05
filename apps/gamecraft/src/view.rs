@@ -3,7 +3,10 @@
 
 use crate::game::Game;
 use crate::rig::ViewMode;
+use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer};
+use gamecraft_world::EntityId;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use web_time::Instant;
 
@@ -308,5 +311,12 @@ impl GameView {
     /// How many times the scene was built: a walk moves characters without a rebuild.
     pub fn rebuild_count(&self) -> u64 {
         self.renderer.rebuild_count()
+    }
+
+    /// What the latest frame played for the locomotion of every character it posed by a graph
+    /// ([`WorldRenderer::locomotion_of_all`]): what the control hands the host for
+    /// `graph.state`. Nothing before the first frame.
+    pub fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.renderer.locomotion_of_all()
     }
 }

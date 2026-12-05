@@ -22,7 +22,7 @@ clips. Nothing of it is built; the format has no animation word in it, on purpos
 | L2 | `gamecraft-project::graphs` | a pack's `graphs/<id>.json` files, layered by id; the engine's own `locomotion` as a file beside the module (`locomotion.graph.json`), included in the binary |
 | L3 | `gamecraft-engine::graph_cmds` | `graph.list`, `graph.get`, `graph.check`: the graphs a host handed over, beside the engine's own |
 | L4 | `gamecraft-render::locomotion` | what each state plays with the file's clips (a `Clips` for the evaluator), the pose and the picture; `gamecraft-automation` reads a pack's graphs and hands them to the pictures; `graph.state` |
-| L5 | `gamecraft-cli` | the pictures answer `graph.state` from the renderer |
+| L5 | `gamecraft-cli`, the window | the pictures answer `graph.state` from the renderer; the window from its own latest frame, over the host's frame hook (`view.screenshot`'s) |
 
 The evaluator sits in L1 and not in a new crate, because both the renderer (a picture) and the
 simulation (a behaviour, step 2) need it and neither may depend on the other: L1 is the lowest
@@ -228,7 +228,7 @@ runs a picture on.
 | `graph.list` | engine | the graphs there are: the packs' in load order and the engine's own, with their pack, a summary and counts |
 | `graph.get {id = "locomotion"}` | engine | a graph as its document, in a stable order: what a pack writes |
 | `graph.check {id? = "locomotion", machine?}` | engine | a document checked: `errors` as sentences (a document that cannot be read, or every problem of a machine that is not valid), `warnings` for one that is valid. `machine` checks one of one's own before it is written |
-| `graph.state {entity}` | host | what the pictures play for a character at their last picture or frame: the machine, the states still playing with their shares and clocks (the last is the one now), the parameters it was fed, the rate, the crossfade and the step's problems. Needs pictures that pose the character by a graph; the command line's renderer has them, a window's own frames do not answer yet (step 2) |
+| `graph.state {entity}` | host | what the pictures play for a character at their last picture or frame: the machine, the states still playing with their shares and clocks (the last is the one now), the parameters it was fed, the rate, the crossfade and the step's problems. Needs pictures that pose the character by a graph: the command line's renderer has them, and a window answers from its own latest frame, the same JSON |
 
 The lines are in `control-protocol.md`.
 
@@ -265,6 +265,8 @@ that was not handed over or is not valid.
   parameters.
 - `gamecraft-automation`: a pack's graph is read, listed with its pack, given, checked and
   handed to the pictures once; a broken one refuses the open naming the file and the field;
-  `graph.state` says what the pictures play, and why it cannot.
+  `graph.state` says what the pictures play, or what a window's latest frame played, and why
+  it cannot. The window's own tests pose the mannequin for a frame and ask over its control
+  channel (`apps/gamecraft/tests/offscreen.rs`).
 
 [`Machine`]: ../../crates/gamecraft-world/src/statemachine.rs
