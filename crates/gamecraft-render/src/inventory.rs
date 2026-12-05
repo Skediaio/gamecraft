@@ -10,10 +10,13 @@
 //! plain lists.
 
 use crate::hud::ImageLookup;
+use crate::theme::Theme;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use gamecraft_project::inventory_ui::{
     ItemView, Layout, Pane, PaneKind, PaneView, ScreenView, SlotTarget,
 };
+use gamecraft_project::locale::Translate;
+use gamecraft_project::palette::Chrome;
 use std::sync::Arc;
 
 /// The font's em size over the height of its capitals.
@@ -32,6 +35,9 @@ const REFUSAL_Y: f32 = 0.935;
 const LIST_X_MAX: f32 = 0.6;
 /// Most characters of a line; the rest is left out.
 const MAX_CHARS: usize = 64;
+/// Most characters of a sentence (a refusal names the command, the parameter and the nearest
+/// value); the rest is left out.
+pub(crate) const MAX_SENTENCE_CHARS: usize = 256;
 /// Most rows a pane places; the rest are summed up in one.
 const MAX_ROWS: usize = 256;
 
@@ -281,8 +287,8 @@ fn area_of(size: [f32; 2], xs: [f32; 2], ys: [f32; 2]) -> Area {
 }
 
 /// Lays the screen of `view` out on a picture of `size` pixels with `layout` (plain lists
-/// without one).
-pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2]) -> Placed {
+/// without one); the text's size is the layout's, grown by the text size of `theme`.
+pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2], theme: &Theme) -> Placed {
     let plain = Layout::default();
     let layout = layout.unwrap_or(&plain);
     let mut out = Placed {
@@ -292,7 +298,7 @@ pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2]) -> Plac
     if !(size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()) {
         return out;
     }
-    let caps = (layout.text_size as f32 * size[1]).max(1.0);
+    let caps = (theme.scale(layout.text_size as f32) * size[1]).max(1.0);
     out.caps = caps;
     let row_h = caps * ROW_OVER_CAPS;
     for (pane, xs) in [(Pane::Own, OWN_X), (Pane::Other, OTHER_X)] {
@@ -465,7 +471,11 @@ pub(crate) fn color32(color: [f64; 4], scale: f32) -> Color32 {
 }
 
 fn clipped(text: &str) -> String {
-    text.chars().take(MAX_CHARS).collect()
+    clipped_to(text, MAX_CHARS)
+}
+
+fn clipped_to(text: &str, cap: usize) -> String {
+    text.chars().take(cap).collect()
 }
 
 /// The text laid out on one line at capital height `caps`, at most [`MAX_CHARS`] characters.
@@ -475,8 +485,19 @@ pub(crate) fn galley_of(
     caps: f32,
     color: Color32,
 ) -> Arc<egui::Galley> {
+    galley_capped(painter, text, caps, color, MAX_CHARS)
+}
+
+/// [`galley_of`] with its own cap on the characters.
+fn galley_capped(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    cap: usize,
+) -> Arc<egui::Galley> {
     painter.layout_no_wrap(
-        clipped(text),
+        clipped_to(text, cap),
         FontId::proportional(caps * EM_OVER_CAPS),
         color,
     )
@@ -492,12 +513,24 @@ fn cut_with_ellipsis(
     color: Color32,
     max_w: f32,
 ) -> Arc<egui::Galley> {
-    let ellipsis = galley_of(painter, "\u{2026}", caps, color);
+    cut_capped(painter, text, caps, color, max_w, MAX_CHARS)
+}
+
+/// [`cut_with_ellipsis`] with its own cap on the characters.
+fn cut_capped(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+    cap: usize,
+) -> Arc<egui::Galley> {
+    let ellipsis = galley_capped(painter, "\u{2026}", caps, color, cap);
     let room = max_w - ellipsis.size().x;
     if room <= 0.0 {
-        return galley_of(painter, "", caps, color);
+        return galley_capped(painter, "", caps, color, cap);
     }
-    let whole = galley_of(painter, text, caps, color);
+    let whole = galley_capped(painter, text, caps, color, cap);
     let mut kept = String::new();
     if let Some(row) = whole.rows.first() {
         for glyph in &row.glyphs {
@@ -508,7 +541,7 @@ fn cut_with_ellipsis(
         }
     }
     kept.push('\u{2026}');
-    galley_of(painter, &kept, caps, color)
+    galley_capped(painter, &kept, caps, color, cap)
 }
 
 /// A line of text at capital height `caps`, its left edge at `x`, centred on `mid_y`; at most
@@ -521,12 +554,44 @@ pub(crate) fn text_at(
     color: Color32,
     max_w: f32,
 ) -> f32 {
+    text_capped(painter, text, (x, mid_y), caps, color, max_w, MAX_CHARS)
+}
+
+/// [`text_at`] for a sentence: [`MAX_SENTENCE_CHARS`] characters at most.
+pub(crate) fn text_sentence(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> f32 {
+    text_capped(
+        painter,
+        text,
+        (x, mid_y),
+        caps,
+        color,
+        max_w,
+        MAX_SENTENCE_CHARS,
+    )
+}
+
+fn text_capped(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+    cap: usize,
+) -> f32 {
     if max_w <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = galley_of(painter, text, caps, color);
+    let galley = galley_capped(painter, text, caps, color, cap);
     let galley = if galley.size().x > max_w {
-        cut_with_ellipsis(painter, text, caps, color, max_w)
+        cut_capped(painter, text, caps, color, max_w, cap)
     } else {
         galley
     };
@@ -567,6 +632,34 @@ pub(crate) fn text_right(
     width
 }
 
+/// [`text_right`], cut with an ellipsis when wider than `max_w` (nothing when that is too
+/// little for the ellipsis); the width drawn.
+pub(crate) fn text_right_cut(
+    painter: &egui::Painter,
+    text: &str,
+    (right, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> f32 {
+    if text.is_empty() || max_w <= 0.0 {
+        return 0.0;
+    }
+    let galley = galley_of(painter, text, caps, color);
+    let galley = if galley.size().x > max_w {
+        cut_with_ellipsis(painter, text, caps, color, max_w)
+    } else {
+        galley
+    };
+    let width = galley.size().x;
+    painter.galley(
+        Pos2::new(right - width, mid_y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    width
+}
+
 /// The label of a slot: its weapon key, its name with spaces, and the item it belongs to.
 pub fn slot_label(slot: &gamecraft_project::inventory_ui::SlotView) -> String {
     let name = slot.slot.replace('_', " ");
@@ -580,10 +673,21 @@ pub fn slot_label(slot: &gamecraft_project::inventory_ui::SlotView) -> String {
     }
 }
 
+/// A mass as the screen says it: `1.23 kg`, by key in the language `texts` gives.
+pub fn mass_text(mass_kg: f64, texts: &dyn Translate) -> String {
+    texts.text(
+        "inventory.kilograms",
+        &[(
+            "mass",
+            serde_json::Value::String(format!("{:.2}", mass_kg + 0.0)),
+        )],
+    )
+}
+
 /// What the right of an item's row says: a magazine's feel or rounds, then its mass.
-pub fn item_detail(item: &ItemView) -> String {
+pub fn item_detail(item: &ItemView, texts: &dyn Translate) -> String {
     let mut parts: Vec<String> = item_state(item).into_iter().collect();
-    parts.push(format!("{:.2} kg", item.mass_kg));
+    parts.push(mass_text(item.mass_kg, texts));
     parts.join("   ")
 }
 
@@ -595,15 +699,19 @@ fn item_state(item: &ItemView) -> Option<String> {
     }
 }
 
-/// The name an item's row says: its count of a stack, its name, and whether it is in the hands.
-pub fn item_label(item: &ItemView) -> String {
+/// The name an item's row says: its count of a stack, its name, and whether it is in the hands,
+/// in the language `texts` gives.
+pub fn item_label(item: &ItemView, texts: &dyn Translate) -> String {
     let mut out = String::new();
     if item.count > 1 {
-        out.push_str(&format!("{} x ", item.count));
+        out.push_str(&texts.text(
+            "inventory.times",
+            &[("count", serde_json::Value::from(item.count))],
+        ));
     }
     out.push_str(&item.name);
     if item.held {
-        out.push_str("  (in hands)");
+        out.push_str(&texts.text("inventory.in_hands", &[]));
     }
     out
 }
@@ -633,23 +741,27 @@ fn find_slot<'a>(
 /// Paints the screen of `frame` on `painter`, over a picture of `size` pixels, as [`place`]
 /// lays it out. `image` gives the egui texture and pixel size of a pack image (the host loaded
 /// the ones of [`InventoryFrame::images`] before); the sentences of what could not be drawn
-/// come back (a pane's background; an item without its icon gets a plain square).
+/// come back (a pane's background; an item without its icon gets a plain square). The engine's
+/// own words are by key in the language `texts` gives, the text's size and the menus' chrome
+/// come from `theme`.
 pub fn paint(
     painter: &egui::Painter,
     frame: &InventoryFrame,
     size: [f32; 2],
     image: &mut ImageLookup,
+    theme: &Theme,
+    texts: &dyn Translate,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let layout = frame.layout();
-    let placed = place(&frame.view, frame.layout.as_deref(), size);
+    let placed = place(&frame.view, frame.layout.as_deref(), size, theme);
     if placed.panes.is_empty() {
         return problems;
     }
     let colors = &layout.colors;
     let caps = placed.caps;
-    let text = color32(colors.text, 1.0);
-    let dim = color32(colors.dim, 1.0);
+    let text = color32(theme.chrome(Chrome::Text, colors.text), 1.0);
+    let dim = color32(theme.chrome(Chrome::Dim, colors.dim), 1.0);
     let highlight = color32(colors.highlight, 1.0);
     let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]));
     // The world dims behind the screen.
@@ -676,7 +788,7 @@ pub fn paint(
         let view = frame.view.pane(*pane);
         let title = match (*pane, view.kind) {
             (Pane::Own, _) => view.title.clone(),
-            (Pane::Other, PaneKind::Ground) => "Ground within reach".to_string(),
+            (Pane::Other, PaneKind::Ground) => texts.text("inventory.ground", &[]),
             (Pane::Other, PaneKind::Container) => view.title.clone(),
         };
         let title_mid = whole.y + (content.y - whole.y) * 0.5;
@@ -691,7 +803,7 @@ pub fn paint(
         text_right(
             painter,
             // `+ 0.0` turns a sum of nothing (-0.0) into 0.
-            &format!("{:.2} kg", view.mass_kg + 0.0),
+            &mass_text(view.mass_kg, texts),
             (whole.x + whole.w - caps, title_mid),
             caps,
             dim,
@@ -704,13 +816,14 @@ pub fn paint(
             Stroke::new(1.0, dim),
         );
         if *pane == Pane::Other && view.ground.is_empty() && view.slots.is_empty() {
+            let emptiness = if view.kind == PaneKind::Ground {
+                texts.text("inventory.nothing_within_reach", &[])
+            } else {
+                texts.text("inventory.empty", &[])
+            };
             text_at(
                 painter,
-                if view.kind == PaneKind::Ground {
-                    "Nothing within reach"
-                } else {
-                    "Empty"
-                },
+                &emptiness,
                 (content.x + caps, content.y + caps * ROW_OVER_CAPS * 0.5),
                 caps,
                 dim,
@@ -733,7 +846,7 @@ pub fn paint(
             ),
             StrokeKind::Inside,
         );
-        // The slot's name just above its box, and "empty" in it while it is.
+        // The slot's name just above its box, and its emptiness in it while it is empty.
         let slot = find_slot(&frame.view, &b.target);
         let label = slot.map_or(b.target.slot.replace('_', " "), slot_label);
         text_at(
@@ -747,7 +860,7 @@ pub fn paint(
         if slot.is_none_or(|s| s.items.is_empty()) {
             text_at(
                 painter,
-                "empty",
+                &texts.text("inventory.slot_empty", &[]),
                 (b.area.x + caps * 0.4, b.area.y + b.area.h * 0.5),
                 caps * 0.8,
                 dim,
@@ -779,7 +892,7 @@ pub fn paint(
                     // The row's state at its right, once: "empty" for a slot without items,
                     // else how full it is where it has a limit. The label keeps clear of it.
                     let state = if slot.items.is_empty() {
-                        "empty".to_owned()
+                        texts.text("inventory.slot_empty", &[]).to_owned()
                     } else if let Some(max) = slot.max_count {
                         format!("{}/{}", slot.items.len(), max)
                     } else {
@@ -845,9 +958,9 @@ pub fn paint(
                         <= room
                 };
                 let detail = [
-                    item_detail(shown),
+                    item_detail(shown, texts),
                     item_state(shown).unwrap_or_default(),
-                    format!("{:.2} kg", shown.mass_kg),
+                    mass_text(shown.mass_kg, texts),
                 ]
                 .into_iter()
                 .find(|t| !t.is_empty() && fits(t))
@@ -855,7 +968,7 @@ pub fn paint(
                 let used = text_right(painter, &detail, (right, mid), caps * 0.8, dim);
                 text_at(
                     painter,
-                    &item_label(shown),
+                    &item_label(shown, texts),
                     (name_x, mid),
                     caps,
                     if dragged { dim } else { text },
@@ -865,7 +978,7 @@ pub fn paint(
             RowKind::More(n) => {
                 text_at(
                     painter,
-                    &format!("+{n} more"),
+                    &texts.text("inventory.more", &[("count", serde_json::Value::from(*n))]),
                     (x, mid),
                     caps * 0.85,
                     dim,
@@ -890,13 +1003,22 @@ pub fn paint(
             color32(colors.progress, 1.0),
         );
         let to = match (&moving.to_slot, moving.kind.as_str()) {
-            (_, "drop") => "to the ground".to_string(),
-            (Some(slot), _) => format!("to {}", slot.replace('_', " ")),
+            (_, "drop") => texts.text("inventory.to_ground", &[]),
+            (Some(slot), _) => texts.text(
+                "inventory.to_slot",
+                &[("slot", serde_json::Value::String(slot.replace('_', " ")))],
+            ),
             (None, _) => String::new(),
         };
         text_at(
             painter,
-            &format!("Moving {} {to}", moving.item.name),
+            &texts.text(
+                "inventory.moving",
+                &[
+                    ("item", serde_json::Value::String(moving.item.name.clone())),
+                    ("to", serde_json::Value::String(to)),
+                ],
+            ),
             (area.x + caps * 0.5, mid),
             caps * 0.9,
             text,
@@ -907,9 +1029,9 @@ pub fn paint(
     if let Some(refusal) = &frame.view.refusal {
         let r = placed.refusal;
         let color = color32(colors.refusal, 1.0);
-        let whole = galley_of(painter, &refusal.text, caps, color);
+        let whole = galley_capped(painter, &refusal.text, caps, color, MAX_SENTENCE_CHARS);
         let galley = if whole.size().x > r.w {
-            cut_with_ellipsis(painter, &refusal.text, caps, color, r.w)
+            cut_capped(painter, &refusal.text, caps, color, r.w, MAX_SENTENCE_CHARS)
         } else {
             whole
         };
@@ -1037,7 +1159,14 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| {
             let painter = ui.painter().clone();
-            let _ = paint(&painter, frame, size, &mut |_| None);
+            let _ = paint(
+                &painter,
+                frame,
+                size,
+                &mut |_| None,
+                &Theme::default(),
+                &gamecraft_project::locale::CatalogTexts::default(),
+            );
         });
         output.textures_delta.clear();
         output
@@ -1060,7 +1189,7 @@ mod tests {
     #[test]
     fn plain_lists_place_every_slot_and_item_and_hit_them() {
         let v = view();
-        let placed = place(&v, None, [1280.0, 720.0]);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
         assert_eq!(placed.panes.len(), 2);
         assert!(placed.boxes.is_empty());
         // 3 slot rows + 3 item rows in the own pane, 1 item row on the ground.
@@ -1092,7 +1221,7 @@ mod tests {
             },
             ..Layout::default()
         };
-        let placed = place(&v, Some(&layout), [1280.0, 720.0]);
+        let placed = place(&v, Some(&layout), [1280.0, 720.0], &Theme::default());
         assert_eq!(placed.boxes.len(), 1);
         let b = placed.boxes[0].area;
         let content = placed.pane_area(Pane::Own).unwrap();
@@ -1113,7 +1242,7 @@ mod tests {
     fn too_many_rows_end_in_a_count_and_nothing_overflows() {
         let mut v = view();
         v.other.ground = (0..200).map(|i| item(100 + i, "Thing")).collect();
-        let placed = place(&v, None, [640.0, 360.0]);
+        let placed = place(&v, None, [640.0, 360.0], &Theme::default());
         let content = placed.pane_area(Pane::Other).unwrap();
         let other: Vec<&Row> = placed
             .rows
@@ -1134,7 +1263,7 @@ mod tests {
         let mut v = view();
         v.other.ground = (0..200).map(|i| item(100 + i, "Thing")).collect();
         v.scroll.other = 5;
-        let placed = place(&v, None, [640.0, 360.0]);
+        let placed = place(&v, None, [640.0, 360.0], &Theme::default());
         let list = placed.list(Pane::Other).unwrap();
         assert_eq!((list.first, list.total), (5, 200));
         assert!(list.fits > 1 && list.fits < 200, "{list:?}");
@@ -1171,7 +1300,7 @@ mod tests {
         let mut v = view();
         v.other.ground = (0..30).map(|i| item(100 + i, "Thing")).collect();
         v.scroll.other = 29;
-        let placed = place(&v, None, [1280.0, 720.0]);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
         let other: Vec<&Row> = placed
             .rows
             .iter()
@@ -1181,7 +1310,7 @@ mod tests {
         assert!(matches!(other[0].kind, RowKind::Item { item: 129, .. }));
         // A scroll past the end draws the list's last rows.
         v.scroll.other = 500;
-        let placed = place(&v, None, [1280.0, 720.0]);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
         let other: Vec<&Row> = placed
             .rows
             .iter()
@@ -1205,7 +1334,7 @@ mod tests {
             dragging: None,
         };
         let size = [300.0, 200.0];
-        let placed = place(&frame.view, None, size);
+        let placed = place(&frame.view, None, size, &Theme::default());
         let row = placed.item_area(20).unwrap();
         let texts = painted_texts(&frame, size);
         let drawn: Vec<&(String, f32, f32)> = texts
@@ -1258,7 +1387,7 @@ mod tests {
             dragging: None,
         };
         let size = [640.0, 360.0];
-        let placed = place(&frame.view, None, size);
+        let placed = place(&frame.view, None, size, &Theme::default());
         let row = placed.slot_area(1, &long).unwrap();
         let texts = painted_texts(&frame, size);
         // "empty" is drawn once in the whole screen here (the other empty slot is `hands`).
@@ -1285,7 +1414,7 @@ mod tests {
 
     #[test]
     fn a_picture_without_size_places_nothing() {
-        let placed = place(&view(), None, [0.0, f32::NAN]);
+        let placed = place(&view(), None, [0.0, f32::NAN], &Theme::default());
         assert!(placed.panes.is_empty() && placed.rows.is_empty());
     }
 }

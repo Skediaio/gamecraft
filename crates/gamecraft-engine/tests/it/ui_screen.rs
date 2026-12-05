@@ -14,6 +14,7 @@ use crate::common;
 use crate::transfer::{id_of, item_of, loot_world, pickup_order_wearing};
 
 use gamecraft_engine::{CommandError, Session};
+use gamecraft_project::hud::Words;
 use gamecraft_project::inventory_ui::{Layout, Pane, ScreenOp, SlotTarget};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -42,8 +43,11 @@ fn looting() -> Session {
 fn layout() -> Arc<Layout> {
     Arc::new(Layout {
         reasons: [
-            ("not_accepted".to_string(), "Does not fit".to_string()),
-            ("full_count".to_string(), "No room".to_string()),
+            (
+                "not_accepted".to_string(),
+                Words::Literal("Does not fit".into()),
+            ),
+            ("full_count".to_string(), Words::Literal("No room".into())),
         ]
         .into(),
         ..Layout::default()

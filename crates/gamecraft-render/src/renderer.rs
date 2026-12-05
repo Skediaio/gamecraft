@@ -8,13 +8,14 @@ use crate::camera::{self, Planes};
 use crate::culling;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
+use crate::foot_ik::FootGround;
 use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::hold::{self, HeldPose, HoldKit};
 use crate::keyframes;
 use crate::light;
-use crate::locomotion::LocomotionState;
+use crate::locomotion::{LocomotionReport, LocomotionState};
 use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::marks;
 use crate::mesh::{self, MeshData};
@@ -38,6 +39,7 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
+use gamecraft_project::locale::Translate;
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::Emissive;
@@ -50,6 +52,7 @@ use glam::{Mat4, Vec3};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
@@ -1936,6 +1939,11 @@ pub struct WorldRenderer {
     inventory: Option<crate::inventory::InventoryFrame>,
     /// The pause menu, drawn over everything while it is open ([`WorldRenderer::set_pause`]).
     pause: Option<crate::pause::PauseFrame>,
+    /// The palette and the text size of the interface ([`WorldRenderer::set_ui`]).
+    theme: crate::theme::Theme,
+    /// How the engine's own words of the screens become text, in the language in use
+    /// ([`WorldRenderer::set_ui`]).
+    texts: Arc<dyn Translate + Send + Sync>,
     /// The interface layer: egui's context and painters and the pack images it shows.
     ui: crate::ui::Ui,
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
@@ -2071,6 +2079,8 @@ pub struct WorldRenderer {
     setup_problems: Vec<String>,
     /// What the simulation has of the characters' bodies, by entity ([`Self::set_bodies`]).
     bodies: BTreeMap<EntityId, BodyMotion>,
+    /// The ground under the characters' feet, by entity ([`Self::set_feet_ground`]).
+    feet_ground: BTreeMap<EntityId, FootGround>,
     /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
     /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
     raised: BTreeMap<EntityId, f32>,
@@ -2583,6 +2593,8 @@ impl WorldRenderer {
             ui: crate::ui::Ui::new(),
             inventory: None,
             pause: None,
+            theme: crate::theme::Theme::default(),
+            texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
             map: None,
             map_problems: Vec::new(),
@@ -2638,6 +2650,7 @@ impl WorldRenderer {
             problems: setup_problems.clone(),
             setup_problems,
             bodies: BTreeMap::new(),
+            feet_ground: BTreeMap::new(),
             raised: BTreeMap::new(),
             reloads: BTreeMap::new(),
             downs: BTreeMap::new(),
@@ -2860,6 +2873,20 @@ impl WorldRenderer {
         self.pause = frame;
     }
 
+    /// How the interface looks and speaks beyond the packs, from now on: the colour palette
+    /// and the text size (`theme`, the player's settings, `docs/design/locale.md`) and the
+    /// language the engine's own words of the screens are read in (`texts`: the session's
+    /// catalog and language, [`gamecraft_engine::Session::catalog_texts`]).
+    pub fn set_ui(&mut self, theme: crate::theme::Theme, texts: Arc<dyn Translate + Send + Sync>) {
+        self.theme = theme;
+        self.texts = texts;
+    }
+
+    /// The palette and the text size in use.
+    pub fn theme(&self) -> &crate::theme::Theme {
+        &self.theme
+    }
+
     /// The egui textures of `paths` that the files handed over have, by path.
     fn ui_images(&mut self, paths: Vec<String>) -> BTreeMap<String, (egui::TextureId, [f32; 2])> {
         let mut found = BTreeMap::new();
@@ -2948,6 +2975,7 @@ impl WorldRenderer {
             quads.extend(crate::hud::effect_quads(
                 frame,
                 [f64::from(width.max(1)), f64::from(height.max(1))],
+                &self.theme,
             ));
         }
         let (map_quads, map_problems) = self.map_on(width, height);
@@ -2967,9 +2995,16 @@ impl WorldRenderer {
         if self.map.is_some() {
             return None;
         }
+        let theme = self.theme;
+        let texts = self.texts.clone();
         if let Some(menu) = self.pause.clone() {
             let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
-                crate::pause::paint(painter, &menu, [width.max(1) as f32, height.max(1) as f32]);
+                crate::pause::paint(
+                    painter,
+                    &menu,
+                    [width.max(1) as f32, height.max(1) as f32],
+                    &theme,
+                );
             });
             return Some((built, Vec::new()));
         }
@@ -2982,6 +3017,8 @@ impl WorldRenderer {
                     &screen,
                     [width.max(1) as f32, height.max(1) as f32],
                     &mut |path| found.get(path).copied(),
+                    &theme,
+                    texts.as_ref(),
                 );
             });
             return Some((built, problems));
@@ -2998,6 +3035,7 @@ impl WorldRenderer {
                 &frame,
                 [width.max(1) as f32, height.max(1) as f32],
                 &mut |path| found.get(path).copied(),
+                &theme,
             );
         });
         Some((built, problems))
@@ -3626,7 +3664,10 @@ impl WorldRenderer {
     /// A path with `..` in it is resolved first (`models/../textures/x.png` is
     /// `textures/x.png`). A model whose file this replaces, or that refers to it, is read and
     /// uploaded again at the next [`WorldRenderer::sync`]. The host reads the files (the CLI
-    /// and the window from the open project, the browser by fetching them).
+    /// and the window from the open project, the browser by fetching them). A state machine
+    /// graph of the open project is handed over the same way, by its path in a pack
+    /// (`graphs/<id>.json`, `docs/design/state-machines.md`): a model whose
+    /// `asset.extras.gamecraft.locomotion_graph` names it runs its locomotion on it.
     pub fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let plain = resolve_uri("", path).unwrap_or_else(|_| path.to_string());
         let path = plain.as_str();
@@ -4111,6 +4152,22 @@ impl WorldRenderer {
         self.bodies = bodies;
     }
 
+    /// The ground under the characters' feet for the frames and pictures to come
+    /// ([`FootGround`]), by entity: for each leg of the skeleton's roles, the height of the
+    /// ground over the entity's position and its normal in world axes, as the host finds it
+    /// under where each foot stood in the picture before ([`Self::character_feet`]) with the
+    /// engine's queries (`query.ground_height`, a ray down through the terrain and the
+    /// solids); `None` where it found none. From the next frame on, a character that stands
+    /// on the ground has each foot moved onto that ground by the two-bone solver, its foot
+    /// turned to the normal and its pelvis lowered as far as the lowest foot asks
+    /// (`docs/design/animation.md`, *Feet on uneven ground*); what was done is in the
+    /// pose's report. A character the map leaves out, a prone or an airborne one keeps its
+    /// clip as it is. The renderer never queries the simulation itself. Replaces what was
+    /// set; nothing is set at first, and nothing of it is kept in a document or hashed.
+    pub fn set_feet_ground(&mut self, feet: BTreeMap<EntityId, FootGround>) {
+        self.feet_ground = feet;
+    }
+
     /// The parts each launcher's model holds at a state, by entity
     /// (`docs/design/clips.md`, *Held parts*): from the next frame on, a part is drawn at
     /// the last pose of its state's clip, over what a play or a kick put. Replaces what was
@@ -4235,6 +4292,72 @@ impl WorldRenderer {
         self.built.characters.iter().find_map(|g| g.last_of(entity))
     }
 
+    /// Poses the characters for a picture at `request`'s time without drawing anything
+    /// (native only): the bodies are skinned as [`Self::render`] skins them before it draws,
+    /// so that a host can ask where their feet stood ([`Self::character_feet`]) and find the
+    /// ground under them ([`Self::set_feet_ground`]) before the picture is drawn. A picture
+    /// requested afterwards at the same `time_s` poses them as this did, no time passing
+    /// between the two, and puts the feet on that ground. Nothing of the scene changes: call
+    /// it after [`Self::sync`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pose_picture(&mut self, request: &PictureRequest) -> Result<(), RenderError> {
+        request.validate()?;
+        let aspect = f64::from(request.width) / f64::from(request.height);
+        let (_, _, eye) = self.aim(
+            &request.camera,
+            aspect,
+            request.time_s,
+            1.0,
+            vc::Quality::HIGH.cascades,
+        );
+        let bone_frames = self.skin(request.time_s, eye, 1.0);
+        self.restore_bone_frames(bone_frames);
+        Ok(())
+    }
+
+    /// Where the feet of the character `entity` stood in the last frame or picture, in world
+    /// axes: the ankle of each leg in the order of its skeleton's roles
+    /// ([`pose::Roles::legs`], a canonical body's left first), as the body was drawn. For
+    /// the host to find the ground under them ([`Self::set_feet_ground`]). `None` before the
+    /// first frame or picture, for a character whose model is not posed, or one that lies
+    /// down (its feet are wherever it fell).
+    pub fn character_feet(&self, entity: EntityId) -> Option<Vec<Vec3>> {
+        let group = self
+            .built
+            .characters
+            .iter()
+            .find(|g| g.ids.contains(&entity))?;
+        let at = group.ids.iter().position(|&id| id == entity)?;
+        let (fit, globals) = group.posed.get(at)?.as_ref()?;
+        let rig = group
+            .model
+            .and_then(|i| self.built.models.get(i))
+            .and_then(|r| self.models.get(&r.asset))
+            .and_then(|m| m.as_ref().ok())
+            .and_then(|m| m.rig.as_ref())?;
+        let e = self.last_world.as_ref()?.entity(entity)?;
+        if e.is_down() || !e.orientation().is_upright() {
+            return None;
+        }
+        let own = character_pose(e, group.body);
+        Some(
+            rig.skeleton
+                .roles
+                .legs
+                .iter()
+                .map(|leg| {
+                    let j = rig
+                        .skeleton
+                        .joints
+                        .get(leg.foot)
+                        .map(|j| j.node)
+                        .unwrap_or(0);
+                    (own * fit * crate::pose::matrix(globals, j)).transform_point3(Vec3::ZERO)
+                })
+                .collect(),
+        )
+    }
+
     /// The level of detail the last frame or picture drew the skinned body of the character
     /// `entity` at, finest 0 ([`crate::skinned_lod`]): `None` when its own model is not drawn
     /// by a skinned item, or before the first frame.
@@ -4249,6 +4372,22 @@ impl WorldRenderer {
                 .zip(&g.mounts)
                 .position(|(&id, mount)| id == entity && mount.is_own())?;
             g.skin_levels.get(g.listed_at(at)?).copied()
+        })
+    }
+
+    /// What the last frame or picture played for the locomotion of the character `entity`
+    /// ([`crate::locomotion`]): the graph, the states still playing with their shares and
+    /// clocks, and the parameters it was fed, for `graph.state`. `None` when its model is not
+    /// posed by a locomotion graph, or before the first frame.
+    pub fn locomotion_of(&self, entity: EntityId) -> Option<LocomotionReport> {
+        self.built.characters.iter().find_map(|g| {
+            let at = g.ids.iter().position(|id| *id == entity)?;
+            let row = g.model.and_then(|i| self.built.models.get(i))?;
+            let Some(Ok(model)) = self.models.get(&row.asset) else {
+                return None;
+            };
+            let set = model.rig.as_ref()?.locomotion.as_ref()?;
+            g.locomotion.get(at)?.report(set)
         })
     }
 
@@ -4282,6 +4421,7 @@ impl WorldRenderer {
             built,
             models,
             bodies,
+            feet_ground,
             hands,
             hidden,
             raised,
@@ -4333,6 +4473,19 @@ impl WorldRenderer {
                     (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
+                // The feet on the ground the host found under them ([`Self::set_feet_ground`]),
+                // before anything is held: the weapon's place is taken from the fit as it ends.
+                if let Some(ground) = feet_ground.get(id)
+                    && let Some(e) = world.and_then(|w| w.entity(*id))
+                    && !e.is_down()
+                    && e.orientation().is_upright()
+                {
+                    rig.skeleton.feet_on(
+                        &mut drawn,
+                        &ground.in_axes_of(e.orientation().yaw_deg),
+                        &motion,
+                    );
+                }
                 // A character that holds a weapon in its right hand holds it (not one that is
                 // down): at the hip, or at the shoulder while its input aims, tilted while it
                 // reloads and low while its weapon is down. The one the first person is seen
@@ -7657,7 +7810,7 @@ fn read_model(
     if joint_map.is_some() {
         used.borrow_mut().push(map_path);
     }
-    let data = model::parse_mapped(
+    let data = model::parse_with_graphs(
         bytes,
         &|f: &str| {
             // A URI is against the model's folder; a texture of the store is `../textures/...`.
@@ -7682,6 +7835,17 @@ fn read_model(
         hidden,
         parts,
         joint_map.map(Vec::as_slice),
+        // A state machine graph the model names (`asset.extras.gamecraft.locomotion_graph`),
+        // handed over by its path in a pack: one the model is read from, so a new version of
+        // it reads the model again. Not handed is no error here: the parse says it.
+        &|id: &str| {
+            let key = gamecraft_project::graphs::graph_path(id);
+            let found = files.get(&key).cloned();
+            if found.is_some() {
+                used.borrow_mut().push(key);
+            }
+            found
+        },
     );
     let data = match data {
         Ok(data) => data,

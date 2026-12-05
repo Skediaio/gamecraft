@@ -1,17 +1,20 @@
-//! Characters that steer over the mesh give way to one another (`docs/design/navigation.md`,
+//! Characters that walk over the mesh give way to one another (`docs/design/navigation.md`,
 //! *Local avoidance*). Deterministic: the characters are looked at in id order, with `f64`
 //! `+`, `-`, `*`, `/` and `sqrt` only.
 //!
-//! Who avoids whom. A character **steers** this tick when its behaviour walks a way towards
-//! what moves with `path: "nav"` ([`crate::steer`]): closing on an enemy, going to a last
-//! known position, walking back to its route or post. Only such characters avoid; everything
-//! else (a patrol on its route, a guard at its post, a character an agent drives, a fighter
-//! standing to fire) walks exactly as before, and is never moved by this: a world where
-//! nobody steers hashes as it did.
+//! Who avoids whom. A character **walks the mesh** this tick when its behaviour, with
+//! `path: "nav"`, moves over the navigation mesh: a patrol following the corners of its
+//! route ([`crate::walk`]), or one that steers towards what moves ([`crate::steer`]):
+//! closing on an enemy, going to a last known position, walking back to its route or post.
+//! Only such characters avoid; everything else (a guard at its post, a character an agent or
+//! a player drives, a fighter standing to fire, a character crossing a link, committed to
+//! it) walks exactly as its input says, is never moved by this, and is avoided: the player's
+//! character never moves because of it, and nobody walks through it. A world where nobody
+//! walks the mesh hashes as it did.
 //!
 //! Between two characters whose discs conflict, one has the **right of way**: one that does
-//! not steer always does, and of two that steer the one with the lower id. The other gives
-//! way. The enemy a fighter closes on is never given way to: it is where the fighter is
+//! not walk the mesh always does, and of two that do the one with the lower id. The other
+//! gives way. The enemy a fighter closes on is never given way to: it is where the fighter is
 //! going, and the fighter stops at its range.
 //!
 //! 1. **Look ahead.** For each character with the right of way within the horizon
@@ -43,9 +46,9 @@ use gamecraft_world::{EntityId, World};
 use crate::motion::wanted_velocity;
 use crate::{Body, DT, Input};
 
-/// How far ahead, seconds, a character that steers foresees a conflict with another.
+/// How far ahead, seconds, a character that walks the mesh foresees a conflict with another.
 pub const AVOID_HORIZON_S: f64 = 1.5;
-/// The free gap, metres, a character that steers keeps between its disc and another's.
+/// The free gap, metres, a character that walks the mesh keeps between its disc and another's.
 pub const AVOID_CLEARANCE_M: f64 = 0.2;
 
 /// Another character on the ground plane: its disc where it is and where it is about to
@@ -76,13 +79,14 @@ struct Mover {
     /// The horizontal velocity its input asks for this tick, before anyone gives way.
     vx: f64,
     vz: f64,
-    /// Whether it steers this tick and so gives way.
+    /// Whether it walks the mesh this tick and so gives way.
     avoids: bool,
-    /// The enemy it closes on, when it steers towards one: not given way to.
+    /// The enemy it closes on, when it walks towards one: not given way to.
     closes_on: Option<EntityId>,
 }
 
-/// The characters of the running world this tick, with the course each steering one walks.
+/// The characters of the running world this tick, with the course each one that gives way
+/// walks.
 pub(crate) struct Crowd {
     movers: Vec<Mover>,
     /// The course (a unit vector on the ground plane) of each character that gives way.
@@ -126,7 +130,7 @@ fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
     for other in movers {
         if other.id == me.id || (other.avoids && other.id > me.id) || me.closes_on == Some(other.id)
         {
-            // Itself, a steering character that gives way to this one, and the enemy it
+            // Itself, a character walking the mesh that gives way to this one, and the enemy it
             // closes on.
             continue;
         }
@@ -179,18 +183,18 @@ fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
 
 impl Crowd {
     /// The characters of the running world this tick, in id order, and the course of each
-    /// that steers (in `steering`: the behaviours that walk a way towards what moves, with
-    /// the enemy they close on, see the crate docs). `None` when nobody steers: nothing gives
-    /// way and nothing is pushed.
+    /// that gives way (in `giving_way`: the behaviours that walk the mesh, with the enemy
+    /// they close on, see the crate docs). `None` when nobody does: nothing gives way and
+    /// nothing is pushed.
     pub(crate) fn gather(
         world: &World,
         bodies: &BTreeMap<EntityId, Body>,
         inputs: &BTreeMap<EntityId, Input>,
         characters: &[EntityId],
-        steering: &BTreeMap<EntityId, Option<EntityId>>,
+        giving_way: &BTreeMap<EntityId, Option<EntityId>>,
         loads: &BTreeMap<EntityId, gamecraft_world::LoadFactors>,
     ) -> Option<Crowd> {
-        if steering.is_empty() {
+        if giving_way.is_empty() {
             return None;
         }
         let mut movers = Vec::with_capacity(characters.len());
@@ -236,8 +240,8 @@ impl Crowd {
                 },
                 vx,
                 vz,
-                avoids: steering.contains_key(&id),
-                closes_on: steering.get(&id).copied().flatten(),
+                avoids: giving_way.contains_key(&id),
+                closes_on: giving_way.get(&id).copied().flatten(),
             });
         }
         let mut courses = BTreeMap::new();
@@ -257,7 +261,7 @@ impl Crowd {
         self.courses.get(&id).copied()
     }
 
-    /// The characters with the right of way over the steering character `id` whose disc,
+    /// The characters with the right of way over the character `id` that gives way whose disc,
     /// with its feet at `feet` and its collider `top` tall, can meet theirs where they are
     /// and where they are about to step, in id order.
     pub(crate) fn right_of_way(&self, id: EntityId, feet: f64, top: f64) -> Vec<Disc> {
@@ -334,7 +338,7 @@ mod tests {
         ];
         let (dx, dz) = course(&movers[1], &movers).unwrap();
         assert!(dx < 0.0 && dz < 0.0, "bent to its left: {dx} {dz}");
-        // One that steers too but has the higher id gives way to this one: nothing to do.
+        // One that walks the mesh too but has the higher id gives way to this one: nothing to do.
         let movers = [
             mover(1, [0.0, 0.0], [0.0, -1.6], true),
             mover(2, [0.0, -2.0], [0.0, 1.6], true),
@@ -345,7 +349,7 @@ mod tests {
     #[test]
     fn a_character_that_cannot_clear_in_time_stops_and_steps_aside() {
         // A metre apart, closing at 10 m/s: a tenth of a second, and 0.8 m to gain: the one
-        // that steers stops and steps aside at its speed, to its right.
+        // that gives way stops and steps aside at its speed, to its right.
         let movers = [
             mover(1, [0.0, -1.0], [0.0, 5.0], false),
             mover(2, [0.0, 0.0], [0.0, -5.0], true),

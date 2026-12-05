@@ -23,8 +23,8 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built on branches not yet merged; then M4's queries (with collision layers), joints and
-   vehicles.
+   built on branches not yet merged; then M4's joints and vehicles (its queries and collision
+   layers are done).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
@@ -44,15 +44,14 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 4 done | characters and bodies (5), queries (6), joints (7), vehicles (8), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 6 done | joints (7), vehicles (8), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
-| M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
+| M6 Characters and animation | skinning, poses, clips and the feet on the ground built | the weapon's states and slots, models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
 | M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done | menus as data (pause, settings, key bindings), interface from scripts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
 | M11 Mods and distribution | format versions, a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | version keys of the other readers, a Windows build on a runner with its linker, an export of every example in the release workflow, the browser place |
-
 ### Found by comparing with other engines (2026-12-04)
 
 A comparison of GameCraft with general engines (about 80 features scored must, should or later)
@@ -75,7 +74,12 @@ found these gaps, now part of the milestones named:
   `view.render`, including optional overlays for raycasts and navigation paths
   ([design](design/debug-draw.md)).
 - **State machines as data**: an animation graph (M6) and behaviours as states and transitions
-  (M7), both in pack files.
+  (M7), both in pack files. **Step 1 done 2026-12-04:** a state machine format and a
+  deterministic evaluator in `gamecraft-world`, the locomotion graph in it (a picture to the
+  bit with the code graph's), a pack's `graphs/<id>.json` layered by id, a model naming its
+  graph, `graph.list`, `graph.get`, `graph.check` and the host's `graph.state`
+  (`design/state-machines.md`). Open: step 2, the behaviours (M7) on the same format, and a
+  window answering `graph.state`.
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,
@@ -83,8 +87,9 @@ found these gaps, now part of the milestones named:
   the buses through Web Audio and its native mixer, and the pause menu has the player's own
   volumes (`audio.player.set`), kept in the player's settings
   (`decisions.md`, *Music is not simulation state*; `design/sound.md`, *Music and the mixer*).
-- **Localisation and accessibility** (M10): text by key in language files, a font size and
-  colour-blind palettes for the HUD and the menus.
+- ~~**Localisation and accessibility** (M10)~~: done 2026-12-04. Text by key in language
+  files, a text size, colour-blind palettes and reduced motion for the HUD and the menus
+  ([design](design/locale.md)).
 - **Exports** (M11): **done 2026-12-04** as `cargo xtask export --project <dir> --world <id>
   --target <web|linux|windows> --out <dir>` (`releasing.md`, *Exporting a game*): one checked
   bundle (a marker that names the game, the credits, only the files the world uses), wrapped
@@ -780,7 +785,17 @@ bodies, climb tilted boxes and ride their supports. Kinematic capsules contact b
 100 kg, and a blocked step can apply a bounded push. The command tests cover climbing a ramp,
 riding a crate, pushing 20 kg and stopping against 2000 kg, with journal replay. The
 `character-body-lanes` scenario checks a one-metre crate's footing and compares checkpoints
-natively and in wasm. Next are queries (including rigid-collider raycasts) and joints.
+natively and in wasm.
+
+Step 6, the queries and the collision layers, is done (2026-12-04). `physics.set` gives a world
+up to 16 collision layers; a `collision` component puts an entity on one and names those it
+collides with, and two colliders meet only when each lets the other through (bodies, solids,
+the terrain, a character's capsule and a walking character's circle alike). While a simulation
+runs, `query.raycast` meets the rigid bodies and the characters, `query.shape_cast` sweeps a
+box, a sphere or a capsule, `query.overlap` lists what a placed shape overlaps, and
+`query.contacts` says what touches a body; each takes `layers` except the last. A body with
+`events: true` raises a `hit` event when a contact begins. In a world nothing moves in the
+queries answer from the document's own shapes. No pinned hash moved. Next are joints.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
@@ -940,8 +955,11 @@ vests, uniforms) is modelled against that body and skinned to the same joints, s
 any pose the body takes. Then the locomotion graph (`design/animation.md`, *Clips by name and
 the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
 blends over eight directions, a crossfade between states, the playback rate from the clip's
-declared speed, and the posture of the stance pose on top (merged 2026-11-30). **Drawn since
-2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
+declared speed, and the posture of the stance pose on top (merged 2026-11-30). **The graph is
+data since 2026-12-04** (`design/state-machines.md`): the engine's own locomotion graph is a
+state machine document, run by a deterministic evaluator, replaced or extended by a pack's
+`graphs/<id>.json` and named by a model; the picture is the old code path's to the bit.
+**Drawn since 2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
 playable cut): a skinned mesh is uploaded with its joints and weights and drawn by a skinned
 item; the stance roles are filled by the canonical names (or a skin's name map); the window and
 `view.render` hand the simulation's body of each character over as plain numbers; the renderer
@@ -950,14 +968,24 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 `walk`, `run`, `crouch_idle`, `crouch_walk`; `tools/characters/README.md`), so a character in it
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
-follow their joint (the palette remap by name is ready), the hidden-under-layer rules, foot
-IK, retargeted mocap for the clips, and `anim.*`.
+follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
+feet on uneven ground, retargeted mocap for the clips, and `anim.*`.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
 wearer's palette, rigid gear on its socket, layers, `hides`, `covers`, variants,
 `first_person`; a soldier holds his weapon by its grip, low and aimed in every stance, the
 support hand on `socket_handguard`. Left of this paragraph: (b), (c), (d).
+
+**Done 2026-12-04: the feet on uneven ground** (`design/animation.md`, *Feet on uneven
+ground*; `feat/foot-ik`): after the stance pose or the locomotion clip, each foot is moved onto
+the ground the host hands over as data (the window casts a ray down under the feet of the
+picture before every frame; `view.render` poses the bodies once, casts the same rays and draws
+the picture at the same instant): the ankle to the ground's height keeping the clip's own lift,
+the foot turned to its normal by at most 30 degrees, the pelvis lowered by the larger drop, the
+leg solved by two bones and never stretched; the correction fades out for a foot in its swing,
+in the air and prone, and is nothing on level ground, to the bit. The stills of the mannequin
+on a slope and on a step, before and after, are the evidence.
 
 **Done 2026-12-04: the first-person body** (asked for by the sandbox game, requests 47 and
 53; `design/held-weapon.md`, *The body in the first person*): the character the view looks
@@ -1224,6 +1252,23 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   **Open:** pack fonts (egui's default font is used), scrolling a long slot (the rest is
   counted, "+N more"), egui-winit (the window feeds the screen through its own pointer path,
   `design/ui.md`), a split of a stack on the screen.
+- ~~**Localisation and accessibility**~~: done 2026-12-04 (`design/locale.md`). A pack gives
+  `lang/<bcp47>.json`: a flat map from a key to its text, with named placeholders and a plural
+  form (a small ICU-like subset, the categories of CLDR); the engine ships its own strings as
+  `en` and `nl-BE`; later packs override earlier keys and the engine is the lowest layer. A HUD
+  profile's words, a layout's refusals and `message.show`'s text take `{"key", "args"}`; a
+  missing key falls back to the language alone, then to `en`, then to the key itself, is
+  remembered once and never panics. The language is the player's setting, else the system's
+  (`LC_ALL`/`LC_MESSAGES`/`LANG`, in the browser `navigator.language`), else `en`; the window
+  takes `--lang`, the page `?lang=`. The player's settings (the language, the text size
+  0.75 to 2, the palette, reduced motion) are kept beside the controls' bindings
+  (`gamecraft/settings.json`, the page's local storage), changed in the pause menu (`ui.act`)
+  or by `ui.setting`, and never in the world. A widget's colour may name a role (friend, foe,
+  warning, objective, health), which a palette remaps; the palettes keep 3:1 between friend and
+  foe and between warning and health under the Machado 2009 simulation. Commands:
+  `locale.list`, `locale.get`, `locale.check`, `ui.setting`; `ui.state` and `hud.state` report
+  the language, the settings and the words by key. **Open:** pack fonts for scripts egui's
+  default font lacks, right-to-left layout.
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 

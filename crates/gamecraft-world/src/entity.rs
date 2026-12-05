@@ -4,9 +4,9 @@ use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
-    AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
-    HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape,
-    ShapeCollider, Water, Weapons, WorldError, Zone,
+    AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Health,
+    HitZone, HitZones, Interactable, Launcher, Light, MadeOf, Model, NavLink, Plant, Plates, Road,
+    Scale, Shape, ShapeCollider, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -363,6 +363,15 @@ impl Entity {
         })
     }
 
+    /// The `collision` component, if any: the layer of the entity's colliders and what they
+    /// collide with ([`crate::layers`]).
+    pub fn collision(&self) -> Option<&Collision> {
+        self.components.iter().find_map(|c| match c {
+            Component::Collision(c) => Some(c),
+            _ => None,
+        })
+    }
+
     /// The interactable component, if any.
     pub fn interactable(&self) -> Option<&Interactable> {
         self.components.iter().find_map(|c| match c {
@@ -510,6 +519,22 @@ impl Entity {
     pub fn decal_mut(&mut self) -> Option<&mut Decal> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Decal(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// The `nav_link` component, if any: a ladder or a vault of the navigation mesh.
+    pub fn nav_link(&self) -> Option<&NavLink> {
+        self.components.iter().find_map(|c| match c {
+            Component::NavLink(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The `nav_link` component, if any, to change.
+    pub fn nav_link_mut(&mut self) -> Option<&mut NavLink> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::NavLink(l) => Some(l),
             _ => None,
         })
     }

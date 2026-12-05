@@ -8,6 +8,73 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
+
+The orchestrator's decision (roadmap M10, *Localisation and accessibility*;
+`design/locale.md`). A pack gives its words as `lang/<bcp47>.json`: a flat map from a key to
+its text, with named placeholders and a plural form (a small subset of ICU MessageFormat, the
+categories of CLDR); a later pack's key overrides an earlier one's, and the engine's own `en`
+and `nl-BE` are the lowest layer. A key the language in use lacks falls back to the language
+alone, then to `en`, then to the key itself, and is reported once. The engine's own words (the
+HUD by feel, the menus, the inventory's refusals, the notices) are keys too, so the built-in
+profile speaks every language the engine ships; wherever a pack's file or a command took a
+literal, it takes `{"key", "args"}` (in a HUD profile an argument may be another binding's
+value; in `message.show` the arguments are plain values, or an expression of a text in a
+trigger). The language, the text size (0.75 to 2), the colour palette (the default, three for
+colour blindness, a high-contrast one) and reduced motion are a person's own, as the controls'
+bindings are: kept by the host beside them, never in the document, the state hash or the
+journal, changed while the world runs by `ui.setting`, and the pause menu's rows are that
+command. A widget's colour may name its role (friend, foe, warning, objective, health), which a
+palette remaps; the colour-blind palettes leave the menus' chrome to the packs, the
+high-contrast one replaces it too. The palettes keep 3:1 between friend and foe and between
+warning and health under the colour-blindness each is made for (Machado, Oliveira and Fernandes
+2009, `ATTRIBUTION.md`), and the tests check the numbers.
+
+Why: the document is the source of truth and holds recipes, and what follows from it is derived
+(rule 2): a player's language and size are not the world's and may never enter the hash (rule
+3); whatever the engine knows, an agent can ask for, so `ui.state` and `hud.state` report the
+language and the words by key (rule 4); a mechanism belongs in the engine and the things in
+packs (rule 16): the engine gives the format, the fallback and the commands, a pack gives its
+words. The ICU subset rather than the whole of MessageFormat: a plural and a named placeholder
+are what a HUD, a menu and a notice need, and a file that uses more is refused, naming the key,
+rather than half understood. Left to the developer: pack fonts for scripts egui's default font
+lacks, and a right-to-left layout.
+
+Added 2026-12-05, on merging the mixer (the entry below): **the player's volumes are a block
+of the settings column too.** Their labels are the engine's keys (`menu.volume`,
+`menu.volume.master`, `.music`, `.effects`, `.ui`), resolved by the engine in the language in
+use, so the menu's words speak every language it ships; a click or a drag on a slider is
+`audio.player.set`, as an agent would send it. The panel is 8 % in from each side and its
+columns are 30, 40 and 30 %, for a slider needs a label, a track and a value side by side; the
+settings column fits at every text size of the menu but 200 %, where each slider takes two
+lines and the menu's `scroll` moves the column.
+
+### 2026-12-04: The ground under the feet is data the host hands over, and the leg is solved onto it
+
+Roadmap M6, *Feet on uneven ground* (`design/animation.md`, *Feet on uneven ground*). Decisions:
+
+- **The renderer never queries the simulation.** A host hands over, per character, the height
+  and the normal of the ground under where each foot stood in the picture before
+  (`FootGround`), found with the engine's own queries (a ray down through the terrain and the
+  solids, as `query.raycast` casts one): the window every frame, `gamecraft-cli`'s stills after
+  a pose pass without drawing (`WorldRenderer::pose_picture`). So the renderer stays a drawer
+  of data, a game can hand ground the queries do not know (a moving platform, a pack's own
+  surface), and nothing of it is hashed: the correction is for the picture, like the pose.
+- **Two bones, never a stretch.** The ankle goes to the ground, keeping the clip's own lift; the
+  knee bends in the plane of the clip's leg (a straight leg bends forward); the pelvis comes
+  down by the larger drop so that the lowest foot keeps its leg's length and the other knee
+  folds; the foot turns to the normal by at most 30 degrees. The alternative, scaling a leg to
+  reach, makes a body that walks over a slope look made of rubber; the drop makes it bob as a
+  person does.
+- **A swing foot follows the ground until the clip lifts it clear.** The correction fades out
+  from 3 cm to 12 cm of the clip's own lift, so a walking foot keeps a clearance over the
+  slope it crosses and a planted foot is on it within 1.5 cm; nothing in the air, nothing
+  prone. Retargeted mocap may change those numbers; they are constants with a name.
+- **One frame of lag in the window.** The ground is found under the feet of the picture before,
+  not of a pose pass of the picture at hand: at 60 ticks a foot moves a few centimetres a
+  frame and the correction changes smoothly, where a second skinning of every character per
+  frame is the cost the stills pay because they are single pictures.
+
 ### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
 
 Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
@@ -35,8 +102,8 @@ Roadmap M8, *Found by comparing with other engines*: every engine has a mixer an
   sounded; `audio.bus.list` shows both. So an agent sets what it means and still sees what a
   player hears mid-fade.
 - **Not built now** (`design/sound.md`, *What is left out*): a position within a track, a
-  seamless join between files, streaming, and a player's own volume slider in the window (the
-  `--volume` flag and the `mute` action stay the player's master).
+  seamless join between files and streaming. (A player's own volume slider was left out here
+  at first; it came in the same day as `audio.player.set` and the menu's sliders, above.)
 
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
@@ -5075,6 +5142,93 @@ made with GameCraft, not only of the engine's own apps). Decisions:
   names the target and the linker when they are missing. The release workflow does not export
   the examples yet: the pool has no linker for Windows, and a Windows build per example waits
   for a runner that has one (roadmap, M11).
+
+### 2026-12-04: State machines are data: the format, the evaluator and the locomotion graph in it
+
+Decided by the orchestrator's brief of 2026-12-04 for M6's *Found by comparing with other
+engines* (`feat/state-machines`, step 1); built by a worker. `design/state-machines.md` has the
+whole.
+
+- **A general format in L1.** A machine is named parameters (number or bool, with a default),
+  states that name what they play (a clip, a fallback chain, a rate rule, loop or once, a last
+  resort, a band) and transitions with conditions on the parameters, a least time, a crossfade
+  and a priority (the file's order breaks ties); hysteresis is two transitions with different
+  thresholds. It has no animation word in it beyond what a locomotion state needs, so a
+  behaviour (step 2) is a document of the same shape. The format and the evaluator live in
+  `gamecraft-world::statemachine`, not in a new crate: both the renderer and the simulation
+  need the evaluator and neither may depend on the other, and L1 is the lowest layer with
+  serde. Chosen over an animation graph in the renderer (which a behaviour could not share)
+  and over a new crate (one more registration in the layers for a module's worth of code).
+- **The evaluator is a pure step in f64:** the same machine, clips, values and `dt_s` give the
+  same bits on every platform, natively and as wasm. The crossfade is as the renderer's was
+  (four layers, shares that sum to one, a state at share one drops the rest exactly, a gait
+  that follows a gait keeps the cycle's phase), so no picture moves; the hops of one step are
+  bounded to eight and a cycle without conditions or a least time is reported, never spun on.
+- **The built-in locomotion graph is a file in the engine**, `crates/gamecraft-project/src/
+  locomotion.graph.json`, included in the binary with `include_str!` and parsed once. Chosen
+  over a loose file under `assets/` (which a host would read from disk, in the browser
+  fetch, and a pack could not replace byte for byte) and over a `const` JSON string broken
+  over lines (which an author could not copy into a pack as it is). Its thresholds are the
+  renderer's `f32` constants widened, written out, so a picture taken before is a picture
+  taken after: `tests/locomotion_equiv.rs` replays 718 recorded steps against a fixture the
+  old code path wrote before it was removed, to the bit, and the locomotion tests are
+  unchanged. Only the idles end in the stance pose; a gait without a clip is never entered,
+  as the code had it.
+- **A pack layers graphs by id** as it layers prefabs, and a model names its graph in
+  `asset.extras.gamecraft.locomotion_graph`. The host hands every graph of the open project to
+  the pictures through `provide_asset` by its path in a pack, as a model's files are handed,
+  rather than adding a method to `Pictures`: the graph is a file a model is read from, so a
+  new version of it reads the model again by the rule every other file follows, and the
+  window's hand-over needed no change of its own. A named graph that was not handed or is not
+  valid plays the engine's own, said.
+- **`optional` on a state** says the file may lack its clips without a word (the turns, the
+  jump, the landing): the old code decided that by the kind of state, which a document cannot.
+  A parameter no transition reads is not a warning: the host feeds some for its own use
+  (`move_dir_deg` picks the directional variants).
+- **What is exposed today:** `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
+  `grounded`, `run`. Wounded and bleeding are the simulation's but not on the host's motion;
+  a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
+  them on the motion. Nothing of a graph is in the world, the state hash or the journal.
+- **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
+  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
+  for step 2 with the behaviours.
+
+### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
+
+A character reached a surface only by walking. It now jumps down a ledge, climbs a ladder and
+vaults a fence on its way over the mesh (`design/navigation.md`, *Off-mesh links*). Decisions:
+
+- **A link is a directed edge with a kind: `drop`, `ladder` or `vault`.** A jump down is found
+  by the raster at every ledge of more than `max_climb_m` and at most the agent's `max_drop_m`
+  (a sixth number of the agent, 2 m by default, 0.01 to 10). A ladder and a vault are data: a
+  `nav_link` component (kind, two world points at most 64 m apart, `both_ways`, default
+  true), like a `cable`. `kind: "drop"` is refused: the mesh finds jumps itself, so a
+  declared one could disagree with the geometry.
+- **Links are placed per tile, for every agent; `can` is decided by the search.** The tile of
+  a link's start places it (both ends snapped to the ground within 1 m, the end within 1 m of
+  its height) and a link that cannot be placed is kept as *rejected* with its reason, listed
+  by `nav.links`: a bad link never stops a plan. An agent crosses a kind only when its `can`
+  names it (`character.can`, default `["drop"]`), so two agents that differ only in `can`
+  share their tiles. A link across a tile border is placed by the tile of its start and lands
+  in the tile of its end, snapped the same way on the way.
+- **The cost is the length times a factor per kind**, in metres of walking: a jump down 2, a
+  ladder 3, a vault 2. So a ledge is taken when walking round costs more, a ladder when
+  nothing else goes up, and a character that cannot cross takes the long way or has no way.
+- **A link is a portal of no width in the search**; the funnel runs per stretch of walking
+  between two links, and both points of a link are corners of the path, one after the other
+  (`nav.path`'s `links` names the first).
+- **The walk carries the kind and the landing per corner; the behaviour crosses.** A drop is
+  walked off (the fall is the simulation's), a vault holds `vault` (the vault mechanic takes
+  it), and a ladder is the smallest climb: the body moves along the link at 1 m/s and waits
+  0.5 s at the top (`gamecraft_sim::climb`), hashed only while somebody is on a ladder. A
+  link not crossed in 3 s (a ladder: its length plus 2.5 s) blocks the stretch with the
+  reason and the `path: "straight"` hint; the behaviour re-plans as for a blocked way.
+- **Patrols give way too.** Any character that walks the mesh (a patrol or one that steers)
+  avoids; a character crossing a link is committed to it and does not; a player's character
+  is never moved by avoidance but is avoided. Every hash is unchanged except where patrols
+  walk near each other, and the tiles' (their bytes are `GCNAV02`, with the links).
+- **A wasmcheck scenario, `steer-offmesh`**, pins the paths, the links listed and a patrol
+  over a ledge and up a ladder, natively and in the browser.
 
 ## Open
 

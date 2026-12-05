@@ -131,6 +131,28 @@ pub enum EventKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         plate_failed: Option<bool>,
     },
+    /// A collider of the rigid body `source`, whose `body` asks for events, began touching
+    /// `target`, a body, a solid or (`None`) the terrain, in this tick: where they meet most,
+    /// how far they overlap and the impulse of the contact. A `hit` like a projectile's,
+    /// without a projectile: told apart by `impulse_ns`. Raised once a tick and a pair, on
+    /// the tick the contact begins, and only when the impulse is at least what the body asks
+    /// for ([`gamecraft_world::Body::events_above_impulse_ns`]): a body resting on the
+    /// ground is silent. The capsules of characters are silent.
+    #[serde(rename = "hit")]
+    BodyHit {
+        /// The body whose component asks for events.
+        who: EntityId,
+        /// What it began to touch (`$target`): a body, a solid, or the terrain (`null`).
+        target: Option<EntityId>,
+        /// Where they meet most, world metres.
+        point: [f64; 3],
+        /// The direction the body is pushed there, in the world: away from the target.
+        normal: [f64; 3],
+        /// How far the two overlap, metres.
+        depth_m: f64,
+        /// The normal impulse the solver applied between the two in that step, newton-seconds.
+        impulse_ns: f64,
+    },
     /// A plate of `target` that wears took the last of the energy its material lets it
     /// absorb (`fails_after_j`, [`crate::wear`]): the hit that made it so is the `hit` of the
     /// same round, or its `penetrate` when the round went on through the plate. From now on
@@ -580,6 +602,7 @@ impl EventKind {
             EventKind::Time { .. } => "time",
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
+            EventKind::BodyHit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Wounded { .. } => "wounded",
             EventKind::Bleeding { .. } => "bleeding",
@@ -631,6 +654,7 @@ impl EventKind {
             | EventKind::ItemPicked { who, .. }
             | EventKind::ItemDropped { who, .. }
             | EventKind::InventoryFailed { who, .. } => Some(*who),
+            EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
@@ -663,6 +687,7 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
+            EventKind::BodyHit { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::ItemMoved { item, .. }
             | EventKind::ItemPicked { item, .. }

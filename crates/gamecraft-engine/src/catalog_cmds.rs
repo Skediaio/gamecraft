@@ -237,6 +237,21 @@ const CHARACTER_FIELDS: &[Field] = &[
         "Steepest walkable slope, 1 to 89.",
     ),
     field(
+        "max_drop_m",
+        "number",
+        Some("m"),
+        "The deepest jump down the character takes off a ledge on its way over the navigation \
+         mesh, 0.01 to 10. Left out: 2.",
+    ),
+    field(
+        "can",
+        "[kind]",
+        None,
+        "The kinds of off-mesh link the character crosses on its way over the mesh, any of \
+         \"drop\", \"ladder\", \"vault\", each once. Left out or []: it only walks (and a jump \
+         down of at most max_drop_m).",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -722,6 +737,37 @@ const CABLE_FIELDS: &[Field] = &[
     ),
 ];
 
+const NAV_LINK_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "\"ladder\"|\"vault\"",
+        None,
+        "What crosses it: a ladder is climbed, a vault is leapt over an obstacle. A jump down \
+         is not declared: the mesh finds those at ledges.",
+    ),
+    field(
+        "from",
+        "[x, y, z]",
+        Some("m"),
+        "Where the character stands before the link: an offset from the entity's position in \
+         its frame (turned by its rotation_y_deg, times its scale), each within ±1000000, on \
+         the ground it stands on.",
+    ),
+    field(
+        "to",
+        "[x, y, z]",
+        Some("m"),
+        "Where the character stands after it: an offset in the same frame, on the ground it \
+         lands on, within 64 m of from and not the same place.",
+    ),
+    field(
+        "both_ways",
+        "boolean",
+        None,
+        "The link can be crossed back too. Left out: true.",
+    ),
+];
+
 const LAUNCHER_FIELDS: &[Field] = &[
     field(
         "muzzle_velocity_mps",
@@ -1111,6 +1157,40 @@ const BODY_FIELDS: &[Field] = &[
         "Restitution, 0 (no bounce) to 1 (bounces back to where it fell from). Left out: 0. \
          Written only when set.",
     ),
+    field(
+        "events",
+        "boolean",
+        None,
+        "Whether a contact of its collider raises `hit` events (once a tick and a pair, on the \
+         tick a contact begins; a body resting on the ground is silent): for a breakable crate, \
+         a pane, a sensor. Left out: false. Written only when true.",
+    ),
+    field(
+        "events_above_impulse_ns",
+        "number",
+        Some("N.s"),
+        "The impulse a contact of a tick must carry for its event; a softer contact is silent. \
+         0 to 1e9. Left out: 50 (heavier than the touch of a resting body, lighter than a box of \
+         10 kg falling from a metre). Written only when set.",
+    ),
+];
+
+const COLLISION_FIELDS: &[Field] = &[
+    field(
+        "layer",
+        "string",
+        None,
+        "The collision layer its colliders are on: a name of the world's `physics.layers` \
+         (physics.set). Left out: `default`. Written only when set.",
+    ),
+    field(
+        "collides_with",
+        "[string]",
+        None,
+        "The layers its colliders collide with: names of the world's `physics.layers`. Two \
+         colliders meet only when each lets the other through. Left out: every layer. `[]`: \
+         none (a ghost). Written only when set.",
+    ),
 ];
 
 const KINDS: &[Kind] = &[
@@ -1138,7 +1218,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",
@@ -1267,6 +1347,18 @@ const KINDS: &[Kind] = &[
         example: || json!({"type": "cable", "from_entity": 3, "from": [0, 7, 0], "to_entity": 5, "to": [0, 7, 0], "sag_m": 1.5, "radius_m": 0.02, "color": [0.05, 0.05, 0.05]}),
     },
     Kind {
+        kind: "nav_link",
+        summary: "An off-mesh link for the navigation mesh: a ladder or a vault between two \
+                  points, each on walkable ground, crossed by a character whose `can` names \
+                  the kind. Placed on the tile of its start, where it snaps to the ground \
+                  within 1 m; the end snaps the same way, and a link that cannot be placed is \
+                  listed under `rejected` by nav.links. Its cost on a path is its length times \
+                  3 (ladder) or 2 (vault) a metre of walking.",
+        fields: NAV_LINK_FIELDS,
+        minimal: || json!({"type": "nav_link", "kind": "ladder"}),
+        example: || json!({"type": "nav_link", "kind": "ladder", "from": [0, 0, 0], "to": [0, 3, 0], "both_ways": false}),
+    },
+    Kind {
         kind: "decal",
         summary: "A flat image lying on a surface: a stain, a poster, a bullet pock. An image \
                   of the pack, size_m [w, h], centred on the entity's position and facing \
@@ -1325,7 +1417,7 @@ const KINDS: &[Kind] = &[
                   on a prefab's child, nor on an entity with children.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
-        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1, "events": true, "events_above_impulse_ns": 80}),
     },
     Kind {
         kind: "audio_zone",
@@ -1372,6 +1464,19 @@ const KINDS: &[Kind] = &[
         fields: CONTAINER_FIELDS,
         minimal: || json!({"type": "container"}),
         example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "primary", "weapon_key": 1}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4, "lootable_slot": true}], "held": "primary", "reload_from": ["mag_1"], "reload_empty": "keep", "lootable": "always", "loot_prompt": "Search", "pickup_order": ["main", "mag_1"]}),
+    },
+    Kind {
+        kind: "collision",
+        summary: "On which collision layer the entity's colliders are and which layers they \
+                  collide with: read for a rigid body (its `shape`, or its `model`'s bounding \
+                  box), a solid `shape` or `model`, and the capsule of a `character`. The names \
+                  are layers of the world's `physics.layers` (physics.set). Two colliders meet \
+                  only when each lets the other through; without the component an entity is on \
+                  `default` and collides with every layer. Queries take the same names in \
+                  `layers`.",
+        fields: COLLISION_FIELDS,
+        minimal: || json!({"type": "collision"}),
+        example: || json!({"type": "collision", "layer": "props", "collides_with": ["default", "fx"]}),
     },
 ];
 

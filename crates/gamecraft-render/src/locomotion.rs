@@ -1,21 +1,25 @@
 //! Clips by name, blending and the locomotion graph (M6, stage 5; `docs/design/animation.md`,
-//! *Clips by name and the locomotion graph*).
+//! *Clips by name and the locomotion graph*, and `docs/design/state-machines.md`).
 //!
 //! A character's file holds its locomotion as clips named by what they are, as a weapon's file
 //! holds `fire` and `reload`: [`IDLE`], [`WALK`], [`RUN`], [`CROUCH_IDLE`], [`CROUCH_WALK`],
 //! [`PRONE_IDLE`] and [`CRAWL`], each with optional eight-direction variants (`walk_back`,
 //! `walk_left`, `walk_forward_left`, ...; [`DIRECTIONS`]), and optionally [`TURN_LEFT`],
-//! [`TURN_RIGHT`], [`JUMP`] and [`LAND`]. A clip that is missing falls back along a chain
-//! (`crouch_walk` to `walk` to `idle`, then the stance pose of `pose`), said once per asset.
+//! [`TURN_RIGHT`], [`JUMP`] and [`LAND`]. Which state plays is **data**: a state machine
+//! (`gamecraft_world::statemachine`), the engine's own (the built-in locomotion graph) or one
+//! a pack gives, with parameters the host feeds from the simulation each frame (speed,
+//! direction, turn rate, posture, grounded, run) and transitions with conditions on them. A
+//! clip that is missing falls back along the state's chain (`crouch_walk` to `walk` to
+//! `idle`, then the stance pose), said once per asset.
 //!
-//! - [`LocomotionClips`]: what a file holds, resolved once: the clips with the directions the
-//!   file has, what each state plays, and the sentences of what fell back.
+//! - [`LocomotionClips`]: what a file holds for a machine, resolved once: the clips with the
+//!   directions the file has, what each state plays, and the sentences of what fell back.
 //! - [`LocomotionState`]: what a character plays now. The host keeps one per character and
-//!   hands it the [`Motion`] each frame; [`LocomotionState::step`] says which state the motion
-//!   asks for (a band of the ladder by `upright`, and idle, moving or running; a turn in place
-//!   above a turn rate; in the air, and landing), fades to it over [`FADE_S`], and blends the
-//!   clips that play: over the direction of travel when the file has the variants, the forward
-//!   clip alone otherwise. A moving clip plays at the simulation's speed over its own
+//!   hands it the [`Motion`] each frame; [`LocomotionState::step`] runs the machine's
+//!   evaluator with what the file plays ([`gamecraft_world::statemachine::Clips`]), fades a
+//!   new state in over its transition's fade ([`FADE_S`]), and blends the clips that play:
+//!   over the direction of travel when the file has the variants, the forward clip alone
+//!   otherwise. A moving clip plays at the simulation's speed over its own
 //!   ([`ClipInfo::speed_mps`]), clamped to [`RATE_MIN`] to [`RATE_MAX`].
 //! - [`LocomotionPose`]: what to draw ([`Skeleton::in_posture`] on the blended pose) and the
 //!   weights, which sum to one at every time.
@@ -31,9 +35,14 @@ use crate::pose::{
     Skeleton, StanceClips, StancePose,
 };
 use gamecraft_math::{Portable, rad_to_deg, wrap_deg_signed, yaw_forward};
+use gamecraft_world::statemachine::{
+    self as graph, Active, Instance, Machine, Params, Play, Rate, StateDef,
+};
 use glam::{Mat4, Vec3};
+use std::sync::Arc;
 
-/// The clips a character's file holds for its locomotion, by name.
+/// The clips a character's file holds for its locomotion, by name: the ids of the states of
+/// the built-in graph ([`gamecraft_project::builtin_locomotion`]).
 pub const IDLE: &str = "idle";
 pub const WALK: &str = "walk";
 pub const RUN: &str = "run";
@@ -47,6 +56,15 @@ pub const TURN_RIGHT: &str = "turn_r";
 /// Leaving the ground and landing on it again: played once each.
 pub const JUMP: &str = "jump";
 pub const LAND: &str = "land";
+
+/// The names of the parameters the host feeds a locomotion graph ([`locomotion_params`]).
+pub const SPEED_MPS: &str = "speed_mps";
+pub const MOVE_DIR_DEG: &str = "move_dir_deg";
+pub const TURN_RATE_DEG: &str = "turn_rate_deg";
+pub const UPRIGHT: &str = "upright";
+pub const LEAN: &str = "lean";
+pub const GROUNDED: &str = "grounded";
+pub const RUN_FLAG: &str = "run";
 
 /// The eight-direction variants of a moving clip: the suffix of the clip's name and where it
 /// moves towards, in degrees from the facing (0 ahead, positive counter-clockwise, so 90 is
@@ -63,7 +81,8 @@ pub const DIRECTIONS: [(&str, f32); 8] = [
 ];
 
 /// How long a crossfade from one state to the next takes, seconds (the plan allows 0.15 to
-/// 0.25).
+/// 0.25): the built-in graph's `fade_s`, what every state of a pack's graph fades in over
+/// unless its transition says otherwise.
 pub const FADE_S: f64 = 0.2;
 /// A moving clip plays at the simulation's speed over its own; never slower or faster than
 /// this, so a character slowed to a crawl does not freeze its gait and a sprinting one does
@@ -71,20 +90,21 @@ pub const FADE_S: f64 = 0.2;
 pub const RATE_MIN: f32 = 0.5;
 pub const RATE_MAX: f32 = 2.0;
 /// Below this speed, metres per second, a character stands still (the simulation's own
-/// `MOVING_SPEED_MPS`: below it nothing is heard to move).
+/// `MOVING_SPEED_MPS`: below it nothing is heard to move): the built-in graph's threshold.
 pub const IDLE_SPEED_MPS: f32 = 0.05;
 /// A still character turns in place when its facing turns faster than this, degrees per
-/// second, and goes on turning in place until it turns slower than [`TURN_STOP_DPS`]. The
-/// simulation turns a character in one tick, so the host hands a turn rate over a few ticks.
+/// second, and goes on turning in place until it turns slower than [`TURN_STOP_DPS`]: two
+/// transitions of the built-in graph with these thresholds. The simulation turns a character
+/// in one tick, so the host hands a turn rate over a few ticks.
 pub const TURN_RATE_DPS: f32 = 60.0;
 pub const TURN_STOP_DPS: f32 = 30.0;
 /// How many states may still be fading out at once; the oldest is dropped beyond, its share
-/// spread over the others.
-pub const MAX_LAYERS: usize = 4;
+/// spread over the others ([`gamecraft_world::statemachine::MAX_LAYERS`]).
+pub const MAX_LAYERS: usize = graph::MAX_LAYERS;
 /// Below this upright share a body counts as prone, from [`CROUCH_BELOW`] as standing: the
 /// middles between the highest prone notch (0.20) and the lowest crouch notch (0.45), and
 /// between the highest crouch notch (0.65) and the lowest standing notch (0.80), as the
-/// simulation draws the bands (`Stance::of_upright`).
+/// simulation draws the bands (`Stance::of_upright`). The built-in graph's thresholds.
 pub const PRONE_BELOW: f32 = 0.5 * (POSE_PRONE_UPRIGHT + 0.45);
 pub const CROUCH_BELOW: f32 = 0.5 * (0.65 + 0.80);
 /// How far a looping clip may move the root of its skeleton over its cycle, as a share of the
@@ -114,10 +134,17 @@ pub enum Band {
     Prone,
 }
 
-impl Band {
-    /// The three bands, from the ground up.
-    pub const ALL: [Band; 3] = [Band::Prone, Band::Crouch, Band::Stand];
+impl From<graph::Band> for Band {
+    fn from(band: graph::Band) -> Band {
+        match band {
+            graph::Band::Stand => Band::Stand,
+            graph::Band::Crouch => Band::Crouch,
+            graph::Band::Prone => Band::Prone,
+        }
+    }
+}
 
+impl Band {
     /// Its name, as a command gives the stance.
     pub fn name(self) -> &'static str {
         match self {
@@ -150,7 +177,7 @@ impl Band {
     }
 }
 
-/// What a character does in its band.
+/// What a character does in its band: the states of the built-in graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// Still: an idle clip, or the stance pose.
@@ -167,6 +194,8 @@ pub enum Mode {
     Air,
     /// Just back on it: `land`, once.
     Land,
+    /// A state a pack's graph adds, by its place among that graph's states.
+    Custom(u16),
 }
 
 impl Mode {
@@ -180,21 +209,13 @@ impl Mode {
             Mode::TurnRight => "turn right",
             Mode::Air => "jump",
             Mode::Land => "land",
+            Mode::Custom(_) => "custom",
         }
-    }
-
-    /// Whether it moves over the ground at a speed a clip was captured at.
-    fn is_moving(self) -> bool {
-        matches!(self, Mode::Move | Mode::Run)
-    }
-
-    /// Whether its clip, when there is one, plays over and over.
-    fn is_cyclic(self) -> bool {
-        !matches!(self, Mode::Air | Mode::Land)
     }
 }
 
-/// A state of the graph: a band and what the character does in it.
+/// A state of the built-in graph: a band and what the character does in it; a state a pack's
+/// graph adds, by its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct State {
     pub band: Band,
@@ -219,74 +240,63 @@ impl State {
         State { band, mode }
     }
 
-    /// How it is said: `stand walk`, `prone crawl`, `jump`.
+    /// The state a pack's graph adds at `index` among its states, authored for `band`.
+    pub fn custom(index: usize, band: Band) -> State {
+        State {
+            band,
+            mode: Mode::Custom(index.min(usize::from(u16::MAX)) as u16),
+        }
+    }
+
+    /// The built-in state whose id in the graph is `id`; `None` for any other id.
+    pub fn of_id(id: &str) -> Option<State> {
+        match id {
+            IDLE => Some(State::new(Band::Stand, Mode::Idle)),
+            WALK => Some(State::new(Band::Stand, Mode::Move)),
+            RUN => Some(State::new(Band::Stand, Mode::Run)),
+            CROUCH_IDLE => Some(State::new(Band::Crouch, Mode::Idle)),
+            CROUCH_WALK => Some(State::new(Band::Crouch, Mode::Move)),
+            PRONE_IDLE => Some(State::new(Band::Prone, Mode::Idle)),
+            CRAWL => Some(State::new(Band::Prone, Mode::Move)),
+            TURN_LEFT => Some(State::new(Band::Stand, Mode::TurnLeft)),
+            TURN_RIGHT => Some(State::new(Band::Stand, Mode::TurnRight)),
+            JUMP => Some(State::AIR),
+            LAND => Some(State::LAND),
+            _ => None,
+        }
+    }
+
+    /// Its id in the built-in graph; `None` for a state a pack adds ([`LocomotionClips::id_of`]).
+    pub fn id(self) -> Option<&'static str> {
+        match (self.band, self.mode) {
+            (Band::Stand, Mode::Idle) => Some(IDLE),
+            (Band::Stand, Mode::Move) => Some(WALK),
+            (Band::Stand, Mode::Run) => Some(RUN),
+            (Band::Crouch, Mode::Idle) => Some(CROUCH_IDLE),
+            (Band::Crouch, Mode::Move) => Some(CROUCH_WALK),
+            (Band::Prone, Mode::Idle) => Some(PRONE_IDLE),
+            (Band::Prone, Mode::Move) => Some(CRAWL),
+            (Band::Stand, Mode::TurnLeft) => Some(TURN_LEFT),
+            (Band::Stand, Mode::TurnRight) => Some(TURN_RIGHT),
+            (_, Mode::Air) => Some(JUMP),
+            (_, Mode::Land) => Some(LAND),
+            _ => None,
+        }
+    }
+
+    /// How it is said: `stand walk`, `prone crawl`, `jump`; a pack's state by its number.
     pub fn name(self) -> String {
-        if self == State::AIR || self == State::LAND {
-            self.mode.name().to_string()
-        } else if self == (State::new(Band::Prone, Mode::Move)) {
-            format!("{} {}", self.band.name(), CRAWL)
-        } else {
-            format!("{} {}", self.band.name(), self.mode.name())
+        match self.id() {
+            Some(_) if self == State::AIR || self == State::LAND => self.mode.name().to_string(),
+            Some(_) if self == State::new(Band::Prone, Mode::Move) => {
+                format!("{} {}", self.band.name(), CRAWL)
+            }
+            Some(_) => format!("{} {}", self.band.name(), self.mode.name()),
+            None => match self.mode {
+                Mode::Custom(k) => format!("state {k}"),
+                _ => self.mode.name().to_string(),
+            },
         }
-    }
-}
-
-/// Every state a file may hold a clip for.
-fn states() -> Vec<State> {
-    let mut out = Vec::new();
-    for band in Band::ALL {
-        for mode in [Mode::Idle, Mode::Move] {
-            out.push(State::new(band, mode));
-        }
-    }
-    out.push(State::new(Band::Stand, Mode::Run));
-    out.push(State::new(Band::Stand, Mode::TurnLeft));
-    out.push(State::new(Band::Stand, Mode::TurnRight));
-    out.push(State::AIR);
-    out.push(State::LAND);
-    out
-}
-
-/// Whether a state exists only when the file holds its clip: a turn in place, a jump and a
-/// landing have nothing to fall back to.
-fn is_optional(state: State) -> bool {
-    !state.mode.is_cyclic() || matches!(state.mode, Mode::TurnLeft | Mode::TurnRight)
-}
-
-/// The clips a state plays, in order of preference: the first the file holds, then the
-/// stance pose.
-fn chain(state: State) -> &'static [&'static str] {
-    match state.mode {
-        Mode::Air => &[JUMP],
-        Mode::Land => &[LAND],
-        Mode::TurnLeft => &[TURN_LEFT],
-        Mode::TurnRight => &[TURN_RIGHT],
-        mode => match (state.band, mode) {
-            (Band::Stand, Mode::Idle) => &[IDLE],
-            (Band::Stand, Mode::Move) => &[WALK, IDLE],
-            (Band::Stand, Mode::Run) => &[RUN, WALK, IDLE],
-            (Band::Crouch, Mode::Idle) => &[CROUCH_IDLE],
-            (Band::Crouch, Mode::Move) => &[CROUCH_WALK, WALK, IDLE],
-            (Band::Prone, Mode::Idle) => &[PRONE_IDLE],
-            (Band::Prone, Mode::Move) => &[CRAWL, PRONE_IDLE],
-            _ => &[],
-        },
-    }
-}
-
-/// The band a clip's name belongs to.
-fn band_of(name: &str) -> Option<Band> {
-    if matches!(
-        name,
-        IDLE | WALK | RUN | TURN_LEFT | TURN_RIGHT | JUMP | LAND
-    ) {
-        Some(Band::Stand)
-    } else if matches!(name, CROUCH_IDLE | CROUCH_WALK) {
-        Some(Band::Crouch)
-    } else if matches!(name, PRONE_IDLE | CRAWL) {
-        Some(Band::Prone)
-    } else {
-        None
     }
 }
 
@@ -318,6 +328,8 @@ struct Family {
     /// (0 ahead, 90 left, 180 back, 270 right), and the clip's index. The forward one is
     /// among them.
     directions: Vec<(f32, usize)>,
+    /// The posture the clip is authored for: that of the state that first took it.
+    band: Band,
 }
 
 impl Family {
@@ -384,16 +396,16 @@ struct Blend {
     period_s: f32,
 }
 
-/// What a state plays: a clip family, or the stance pose when the file holds none of its
-/// chain.
+/// What a state of the machine plays: a clip family, or the stance pose when the file holds
+/// none of its chain (or nothing, for a state the file cannot play at all).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
     Family(usize),
     Stance,
 }
 
-/// The locomotion clips of a character's file, resolved once for the host to keep per asset
-/// ([`LocomotionClips::from_clips`]).
+/// The locomotion clips of a character's file for a state machine, resolved once for the host
+/// to keep per asset ([`LocomotionClips::from_clips`], [`LocomotionClips::from_clips_with`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocomotionClips {
     /// The clips it plays, each only with the channels that carry a joint of the skin.
@@ -404,19 +416,37 @@ pub struct LocomotionClips {
     looped: Vec<bool>,
     /// The clip families.
     families: Vec<Family>,
-    /// Each state the file holds a clip for, and what it plays.
-    slots: Vec<(State, Slot)>,
+    /// The machine the states belong to.
+    machine: Arc<Machine>,
+    /// Per state of the machine: what it plays.
+    slots: Vec<Slot>,
     /// The stance pose the chains end in.
     stance: StanceClips,
     /// What fell back or is wrong with the file, one sentence each, for `asset.list`.
     sentences: Vec<String>,
 }
 
+/// The parameters the host feeds a locomotion graph from a motion: what the simulation says
+/// of the body, by the names the built-in graph declares. A graph that declares a parameter
+/// of another name gets its default.
+pub fn locomotion_params(machine: &Machine, m: &Motion) -> Params {
+    let mut p = Params::defaults(machine);
+    p.set_number(machine, SPEED_MPS, f64::from(m.speed_mps));
+    p.set_number(machine, MOVE_DIR_DEG, f64::from(m.move_dir_deg));
+    p.set_number(machine, TURN_RATE_DEG, f64::from(m.turn_rate_deg));
+    p.set_number(machine, UPRIGHT, f64::from(m.upright));
+    p.set_number(machine, LEAN, f64::from(m.lean));
+    p.set_flag(machine, GROUNDED, m.grounded);
+    p.set_flag(machine, RUN_FLAG, m.run);
+    p
+}
+
 impl LocomotionClips {
-    /// The locomotion of a character's file: the clips of each state's chain are found by
-    /// name (the first of a name), a moving one with the directional variants the file holds,
-    /// and each state is given what it plays: the first clip of its chain, else the stance
-    /// pose. `info` says of a clip, by name, its [`ClipInfo`] (what the file has in
+    /// The locomotion of a character's file on the engine's own graph
+    /// ([`gamecraft_project::builtin_locomotion`]): the clips of each state's chain are found
+    /// by name (the first of a name), a moving one with the directional variants the file
+    /// holds, and each state is given what it plays: the first clip of its chain, else the
+    /// stance pose. `info` says of a clip, by name, its [`ClipInfo`] (what the file has in
     /// `extras.gamecraft`); a clip without an entry plays at its own rate.
     ///
     /// What is wrong or missing is said once, in sentences
@@ -432,6 +462,24 @@ impl LocomotionClips {
         clips: &[Clip],
         info: &[(String, ClipInfo)],
     ) -> LocomotionClips {
+        LocomotionClips::from_clips_with(
+            skeleton,
+            stance,
+            clips,
+            info,
+            &gamecraft_project::builtin_locomotion(),
+        )
+    }
+
+    /// The same on another machine: one a pack gives (`graphs/<id>.json`), which a character's
+    /// model names in `extras.gamecraft.locomotion_graph`.
+    pub fn from_clips_with(
+        skeleton: &Skeleton,
+        stance: &StanceClips,
+        clips: &[Clip],
+        info: &[(String, ClipInfo)],
+        machine: &Machine,
+    ) -> LocomotionClips {
         let mut reader = Reader {
             skeleton,
             clips,
@@ -444,7 +492,7 @@ impl LocomotionClips {
             sentences: Vec::new(),
         };
         // A file that holds none of the clips is no character's locomotion: nothing to say.
-        let any = states().into_iter().any(|state| {
+        let any = machine.states.iter().any(|state| {
             chain(state)
                 .iter()
                 .any(|name| clips.iter().any(|c| c.name == *name))
@@ -455,27 +503,32 @@ impl LocomotionClips {
                 speeds: Vec::new(),
                 looped: Vec::new(),
                 families: Vec::new(),
+                machine: Arc::new(machine.clone()),
                 slots: Vec::new(),
                 stance: stance.clone(),
                 sentences: Vec::new(),
             };
         }
         let mut families: Vec<Family> = Vec::new();
-        let mut slots: Vec<(State, Slot)> = Vec::new();
+        let mut slots: Vec<Slot> = Vec::with_capacity(machine.states.len());
         let mut measured: Vec<(usize, Band)> = Vec::new();
-        for state in states() {
+        for state in &machine.states {
             let names = chain(state);
-            let mut plays: Option<(usize, &'static str, usize)> = None;
-            for (k, &name) in names.iter().enumerate() {
+            let mut plays: Option<(usize, &str, usize)> = None;
+            for (i, &name) in names.iter().enumerate() {
                 if let Some(base) = reader.take(name) {
-                    plays = Some((k, name, base));
+                    plays = Some((i, name, base));
                     break;
                 }
             }
-            let Some((k, name, base)) = plays else {
-                if !is_optional(state) {
-                    reader.say_no_clip(state, names);
+            let said = State::of_id(&state.id).map_or_else(|| state.id.clone(), State::name);
+            let band = Band::from(state.band);
+            let Some((i, name, base)) = plays else {
+                if state.clip.is_some() && !state.optional {
+                    reader.say_no_clip(&said, &names);
                 }
+                // The stance pose, still; or nothing to play: no transition to it is taken.
+                slots.push(Slot::Stance);
                 continue;
             };
             let mut directions = vec![(0.0, base)];
@@ -485,30 +538,43 @@ impl LocomotionClips {
                 }
             }
             directions.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // The posture the clip is authored for: that of the state that first took it;
+            // the head is measured where the state plays it, in the state's own band.
+            let authored = families
+                .iter()
+                .find(|f| f.base == base)
+                .map_or(band, |f| f.band);
             let family = families.len();
             families.push(Family {
                 name: name.to_string(),
                 base,
                 directions,
+                band: authored,
             });
-            reader.say_fallback(state, names, k);
-            if state.mode.is_cyclic() && !measured.contains(&(family, state.band)) {
-                measured.push((family, state.band));
+            reader.say_fallback(&said, &names, i, authored, band);
+            if state.play == Play::Loop && !measured.contains(&(family, band)) {
+                measured.push((family, band));
                 if let Some(played) = families.get(family) {
-                    reader.say_head_miss(state, played);
+                    reader.say_head_miss(&said, band, played);
                 }
             }
-            slots.push((state, Slot::Family(family)));
+            slots.push(Slot::Family(family));
         }
         LocomotionClips {
             clips: reader.taken,
             speeds: reader.speeds,
             looped: reader.looped,
             families,
+            machine: Arc::new(machine.clone()),
             slots,
             stance: stance.clone(),
             sentences: reader.sentences,
         }
+    }
+
+    /// The machine the states belong to.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
     }
 
     /// Whether the file holds no locomotion clip at all: every state is the stance pose, and
@@ -539,10 +605,41 @@ impl LocomotionClips {
         })
     }
 
+    /// The machine's state `state` is, by its place among the machine's states: a built-in
+    /// state by its id, a pack's by its number.
+    pub fn index_of(&self, state: State) -> Option<usize> {
+        match state.mode {
+            Mode::Custom(k) => {
+                let k = usize::from(k);
+                (k < self.machine.states.len()).then_some(k)
+            }
+            _ => state
+                .id()
+                .and_then(|id| self.machine.state(id))
+                .map(|(k, _)| k),
+        }
+    }
+
+    /// The state at `index` among the machine's states.
+    pub fn state_at(&self, index: usize) -> State {
+        let Some(def) = self.machine.states.get(index) else {
+            return State::new(Band::Stand, Mode::Idle);
+        };
+        State::of_id(&def.id).unwrap_or_else(|| State::custom(index, Band::from(def.band)))
+    }
+
+    /// A state's id in its machine; `None` for a built-in state the machine does not have.
+    pub fn id_of(&self, state: State) -> Option<&str> {
+        self.index_of(state)
+            .and_then(|k| self.machine.states.get(k))
+            .map(|s| s.id.as_str())
+    }
+
     /// Whether the file holds a clip for `state`: false for a turn, a jump or a landing it
     /// lacks, and for a state that fell all the way back to the stance pose.
     pub fn has(&self, state: State) -> bool {
-        self.slots.iter().any(|&(s, _)| s == state)
+        self.index_of(state)
+            .is_some_and(|k| matches!(self.slots.get(k), Some(Slot::Family(_))))
     }
 
     /// The clip a state plays: the forward one of its family; `None` for a state that falls
@@ -556,7 +653,9 @@ impl LocomotionClips {
 
     /// The states the file holds a clip for.
     pub fn states(&self) -> impl Iterator<Item = State> + '_ {
-        self.slots.iter().map(|(s, _)| *s)
+        (0..self.machine.states.len())
+            .filter(|k| matches!(self.slots.get(*k), Some(Slot::Family(_))))
+            .map(|k| self.state_at(k))
     }
 
     /// What fell back or is wrong with the file, one sentence each.
@@ -564,50 +663,25 @@ impl LocomotionClips {
         &self.sentences
     }
 
-    /// How long the landing clip plays, seconds.
-    fn land_duration(&self) -> f64 {
-        self.period(State::LAND).map_or(0.0, f64::from)
+    /// The parameters the host feeds the machine for the motion `m`
+    /// ([`locomotion_params`]).
+    pub fn params_of(&self, m: &Motion) -> Params {
+        locomotion_params(&self.machine, m)
     }
 
     fn slot(&self, state: State) -> Slot {
-        self.slots
-            .iter()
-            .find(|(s, _)| *s == state)
-            .map_or(Slot::Stance, |(_, slot)| *slot)
+        self.index_of(state)
+            .and_then(|k| self.slots.get(k))
+            .copied()
+            .unwrap_or(Slot::Stance)
     }
 
-    /// The forward clip's duration of the family `state` plays.
-    fn period(&self, state: State) -> Option<f32> {
-        match self.slot(state) {
-            Slot::Family(f) => self
-                .families
-                .get(f)
-                .and_then(|f| self.clips.get(f.base))
-                .map(|c| c.duration.max(0.0))
-                .filter(|d| d.is_finite()),
-            Slot::Stance => None,
-        }
-    }
-
-    /// Whether the clip `state` plays loops.
-    fn loops(&self, state: State) -> bool {
-        match self.slot(state) {
-            Slot::Family(f) => self
-                .families
-                .get(f)
-                .and_then(|f| self.looped.get(f.base))
-                .copied()
-                .unwrap_or(state.mode.is_cyclic()),
-            Slot::Stance => true,
-        }
-    }
-
-    /// What `state` plays for the motion `m`: its sources and their shares, and how fast its
-    /// clock runs. A moving state's clock runs at the simulation's speed over the speed its
-    /// clips were captured at (their shares weighed), clamped; a clip that does not say plays
-    /// at its own rate.
-    fn blend_of(&self, state: State, m: &Motion) -> Blend {
-        let Slot::Family(f) = self.slot(state) else {
+    /// What the state at `index` plays for the motion `m`: its sources and their shares, and
+    /// how fast its clock runs. A moving state's clock runs at the simulation's speed over the
+    /// speed its clips were captured at (their shares weighed), clamped; a clip that does not
+    /// say plays at its own rate.
+    fn blend_at(&self, index: usize, m: &Motion) -> Blend {
+        let Slot::Family(f) = self.slots.get(index).copied().unwrap_or(Slot::Stance) else {
             return Blend {
                 sources: vec![Weight {
                     source: Source::Stance,
@@ -625,6 +699,11 @@ impl LocomotionClips {
             };
         };
         let picks = family.weights(m.move_dir_deg);
+        let moving = self
+            .machine
+            .states
+            .get(index)
+            .is_some_and(|s| s.rate == Rate::SpeedOverDeclared);
         let (mut weighed, mut total) = (0.0f32, 0.0f32);
         for &(clip, share) in &picks {
             if let Some(speed) = self.speeds.get(clip).copied().flatten()
@@ -635,7 +714,7 @@ impl LocomotionClips {
                 total += share;
             }
         }
-        let rate = if state.mode.is_moving() && total > 0.0 {
+        let rate = if moving && total > 0.0 {
             (m.speed_mps / (weighed / total)).clamp(RATE_MIN, RATE_MAX)
         } else {
             1.0
@@ -657,28 +736,13 @@ impl LocomotionClips {
         }
     }
 
-    /// Where the clock of a state is after `dt` seconds: a looping clock wraps at the clip's
-    /// duration, so a loop that ran for days keeps its phase; one that plays once stops at
-    /// the end.
-    fn advance(&self, loops: bool, blend: &Blend, time_s: f64, dt: f64) -> f64 {
+    /// The pose of the state at `index` at its clock's `time_s` (seconds of the forward
+    /// clip; a variant is taken at the same share of its own duration, so the directions keep
+    /// step): its clips blended as [`Self::blend_at`] says, or the stance pose at the
+    /// posture's upright share.
+    fn pose_at(&self, rig: &Rig, index: usize, time_s: f64, blend: &Blend, m: &Motion) -> Pose {
         let period = f64::from(blend.period_s);
-        if period <= 0.0 {
-            return 0.0;
-        }
-        let t = time_s + dt * f64::from(blend.rate);
-        if loops {
-            t.rem_euclid(period)
-        } else {
-            t.min(period)
-        }
-    }
-
-    /// The pose of `state` at its clock's `time_s` (seconds of the forward clip; a variant is
-    /// taken at the same share of its own duration, so the directions keep step): its clips
-    /// blended as [`Self::blend_of`] says, or the stance pose at the posture's upright share.
-    fn pose_of(&self, rig: &Rig, state: State, time_s: f64, blend: &Blend, m: &Motion) -> Pose {
-        let period = f64::from(blend.period_s);
-        let looped = self.loops(state);
+        let looped = self.loops_at(index);
         let mut pose: Option<Pose> = None;
         let mut mixed = 0.0f32;
         for weight in &blend.sources {
@@ -714,6 +778,60 @@ impl LocomotionClips {
         }
         pose.unwrap_or_else(|| Pose::rest(rig))
     }
+
+    /// Whether the clip the state at `index` plays loops: what the file says of it, else the
+    /// state's own rule.
+    fn loops_at(&self, index: usize) -> bool {
+        match self.slots.get(index) {
+            Some(Slot::Family(f)) => self
+                .families
+                .get(*f)
+                .and_then(|f| self.looped.get(f.base))
+                .copied()
+                .unwrap_or_else(|| {
+                    self.machine
+                        .states
+                        .get(index)
+                        .is_some_and(|s| s.play == Play::Loop)
+                }),
+            _ => true,
+        }
+    }
+}
+
+/// What the file plays for the machine's states: [`gamecraft_world::statemachine::Clips`]
+/// over a [`LocomotionClips`] and the motion of the step.
+struct Player<'a> {
+    set: &'a LocomotionClips,
+    motion: &'a Motion,
+}
+
+impl graph::Clips for Player<'_> {
+    fn clip(&self, state: usize) -> Option<graph::ClipPlay> {
+        let Some(Slot::Family(f)) = self.set.slots.get(state) else {
+            return None;
+        };
+        let base = self.set.families.get(*f)?.base;
+        let length_s = f64::from(self.set.clips.get(base)?.duration.max(0.0));
+        Some(graph::ClipPlay {
+            length_s,
+            loops: self.set.loops_at(state),
+        })
+    }
+
+    fn rate(&self, state: usize, _params: &Params) -> f64 {
+        f64::from(self.set.blend_at(state, self.motion).rate)
+    }
+}
+
+/// The clips a state's chain names, its own first: a state without a clip names none.
+fn chain(state: &StateDef) -> Vec<&str> {
+    state
+        .clip
+        .as_deref()
+        .into_iter()
+        .chain(state.fallback.iter().map(String::as_str))
+        .collect()
 }
 
 /// Reads the file's clips while the set is built.
@@ -811,26 +929,26 @@ impl Reader<'_> {
     }
 
     /// That the file holds no clip of a state's chain: the stance pose plays, still.
-    fn say_no_clip(&mut self, state: State, names: &[&str]) {
+    fn say_no_clip(&mut self, state: &str, names: &[&str]) {
         let Some(&own) = names.first() else {
             return;
         };
         self.sentences.push(format!(
-            "the file has no clip `{own}` for {}: the stance pose plays, still; author `{own}`",
-            state.name()
+            "the file has no clip `{own}` for {state}: the stance pose plays, still; author \
+             `{own}`"
         ));
     }
 
     /// That `state` has no clip of its own: what plays instead, and what it means.
-    fn say_fallback(&mut self, state: State, names: &[&str], k: usize) {
+    fn say_fallback(&mut self, state: &str, names: &[&str], k: usize, band: Band, mine: Band) {
         let (Some(&own), Some(&plays)) = (names.first(), names.get(k)) else {
             return;
         };
         if plays == own {
             return;
         }
-        let foreign = match band_of(plays) {
-            Some(band) if band != state.band => format!(
+        let foreign = if band != mine {
+            format!(
                 ", a {} clip: the body {} while the simulation has it {}",
                 band.name(),
                 match band {
@@ -838,23 +956,23 @@ impl Reader<'_> {
                     Band::Crouch => "crouches",
                     Band::Prone => "lies",
                 },
-                state.band.name()
-            ),
-            _ => String::new(),
+                mine.name()
+            )
+        } else {
+            String::new()
         };
         self.sentences.push(format!(
-            "the file has no clip `{own}` for {}: `{plays}` plays instead{foreign}; author \
-             `{own}`",
-            state.name()
+            "the file has no clip `{own}` for {state}: `{plays}` plays instead{foreign}; author \
+             `{own}`"
         ));
     }
 
     /// That the clip a state plays puts the head far from where the simulation has it.
-    fn say_head_miss(&mut self, state: State, family: &Family) {
+    fn say_head_miss(&mut self, state: &str, band: Band, family: &Family) {
         let Some(clip) = self.taken.get(family.base) else {
             return;
         };
-        let upright = state.band.upright();
+        let upright = band.upright();
         let motion = Motion {
             upright,
             ..Motion::default()
@@ -868,10 +986,9 @@ impl Reader<'_> {
         if worst > POSE_MISS_WARN_M {
             self.sentences.push(format!(
                 "clip `{}` puts the top of the head up to {worst:.2} m from where the \
-                 simulation has it while {} plays (upright {upright:.2}): author it for that \
-                 stance's height",
-                family.name,
-                state.name()
+                 simulation has it while {state} plays (upright {upright:.2}): author it for \
+                 that stance's height",
+                family.name
             ));
         }
     }
@@ -1000,26 +1117,24 @@ fn carried_nodes(skeleton: &Skeleton) -> Vec<bool> {
     carries
 }
 
-/// One state that still plays: which one, where its clock is, and how long it has been fading
-/// in (0 for the one everything else fades out under).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Layer {
-    state: State,
-    time_s: f64,
-    faded_s: f64,
-}
-
 /// What a character plays now: the host keeps one per character and steps it every frame
-/// ([`LocomotionState::step`]). It holds a few states and clocks, nothing of the simulation.
-/// A new one is on the ground, so that its first step is not a landing.
+/// ([`LocomotionState::step`]). It holds the machine's instance (a few states and clocks) and
+/// the machine it belongs to, nothing of the simulation. A new one is on the ground, so that
+/// its first step is not a landing. Stepped with another machine than before, it starts anew.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocomotionState {
-    /// What still plays, the oldest first; the last is the state now.
-    layers: Vec<Layer>,
-    /// Seconds since the character last landed, while the landing clip plays.
-    landing: Option<f64>,
-    /// Whether the character was on the ground at the last step.
-    was_grounded: bool,
+    /// The machine's own state: the layers and the parameters at the step before.
+    instance: Instance,
+    /// The machine the instance belongs to.
+    machine: Option<Arc<Machine>>,
+    /// The state now, as the last step left it.
+    last: Option<State>,
+    /// What the last step played: for `graph.state`.
+    active: Option<Active>,
+    /// The parameters of the last step: for `graph.state`.
+    params: Option<Params>,
+    /// The rate and the crossfade of the last step's pose: for `graph.state`.
+    shown: Option<(f32, Option<f32>)>,
 }
 
 impl Default for LocomotionState {
@@ -1027,65 +1142,119 @@ impl Default for LocomotionState {
     /// is no landing.
     fn default() -> Self {
         LocomotionState {
-            layers: Vec::new(),
-            landing: None,
-            was_grounded: true,
+            instance: Instance::new(),
+            machine: None,
+            last: None,
+            active: None,
+            params: None,
+            shown: None,
         }
     }
+}
+
+/// One state that plays after a step, for `graph.state` ([`LocomotionReport`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocomotionLayer {
+    /// Its id in its machine.
+    pub id: String,
+    /// How it is said: `stand walk`, `jump`, a pack's state by its id.
+    pub name: String,
+    /// The clip that plays for it, the forward one of its family; `None` for the stance pose.
+    pub clip: Option<String>,
+    /// Its share of the picture, 0 to 1; the shares of a step sum to one.
+    pub share: f32,
+    /// Its clock, seconds of its clip.
+    pub time_s: f64,
+    /// Seconds since it was entered.
+    pub since_s: f64,
+}
+
+/// What the last step played, for `graph.state`: the machine, the states still playing (the
+/// oldest first, the last the one now), the parameters it was fed, and what the step found
+/// odd.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocomotionReport {
+    /// The machine's id.
+    pub machine: String,
+    /// The states that still play.
+    pub layers: Vec<LocomotionLayer>,
+    /// The parameters of the last step, by name.
+    pub parameters: Vec<(String, graph::Value)>,
+    /// How fast the state now plays against its clip's own rate.
+    pub rate: f32,
+    /// How far the crossfade into the state has come, while more than one state still plays.
+    pub fading: Option<f32>,
+    /// What the step found odd; empty when nothing.
+    pub problems: Vec<graph::Problem>,
 }
 
 impl LocomotionState {
     /// The state now; `None` before anything was stepped.
     pub fn state(&self) -> Option<State> {
-        self.layers.last().map(|l| l.state)
+        self.last
     }
 
-    /// The state the motion asks for: in the air when the file has a clip for it; landing
-    /// while the landing clip plays; else in the band of the posture (`upright`), turning in
-    /// place when still and turning faster than [`TURN_RATE_DPS`] (standing, with the clips),
-    /// running when the simulation lets it and it asks to, moving, or idle.
-    fn wanted(&self, set: &LocomotionClips, m: &Motion) -> State {
-        if !m.grounded && set.has(State::AIR) {
-            return State::AIR;
-        }
-        if m.grounded && self.landing.is_some() && set.has(State::LAND) {
-            return State::LAND;
-        }
-        let band = Band::of_upright(m.upright);
-        let state = |mode| State::new(band, mode);
-        if m.speed_mps < IDLE_SPEED_MPS {
-            // Going on with a turn needs half the rate it took to start one, each way.
-            let turning = |mode| self.layers.last().is_some_and(|l| l.state.mode == mode);
-            let (enter, stay) = (f64::from(TURN_RATE_DPS), f64::from(TURN_STOP_DPS));
-            let rate = f64::from(m.turn_rate_deg);
-            if rate > 0.0
-                && set.has(state(Mode::TurnLeft))
-                && (rate > enter || (turning(Mode::TurnLeft) && rate > stay))
-            {
-                return state(Mode::TurnLeft);
-            }
-            if rate < 0.0
-                && set.has(state(Mode::TurnRight))
-                && (rate < -enter || (turning(Mode::TurnRight) && rate < -stay))
-            {
-                return state(Mode::TurnRight);
-            }
-            return state(Mode::Idle);
-        }
-        if m.run && band == Band::Stand && set.has(state(Mode::Run)) {
-            return state(Mode::Run);
-        }
-        if set.has(state(Mode::Move)) {
-            return state(Mode::Move);
-        }
-        state(Mode::Idle)
+    /// The machine's instance: the states that still play, with their clocks.
+    pub fn instance(&self) -> &Instance {
+        &self.instance
     }
 
-    /// One frame: the state the `motion` asks for is entered (fading in over [`FADE_S`] when
-    /// it changes), every state still playing runs its clock for `dt_s` seconds (a `dt_s`
-    /// that is not a positive finite number is 0), and their clips are blended into the pose
-    /// to draw, under the posture. The first step enters a state without a fade. Deterministic:
-    /// the same motions and steps give the same bits.
+    /// What the last step played (the layers and their shares); `None` before anything was
+    /// stepped.
+    pub fn active(&self) -> Option<&Active> {
+        self.active.as_ref()
+    }
+
+    /// The id of the machine it runs, when it was stepped.
+    pub fn machine_id(&self) -> Option<&str> {
+        self.machine.as_ref().map(|m| m.id.as_str())
+    }
+
+    /// What the last step played, for `graph.state`; `None` before anything was stepped.
+    pub fn report(&self, set: &LocomotionClips) -> Option<LocomotionReport> {
+        let active = self.active.as_ref()?;
+        let params = self.params.as_ref()?;
+        let (rate, fading) = self.shown?;
+        let layers = active
+            .layers
+            .iter()
+            .map(|l| {
+                let state = set.state_at(l.state);
+                let id = set.id_of(state).unwrap_or_default().to_string();
+                LocomotionLayer {
+                    id: id.clone(),
+                    // A pack's state is said by its id; a built-in one as it always was.
+                    name: match state.mode {
+                        Mode::Custom(_) => id,
+                        _ => state.name(),
+                    },
+                    clip: set.plays(state).map(str::to_string),
+                    share: l.share,
+                    time_s: l.time_s,
+                    since_s: l.since_s,
+                }
+            })
+            .collect();
+        Some(LocomotionReport {
+            machine: self.machine_id().unwrap_or_default().to_string(),
+            layers,
+            parameters: params
+                .entries(&set.machine)
+                .into_iter()
+                .map(|(name, v)| (name.to_string(), v))
+                .collect(),
+            rate,
+            fading,
+            problems: active.problems.clone(),
+        })
+    }
+
+    /// One frame: the machine is run one step with the parameters of the `motion`
+    /// ([`locomotion_params`]) and what the file plays; a new state fades in over its
+    /// transition's fade ([`FADE_S`]), every state still playing runs its clock for `dt_s`
+    /// seconds (a `dt_s` that is not a positive finite number is 0), and their clips are
+    /// blended into the pose to draw, under the posture. The first step enters a state
+    /// without a fade. Deterministic: the same motions and steps give the same bits.
     pub fn step(
         &mut self,
         set: &LocomotionClips,
@@ -1093,86 +1262,65 @@ impl LocomotionState {
         motion: &Motion,
         dt_s: f64,
     ) -> LocomotionPose {
+        self.step_with(set, skeleton, motion, &[], dt_s)
+    }
+
+    /// [`Self::step`] with values for parameters of a pack's graph the motion does not carry
+    /// (`wounded`, say), set by name over what the motion gives; a name the machine does not
+    /// declare changes nothing.
+    pub fn step_with(
+        &mut self,
+        set: &LocomotionClips,
+        skeleton: &Skeleton,
+        motion: &Motion,
+        extra: &[(&str, graph::Value)],
+        dt_s: f64,
+    ) -> LocomotionPose {
         let m = motion.sane();
-        let dt = if dt_s.is_finite() && dt_s > 0.0 {
-            dt_s
-        } else {
-            0.0
-        };
-
-        // 1. What plays runs on.
-        let mut blends: Vec<Blend> = Vec::with_capacity(self.layers.len());
-        for layer in &mut self.layers {
-            let blend = set.blend_of(layer.state, &m);
-            layer.time_s = set.advance(set.loops(layer.state), &blend, layer.time_s, dt);
-            layer.faded_s += dt;
-            blends.push(blend);
+        if !self
+            .machine
+            .as_ref()
+            .is_some_and(|mine| Arc::ptr_eq(mine, &set.machine))
+        {
+            *self = LocomotionState {
+                machine: Some(Arc::clone(&set.machine)),
+                ..LocomotionState::default()
+            };
         }
-        if let Some(since) = self.landing.as_mut() {
-            *since += dt;
+        let mut params = set.params_of(&m);
+        for (name, value) in extra {
+            params.set(&set.machine, name, *value);
         }
-        if self.landing.is_some_and(|t| t >= set.land_duration()) {
-            self.landing = None;
-        }
+        let player = Player { set, motion: &m };
+        let active = self.instance.step(&set.machine, &player, &params, dt_s);
+        let current = active.current().unwrap_or(0);
+        self.last = Some(set.state_at(current));
 
-        // 2. What the motion asks for. A landing is an edge: on the ground now, off it last step.
-        if m.grounded && !self.was_grounded {
-            self.landing = Some(0.0);
-        }
-        let wanted = self.wanted(set, &m);
-
-        // 3. A new state fades in over what plays.
-        let (changed, time_s) = {
-            let top = self.layers.last();
-            (
-                top.is_none_or(|l| l.state != wanted),
-                entry_time(set, top, wanted, &m),
-            )
-        };
-        if changed {
-            self.layers.push(Layer {
-                state: wanted,
-                time_s,
-                faded_s: 0.0,
-            });
-            blends.push(set.blend_of(wanted, &m));
-            if self.layers.len() > MAX_LAYERS {
-                self.layers.remove(0);
-                blends.remove(0);
-            }
-        }
-        self.was_grounded = m.grounded;
-
-        // 4. What a finished fade leaves nothing of goes: exactly the target is left.
-        let cut = covered(&self.layers);
-        if cut > 0 {
-            self.layers.drain(..cut);
-            blends.drain(..cut);
-        }
-
-        // 5. The shares: each state's fade-in, times what is left under it.
-        let shares = layer_shares(&self.layers);
-
-        // 6. The pose: the sources of every state that still counts, and their clips blended.
+        // What each state that counts plays; the pose, blended oldest first.
         let mut weights: Vec<Weight> = Vec::new();
         let mut pose: Option<Pose> = None;
         let mut mixed = 0.0f32;
-        for ((layer, blend), &share) in self.layers.iter().zip(&blends).zip(&shares) {
-            if share <= 0.0 {
+        for layer in &active.layers {
+            if layer.share <= 0.0 {
                 continue;
             }
+            let blend = set.blend_at(layer.state, &m);
             for src in &blend.sources {
                 weights.push(Weight {
                     source: src.source,
-                    weight: src.weight * share,
+                    weight: src.weight * layer.share,
                 });
             }
-            let next = set.pose_of(&skeleton.rig, layer.state, layer.time_s, blend, &m);
-            let total = mixed + share;
+            let next = set.pose_at(&skeleton.rig, layer.state, layer.time_s, &blend, &m);
+            let total = mixed + layer.share;
             pose = Some(match pose {
                 None => next,
                 Some(acc) => {
-                    let t = if total > 0.0 { share / total } else { 0.0 };
+                    let t = if total > 0.0 {
+                        layer.share / total
+                    } else {
+                        0.0
+                    };
                     acc.blend(&next, t)
                 }
             });
@@ -1181,84 +1329,31 @@ impl LocomotionState {
         let pose = pose.unwrap_or_else(|| Pose::rest(&skeleton.rig));
         let drawn = skeleton.in_posture(&pose, &m);
 
-        // 7. What the state now plays.
-        let fading = if self.layers.len() > 1 {
-            shares.last().copied()
+        // What the state now plays.
+        let fading = if active.layers.len() > 1 {
+            active.layers.last().map(|l| l.share)
         } else {
             None
         };
+        let time_s = active.layers.last().map_or(0.0, |l| l.time_s);
+        // The rate of the state now, from the step it is entered on (its share may be 0 then).
+        let rate = active
+            .layers
+            .last()
+            .map_or(1.0, |l| set.blend_at(l.state, &m).rate);
+        let state = set.state_at(current);
+        self.active = Some(active);
+        self.params = Some(params);
+        self.shown = Some((rate, fading));
         LocomotionPose {
             drawn,
             weights,
-            state: wanted,
-            rate: blends.last().map_or(1.0, |b| b.rate),
-            time_s: self.layers.last().map_or(0.0, |l| l.time_s),
+            state,
+            rate,
+            time_s,
             fading,
         }
     }
-}
-
-/// Where a new state's clock starts: a moving state that follows a moving one starts where
-/// the old one is in its cycle, so the feet change gait in step; anything else starts at 0.
-fn entry_time(set: &LocomotionClips, top: Option<&Layer>, wanted: State, m: &Motion) -> f64 {
-    let Some(top) = top else {
-        return 0.0;
-    };
-    if !(wanted.mode.is_moving() && top.state.mode.is_moving()) {
-        return 0.0;
-    }
-    let (from, to) = (set.blend_of(top.state, m), set.blend_of(wanted, m));
-    let (a, b) = (f64::from(from.period_s), f64::from(to.period_s));
-    if a > 0.0 && b > 0.0 {
-        top.time_s / a * b
-    } else {
-        0.0
-    }
-}
-
-/// How far a state's fade-in has come, 0 to 1: exactly 1 from [`FADE_S`] on.
-fn faded_share(layer: &Layer) -> f32 {
-    ((layer.faded_s / FADE_S).min(1.0)) as f32
-}
-
-/// How many of the oldest states a finished fade leaves nothing of: those under a state that
-/// has faded in completely (its share is exactly the whole picture).
-fn covered(layers: &[Layer]) -> usize {
-    let mut covered = false;
-    let mut cut = layers.len();
-    for (i, layer) in layers.iter().enumerate().rev() {
-        if !covered {
-            cut = i;
-        }
-        if faded_share(layer) >= 1.0 {
-            covered = true;
-        }
-    }
-    cut
-}
-
-/// How much of the picture each still-playing state is: the state now by how far its fade-in
-/// has come (0 to 1), each one under it by what the fades above leave (so that they sum to
-/// one at every time). When an unfinished state was dropped for lack of room, the rest are
-/// scaled to sum to one again.
-fn layer_shares(layers: &[Layer]) -> Vec<f32> {
-    let mut shares = vec![0.0; layers.len()];
-    let mut left = 1.0f32;
-    for i in (0..layers.len()).rev() {
-        let Some(layer) = layers.get(i) else {
-            continue;
-        };
-        let faded = if i == 0 { 1.0 } else { faded_share(layer) };
-        if let Some(share) = shares.get_mut(i) {
-            *share = left * faded;
-        }
-        left *= 1.0 - faded;
-    }
-    let total: f32 = shares.iter().sum();
-    if total > 0.0 && (total - 1.0).abs() > 1e-5 {
-        shares.iter_mut().for_each(|s| *s /= total);
-    }
-    shares
 }
 
 /// What a character's locomotion draws at a moment ([`LocomotionState::step`]).
@@ -1443,51 +1538,6 @@ mod tests {
         );
     }
 
-    /// The shares of still-playing states sum to one at every time, the newest grows with its
-    /// fade and is exactly one when it has faded in, and a finished fade covers everything
-    /// under it.
-    #[test]
-    fn shares_sum_to_one_and_the_fade_ends_exactly() {
-        let layer = |state: State, faded: f64| Layer {
-            state,
-            time_s: 0.0,
-            faded_s: faded,
-        };
-        let (a, b, c) = (
-            State::new(Band::Stand, Mode::Idle),
-            State::new(Band::Stand, Mode::Move),
-            State::new(Band::Stand, Mode::Run),
-        );
-        let one = vec![layer(a, 10.0)];
-        assert_eq!(layer_shares(&one), vec![1.0]);
-        assert_eq!(covered(&one), 0);
-        for step in 0..=5 {
-            let faded = f64::from(step) * 0.05;
-            let two = vec![layer(a, 10.0), layer(b, faded)];
-            let w = layer_shares(&two);
-            near(w[0] + w[1], 1.0, "two layers");
-            near(
-                w[1],
-                ((faded / FADE_S).min(1.0)) as f32,
-                "the newest's share",
-            );
-            assert_eq!(covered(&two), if faded >= FADE_S { 1 } else { 0 });
-        }
-        // Three: the oldest under a fade that is half way, under one that has just begun.
-        let three = vec![layer(a, 10.0), layer(b, 0.1), layer(c, 0.0)];
-        let w = layer_shares(&three);
-        near(w[0] + w[1] + w[2], 1.0, "three layers");
-        assert_eq!(w, vec![0.5, 0.5, 0.0]);
-        assert_eq!(covered(&three), 0);
-        let three = vec![layer(a, 10.0), layer(b, 0.1), layer(c, FADE_S)];
-        assert_eq!(layer_shares(&three), vec![0.0, 0.0, 1.0]);
-        assert_eq!(covered(&three), 2);
-        let mut uneven = vec![layer(a, 10.0), layer(b, 0.1)];
-        uneven[0].faded_s = 0.0;
-        uneven[1].faded_s = 0.0;
-        assert_eq!(layer_shares(&uneven), vec![1.0, 0.0]);
-    }
-
     /// The host's numbers: a velocity ahead, behind, to the left and to the right of the
     /// facing; a turn rate across the seam; nothing hostile gets through.
     #[test]
@@ -1533,26 +1583,88 @@ mod tests {
         );
     }
 
-    /// Every state has a chain whose first clip is its band's own, the optional ones a single
-    /// clip; the eleven clips are distinct.
+    /// The built-in graph is the old one: every state's chain starts with its band's own clip,
+    /// the optional ones (turns, jump, land) have a single clip, only the idles end in the
+    /// stance pose, the eleven clips are distinct, and the thresholds are the constants
+    /// above, to the bit.
     #[test]
-    fn every_state_has_its_chain() {
+    fn the_builtin_graph_is_the_old_one() {
+        let machine = gamecraft_project::builtin_locomotion();
         let mut names: Vec<&str> = Vec::new();
-        for state in states() {
+        for state in &machine.states {
             let chain = chain(state);
-            assert!(!chain.is_empty(), "{}", state.name());
-            assert_eq!(band_of(chain[0]), Some(state.band), "{}", state.name());
-            for &name in chain {
-                assert!(band_of(name).is_some(), "{name} in {}", state.name());
+            assert!(!chain.is_empty(), "{}", state.id);
+            let own = State::of_id(&state.id).unwrap_or_else(|| panic!("{}", state.id));
+            assert_eq!(Band::from(state.band), own.band, "{}", state.id);
+            assert_eq!(own.id(), Some(chain[0]), "{}", state.id);
+            let optional = matches!(
+                own.mode,
+                Mode::Air | Mode::Land | Mode::TurnLeft | Mode::TurnRight
+            );
+            // Only the idles fall back to the stance pose: a gait, a turn, a jump or a
+            // landing without a clip of its chain is never entered, as before.
+            assert_eq!(
+                state.last_resort,
+                if own.mode == Mode::Idle {
+                    graph::LastResort::Stance
+                } else {
+                    graph::LastResort::None
+                },
+                "{}",
+                state.id
+            );
+            assert_eq!(state.optional, optional, "{}", state.id);
+            if optional {
+                assert_eq!(chain.len(), 1, "{}", state.id);
             }
-            if is_optional(state) {
-                assert_eq!(chain.len(), 1);
-            }
+            assert_eq!(
+                state.play,
+                if matches!(own.mode, Mode::Air | Mode::Land) {
+                    Play::OnceHold
+                } else {
+                    Play::Loop
+                },
+                "{}",
+                state.id
+            );
             names.extend(chain);
         }
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), 11, "eleven distinct clips");
-        assert_eq!(states().len(), 11);
+        assert_eq!(machine.states.len(), 11);
+        assert_eq!(State::LAND.name(), "land");
+        assert_eq!(State::new(Band::Prone, Mode::Move).name(), "prone crawl");
+        assert_eq!(State::new(Band::Crouch, Mode::Idle).name(), "crouch idle");
+        assert_eq!(State::custom(3, Band::Stand).name(), "state 3");
+        assert_eq!(listed(&["a".into()]), "a");
+        assert_eq!(listed(&["a".into(), "b".into()]), "a and b");
+        assert_eq!(listed(&["a".into(), "b".into(), "c".into()]), "a, b and c");
+        assert_eq!(listed(&[]), "");
+        // The thresholds are the constants', written exactly: the f32 values widened.
+        let value = |to: &str, param: &str| -> f64 {
+            machine
+                .transitions
+                .iter()
+                .find(|t| t.to == to && t.from == graph::ANY && t.when.len() == 2)
+                .and_then(|t| t.when.iter().find(|c| c.param == param))
+                .and_then(|c| c.value.number())
+                .unwrap_or_else(|| panic!("{to} {param}"))
+        };
+        assert_eq!(value(WALK, SPEED_MPS), f64::from(IDLE_SPEED_MPS));
+        assert_eq!(value(CRAWL, UPRIGHT), f64::from(PRONE_BELOW));
+        assert_eq!(value(CROUCH_WALK, UPRIGHT), f64::from(CROUCH_BELOW));
+        let turn = |to: &str| {
+            machine
+                .transitions
+                .iter()
+                .find(|t| t.to == to && t.from == graph::ANY)
+                .and_then(|t| t.when.iter().find(|c| c.param == TURN_RATE_DEG))
+                .and_then(|c| c.value.number())
+                .unwrap_or_else(|| panic!("{to}"))
+        };
+        assert_eq!(turn(TURN_LEFT), f64::from(TURN_RATE_DPS));
+        assert_eq!(turn(TURN_RIGHT), -f64::from(TURN_RATE_DPS));
+        assert_eq!(machine.fade_s, FADE_S);
     }
 }

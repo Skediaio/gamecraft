@@ -135,6 +135,12 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   (`apps/gamecraft/src/pose.rs`); `view.render` passes the simulation's bodies in its
   `RenderRequest` and the host that draws turns them into motions (the turn rate over the
   pictures before). A character left out stands tall and still.
+- **The ground under the feet.** `WorldRenderer::set_feet_ground` takes, per entity, a
+  `foot_ik::FootGround`: the height and the normal of the ground under where each foot stood
+  in the picture before (`WorldRenderer::character_feet`), found by the host with the engine's
+  rays (`foot_ik::under_feet`: the window every frame, `view.render` after
+  `WorldRenderer::pose_picture`). After the pose, each foot is moved onto it
+  (`animation.md`, *Feet on uneven ground*).
 - **The pose, each frame or picture** (`WorldRenderer::skin`): the motion under the character's
   measures and facing becomes the `Motion` of `animation.md`; a model with locomotion clips
   steps its `LocomotionState` (kept per character in the renderer) by the time since the

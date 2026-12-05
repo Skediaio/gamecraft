@@ -77,9 +77,16 @@ fn the_menu_lists_the_allowed_profiles_and_the_simulation_runs_on() {
         json!({"open": false, "was_open": true})
     );
     assert!(!s.pause_open());
+    let closed = run(&mut s, "ui.state", json!({}));
     assert_eq!(
-        run(&mut s, "ui.state", json!({})),
-        json!({"open": false, "screen": null, "layout": false, "closed": null})
+        json!({
+            "open": closed["open"],
+            "screen": closed["screen"],
+            "layout": closed["layout"],
+            "closed": closed["closed"]
+        }),
+        json!({"open": false, "screen": null, "layout": false, "closed": null}),
+        "{closed}"
     );
 }
 

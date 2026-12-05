@@ -69,6 +69,8 @@ web-sys = { workspace = true, features = [
     "Element",
     "HtmlCanvasElement",
     "Location",
+    # The browser's own language, the interface's when the player chose none.
+    "Navigator",
     "Request",
     "RequestInit",
     "Response",
