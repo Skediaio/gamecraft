@@ -156,7 +156,8 @@ wraps it:
   exports; the error says so when they are missing.
 - **web**: a static folder. `index.html`, the page's JS and wasm under names with their
   hash (`gamecraft-<hash>.js`, `gamecraft-<hash>_bg.wasm`, so a new export is never served
-  from a cache), the marker, `credits.txt`, and the world as one file, `<world>.gamecraft`,
+  from a cache), the marker, which the page names in its head (`<meta name="gamecraft-game">`,
+  so the window asks for it), `credits.txt`, and the world as one file, `<world>.gamecraft`,
   with its `assets/` and its ground (`project.export {with_assets: true}`), which the page
   opens. It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version

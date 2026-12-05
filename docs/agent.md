@@ -523,8 +523,8 @@ uses (the packs in load order with their assets and records, `credits.txt` from
 and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
 static folder whose page opens the world file in the browser. The game's name and version are
 its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
-`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page, is what
-makes the window start the game instead of the example world
+`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page (which names it in
+its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
 
 ## Projectiles and behaviour
