@@ -117,7 +117,7 @@ const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wh
 
 /// The notation of a door in `sim.state`, as `door.inspect` shows one.
 const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, \
-    asked_by, held_by}";
+    asked_by, held_by, close_after_s, closes_in_s, closes_by}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \

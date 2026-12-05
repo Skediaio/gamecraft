@@ -93,6 +93,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "character-body-lanes",
             "vault-wall",
             "door-patrol",
+            "door-close",
             "hurting-fall",
             "swim-across",
             "expressions",
@@ -529,6 +530,73 @@ fn the_door_scenario_hashes_its_swings_its_events_its_refusals_and_the_patrol() 
         hash_of("locked: round through the door"),
         hash_of("unlocked: through the gate")
     );
+}
+
+/// The doors that close (`door-close`): the doors at rest; the self-closing door's opening
+/// every ten ticks and as `door.inspect` reads it open; every ten ticks until it closed by
+/// itself, two seconds and a swing after it stood open (at tick 31 and at 181); the same door
+/// held by a character in its sweep when due, and its closing once the character left; the
+/// patrol with `close_behind` until the hatch closed behind it; and the key holder's order
+/// through the locked gate, unlocked 18 ticks before it stood open. The labels carry the
+/// ticks of the events: the closed forms, checked natively; the hashes are the same bits in
+/// wasm.
+#[test]
+fn the_door_close_scenario_hashes_its_closings_its_holds_and_its_key_holder() {
+    let o = outcome("door-close");
+    let labels = labels(&o);
+    let at = |needle: &str| {
+        labels
+            .iter()
+            .copied()
+            .find(|l| l.starts_with(needle))
+            .unwrap_or_else(|| panic!("no label starts with {needle:?}: {labels:?}"))
+    };
+    assert_eq!(labels[0], "doors at rest");
+    assert_eq!(labels[1], "open 0 tick 11");
+    assert_eq!(labels[5], "Door open");
+    assert_eq!(labels[6], "self 0 tick 51");
+    assert_eq!(labels[20], "self 14 tick 191");
+    assert_eq!(
+        labels[21], "Door closed by itself at tick 181",
+        "open at 31, due at 151, the swing back 30 ticks after"
+    );
+    assert_eq!(labels[22], "Door closed");
+    let held = at("held 0 ");
+    // Four swings of ten ticks after the door closed by itself, the opening asked at 191.
+    assert_eq!(held, "held 0 tick 241");
+    let held_count = labels.iter().filter(|l| l.starts_with("held ")).count();
+    assert_eq!(held_count, 12);
+    let i = labels.iter().position(|l| *l == "Door held").unwrap();
+    assert_eq!(labels[i + 1], "shut 0 tick 361");
+    // Held from tick 342 (open at 221, due at 341); Blocker gone at 351; shut 30 ticks after.
+    assert_eq!(
+        labels[i + 5],
+        "Door shut at tick 381",
+        "due at 341, the character gone by 351, the swing back from 352"
+    );
+    assert_eq!(labels[i + 6], "Door shut");
+    let behind = at("Hatch opened at ");
+    let numbers: Vec<u64> = behind
+        .trim_start_matches("Hatch opened at ")
+        .split(" and closed behind the patrol at ")
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 2);
+    // One swing of 30 ticks from the ask; closed once the patrol is through and clear.
+    assert!(numbers[1] > numbers[0] + 29, "{behind}");
+    assert_eq!(*labels.last().unwrap(), "Gate unlocked");
+    let gate = at("Gate unlocked at ");
+    let numbers: Vec<u64> = gate
+        .trim_start_matches("Gate unlocked at ")
+        .split([',', ' '])
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    assert_eq!(numbers.len(), 3, "{gate}");
+    // The ask, the unlock and the first turn are one tick; the gate stands open 18 ticks
+    // later (open_s 0.3).
+    assert_eq!(numbers[1], numbers[0] + 17, "{gate}");
+    assert!(numbers[2] > numbers[1], "{gate}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]

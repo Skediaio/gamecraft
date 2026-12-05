@@ -435,6 +435,12 @@ pub const DOOR_SWING_MAX_DEG: f64 = 180.0;
 /// How far from a character a door is worked (its panel's nearest point), metres: as far as
 /// an `interactable`'s default reach. A door is one without the component.
 pub const DOOR_REACH_M: f64 = 2.0;
+/// Soonest a door with `close_after_s` closes after it stood open, seconds: three ticks, as
+/// a swing at least takes.
+pub const DOOR_CLOSE_AFTER_S_MIN: f64 = 0.05;
+/// Longest a door with `close_after_s` stands open before it closes by itself, seconds: an
+/// hour.
+pub const DOOR_CLOSE_AFTER_S_MAX: f64 = 3600.0;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).

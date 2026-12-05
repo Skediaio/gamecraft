@@ -1,13 +1,14 @@
 //! A door that opens: the `door` component (`docs/design/navigation.md`, *Doors*).
 //!
 //! The component is `{"type": "door", "open"?, "locked"?, "open_s"?, "swing_deg"?, "hinge"?,
-//! "key"?}` on an entity whose `shape` is a solid box: the panel. **The entity's position and
+//! "key"?, "close_after_s"?}` on an entity whose `shape` is a solid box: the panel. **The entity's position and
 //! `rotation_y_deg` are the panel's closed pose**, always: standing in its frame, the box's x
 //! along the wall and its z through it. `open` says whether it stands open, `locked` whether
 //! only a key or `door.unlock` moves it, `open_s` how long the swing takes, `swing_deg` how
 //! far it turns (its sign: into the entity's front (-z) when positive, its back when
 //! negative), `hinge` which of its two vertical edges stays (`left`: its -x edge, seen from
-//! its own front) and `key` the item that unlocks it.
+//! its own front), `key` the item that unlocks it and `close_after_s` after how many seconds
+//! standing open it closes by itself (the simulation's, `gamecraft_sim::doors`).
 //!
 //! **It swings by its own animation, not on a joint.** While the simulation runs it turns
 //! about its hinge from the closed pose to the open one over `open_s` seconds, and its
@@ -24,8 +25,8 @@ use crate::WorldError;
 use crate::entity::{Entity, EntityId};
 use crate::error::Ctx;
 use crate::limits::{
-    DOOR_OPEN_S_DEFAULT, DOOR_OPEN_S_MAX, DOOR_OPEN_S_MIN, DOOR_SWING_DEFAULT_DEG,
-    DOOR_SWING_MAX_DEG,
+    DOOR_CLOSE_AFTER_S_MAX, DOOR_CLOSE_AFTER_S_MIN, DOOR_OPEN_S_DEFAULT, DOOR_OPEN_S_MAX,
+    DOOR_OPEN_S_MIN, DOOR_SWING_DEFAULT_DEG, DOOR_SWING_MAX_DEG,
 };
 use gamecraft_math::{Portable, deg_to_rad, rad_to_deg, wrap_deg, wrap_deg_signed};
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,14 @@ pub struct Door {
     /// when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<EntityId>,
+    /// After how many seconds standing open it closes by itself, while the simulation runs:
+    /// [`DOOR_CLOSE_AFTER_S_MIN`] to [`DOOR_CLOSE_AFTER_S_MAX`]. The same swing back over
+    /// `open_s`, never on a character (it waits until nobody stands where the panel sweeps,
+    /// and until whoever opened it has passed), and never before the one who opened it on its
+    /// way passed or went away. Left out (written `null` in `door.set`): it stands open until
+    /// somebody closes it. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_after_s: Option<f64>,
 }
 
 impl Hinge {
@@ -148,6 +157,7 @@ impl Default for Door {
             swing_deg: DOOR_SWING_DEFAULT_DEG,
             hinge: Hinge::Left,
             key: None,
+            close_after_s: None,
         }
     }
 }
@@ -315,7 +325,25 @@ impl Door {
             DOOR_SWING_MAX_DEG,
             " degrees",
         )?;
+        if let Some(close_after_s) = self.close_after_s {
+            ctx.range(
+                "door.close_after_s",
+                close_after_s,
+                DOOR_CLOSE_AFTER_S_MIN,
+                DOOR_CLOSE_AFTER_S_MAX,
+                " seconds",
+            )?;
+        }
         Ok(())
+    }
+
+    /// How many ticks a door stands open after it arrived open before it closes by itself, at
+    /// `tick_hz` ticks a second: [`Self::close_after_s`] rounded up to whole ticks. `None`
+    /// when it does not close by itself.
+    pub fn close_after_ticks(&self, tick_hz: u32) -> Option<u64> {
+        let seconds = self.close_after_s?;
+        let ticks = (seconds * f64::from(tick_hz)).ceil();
+        (ticks.is_finite() && ticks >= 1.0).then_some(ticks as u64)
     }
 }
 

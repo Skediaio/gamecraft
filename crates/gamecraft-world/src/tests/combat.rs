@@ -1422,6 +1422,50 @@ fn concealment_and_patrol_numbers_round_trip_and_refuse_what_is_out_of_range() {
     edges.validate().unwrap();
 }
 
+/// `close_behind` is written only when true, so every world made before keeps its text; it
+/// reads back, alone or with the rest; and it is no AI number: a behaviour that sets only it
+/// decides as it always did.
+#[test]
+fn close_behind_is_written_only_when_true_and_reads_back() {
+    let w = armed_world();
+    let id = w.entities().next().unwrap().id;
+    let text = w.to_json().unwrap();
+    assert!(!text.contains("close_behind"), "{text}");
+    let had = w.entity(id).unwrap().behaviour().unwrap().clone();
+    assert!(!had.close_behind);
+    let w = with_behaviour(Behaviour {
+        close_behind: true,
+        ..had.clone()
+    });
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(text.contains("\"close_behind\": true"), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    let behaviour = back.entity(id).unwrap().behaviour().unwrap();
+    assert!(behaviour.close_behind);
+    assert!(!behaviour.uses_ai_numbers());
+    let c: Component = serde_json::from_value(serde_json::json!({
+        "type": "behaviour", "mode": "patrol", "route": [[0.0, -2.0]], "path": "nav",
+        "close_behind": true
+    }))
+    .unwrap();
+    assert_eq!(
+        c,
+        Component::Behaviour(Behaviour {
+            mode: crate::BehaviourMode::Patrol,
+            route: vec![[0.0, -2.0]],
+            path: crate::WalkStyle::Nav,
+            close_behind: true,
+            ..Behaviour::default()
+        })
+    );
+    let c: Component =
+        serde_json::from_value(serde_json::json!({"type": "behaviour", "close_behind": false}))
+            .unwrap();
+    assert_eq!(c, Component::Behaviour(Behaviour::default()));
+}
+
 /// A behaviour names the graph it decides with: written only when set, read back, and refused
 /// naming the field when it is not a graph's id.
 #[test]

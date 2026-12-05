@@ -5,7 +5,9 @@
 //! that is checked as a joint's other body is; and that `door` is no kind for a `nav_link` or
 //! for `character.can`.
 
-use crate::limits::{DOOR_OPEN_S_MAX, DOOR_SWING_MAX_DEG};
+use crate::limits::{
+    DOOR_CLOSE_AFTER_S_MAX, DOOR_CLOSE_AFTER_S_MIN, DOOR_OPEN_S_MAX, DOOR_SWING_MAX_DEG,
+};
 use crate::{
     Body, Character, Component, Disc, Door, EntityDraft, EntityId, Hinge, Item, Joint, JointKind,
     Shape, ShapeKind, World, scenario::When, sweep_meets,
@@ -72,10 +74,11 @@ fn a_door_is_read_and_written_like_every_component() {
         swing_deg: -100.0,
         hinge: Hinge::Right,
         key: Some(EntityId(7)),
+        close_after_s: Some(2.5),
     };
     assert_eq!(
         serde_json::to_string(&Component::Door(door)).unwrap(),
-        r#"{"type":"door","open":true,"locked":true,"open_s":0.5,"swing_deg":-100.0,"hinge":"right","key":7}"#
+        r#"{"type":"door","open":true,"locked":true,"open_s":0.5,"swing_deg":-100.0,"hinge":"right","key":7,"close_after_s":2.5}"#
     );
     // Read back from that text and from the short form, as a component.
     let Component::Door(read) = serde_json::from_str(
@@ -88,6 +91,7 @@ fn a_door_is_read_and_written_like_every_component() {
         read,
         Door {
             locked: false,
+            close_after_s: None,
             ..door
         }
     );
@@ -277,6 +281,27 @@ fn the_numbers_of_a_door_have_ranges_that_name_the_field() {
             },
             "door.swing_deg",
         ),
+        (
+            Door {
+                close_after_s: Some(0.0),
+                ..Door::new()
+            },
+            "door.close_after_s",
+        ),
+        (
+            Door {
+                close_after_s: Some(DOOR_CLOSE_AFTER_S_MAX + 1.0),
+                ..Door::new()
+            },
+            "door.close_after_s",
+        ),
+        (
+            Door {
+                close_after_s: Some(f64::NAN),
+                ..Door::new()
+            },
+            "door.close_after_s",
+        ),
     ] {
         let err = door
             .validate(crate::error::Ctx::WORLD)
@@ -298,9 +323,58 @@ fn the_numbers_of_a_door_have_ranges_that_name_the_field() {
             swing_deg: -DOOR_SWING_MAX_DEG,
             ..Door::new()
         },
+        Door {
+            close_after_s: Some(DOOR_CLOSE_AFTER_S_MIN),
+            ..Door::new()
+        },
+        Door {
+            close_after_s: Some(DOOR_CLOSE_AFTER_S_MAX),
+            ..Door::new()
+        },
     ] {
         door.validate(crate::error::Ctx::WORLD).unwrap();
     }
+}
+
+/// `close_after_s` is written only when it is set, in `door.set` `null` takes it off, and the
+/// seconds count up to whole ticks, rounded up, for the simulation's countdown.
+#[test]
+fn close_after_s_is_written_only_when_set_and_counts_up_to_whole_ticks() {
+    let (w, id) = world_with(Door::new());
+    let text = w.to_json().unwrap();
+    assert!(!text.contains("close_after_s"), "{text}");
+    // Not a whole number of ticks: rounded up, so a door never closes sooner than it says.
+    for (seconds, ticks) in [(2.0, 120), (0.05, 3), (0.1, 6), (0.101, 7), (1.0 / 60.0, 1)] {
+        let door = Door {
+            close_after_s: Some(seconds),
+            ..Door::new()
+        };
+        assert_eq!(door.close_after_ticks(60), Some(ticks), "{seconds}");
+    }
+    assert_eq!(Door::new().close_after_ticks(60), None);
+    let mut w = w;
+    w.entity_mut(id).unwrap().door_mut().unwrap().close_after_s = Some(4.0);
+    let text = w.to_json().unwrap();
+    assert!(text.contains("\"close_after_s\": 4.0"), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(
+        back.entity(id).unwrap().door().unwrap().close_after_s,
+        Some(4.0)
+    );
+    let read: Component =
+        serde_json::from_value(json!({"type": "door", "close_after_s": 0.5})).unwrap();
+    assert_eq!(
+        read,
+        Component::Door(Door {
+            close_after_s: Some(0.5),
+            ..Door::new()
+        })
+    );
+    // As `door.set` writes it: `null` is the door that does not close by itself.
+    let read: Component =
+        serde_json::from_value(json!({"type": "door", "close_after_s": null})).unwrap();
+    assert_eq!(read, Component::Door(Door::new()));
 }
 
 #[test]
@@ -609,6 +683,10 @@ fn the_door_events_are_whens() {
             target: None,
             who: None,
         },
+        When::DoorUnlocked {
+            target: None,
+            who: None,
+        },
     ] {
         assert!(when.has_who());
         assert!(when.has_target());
@@ -636,6 +714,14 @@ fn the_door_events_are_whens() {
         }
         .event(),
         "door_locked_refused"
+    );
+    assert_eq!(
+        When::DoorUnlocked {
+            target: None,
+            who: None
+        }
+        .event(),
+        "door_unlocked"
     );
     let read: When =
         serde_json::from_value(json!({"event": "door_locked_refused", "target": 4})).unwrap();

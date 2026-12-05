@@ -316,6 +316,7 @@ impl Happening {
             | (Happening::Sim(EventKind::ItemPicked { .. }), When::ItemPicked { .. })
             | (Happening::Sim(EventKind::DoorOpened { .. }), When::DoorOpened { .. })
             | (Happening::Sim(EventKind::DoorClosed { .. }), When::DoorClosed { .. })
+            | (Happening::Sim(EventKind::DoorUnlocked { .. }), When::DoorUnlocked { .. })
             | (
                 Happening::Sim(EventKind::DoorLockedRefused { .. }),
                 When::DoorLockedRefused { .. },
@@ -874,6 +875,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Vault { who, target }
         | When::DoorOpened { who, target }
         | When::DoorClosed { who, target }
+        | When::DoorUnlocked { who, target }
         | When::DoorLockedRefused { who, target }
         | When::Wounded { who, target }
         | When::Bleeding { who, target }

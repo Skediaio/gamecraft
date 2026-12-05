@@ -1221,7 +1221,7 @@ pub struct Sim {
     doors: BTreeMap<EntityId, doors::DoorMind>,
     /// The characters whose behaviour asks for a door this tick, with the door it reached on
     /// its route ([`doors`]). Decided every tick; not in the state hash (the swing is).
-    door_asks: BTreeMap<EntityId, EntityId>,
+    door_asks: BTreeMap<EntityId, doors::DoorAsk>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, where it started), in order.
@@ -3752,7 +3752,13 @@ impl Sim {
                 && link.kind == LinkKind::Door
                 && let Some(door) = link.entity
             {
-                self.door_asks.insert(id, door);
+                self.door_asks.insert(
+                    id,
+                    doors::DoorAsk {
+                        door,
+                        landing: link.landing,
+                    },
+                );
             }
             if let Some(steer) = steer {
                 self.steers.insert(id, steer);

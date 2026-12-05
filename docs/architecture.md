@@ -220,7 +220,10 @@ solved to, as its bits; shots at screens; a zeroed guard's fight, every second),
 over a wall and onto a block (`vault-wall`: the press, the event, the hash every ten ticks,
 where it lands), and a door and a locked gate swung through the commands with a patrol
 through them (`door-patrol`: each swing every ten ticks, the refusals and the events, the
-door as `door.inspect` reads it, the patrol's orders and its walk). The physics
+door as `door.inspect` reads it, the patrol's orders and its walk), and doors that close
+(`door-close`: one that closes by itself and is held by a character in its sweep, one a patrol
+closes behind itself, and a key holder through a locked gate, every ten ticks with the events).
+The physics
 scene (`physics-600-ticks`) is compared the same way: the
 scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
 through the simulation's physics adapter, the state of every dynamic body hashed every 60

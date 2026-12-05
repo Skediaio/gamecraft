@@ -141,6 +141,7 @@ fn decide(
                 id,
                 plan(
                     src,
+                    id,
                     entity,
                     sim.brain(id).map_or(0, |b| b.waypoint),
                     heights,
@@ -169,6 +170,7 @@ fn agent_key(entity: &Entity) -> Option<AgentKey> {
 /// in a straight line.
 fn plan(
     src: &mut Source<'_>,
+    who: EntityId,
     entity: &Entity,
     waypoint: usize,
     heights: Option<&gamecraft_world::HeightField>,
@@ -188,7 +190,7 @@ fn plan(
     let mut stretches = Vec::with_capacity(n.saturating_add(1));
     let mut budget =
         |from: path::Place, to: [f64; 2], index: usize, total: &mut usize| -> Stretch {
-            let stretch = stretch(src, key, from, to, index, heights);
+            let stretch = stretch(src, key, who, from, to, index, heights);
             *total = total.saturating_add(stretch.corners.len());
             if *total > MAX_WALK_CORNERS {
                 return blocked(
@@ -228,6 +230,7 @@ fn plan(
 fn stretch(
     src: &mut Source<'_>,
     key: AgentKey,
+    who: EntityId,
     from: path::Place,
     to: [f64; 2],
     index: usize,
@@ -241,7 +244,7 @@ fn stretch(
     };
     let world = src.world;
     match path::find_path_opening(src, key, from, to_place, DEFAULT_SNAP_M, &|door| {
-        crate::nav_cmds::opens(world, door)
+        crate::nav_cmds::opens(world, Some(who), door)
     }) {
         PathResult::Found(found) => Stretch::linked(index, corners(&found), link_starts(&found)),
         PathResult::NotFound(miss) => blocked(index, &miss.reason),
