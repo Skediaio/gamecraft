@@ -34,6 +34,7 @@ use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
 };
+use gamecraft_render::menu::EguiMeasure;
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
@@ -587,6 +588,10 @@ pub struct Game {
     keeps_settings: bool,
     /// The settings and the language the renderer was last given ([`Game::apply_ui`]), with
     /// the translator that goes with them.
+    /// The fonts of a bundle, as its marker names them ([`Game::set_bundle_fonts`]).
+    bundle_fonts: Option<(String, Option<String>)>,
+    /// The fonts the renderer was last given ([`Game::apply_fonts`]).
+    fonts_given: Option<(String, Option<String>)>,
     ui_given: Option<(
         Settings,
         String,
@@ -761,7 +766,16 @@ impl Game {
             (Some(project), _) => {
                 Game::from_project_world(&folder().join(project), game.world.as_deref(), start)
             }
-            (None, Some(file)) => Game::from_world_file(&folder().join(file), None, start),
+            (None, Some(file)) => {
+                // The interface's fonts beside the world file (`assets/fonts/`), as a web
+                // export's page fetches them.
+                let fonts = game.fonts();
+                let path = folder().join(file);
+                Game::from_world_file(&path, None, start).map(|mut opened| {
+                    opened.bundle_font_files(&path, fonts);
+                    opened
+                })
+            }
             (None, None) => {
                 return Err(format!(
                     "{}: the game bundle names neither a project nor a file",
@@ -962,6 +976,8 @@ impl Game {
             settings_saved: Settings::default(),
             keeps_settings: false,
             ui_given: None,
+            bundle_fonts: None,
+            fonts_given: None,
             mix_saved: 0,
             gm,
             aspect: Cell::new(16.0 / 9.0),
@@ -1025,6 +1041,48 @@ impl Game {
     /// a pack's `assets/` folder.
     pub fn provide_assets(&mut self, files: Vec<(String, Vec<u8>)>) {
         self.assets.extend(files);
+    }
+
+    /// The fonts of the interface, by their paths inside a pack's `assets/` folder
+    /// (`fonts/round.ttf`; `design/ui.md`, *Fonts*): the body's and the titles'. A bundled
+    /// game names them in its marker ([`Game::set_bundle_fonts`]); else they are the open
+    /// project's ([`Host::font_paths`]). The view gives them to the renderer
+    /// ([`gamecraft_render::WorldRenderer::set_fonts`]) with their files
+    /// ([`Game::take_assets`]).
+    pub fn font_paths(&self) -> Option<(String, Option<String>)> {
+        self.bundle_fonts.clone().or_else(|| self.host.font_paths())
+    }
+
+    /// The fonts of a bundled game's interface, as its marker names them: paths beside its
+    /// world file (`assets/fonts/<file>`; `crate::bundled`), here without that folder
+    /// (`fonts/<file>`, as [`Game::provide_assets`] hands files over).
+    pub fn set_bundle_fonts(&mut self, fonts: Option<(String, Option<String>)>) {
+        self.bundle_fonts = fonts;
+    }
+
+    /// Reads the fonts a bundled world file's marker names beside the file (`assets/`), for
+    /// the view; a file that cannot be read is told on the console and left out.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bundle_font_files(
+        &mut self,
+        file: &std::path::Path,
+        fonts: Option<(String, Option<String>)>,
+    ) {
+        let Some(assets) = file.parent().map(|p| p.join("assets")) else {
+            return;
+        };
+        let Some((body, title)) = &fonts else {
+            return;
+        };
+        for path in std::iter::once(body).chain(title.iter()) {
+            match std::fs::read(assets.join(path)) {
+                Ok(bytes) => self.assets.push((path.clone(), bytes)),
+                Err(e) => {
+                    eprintln!("GameCraft: the font {path} of the bundled game cannot be read: {e}")
+                }
+            }
+        }
+        self.bundle_fonts = fonts;
     }
 
     /// The asset files the view has not been given yet: those handed over, and (natively) the
@@ -1437,6 +1495,24 @@ impl Game {
         let theme = gamecraft_render::Theme::new(settings.palette, settings.ui_scale);
         renderer.set_ui(theme, texts.clone());
         self.ui_given = Some((settings, lang, texts));
+    }
+
+    /// Gives the renderer the interface's fonts when they changed since the last call
+    /// ([`Game::font_paths`]), and the menu's hit test the renderer's context, with the fonts
+    /// the picture lays the rows out with.
+    pub fn apply_fonts(&mut self, renderer: &mut gamecraft_render::WorldRenderer) {
+        let fonts = self.font_paths();
+        if fonts != self.fonts_given {
+            self.fonts_given = fonts.clone();
+            renderer.set_fonts(
+                fonts.as_ref().map(|(body, _)| body.as_str()),
+                fonts.as_ref().and_then(|(_, title)| title.as_deref()),
+            );
+        }
+        let context = renderer.ui_context();
+        if self.menu_measure().0 != context {
+            self.set_menu_measure(EguiMeasure(context));
+        }
     }
 
     /// From now on the window keeps the user's own settings whenever they change

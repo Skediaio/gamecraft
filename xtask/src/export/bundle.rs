@@ -32,6 +32,10 @@ pub struct Game {
     pub name: String,
     /// The pack's version (`0.1.0` when it gives none).
     pub version: String,
+    /// The fonts of the game's interface, as its manifest names them (`fonts`: the body's
+    /// and the titles', paths inside `assets/`), for the marker of a web export: the page
+    /// fetches them beside the world file (`docs/design/ui.md`, *Fonts*).
+    pub fonts: Option<(String, Option<String>)>,
 }
 
 impl Game {
@@ -61,7 +65,26 @@ impl Game {
         let version = field("version")?
             .filter(|version| !version.trim().is_empty())
             .unwrap_or_else(|| "0.1.0".to_string());
-        Ok(Game { id, name, version })
+        // The engine checked `fonts` when the project opened; an export only passes them on.
+        let fonts = match manifest.get("fonts").and_then(|fonts| fonts.get("body")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(body)) => Some((
+                body.clone(),
+                manifest
+                    .get("fonts")
+                    .and_then(|fonts| fonts.get("title"))
+                    .and_then(Value::as_str)
+                    .filter(|title| !title.is_empty())
+                    .map(str::to_string),
+            )),
+            Some(_) => None,
+        };
+        Ok(Game {
+            id,
+            name,
+            version,
+            fonts,
+        })
     }
 
     /// `<id>-<version>`, the stem of an export's file names, kept to what a file name holds
@@ -116,10 +139,20 @@ pub fn marker_of_project(game: &Game, project: &str, world: &str) -> String {
     )
 }
 
-/// The marker of a bundle that opens a world file (a web export).
+/// The marker of a bundle that opens a world file (a web export). The fonts of the game's
+/// interface are named too ([`Game::fonts`]): the page fetches them beside the file.
 pub fn marker_of_file(game: &Game, file: &str) -> String {
+    let fonts = match &game.fonts {
+        Some((body, Some(title))) => format!(
+            ",\n  \"fonts\": {{\n    \"body\": {},\n    \"title\": {}\n  }}",
+            quoted(body),
+            quoted(title)
+        ),
+        Some((body, None)) => format!(",\n  \"fonts\": {{\n    \"body\": {}\n  }}", quoted(body)),
+        None => String::new(),
+    };
     format!(
-        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}\n}}\n",
+        "{{\n  \"gamecraft_game\": 1,\n  \"name\": {},\n  \"file\": {},\n  \"engine\": {}{fonts}\n}}\n",
         quoted(&game.name),
         quoted(file),
         quoted(env!("CARGO_PKG_VERSION"))
@@ -304,6 +337,7 @@ mod tests {
                 id: "skirmish".into(),
                 name: "Skirmish".into(),
                 version: "0.2.0".into(),
+                fonts: None,
             }
         );
         assert_eq!(game.stem(), "skirmish-0.2.0");
@@ -336,6 +370,7 @@ mod tests {
             id: "skirmish".into(),
             name: "The \"Skirmish\"".into(),
             version: "0.1.0".into(),
+            fonts: None,
         };
         let marker = marker_of_project(&game, "game/skirmish-night", "village");
         assert_eq!(
@@ -356,7 +391,43 @@ mod tests {
             "{marker}"
         );
         assert!(!marker.contains("project"), "{marker}");
+        assert!(!marker.contains("fonts"), "{marker}");
         assert_eq!(world_file("village"), "village.gamecraft");
+    }
+
+    #[test]
+    fn the_marker_names_the_fonts_of_the_game_s_interface() {
+        let manifest: Value = serde_json::from_str(
+            r#"{"id": "g", "name": "Game", "fonts": {"body": "fonts/round.ttf",
+                "title": "fonts/round-bold.ttf"}}"#,
+        )
+        .unwrap();
+        let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
+        assert_eq!(
+            game.fonts,
+            Some((
+                "fonts/round.ttf".to_string(),
+                Some("fonts/round-bold.ttf".to_string())
+            ))
+        );
+        let marker = marker_of_file(&game, "village.gamecraft");
+        let value: Value = serde_json::from_str(&marker).unwrap();
+        assert_eq!(value["fonts"]["body"], "fonts/round.ttf");
+        assert_eq!(value["fonts"]["title"], "fonts/round-bold.ttf");
+        // One font only: the titles' are the body's.
+        let manifest: Value =
+            serde_json::from_str(r#"{"id": "g", "fonts": {"body": "fonts/round.ttf"}}"#).unwrap();
+        let game = Game::of(&manifest, Path::new("/p/g")).unwrap();
+        assert_eq!(game.fonts, Some(("fonts/round.ttf".to_string(), None)));
+        let marker = marker_of_file(&game, "village.gamecraft");
+        assert!(
+            marker.contains("\"body\": \"fonts/round.ttf\"\n  }"),
+            "{marker}"
+        );
+        assert!(!marker.contains("title"), "{marker}");
+        // None named, or not text: the engine's fonts.
+        let manifest: Value = serde_json::from_str(r#"{"id": "g", "fonts": {"body": 3}}"#).unwrap();
+        assert_eq!(Game::of(&manifest, Path::new("/p/g")).unwrap().fonts, None);
     }
 
     #[test]
@@ -365,6 +436,7 @@ mod tests {
             id: "g".into(),
             name: "Game".into(),
             version: "0.3.0".into(),
+            fonts: None,
         };
         let packs = [PackCredit {
             id: "g",

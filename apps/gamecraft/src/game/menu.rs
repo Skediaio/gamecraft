@@ -56,6 +56,17 @@ pub(super) struct Menu {
 }
 
 impl Game {
+    /// The fonts the menu's rows are measured with for the hit test: the renderer's context,
+    /// with the interface's fonts (a pack's change the widths of the words).
+    pub fn set_menu_measure(&mut self, measure: EguiMeasure) {
+        self.menu.measure = measure;
+    }
+
+    /// What the menu's rows are measured with ([`Game::apply_fonts`]).
+    pub fn menu_measure(&self) -> EguiMeasure {
+        self.menu.measure.clone()
+    }
+
     /// Whether a menu is open.
     pub fn menu_open(&self) -> bool {
         self.session().menu_open()

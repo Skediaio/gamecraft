@@ -281,6 +281,23 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// Fetches the fonts of the bundled game's interface ([`bundle_fonts`]) from beside the world
+/// file, for the view ([`crate::Game::provide_assets`]). A file that cannot be fetched is
+/// told on the console and left out: the engine's font is used for it.
+pub async fn load_bundle_fonts() -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let (Some(base), Some((body, title))) = (assets_base(), bundle_fonts()) else {
+        return files;
+    };
+    for path in std::iter::once(body).chain(title) {
+        match fetch_bytes(&format!("{base}{path}")).await {
+            Ok(bytes) => files.push((path.clone(), bytes)),
+            Err(why) => console(&format!("The font {path} is not loaded: {why}")),
+        }
+    }
+    files
+}
+
 /// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file
 /// (under its `terrain/heightmap/`, where `project.export` with `with_assets` writes them;
 /// [`crate::heightmap::load`], [`crate::heightmap::TILES_IN_FLIGHT`] requests in flight at a
@@ -380,6 +397,7 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
         return match bundled_world().await? {
             Some(bundled) => {
                 WORLD_URL.with_borrow_mut(|kept| *kept = Some(bundled.file.clone()));
+                BUNDLE_FONTS.with_borrow_mut(|kept| *kept = bundled.game.fonts());
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)
                     .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;

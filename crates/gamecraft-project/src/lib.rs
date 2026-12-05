@@ -92,7 +92,7 @@ pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
 pub use fonts::{
     FONT_EXTENSIONS, FONTS_DIR, FontFile, FontInfo, FontSpec, Fonts, MAX_FONT_BYTES, check,
-    is_font_path,
+    font_id, is_font_path,
 };
 pub use graphs::{
     GRAPHS_DIR, GraphEntry, GraphOf, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion,

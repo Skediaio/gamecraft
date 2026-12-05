@@ -3,15 +3,6 @@
 //! `project.info` and `asset.list` list the fonts with their licence; the renderer is handed
 //! their files and told which they are; an export with its assets takes them along.
 
-// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
-// integration test crate.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing
-)]
-
 use crate::common;
 
 use common::{TempDir, err, host_in, ok};
@@ -141,7 +132,7 @@ fn a_pack_s_fonts_are_read_at_the_open_and_listed_with_their_licence() {
         .collect();
     assert_eq!(assets.len(), 2, "{list}");
     for asset in assets {
-        assert_eq!(asset["path"].as_str().unwrap().starts_with("fonts/"), true);
+        assert!(asset["path"].as_str().unwrap().starts_with("fonts/"));
         assert_eq!(asset["license"], "CC0-1.0");
         assert_eq!(asset["font"]["glyphs"], 340, "{asset}");
         assert_eq!(asset["font"]["characters"], 337);

@@ -19,7 +19,7 @@ use crate::held_view::Quad;
 use crate::inventory::{MAX_SENTENCE_CHARS, cut_capped, galley_capped};
 use crate::sprites::WHITE;
 use crate::theme::Theme;
-use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
+use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
 use gamecraft_math::Portable;
 #[cfg(test)]
 use gamecraft_project::Palette;
@@ -44,8 +44,9 @@ pub struct HudFrame {
 pub const MAX_CHARS: usize = 64;
 /// The widest a line is, as a share of the frame's width; a longer one shrinks to fit.
 const MAX_WIDTH_SHARE: f32 = 0.9;
-/// The font's em size over the height of its capitals (the `size` of a text widget).
-const EM_OVER_CAPS: f32 = 1.4;
+/// The font's em size over the height of its capitals (the `size` of a text widget), as
+/// [`crate::inventory::EM_OVER_CAPS`]: a notices line's advance is counted in it.
+const EM_OVER_CAPS: f32 = crate::inventory::EM_OVER_CAPS;
 /// The padding of a backing round its text, in capital heights.
 const BACKING_PAD: f32 = 0.35;
 /// How far the dark outline under a text reaches, pixels, and how opaque it is.
@@ -195,10 +196,10 @@ fn place(widget: &Widget, frame: Vec2, size: Vec2) -> Pos2 {
     Pos2::new(x - size.x * ax, y - size.y * ay)
 }
 
-/// One line of text laid out by egui at capital height `caps_px`: its galley.
+/// One line of text laid out by egui at capital height `caps_px`: its galley, in the pack's
+/// font when it gives one ([`crate::ui`]), noting the characters that font lacks.
 fn galley(painter: &egui::Painter, text: &str, caps_px: f32, color: Color32) -> Arc<egui::Galley> {
-    let shown: String = text.chars().take(MAX_CHARS).collect();
-    painter.layout_no_wrap(shown, FontId::proportional(caps_px * EM_OVER_CAPS), color)
+    crate::inventory::galley_capped(painter, text, caps_px, color, MAX_CHARS)
 }
 
 /// Paints a galley with a dark outline under it so it reads on bright grass and on sky.
@@ -737,7 +738,7 @@ mod tests {
         have: &[&str],
         theme: &Theme,
     ) -> (Vec<egui::epaint::ClippedShape>, Vec<String>) {
-        let ctx = egui::Context::default();
+        let ctx = crate::ui::engine_context();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
             ..Default::default()

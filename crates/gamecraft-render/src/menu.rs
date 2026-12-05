@@ -18,10 +18,11 @@
 //! the same ones ([`Placed::hit`]) to turn a click or the wheel into the row's `ui.act`.
 
 use crate::inventory::{
-    Area, ListWindow, text_at, text_right, text_right_cut, text_sentence, text_wrapped,
+    Area, ListWindow, text_at, text_right, text_right_cut, text_sentence, text_wrapped, title_at,
 };
 use crate::theme::Theme;
-use egui::{Color32, FontId};
+use crate::ui::{Face, font_id};
+use egui::Color32;
 use gamecraft_project::Palette;
 use gamecraft_project::menu::{Element, ElementKind, MenuView, Setting, rows_shown};
 use gamecraft_project::palette::{Chrome, Role};
@@ -43,8 +44,16 @@ pub trait Measure {
 /// [`Measure`] with the fonts of an egui context: the renderer's default ones, so a window
 /// can lay a menu out for its hit test without a painter (the fonts are there before the
 /// first frame). When pack fonts come, the renderer hands its own context.
-#[derive(Clone, Default)]
+#[derive(Clone, PartialEq)]
 pub struct EguiMeasure(pub egui::Context);
+
+impl Default for EguiMeasure {
+    /// The renderer's fonts (egui's own, bound as the renderer binds them: the title family
+    /// too), before any pack's.
+    fn default() -> Self {
+        EguiMeasure(crate::ui::engine_context())
+    }
+}
 
 impl std::fmt::Debug for EguiMeasure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -52,9 +61,9 @@ impl std::fmt::Debug for EguiMeasure {
     }
 }
 
-/// The font of the menu's words: `caps` tall capitals.
-fn font(caps: f32) -> FontId {
-    FontId::proportional(caps * crate::inventory::EM_OVER_CAPS)
+/// The font of the menu's words: `caps` tall capitals, in the pack's font when it gives one.
+fn font(caps: f32) -> egui::FontId {
+    font_id(Face::Body, caps)
 }
 
 impl Measure for egui::Painter {
@@ -1226,8 +1235,8 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
     painter.rect_filled(placed.panel.rect(), round, color32(theme.panel()));
     painter.rect_stroke(placed.panel.rect(), round, edge, egui::StrokeKind::Inside);
     let left = placed.panel.x + caps * 0.8;
-    // The title.
-    text_at(
+    // The title, in the font of the titles (the pack's own when it names one).
+    title_at(
         painter,
         &view.title,
         (left, placed.panel.y + row_h * 0.85),
@@ -2111,7 +2120,7 @@ mod tests {
         // are its placed words, nothing else. The whole list is reached by the scroll at
         // every size.
         let size = [1280.0, 720.0];
-        let ctx = egui::Context::default();
+        let ctx = crate::ui::engine_context();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -2542,7 +2551,7 @@ mod tests {
     fn the_words_come_by_key_in_the_language_of_the_view() {
         let mut view = view();
         let theme = Theme::default();
-        let ctx = egui::Context::default();
+        let ctx = crate::ui::engine_context();
         let size = [1280.0, 720.0];
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

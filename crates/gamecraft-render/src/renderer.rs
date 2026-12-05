@@ -2353,6 +2353,19 @@ pub struct WorldRenderer {
     adapted: Option<(f64, f64)>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
+    /// The fonts of the interface the host named ([`WorldRenderer::set_fonts`]): the body's
+    /// and the titles', by path inside a pack's `assets/` folder.
+    fonts: Option<(String, Option<String>)>,
+    /// The fonts last asked for and seen to ([`WorldRenderer::sync_fonts`], whatever came of
+    /// it), and at which [`WorldRenderer::assets_revision`]: a file handed over since is
+    /// looked at again.
+    fonts_installed: Option<(String, Option<String>)>,
+    fonts_at: u64,
+    /// Why the fonts named could not be installed (a file that is no font, or not handed
+    /// over), as sentences; the engine's fonts are used then.
+    font_problems: Vec<String>,
+    /// The characters the frames drew that the pack's fonts lacked, each once.
+    font_notes: Vec<String>,
     /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
     /// has one, and what became of the levels.
     far_cache: far_cache::FarCache,
@@ -2921,6 +2934,11 @@ impl WorldRenderer {
             moon: None,
             adapted: None,
             asset_files: BTreeMap::new(),
+            fonts: None,
+            fonts_installed: None,
+            fonts_at: 0,
+            font_problems: Vec::new(),
+            font_notes: Vec::new(),
             far_cache: far_cache::FarCache::new(),
             assets_revision: 0,
             models: BTreeMap::new(),
@@ -3109,7 +3127,103 @@ impl WorldRenderer {
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
         problems.extend(self.far_cache.notes());
+        problems.extend(self.font_problems.iter().cloned());
+        problems.extend(self.font_notes.iter().cloned());
         problems
+    }
+
+    /// The fonts of the interface, from now on: the body's and the titles', by path inside a
+    /// pack's `assets/` folder (`fonts/round.ttf`; `docs/design/ui.md`, *Fonts*), their bytes
+    /// handed over like any asset ([`WorldRenderer::provide_asset`]). Until a file arrives the
+    /// engine's fonts are used and the frames say so; a file that is no font a screen can be
+    /// written in is refused, with the reason, and the engine's fonts stay. A pack's font is
+    /// drawn in front of the engine's in the HUD, the inventory and the menus; a character it
+    /// lacks is drawn by the engine's font and noted ([`WorldRenderer::font_notes`]); a
+    /// character no font has is drawn as a box and noted as such. `None` for both is the
+    /// engine's fonts again.
+    pub fn set_fonts(&mut self, body: Option<&str>, title: Option<&str>) {
+        let next = body.map(|body| {
+            (
+                resolve_uri("", body).unwrap_or_else(|_| body.to_string()),
+                title.map(|title| resolve_uri("", title).unwrap_or_else(|_| title.to_string())),
+            )
+        });
+        if next != self.fonts {
+            self.fonts = next;
+            self.sync_fonts();
+        }
+    }
+
+    /// The egui context of the interface, with the fonts in use: the window measures a menu's
+    /// rows with it, as the picture lays them out.
+    pub fn ui_context(&self) -> egui::Context {
+        self.ui.context()
+    }
+
+    /// The characters the frames drew that the pack's fonts lacked, each once, as sentences
+    /// (what fell back to the engine's font, and what was drawn as a box).
+    pub fn font_notes(&self) -> &[String] {
+        &self.font_notes
+    }
+
+    /// Why the fonts named could not be installed: a file not handed over, or one that is no
+    /// font a screen can be written in (with the reason). The engine's fonts are used then.
+    pub fn font_problems(&self) -> &[String] {
+        &self.font_problems
+    }
+
+    /// Gives the interface the fonts named ([`WorldRenderer::set_fonts`]) from the files
+    /// handed over so far: the outcome's problems are the frames'. Called when the names
+    /// change and when an asset file arrives.
+    fn sync_fonts(&mut self) {
+        if self.fonts == self.fonts_installed && self.fonts_at == self.assets_revision {
+            return;
+        }
+        let mut problems = Vec::new();
+        if let Some((body_path, title_path)) = self.fonts.clone() {
+            let files = &self.asset_files;
+            match files.get(&body_path) {
+                None => {
+                    problems.push(format!(
+                        "The font `{body_path}` of the interface was not handed over: the \
+                         engine's font is used until its file is"
+                    ));
+                    let _ = self.ui.set_pack_fonts(None, None);
+                }
+                Some(body) => {
+                    // The titles' font: its own file, or (none named, or not handed over
+                    // yet) the body's.
+                    let mut title = None;
+                    if let Some(title_path) = &title_path {
+                        match files.get(title_path) {
+                            Some(bytes) => title = Some((title_path.as_str(), bytes.as_slice())),
+                            None => problems.push(format!(
+                                "The title font `{title_path}` was not handed over: the body's \
+                                 font is used for the titles until its file is"
+                            )),
+                        }
+                    }
+                    // The notes name a font by its id (`aileron-bold`), as its pack does.
+                    let id =
+                        |path: &str| gamecraft_project::font_id(path).unwrap_or(path).to_string();
+                    let title_id = title.as_ref().map(|(path, bytes)| (id(path), *bytes));
+                    let title = title_id.as_ref().map(|(id, bytes)| (id.as_str(), *bytes));
+                    let body_id = id(&body_path);
+                    if let Err(why) = self
+                        .ui
+                        .set_pack_fonts(Some((body_id.as_str(), body.as_slice())), title)
+                    {
+                        problems.push(why);
+                    }
+                }
+            }
+        } else {
+            let _ = self.ui.set_pack_fonts(None, None);
+        }
+        self.fonts_installed = self.fonts.clone();
+        self.fonts_at = self.assets_revision;
+        self.font_problems = problems;
+        self.font_notes.clear();
     }
 
     /// What to draw of the HUD over every live frame ([`WorldRenderer::draw`]) and every
@@ -3253,6 +3367,18 @@ impl WorldRenderer {
     /// pixels, with the sentences of the images that cannot be shown; `None` when there is
     /// nothing to paint (no HUD, only screen effects, or the map screen is open).
     fn ui_frame_on(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        let (built, problems) = self.ui_frame_built(width, height)?;
+        // The characters of this frame the pack's fonts lacked, each once.
+        self.font_notes.extend(built.notes.iter().cloned());
+        Some((built, problems))
+    }
+
+    /// [`WorldRenderer::ui_frame_on`] without the fonts' notes.
+    fn ui_frame_built(
         &mut self,
         width: u32,
         height: u32,
@@ -3987,6 +4113,14 @@ impl WorldRenderer {
             self.far_cache.file(path, bytes);
         }
         self.assets_revision += 1;
+        // A font file of the interface: the fonts are looked at again.
+        if self
+            .fonts
+            .as_ref()
+            .is_some_and(|(body, title)| body == path || title.as_deref() == Some(path))
+        {
+            self.sync_fonts();
+        }
         let stale: Vec<String> = self
             .models
             .iter()
