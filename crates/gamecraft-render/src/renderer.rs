@@ -1937,8 +1937,8 @@ pub struct WorldRenderer {
     /// The inventory screen, drawn over everything in the HUD's place while it is open
     /// ([`WorldRenderer::set_inventory`]).
     inventory: Option<crate::inventory::InventoryFrame>,
-    /// The pause menu, drawn over everything while it is open ([`WorldRenderer::set_pause`]).
-    pause: Option<crate::pause::PauseFrame>,
+    /// The menu, drawn over everything while it is open ([`WorldRenderer::set_menu`]).
+    menu: Option<crate::menu::MenuFrame>,
     /// The palette and the text size of the interface ([`WorldRenderer::set_ui`]).
     theme: crate::theme::Theme,
     /// How the engine's own words of the screens become text, in the language in use
@@ -2592,7 +2592,7 @@ impl WorldRenderer {
             hud: None,
             ui: crate::ui::Ui::new(),
             inventory: None,
-            pause: None,
+            menu: None,
             theme: crate::theme::Theme::default(),
             texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
@@ -2865,12 +2865,12 @@ impl WorldRenderer {
         self.inventory = frame;
     }
 
-    /// The pause menu to draw over every live frame and picture from now on, or `None` for
-    /// none (`docs/design/ui.md`): what it shows comes from the engine and the host
-    /// (`ui.state`), laid out by [`crate::pause`] in the place of the HUD's widgets (its
-    /// screen effects stay under it). A window hands the pointer's place for the rows to light.
-    pub fn set_pause(&mut self, frame: Option<crate::pause::PauseFrame>) {
-        self.pause = frame;
+    /// The menu to draw over every live frame and picture from now on, or `None` for none
+    /// (`docs/design/ui.md`): what it shows comes from the engine and the host (`ui.state`),
+    /// laid out by [`crate::menu`] in the place of the HUD's widgets (its screen effects stay
+    /// under it). A window hands the pointer's place for the rows to light.
+    pub fn set_menu(&mut self, frame: Option<crate::menu::MenuFrame>) {
+        self.menu = frame;
     }
 
     /// How the interface looks and speaks beyond the packs, from now on: the colour palette
@@ -2997,9 +2997,9 @@ impl WorldRenderer {
         }
         let theme = self.theme;
         let texts = self.texts.clone();
-        if let Some(menu) = self.pause.clone() {
+        if let Some(menu) = self.menu.clone() {
             let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
-                crate::pause::paint(
+                crate::menu::paint(
                     painter,
                     &menu,
                     [width.max(1) as f32, height.max(1) as f32],

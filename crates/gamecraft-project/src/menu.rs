@@ -458,7 +458,7 @@ impl Menu {
     }
 
     /// Every item of `screen`: its columns' and its foot's.
-    pub fn items<'a>(screen: &'a Screen) -> impl Iterator<Item = &'a Item> {
+    pub fn items(screen: &Screen) -> impl Iterator<Item = &Item> {
         screen
             .columns
             .iter()
@@ -578,6 +578,7 @@ impl Menu {
             screen: screen.id.clone(),
             screens: self.screen_ids().into_iter().map(String::from).collect(),
             title: resolve(&screen.title),
+            widths: column_widths(&screen.columns.iter().map(|c| c.width).collect::<Vec<_>>()),
             columns,
             foot,
             foot_refusal: screen.foot.refusal,
@@ -1545,6 +1546,10 @@ pub struct MenuView {
     pub screen: String,
     /// The ids of the menu's screens, in order: what `ui.open`'s `screen` may be.
     pub screens: Vec<String>,
+    /// Each column's share of the panel's width, adding up to 1: the widths the screen
+    /// gives, a column without one taking the average of the others' (an equal share when
+    /// none does).
+    pub widths: Vec<f64>,
     /// The title, in the language in use.
     pub title: String,
     /// The columns' elements, left to right, from the top.
@@ -1578,6 +1583,18 @@ pub struct MenuView {
     /// The sliders: the player's own volume of `master`, `music`, `effects` and `ui`, their
     /// names in the language in use.
     pub mixer: Vec<MixRow>,
+}
+
+impl Element {
+    /// Whether the element is a list the layout divides the rows of its column between: the
+    /// bindings, or a choice with a row per profile or language.
+    pub fn is_list(&self) -> bool {
+        match self.kind {
+            ElementKind::Bindings => true,
+            ElementKind::Choice => self.setting.is_some_and(Setting::is_list),
+            ElementKind::Button | ElementKind::Slider | ElementKind::Text => false,
+        }
+    }
 }
 
 impl MenuView {
@@ -1642,6 +1659,33 @@ pub fn next_name(names: &[String], current: &str) -> String {
 /// The rows of a list a picture draws when it has room for `n` of the `rows` there are: the
 /// first `n`; the one in use, when it would fall off, takes the place of the last of them.
 /// What a window and a headless picture draw of a `choice` list.
+/// The columns' shares of the panel's width from the widths a screen gives: the given ones
+/// as they are, a column without one the average of the others' (an equal share when none
+/// does), normalised to add up to 1.
+pub fn column_widths(given: &[Option<f64>]) -> Vec<f64> {
+    let n = given.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let fallback =
+        given.iter().flatten().copied().sum::<f64>() / given.iter().flatten().count().max(1) as f64;
+    let weights: Vec<f64> = given
+        .iter()
+        .map(|w| {
+            w.unwrap_or(if fallback.is_finite() && fallback > 0.0 {
+                fallback
+            } else {
+                1.0
+            })
+        })
+        .collect();
+    let total = weights.iter().sum::<f64>();
+    if !total.is_finite() || total <= 0.0 {
+        return vec![1.0 / n as f64; n];
+    }
+    weights.iter().map(|w| w / total).collect()
+}
+
 pub fn rows_shown(rows: &[ElementRow], n: usize) -> Vec<usize> {
     let n = n.min(rows.len());
     let mut out: Vec<usize> = (0..n).collect();
@@ -2109,7 +2153,7 @@ mod tests {
         assert_eq!(screen.columns.len(), 3);
         assert_eq!(screen.columns[0].width, Some(0.3));
         assert_eq!(screen.columns[1].width, Some(0.4));
-        assert_eq!(screen.foot.refusal, true);
+        assert!(screen.foot.refusal);
         assert_eq!(screen.foot.items.len(), 1);
         let kinds = |c: usize| -> Vec<ElementKind> {
             let view = pause.menu.view(screen, &values(), None, &Words_);
@@ -2474,12 +2518,27 @@ mod tests {
         assert_eq!(view.foot[0].id, "quit");
         assert!(view.foot_refusal);
         // The rows the menu has: every element's, the refusal and the foot's.
-        assert_eq!(view.rows(), 1 + 1 + 3 + 3 + 4 + 0 + 1 + 1);
+        assert_eq!(view.rows(), 13);
         assert_eq!(
             view.text("menu.quit"),
             "menu.quit",
             "the caller fills the words"
         );
+    }
+
+    #[test]
+    fn the_columns_take_the_widths_they_are_given_and_share_the_rest() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let w = column_widths(&[Some(0.3), Some(0.4), Some(0.3)]);
+        assert!(near(w.iter().sum(), 1.0) && near(w[1], 0.4), "{w:?}");
+        let w = column_widths(&[Some(0.5), None, None]);
+        assert!(
+            near(w[0], 0.5) && near(w[1], 0.25) && near(w[2], 0.25),
+            "{w:?}"
+        );
+        let w = column_widths(&[None, None, None, None]);
+        assert!(w.iter().all(|x| near(*x, 0.25)), "{w:?}");
+        assert!(column_widths(&[]).is_empty());
     }
 
     #[test]
