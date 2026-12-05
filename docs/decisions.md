@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: A character that goes down is down and alive on a clock when its `health` says so, and a revive stands it up
+
+Roadmap M5, *Reviving a character that is down* (`design/ballistics.md`, *Down, revive and
+die*). Decisions:
+
+- **The rule is a block on `health`, off by default.** `incapacitation {enabled, bleed_out_s,
+  revive_health, die_above_damage?}`. Chosen over a flag or a block on `character`: health is
+  where being down lives (`current` 0 is down), and the block only changes what 0 means. With
+  the block absent or off nothing changes: no record, nothing in the state hash, the same
+  refusals word for word, and every pinned scenario is as it was (`cargo xtask wasm-hash`).
+- **Down and alive is state of the simulation, not of the document.** The document says the
+  health is 0 and the block says the character is alive; the tick it went down in, its clock
+  and its death follow from the play, which the journal replays. The `down` event keeps its
+  meaning (health 0: it stops); a `died` event says how it ended, a `revived` event that it is
+  up again, and a trigger waits for either.
+- **A revive is a treatment of an item.** `kind: "revive"` with its `duration_s`, applied by
+  another character within reach and interrupted like any application; it stands the character
+  up with a share of its `max` health, the item's `revive_health` or its block's. The engine
+  has no number for how long a revive takes or how much health it gives: a pack's item has. A
+  revive by kind alone is refused, as every kind but the tourniquet.
+- **While it is down it goes on bleeding and takes every treatment.** So a medic can stop the
+  bleeding of a character it cannot stand up yet. A heal, a dressing and a tourniquet buy the
+  clock again; with nothing bleeding it is stabilised (no clock) until something bleeds
+  again. A heal gives it blood, never health: nothing stands it up but a revive. It dies of
+  its clock (`cause: clock`) or of a hit above `die_above_damage` (`cause: damage`).
+- **In the state hash under a mark of its own, only where there is any** (per character down
+  and alive: since when, who, its zone, its clock, its death). `TreatmentKind::Revive` was
+  added after `Heal`, so no value moves.
+- **Not built** (*Open*): what a character down and alive looks like (animation, M6), and
+  getting up after a revive as a move.
+
 ### 2026-12-05: Treatment is an item's data; an application takes time, needs a still treater within reach, and is interrupted
 
 Roadmap M5, *Healing and treatment* (`design/ballistics.md`, *Treatment and healing*). The
@@ -53,14 +84,14 @@ command. Decisions:
 - **A target at health 0 stays refused** (the orchestrator's decision of 2026-12-05): the
   brief's "a downed one" means a prone, wounded character that is alive, which is treated as a
   standing one. Reviving a character at health 0 (what it returns to: stance, clocks, the
-  `down` event) is its own feature, under *Open*.
+  `down` event) is its own feature: *Down, revive and die* (the entry above).
 - **In the state hash only where there is any**: what each dressing stops and on which wounds,
   the zones a splint is on, and the six fields of an application that is not a plain
   tourniquet; the event JSON of the three treatment events gains `remove` only when true. So
   every world that ties a plain tourniquet or nothing keeps its hashes (`cargo xtask
   wasm-hash`: the pinned scenarios are as they were).
 - **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
-  time of taking an item out of its slot, reviving, and a key of the window.
+  time of taking an item out of its slot, and a key of the window.
 
 ### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
 

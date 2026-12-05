@@ -24,7 +24,9 @@ whichever comes first. Nobody walks away from four storeys.
 
 The loss is taken as a hit takes it (`ballistics.md`): from `current`, never below 0; `armor`
 does not count, a vest stops no landing. Health 0 is `down`, as after a hit: the character
-stops, takes no input, and a pack's triggers decide what being down means. A character without
+stops, takes no input, and a pack's triggers decide what being down means; with its `health`'s
+`incapacitation` block on it is down and alive on a clock, as after a hit
+(`ballistics.md`, *Down, revive and die*). A character without
 a `health` (the examples) falls as it did: nothing is hurt.
 
 The three speeds are constants of the engine, `gamecraft_sim::falls`: `FALL_SAFE_MPS`,
