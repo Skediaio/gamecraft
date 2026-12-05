@@ -37,7 +37,7 @@
       "height_m": 26.0,
       "mode": "top_down",
       "projection": "orthographic",
-      "target": 103
+      "target": "Player"
     },
     "crosshair": false
   },

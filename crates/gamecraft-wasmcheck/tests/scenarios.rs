@@ -62,6 +62,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "lantern-playthrough",
             "skirmish-playthrough",
             "hollow-bell-playthrough",
+            "courier-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -1129,4 +1130,14 @@ fn the_behaviour_graph_scenario_hashes_the_start_the_ticks_and_the_graphs() {
         ],
     );
     assert_eq!(labels(&outcome("behaviour-graph")), expected);
+}
+
+#[test]
+fn the_courier_playthrough_wins_and_hashes_every_second_to_280_s() {
+    let o = outcome("courier-playthrough");
+    assert_eq!(o.hashes.len(), 280 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[279].0, "tick 16740");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective parcels");
+    assert_eq!(won, "done");
 }

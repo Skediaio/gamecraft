@@ -20,6 +20,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "courier",
+      "project": "examples/courier/project",
+      "world": "town",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "assets-demo",
       "project": "examples/assets-demo",
       "world": "yard",

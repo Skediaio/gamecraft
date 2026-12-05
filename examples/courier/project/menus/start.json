@@ -33,6 +33,20 @@
               }
             },
             {
+              "kind": "text",
+              "id": "how4",
+              "text": {
+                "key": "courier.how.4"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "how5",
+              "text": {
+                "key": "courier.how.5"
+              }
+            },
+            {
               "kind": "button",
               "id": "play",
               "text": {
@@ -61,6 +75,7 @@
             {
               "kind": "bindings",
               "id": "controls",
+              "bound_only": true,
               "heading": {
                 "key": "menu.controls"
               }
