@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05) | vehicles (8, in progress), the later steps of `design/physics.md` |
-| M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05), reviving a character that is down (2026-12-05) done | rules a pack writes as scripts |
+| M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05) built | cover from vegetation, swimming and doors |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
@@ -928,12 +928,9 @@ downs the character is computed where the rate changes and goes through the same
   energy its material names and is met no more (`plate_failed`; `hit`'s `plate_wear` and
   `plate_failed`); `plate.set_wear` and `plate.replace` while playing, `plates` in
   `entity.get` and `sim.state`, hashed only while a plate took something; a wasmcheck scenario
-  (`plate-worn`) (*Plates wear*). 2026-12-05: treatment as data, a dressing, a splint, a
-  heal and a tourniquet taken off (*Treatment and healing*); and a character that is down and
-  alive on a clock when its `health` says so, revived by an item or dead of its clock: the
-  `incapacitation` block, `died` and `revived` events and triggers, the clock in `sim.state`
-  (*Down, revive and die*; the wasmcheck scenario `revive-downed`). **Open:** the visible pose
-  of a wound and of a character down and alive (M6), getting up after a revive.
+  (`plate-worn`) (*Plates wear*). **Open:** a way to heal, taking a tourniquet off, a dressing for
+  junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
+  visible pose of a wound (M6).
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`
   keeps the walk over every character as the reference the battle oracles compare against), and
