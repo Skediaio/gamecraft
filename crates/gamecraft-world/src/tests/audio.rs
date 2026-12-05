@@ -2,7 +2,10 @@
 //! zone holds and the errors.
 
 use super::{EXAMPLE_PRETTY, example_world, full_world};
-use crate::{AudioEnvironment, AudioZone, AudioZoneShape, Component, EntityDraft, Launcher, World};
+use crate::{
+    AudioEnvironment, AudioZone, AudioZoneShape, Component, EntityDraft, Launcher, World,
+    environment_at,
+};
 
 #[test]
 fn a_world_saying_nothing_about_zones_keeps_its_text() {
@@ -206,6 +209,89 @@ fn a_zone_round_trips_and_a_launcher_its_event() {
     );
     let l: Launcher = serde_json::from_str(r#"{"sound_event": "crack.5.56"}"#).unwrap();
     assert_eq!(l.sound_event.as_deref(), Some("crack.5.56"));
+}
+
+#[test]
+fn the_environment_at_a_point_is_that_of_the_zone_of_the_highest_priority() {
+    let mut world = World::new("zones", 5);
+    let zone = |environment: &str, priority: i32, height_m: f64| {
+        Component::AudioZone(AudioZone {
+            size: [8.0, 8.0],
+            height_m,
+            environment: environment.into(),
+            priority,
+            ..AudioZone::default()
+        })
+    };
+    // A street around the origin, 6 m high; a room of higher priority within it, 3 m high,
+    // added later (a higher id); and a cellar of the street's priority under the ground.
+    world
+        .add_entity(EntityDraft {
+            name: "Street".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![zone("street", 1, 6.0)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Room".into(),
+            position: [1.0, 0.0, 0.0],
+            components: vec![zone("interior_small", 2, 3.0)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Cellar".into(),
+            position: [20.0, -3.0, 0.0],
+            components: vec![zone("cellar", 1, 2.0)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    // Outside every zone: the world's default, then its own word.
+    assert_eq!(environment_at(&world, [100.0, 1.0, 100.0]), "open");
+    world.audio_environment = Some(AudioEnvironment {
+        environment: "field".into(),
+        ..AudioEnvironment::default()
+    });
+    assert_eq!(environment_at(&world, [100.0, 1.0, 100.0]), "field");
+    assert_eq!(environment_at(&world, [-3.5, 1.0, 0.0]), "street");
+    assert_eq!(
+        environment_at(&world, [-3.0, 1.0, 0.0]),
+        "interior_small",
+        "the room's edge is in"
+    );
+    assert_eq!(
+        environment_at(&world, [1.0, 1.0, 0.0]),
+        "interior_small",
+        "the higher priority"
+    );
+    assert_eq!(
+        environment_at(&world, [1.0, 2.95, 0.0]),
+        "interior_small",
+        "under the ceiling"
+    );
+    assert_eq!(
+        environment_at(&world, [1.0, 3.05, 0.0]),
+        "street",
+        "above it"
+    );
+    assert_eq!(
+        environment_at(&world, [20.0, -2.0, 0.0]),
+        "cellar",
+        "below the ground"
+    );
+    assert_eq!(
+        environment_at(&world, [20.0, 0.5, 0.0]),
+        "field",
+        "above the cellar's ceiling"
+    );
+    assert_eq!(
+        environment_at(&world, [f64::NAN, 0.0, 0.0]),
+        "field",
+        "a point that is not one is in no zone"
+    );
 }
 
 #[test]

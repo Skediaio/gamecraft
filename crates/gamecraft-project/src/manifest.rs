@@ -6,7 +6,7 @@ use crate::ProjectError;
 use crate::hud::HudSpec;
 use crate::map::MapSheet;
 use crate::paths::is_plain_name;
-use crate::sound_events::SoundEvent;
+use crate::sound_events::{AmbienceLayer, SoundEvent};
 use gamecraft_world::format::{Format, with_unknown_key_hint};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
@@ -167,6 +167,11 @@ pub struct Sounds {
     /// An impact, whatever the material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<String>,
+    /// The ambience: beds played in a loop, heard by the world's weather and the listener's
+    /// audio zone (`docs/design/sound.md`, *Ambience*). The window plays them; no state hash
+    /// holds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambience: Vec<AmbienceLayer>,
 }
 
 /// The blasts of one weapon: a sample for each distance band.
@@ -271,7 +276,8 @@ impl Sounds {
                 check_sample_path(path, field)?;
             }
         }
-        self.validate_events()
+        self.validate_events()?;
+        self.validate_ambience()
     }
 
     /// Every file named, in the order of the manifest, each once.
@@ -286,6 +292,7 @@ impl Sounds {
         out.extend(self.step.as_deref());
         out.extend(self.impact.as_deref());
         out.extend(self.event_paths());
+        out.extend(self.ambience_paths());
         out.sort();
         out.dedup();
         out
@@ -299,6 +306,7 @@ impl Sounds {
             && self.impact.is_none()
             && self.events.is_empty()
             && self.file_gain_db.is_empty()
+            && self.ambience.is_empty()
     }
 }
 

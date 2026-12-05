@@ -124,7 +124,7 @@ pub use attachments::{
 };
 pub use audio::{
     AudioEnvironment, AudioZone, AudioZoneShape, ENVIRONMENT_DEFAULT, HDR_RELEASE_DEFAULT_S,
-    HDR_WINDOW_DEFAULT_DB, is_environment_name,
+    HDR_WINDOW_DEFAULT_DB, environment_at, environment_outside_zones, is_environment_name,
 };
 pub use bake::Baked;
 pub use body::{
