@@ -831,9 +831,14 @@ impl World {
         // What a container holds goes with it, and an item leaves the slot it was in.
         let mut gone: BTreeSet<EntityId> = BTreeSet::from([id]);
         gone.extend(self.contents(id));
+        let children = self.descendants(id);
+        // The joints of the entities that stay go with the bodies that leave.
+        let mut doomed = gone.clone();
+        doomed.extend(children.iter().copied());
+        self.unjoint(&doomed);
         self.unlist_all(&gone);
         let removed = self.entities.remove(id)?;
-        for child in self.descendants(id) {
+        for child in children {
             self.entities.remove(child);
         }
         for item in gone {
@@ -869,12 +874,39 @@ impl World {
         // What a container holds goes with it, and an item leaves the slot it was in.
         let held: Vec<EntityId> = doomed.iter().flat_map(|id| self.contents(*id)).collect();
         doomed.extend(held);
+        self.unjoint(&doomed);
         self.unlist_all(&doomed);
         let count = doomed.len();
         for id in doomed {
             self.entities.remove(id);
         }
         count
+    }
+
+    /// Takes the `joint` component off every entity that stays and is jointed to one of
+    /// `gone`: a joint joins two bodies, and one of them is leaving. The entity's own joint
+    /// goes with the entity.
+    fn unjoint(&mut self, gone: &BTreeSet<EntityId>) {
+        let gone: Vec<EntityId> = gone.iter().copied().collect();
+        for id in self.jointed_to(&gone) {
+            if let Some(entity) = self.entities.get_mut(id) {
+                entity.remove_component("joint");
+            }
+        }
+    }
+
+    /// The entities whose joint names one of `gone`, in id order: the entities a removal (of
+    /// an entity or of its body) can leave with a joint to nothing, checked as by
+    /// [`World::validate_change`].
+    pub fn jointed_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.joint()
+                    .is_some_and(|joint| joint.other.is_some_and(|o| gone.contains(&o)))
+            })
+            .map(|e| e.id)
+            .collect()
     }
 
     /// The entities whose parent is `id`, in id order.
@@ -1498,6 +1530,21 @@ impl World {
                 let mut keys = changes.changed;
                 if !changes.removed.is_empty() {
                     keys = merged(keys, self.referring_to(&changes.removed));
+                    keys = merged(keys, self.jointed_to(&changes.removed));
+                }
+                if let Some(before) = before {
+                    // An entity that lost its body leaves a joint to it with nothing to hold.
+                    let unbodied: Vec<EntityId> = keys
+                        .iter()
+                        .copied()
+                        .filter(|&key| {
+                            before.entity(key).is_some_and(|e| e.body().is_some())
+                                && self.entities.get(key).is_some_and(|e| e.body().is_none())
+                        })
+                        .collect();
+                    if !unbodied.is_empty() {
+                        keys = merged(keys, self.jointed_to(&unbodied));
+                    }
                 }
                 for &key in &keys {
                     if let Some(entity) = self.entities.get(key) {
@@ -1514,6 +1561,7 @@ impl World {
                     }
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
@@ -1528,6 +1576,7 @@ impl World {
                     }
                 }
                 self.check_bodies(self.entities.values())?;
+                self.check_joints(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
                 self.entities.len()
             }
@@ -1712,6 +1761,45 @@ impl World {
                 && bodies.binary_search(&parent).is_ok()
             {
                 return Err(body_with_children(parent, entity));
+            }
+        }
+        Ok(())
+    }
+
+    /// The joints of the entities `checked`: each names, when it names another entity, one
+    /// that is in the world and has a `body` component. That the joint's own entity has a
+    /// body is the entity's check ([`Entity::validate`]).
+    fn check_joints<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        for entity in checked {
+            let Some(joint) = entity.joint() else {
+                continue;
+            };
+            let Some(other) = joint.other else {
+                continue;
+            };
+            let ctx = Ctx::entity(entity.id);
+            match self.entities.get(other) {
+                None => {
+                    return Err(ctx.invalid(
+                        "joint.other",
+                        other,
+                        "no entity of this world has that id; name an entity that has a `body` \
+                         component, or leave `other` out to joint it to the world",
+                    ));
+                }
+                Some(named) if named.body().is_none() => {
+                    return Err(ctx.invalid(
+                        "joint.other",
+                        format!("entity {other}"),
+                        "that entity has no `body` component, and a joint joins two rigid bodies; \
+                         give it one first (body.add), name another, or leave `other` out to \
+                         joint it to the world",
+                    ));
+                }
+                Some(_) => {}
             }
         }
         Ok(())

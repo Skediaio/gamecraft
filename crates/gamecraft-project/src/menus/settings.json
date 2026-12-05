@@ -1,0 +1,30 @@
+{
+  "gamecraft_menu": 1,
+  "id": "settings",
+  "screens": [
+    {
+      "id": "settings",
+      "title": {"key": "menu.settings"},
+      "columns": [
+        {
+          "items": [
+            {"kind": "choice", "id": "text_size", "setting": "text_size", "heading": {"key": "menu.text_size"}},
+            {"kind": "choice", "id": "palette", "setting": "palette", "heading": {"key": "menu.colours"}},
+            {"kind": "choice", "id": "reduce_motion", "setting": "reduce_motion", "heading": {"key": "menu.reduce_motion"}},
+            {"kind": "choice", "id": "language", "setting": "language", "heading": {"key": "menu.language"}, "max_rows": 6, "min_rows": 2},
+            {"kind": "slider", "id": "master", "bus": "master", "heading": {"key": "menu.volume"}},
+            {"kind": "slider", "id": "music", "bus": "music"},
+            {"kind": "slider", "id": "effects", "bus": "effects"},
+            {"kind": "slider", "id": "ui", "bus": "ui"}
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": false,
+        "items": [
+          {"kind": "button", "id": "back", "text": {"key": "menu.back"}, "act": {"op": "back"}}
+        ]
+      }
+    }
+  ]
+}

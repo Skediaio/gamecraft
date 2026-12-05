@@ -9,11 +9,11 @@ use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png,
-    headless_gpu,
+    Camera, CameraView, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer,
+    encode_png, headless_gpu,
 };
 use gamecraft_sim::ray;
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_world::{CameraMode, EntityId, HeightField, World};
 use glam::Mat4;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -196,6 +196,13 @@ impl Pictures for GpuPictures {
         let assets_changed = std::mem::take(&mut gpu.assets_given);
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = camera_for(world, heights, &request.camera, aspect)?;
+        let mut view = match &request.camera {
+            CameraRequest::Configured { settings, .. } => {
+                CameraView::resolve(settings, world, camera).map_err(|why| why.to_string())?
+            }
+            _ => CameraView::from(camera),
+        };
+        let camera = view.camera;
         // A camera that follows a character: its model is never culled by distance, which
         // is a change of the scene, not of the world. In its eyes, its own body is left out
         // (the host says which character, by the rule the window follows too).
@@ -491,8 +498,8 @@ impl Pictures for GpuPictures {
                 look.texts.clone(),
             );
         }
-        gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
-            gamecraft_render::pause::PauseFrame {
+        gpu.renderer.set_menu(request.menu.as_ref().map(|menu| {
+            gamecraft_render::menu::MenuFrame {
                 view: std::sync::Arc::new(menu.view.clone()),
                 pointer: None,
             }
@@ -523,16 +530,20 @@ impl Pictures for GpuPictures {
         let posed = world
             .entities()
             .any(|e| e.character().is_some() && e.model().is_some());
+        view.camera = camera;
         if posed {
             gpu.renderer
-                .pose_picture(&PictureRequest {
-                    width: request.width,
-                    height: request.height,
-                    camera,
-                    time_s: request.time_s,
-                    shadow_filter: None,
-                    exposure: None,
-                })
+                .pose_picture(
+                    &PictureRequest {
+                        width: request.width,
+                        height: request.height,
+                        camera,
+                        time_s: request.time_s,
+                        shadow_filter: None,
+                        exposure: None,
+                    },
+                    &view,
+                )
                 .map_err(|e| e.to_string())?;
             let mut feet: BTreeMap<EntityId, FootGround> = BTreeMap::new();
             for e in world.entities().filter(|e| e.character().is_some()) {
@@ -574,14 +585,17 @@ impl Pictures for GpuPictures {
         let exposure = request.exposure.unwrap_or(world.environment.exposure);
         let picture = gpu
             .renderer
-            .render(&PictureRequest {
-                width: request.width,
-                height: request.height,
-                camera,
-                time_s: request.time_s,
-                shadow_filter,
-                exposure: request.exposure,
-            })
+            .render_view(
+                &PictureRequest {
+                    width: request.width,
+                    height: request.height,
+                    camera,
+                    time_s: request.time_s,
+                    shadow_filter,
+                    exposure: request.exposure,
+                },
+                &view,
+            )
             .map_err(|e| e.to_string())?;
         let png =
             encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
@@ -593,6 +607,16 @@ impl Pictures for GpuPictures {
             "written": stats.written,
             "damaged": stats.damaged,
         });
+        let mut camera_info = json!({
+            "position": camera.position,
+            "target": camera.target,
+            "fov_y_deg": camera.fov_y_deg,
+        });
+        if let CameraRequest::Configured { settings, .. } = &request.camera
+            && let Some(info) = camera_info.as_object_mut()
+        {
+            info.insert("settings".into(), json!(settings));
+        }
         Ok(Rendered {
             png,
             info: json!({
@@ -600,11 +624,7 @@ impl Pictures for GpuPictures {
                 // Milliseconds of the scene's sync before the picture (built, or checked and
                 // kept); null when the scene stood as it was.
                 "scene_ms": scene_ms,
-                "camera": {
-                    "position": camera.position,
-                    "target": camera.target,
-                    "fov_y_deg": camera.fov_y_deg,
-                },
+                "camera": camera_info,
                 "stats": {
                     "triangles": picture.stats.triangles,
                     "draws": picture.stats.draws,
@@ -764,7 +784,7 @@ fn camera_for(
     request: &CameraRequest,
     aspect: f64,
 ) -> Result<Camera, String> {
-    let entity = |id: EntityId| {
+    let lookup = |id: EntityId| {
         world.entity(id).ok_or_else(|| {
             format!(
                 "entity {} does not exist in the world drawn; world.inspect lists the entities",
@@ -784,7 +804,7 @@ fn camera_for(
             fov_y_deg: *fov_y_deg,
         }),
         CameraRequest::FirstPerson { entity: id, eye } => {
-            let e = entity(*id)?;
+            let e = lookup(*id)?;
             // A running character is seen from where its posture puts its eyes.
             if let Some(eye) = eye {
                 return Ok(Camera::first_person_from(
@@ -803,9 +823,28 @@ fn camera_for(
         CameraRequest::ThirdPerson {
             entity: id,
             distance_m,
-        } => Ok(Camera::third_person(entity(*id)?, *distance_m)),
+        } => Ok(Camera::third_person(lookup(*id)?, *distance_m)),
+        CameraRequest::Configured {
+            settings,
+            entity,
+            eye,
+        } => match (settings.mode, entity) {
+            (CameraMode::FirstPerson, Some(entity)) => camera_for(
+                world,
+                heights,
+                &CameraRequest::FirstPerson {
+                    entity: *entity,
+                    eye: *eye,
+                },
+                aspect,
+            ),
+            (CameraMode::ThirdPerson, Some(entity)) => {
+                Ok(Camera::third_person(lookup(*entity)?, 6.0))
+            }
+            _ => Ok(Camera::framing(world, heights, aspect)),
+        },
         CameraRequest::Stored { entity: id } => {
-            let e = entity(*id)?;
+            let e = lookup(*id)?;
             Camera::of_entity(e).ok_or_else(|| {
                 format!(
                     "entity `{}` (id {}) has no camera component to take a picture from; add \

@@ -420,6 +420,21 @@ pub const BODY_MASS_MAX_KG: f64 = 1.0e9;
 /// Most friction a rigid body's component names (rubber on dry concrete is about 1.2).
 pub const BODY_FRICTION_MAX: f64 = 2.0;
 
+/// How far the length of a joint's axis may be from 1 (a unit vector to within a millionth:
+/// what rounding a few decimals leaves).
+pub const JOINT_AXIS_UNIT_ERROR: f64 = 1.0e-6;
+/// Largest angle a joint's limit or a hinge's cone names, degrees: a full turn either way, so
+/// a range may sit anywhere on the circle but is never wider than one.
+pub const JOINT_LIMIT_MAX_DEG: f64 = 360.0;
+/// Largest cone of a ball joint, degrees: a half turn, which is no limit at all (a swing
+/// cannot be wider than that).
+pub const JOINT_CONE_MAX_DEG: f64 = 180.0;
+/// Fastest a joint's motor turns, degrees per second: a quarter turn in one tick, as fast as
+/// a body is given ([`crate`]'s physics refuses more).
+pub const JOINT_MOTOR_SPEED_MAX_DPS: f64 = 2700.0;
+/// Most torque a joint's motor applies, newton-metres.
+pub const JOINT_MOTOR_TORQUE_MAX_NM: f64 = 1.0e9;
+
 /// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
 /// pack's own actions*).
 pub const MAX_ACTION_NAME_CHARS: usize = 64;

@@ -238,6 +238,14 @@ Roadmap M8, *Found by comparing with other engines*: every engine has a mixer an
   seamless join between files and streaming. (A player's own volume slider was left out here
   at first; it came in the same day as `audio.player.set` and the menu's sliders, above.)
 
+### 2026-12-04: World cameras inherit the world's perspective field of view
+
+A perspective camera uses its own `fov_deg` when supplied, then `view.fov_y_deg`,
+then 70 degrees. A player's `--fov` or `?fov=` takes precedence for perspective
+`first_person` and `third_person` cameras. Fixed, follow, top-down and orthographic
+views keep the authored projection so a player's preference preserves the game's framing.
+`view.render` uses the field of view supplied for the picture.
+
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
 Found when `main`'s ten commits of 2026-11-21 and 22 were merged into the integration line: `main`

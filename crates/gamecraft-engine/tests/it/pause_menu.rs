@@ -70,13 +70,13 @@ fn the_menu_lists_the_allowed_profiles_and_the_simulation_runs_on() {
             .unwrap(),
         tick + 10
     );
-    assert!(s.pause_open());
+    assert!(s.menu_open());
     // Escape: closed, and nothing closed by itself.
     assert_eq!(
         run(&mut s, "ui.close", json!({})),
         json!({"open": false, "was_open": true})
     );
-    assert!(!s.pause_open());
+    assert!(!s.menu_open());
     let closed = run(&mut s, "ui.state", json!({}));
     assert_eq!(
         json!({
@@ -107,7 +107,7 @@ fn the_inventory_screen_and_the_pause_menu_are_one_screen_at_a_time() {
         "ui.open",
         json!({"screen": "inventory", "for": "Scout"}),
     );
-    assert!(!s.pause_open(), "the pause menu closed");
+    assert!(!s.menu_open(), "the pause menu closed");
     assert_eq!(
         run(&mut s, "ui.state", json!({}))["screen"],
         json!("inventory")
@@ -118,21 +118,21 @@ fn the_inventory_screen_and_the_pause_menu_are_one_screen_at_a_time() {
 fn the_menu_remembers_the_rebind_and_its_scroll() {
     let mut s = common::example();
     run(&mut s, "ui.open", json!({"screen": "pause"}));
-    s.pause_arm(Some("fire".to_string()));
-    assert_eq!(s.pause_rebinding(), Some("fire"));
+    s.menu_arm(Some("fire".to_string()));
+    assert_eq!(s.menu_rebinding(), Some("fire"));
     assert_eq!(
         run(&mut s, "ui.state", json!({}))["rebinding"],
         json!("fire")
     );
-    s.pause_arm(None);
-    assert_eq!(s.pause_rebinding(), None);
-    s.pause_refusal(Some("no".to_string()));
+    s.menu_arm(None);
+    assert_eq!(s.menu_rebinding(), None);
+    s.menu_refusal(Some("no".to_string()));
     assert_eq!(run(&mut s, "ui.state", json!({}))["refusal"], json!("no"));
-    s.pause_scroll(5, 10);
+    s.menu_scroll(5, 10);
     assert_eq!(run(&mut s, "ui.state", json!({}))["scroll"], json!(5));
-    s.pause_scroll(-99, 10);
+    s.menu_scroll(-99, 10);
     assert_eq!(run(&mut s, "ui.state", json!({}))["scroll"], json!(0));
-    s.pause_scroll(99, 10);
+    s.menu_scroll(99, 10);
     assert_eq!(
         run(&mut s, "ui.state", json!({}))["scroll"],
         json!(9),
@@ -141,10 +141,10 @@ fn the_menu_remembers_the_rebind_and_its_scroll() {
     assert!(!s.take_quit(), "nobody asked to quit");
     // Nothing of this touches a closed menu.
     run(&mut s, "ui.close", json!({}));
-    s.pause_arm(Some("fire".to_string()));
-    s.pause_scroll(3, 10);
+    s.menu_arm(Some("fire".to_string()));
+    s.menu_scroll(3, 10);
     run(&mut s, "ui.open", json!({"screen": "pause"}));
-    assert_eq!(s.pause_rebinding(), None, "a menu opens fresh");
+    assert_eq!(s.menu_rebinding(), None, "a menu opens fresh");
     assert_eq!(run(&mut s, "ui.state", json!({}))["scroll"], json!(0));
 }
 
@@ -172,5 +172,5 @@ fn bad_parameters_name_the_parameter() {
         e.contains("ui.act") && e.contains("host") && e.contains("input.bind"),
         "{e}"
     );
-    assert!(s.pause_open(), "the menu stays open");
+    assert!(s.menu_open(), "the menu stays open");
 }

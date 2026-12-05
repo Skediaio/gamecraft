@@ -6,8 +6,8 @@
 //! The rule of VisionCraft's renderer for an item with levels (`add_lod_item`, `lod.rs`
 //! there): the instances are grouped in cells of 8 m on the ground; a cell is drawn at the
 //! level for the distance from the eye to the cell's box (the nearest of its points, the box
-//! of every level's mesh under every instance of the cell), and not at all beyond the last
-//! distance; a cell whose box lies outside the view, beyond one of the six clip planes, is
+//! of every level's mesh under every instance of the cell) or the height of an orthographic
+//! view. A cell is culled beyond the last level's distance; a cell whose box lies outside the view, beyond one of the six clip planes, is
 //! not drawn. A picture starts settled (no hysteresis, no dissolve between two levels), so
 //! the count of a picture is exact; a live frame differs for the few frames a hand-over
 //! dissolves over, and where a camera lingers on a threshold. A live frame at a lower quality
@@ -19,6 +19,36 @@ use std::collections::BTreeMap;
 
 /// The side of a cell of instances the renderer decides by, metres.
 const CELL_M: f32 = 8.0;
+
+/// The distance proxy VisionCraft uses to select rigid levels.
+#[derive(Clone, Copy)]
+pub(crate) enum LodDistance {
+    Eye(Vec3),
+    OrthographicHeight(f32),
+}
+
+impl From<Vec3> for LodDistance {
+    fn from(eye: Vec3) -> Self {
+        Self::Eye(eye)
+    }
+}
+
+impl LodDistance {
+    pub(crate) fn for_projection(proj: Mat4, eye: Vec3) -> Self {
+        if visioncraft_render::shadow::is_orthographic(proj) {
+            Self::OrthographicHeight(2.0 / proj.y_axis.y.abs().max(1e-9))
+        } else {
+            Self::Eye(eye)
+        }
+    }
+
+    fn to_box(self, (lo, hi): (Vec3, Vec3)) -> f32 {
+        match self {
+            Self::Eye(eye) => eye.max(lo).min(hi).distance(eye),
+            Self::OrthographicHeight(height) => height,
+        }
+    }
+}
 
 /// The level a distance draws at: the first whose end is at or beyond it; `None` beyond the
 /// last.
@@ -57,7 +87,7 @@ pub(crate) const HYSTERESIS_M: f32 = 1.0;
 /// for a settled picture), a cell within [`HYSTERESIS_M`] of the ends of that level keeps it,
 /// as the renderer keeps a level. The level a cell was left at is the one to hand back.
 pub(crate) fn level_from(
-    eye: Vec3,
+    distance: impl Into<LodDistance>,
     bounds: (Vec3, Vec3),
     until: &[f32],
     lod_scale: f32,
@@ -67,16 +97,16 @@ pub(crate) fn level_from(
     let Some(&last) = until.last() else {
         return culled;
     };
-    // The nearest point of the box to the eye (never a panic on a box that is not one).
-    let nearest = eye.max(bounds.0).min(bounds.1);
+    let distance = distance.into();
     let lod_scale = if lod_scale.is_finite() && lod_scale > 0.0 {
         lod_scale
     } else {
         1.0
     };
-    let d = nearest.distance(eye) / lod_scale;
+    let d = distance.to_box(bounds) / lod_scale;
     let raw = select(d, until).unwrap_or(culled);
-    let Some(c) = current.filter(|&c| c <= culled) else {
+    let Some(c) = current.filter(|&c| c <= culled && matches!(distance, LodDistance::Eye(_)))
+    else {
         return raw;
     };
     let low = match c {
@@ -133,9 +163,10 @@ pub(crate) fn count(
     bounds: (Vec3, Vec3),
     until_m: &[f64],
     view_proj: Mat4,
-    eye: Vec3,
+    distance: impl Into<LodDistance>,
     lod_scale: f32,
 ) -> Count {
+    let distance = distance.into();
     // The renderer scales the distance, not the ends: the same choice.
     let lod_scale = if lod_scale.is_finite() && lod_scale > 0.0 {
         lod_scale
@@ -167,9 +198,7 @@ pub(crate) fn count(
             out.culled += n;
             continue;
         }
-        // The nearest point of the box to the eye (never a panic on a box that is not one).
-        let nearest = eye.max(*lo).min(*hi);
-        match select(nearest.distance(eye) / lod_scale, &until) {
+        match select(distance.to_box((*lo, *hi)) / lod_scale, &until) {
             Some(k) => {
                 out.drawn += n;
                 if let Some(slot) = out.levels.get_mut(k) {
@@ -196,6 +225,26 @@ mod tests {
     fn looking_down_z() -> Mat4 {
         let view = Mat4::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 100.0) * view
+    }
+
+    #[test]
+    fn orthographic_lod_uses_view_height_even_when_the_eye_is_far_away() {
+        let eye = Vec3::new(0.0, 0.0, 100.0);
+        let proj = Mat4::orthographic_rh(-3.0, 3.0, -3.0, 3.0, 1.0, 200.0);
+        let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+        let bounds = (Vec3::splat(-0.5), Vec3::splat(0.5));
+        let distance = LodDistance::for_projection(proj, eye);
+        let counted = count(
+            &[Mat4::IDENTITY],
+            &[12, 4],
+            bounds,
+            &[10.0, 150.0],
+            proj * view,
+            distance,
+            1.0,
+        );
+        assert_eq!(counted.levels, [(1, 12), (0, 0)]);
+        assert_eq!(level_from(distance, bounds, &[6.1, 150.0], 1.0, Some(1)), 0);
     }
 
     #[test]

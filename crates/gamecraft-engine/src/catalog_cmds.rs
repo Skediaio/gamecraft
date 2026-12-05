@@ -1234,6 +1234,67 @@ const BODY_FIELDS: &[Field] = &[
     ),
 ];
 
+const JOINT_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "\"fixed\"|\"revolute\"|\"prismatic\"|\"spherical\"|\"distance\"",
+        None,
+        "Required. What the joint lets the two bodies do: `fixed` nothing (no other field); \
+         `revolute` a hinge about `axis`, within `limits_deg` when given, with a `motor` when \
+         given; `prismatic` a slider along `axis`, within `limits_m` `[min, max]` in metres \
+         when given; `spherical` a ball that turns every way about the anchors, within \
+         `cone_deg` (its half-angle, degrees, 0 to 180) of `axis` (left out, the entity's own y) \
+         when a cone is given; `distance` the anchors stay `min_m` (metres, left out 0) to \
+         `max_m` (metres, required) apart: a rope. A field of another kind is refused.",
+    ),
+    field(
+        "other",
+        "id",
+        None,
+        "The entity whose `body` is the other side, by id. Left out: the world, and \
+         `other_anchor` is a point of the world. Not on the entity itself. Written only when \
+         set.",
+    ),
+    field(
+        "anchor",
+        "[x, y, z]",
+        Some("m"),
+        "The joint's point in this entity's own frame, metres from its base (a door's hinge: \
+         the middle of its bottom edge, on the hinge side). Left out: [0, 0, 0]. Written only \
+         when not 0.",
+    ),
+    field(
+        "other_anchor",
+        "[x, y, z]",
+        Some("m"),
+        "The same point in the other entity's own frame, or in the world. Left out: the point \
+         that meets `anchor` where the two bodies stand when the simulation makes the joint, \
+         so nothing jumps. Written only when set.",
+    ),
+    field(
+        "axis",
+        "[x, y, z]",
+        None,
+        "Of a hinge or a slider (required): a unit vector in the entity's own frame, turned \
+         with it. Of a ball joint (optional): the middle of its cone. Written only when set.",
+    ),
+    field(
+        "limits_deg",
+        "[min, max]",
+        Some("deg"),
+        "Of a hinge: how far it turns each way from the pose it was made at, -360 to 360 each, \
+         the first above the second. Left out: it turns freely. Written only when set.",
+    ),
+    field(
+        "motor",
+        "{target_dps, max_torque_nm}",
+        None,
+        "Of a hinge: turns the entity toward `target_dps` degrees per second (-2700 to 2700), \
+         its relative to what holds it, pulling with at most `max_torque_nm` newton-metres (up \
+         to 1e9). Left out: none. Written only when set.",
+    ),
+];
+
 const COLLISION_FIELDS: &[Field] = &[
     field(
         "layer",
@@ -1562,6 +1623,18 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "team", "members": [3]}),
         example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12}),
     },
+    Kind {
+        kind: "joint",
+        summary: "A joint holds the entity's `body` to the `body` of `other`, or to the world, \
+                  while a simulation runs: made satisfied where the two bodies stand, so a \
+                  hinge's angle, a slider's offset and a cone's swing count from that pose. The \
+                  entity needs a `body`, and so does `other`. joint.add, joint.set, joint.remove \
+                  and joint.inspect drive it while playing. Taking the entity or its `other` \
+                  away takes the joint along.",
+        fields: JOINT_FIELDS,
+        minimal: || json!({"type": "joint", "kind": "fixed"}),
+        example: || json!({"type": "joint", "kind": "revolute", "anchor": [-0.5, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "limits_deg": [0.0, 90.0], "motor": {"target_dps": 45.0, "max_torque_nm": 30.0}}),
+    },
 ];
 
 /// An example of a component, as the catalog lists it.
@@ -1571,15 +1644,25 @@ type Example = fn() -> Value;
 /// that no single valid example shows them all (a treatment's effect belongs to its kind),
 /// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
-const MORE_EXAMPLES: &[(&str, &[Example])] = &[(
-    "treatment",
-    &[
-        || json!({"type": "treatment", "kind": "splint", "applies_to": ["limb"], "duration_s": 8, "function_share": 0.5}),
-        || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5, "blood_ml_per_s": 20, "up_to": 0.75}),
-        || json!({"type": "treatment", "kind": "tourniquet", "applies_to": ["limb", "junctional"], "duration_s": 5}),
-        || json!({"type": "treatment", "kind": "revive", "duration_s": 6, "revive_health": 0.5}),
-    ],
-)];
+const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    (
+        "treatment",
+        &[
+            || json!({"type": "treatment", "kind": "splint", "applies_to": ["limb"], "duration_s": 8, "function_share": 0.5}),
+            || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5, "blood_ml_per_s": 20, "up_to": 0.75}),
+            || json!({"type": "treatment", "kind": "tourniquet", "applies_to": ["limb", "junctional"], "duration_s": 5}),
+            || json!({"type": "treatment", "kind": "revive", "duration_s": 6, "revive_health": 0.5}),
+        ],
+    ),
+    (
+        "joint",
+        &[
+            || json!({"type": "joint", "kind": "prismatic", "axis": [0.0, 1.0, 0.0], "limits_m": [0.0, 0.6]}),
+            || json!({"type": "joint", "kind": "spherical", "cone_deg": 30.0, "axis": [0.0, 1.0, 0.0]}),
+            || json!({"type": "joint", "kind": "distance", "min_m": 1.0, "max_m": 2.5}),
+        ],
+    ),
+];
 
 /// The more examples of the component `kind` ([`MORE_EXAMPLES`]).
 fn more_examples(kind: &str) -> &'static [Example] {

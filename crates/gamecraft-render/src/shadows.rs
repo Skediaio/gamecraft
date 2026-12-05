@@ -157,6 +157,15 @@ impl Cascades {
     /// shadows reaching `distance` metres, `count` of them, at a frame that divides the far
     /// levels' distances by `lod_scale`. The same arithmetic as VisionCraft's `shadow::compute`.
     pub(crate) fn of(proj: Mat4, distance: f32, count: u32, lod_scale: f32) -> Cascades {
+        if vc::shadow::is_orthographic(proj) {
+            // VisionCraft fits one cascade to the visible volume. A far-level item can
+            // take over anywhere within that volume when the view is wide enough.
+            return Cascades {
+                splits: [f32::INFINITY; vc::shadow::MAX_CASCADES],
+                count: 1,
+                lod_scale,
+            };
+        }
         let (near, far) = vc::shadow::near_far(proj);
         let far = far.min(distance).max(near * 2.0);
         Cascades {
@@ -249,7 +258,7 @@ mod tests {
                 lod_scale: 1.0
             }
         );
-        // An orthographic camera and a count out of range never panic.
+        // An orthographic camera has one scene-fitted cascade for all visible levels.
         let ortho = glam::DMat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, 0.1, 10.0).as_mat4();
         let _ = Cascades::of(ortho, 80.0, 0, 1.0).first_for(300.0);
         let _ = Cascades::of(proj, f32::NAN, 9, 1.0).first_for(f64::NAN);

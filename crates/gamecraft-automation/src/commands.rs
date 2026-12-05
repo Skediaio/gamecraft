@@ -17,7 +17,7 @@ use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
-use gamecraft_world::{EntityId, World, limits::EXPOSURE_STOPS_MAX};
+use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -126,8 +126,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "view.render",
             "Render",
             "Draws the current world (the running world while playing) to a PNG: the whole \
-             world framed, from a `camera` (given by position and target, or a camera of the \
-             world), or following an entity (`follow`); at most one of the two. With `path` the \
+             world framed or using its camera settings, with a `camera` override, or following \
+             an entity (`follow`); give at most one override. With `path` the \
              picture is written to a .png file inside the write root, otherwise it comes back as \
              base64 (over MCP as an image block). Needs a renderer; the document does not \
              change.",
@@ -150,7 +150,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      component: at its position, looking where it faces, with the component's \
                      field of view; entity.find {\"component\": \"camera\"} lists them). Or \
                      {\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 1 to 179 = \
-                     60}: a camera at position looking at target, metres and degrees.",
+                     60}: a camera at position looking at target, metres and degrees. A camera.set object is also accepted as a \
+                     one-picture override. Supply `mode` for fixed, follow or top_down.",
                 ),
                 param(
                     "follow",
@@ -216,13 +217,14 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "A screen of the window to draw over the picture: \"inventory\", the \
                      inventory screen of the character `for` with the container `other` (or the \
                      ground within reach) as ui.state reports it, drawn in the window's way with \
-                     the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
-                     host's controls as ui.state reports it. The answer's `ui` says {screen, \
-                     drawn}: the inventory screen's items, the pause menu's rows (Resume, the \
-                     profiles, the languages, the settings, the controls, the refusal, Quit; \
-                     what fits the picture is the renderer's). Left out: no screen.",
-                )
-                .allowed(&["inventory", "pause"]),
+                     the pack's layout (design/ui.md); or a menu's id as ui.state's `menu` and \
+                     menu.list give them (the engine's `pause`, `settings`, `start`, a pack's \
+                     own), its first screen with the host's controls as ui.state reports it, \
+                     open or not. The answer's `ui` says {screen, menu, drawn}: the inventory \
+                     screen's items, a menu's rows (its buttons, lists, sliders, the controls, \
+                     the refusal; what fits the picture is the renderer's). Left out: no \
+                     screen.",
+                ),
                 param(
                     "for",
                     T::Entity,
@@ -432,7 +434,7 @@ fn file_specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn find_host_spec(id: &str) -> Option<CommandSpec> {
+pub(crate) fn find_host_spec(id: &str) -> Option<CommandSpec> {
     host_specs().into_iter().find(|s| s.name == id)
 }
 
@@ -615,30 +617,25 @@ impl Host {
             if command.starts_with("hud.") {
                 self.sync_hud_keys();
             }
-            // The pause menu's operations need the host's controls: a rebind is `input.bind`.
-            if command == "ui.act" && self.session.pause_open() {
+            // A menu's operations need the host's controls: a rebind is `input.bind`.
+            if command == "ui.act" && self.session.menu_open() {
                 let checked = self.session.spec(command).map(|spec| spec.check(params));
                 let params = match checked {
                     Some(Ok(map)) => map.cloned().map_or_else(|| json!({}), Value::Object),
                     Some(Err(why)) => return Err(format!("{command}: bad parameters: {why}")),
                     None => json!({}),
                 };
-                return crate::pause::act(self, &params).map_err(|why| format!("{command}: {why}"));
+                return crate::menu::act(self, &params).map_err(|why| format!("{command}: {why}"));
             }
             let mut out = self
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
-            // The menu's rows of the controls are the host's: the engine's answer leaves them
-            // null.
-            if command == "ui.state"
-                && out.get("screen").and_then(Value::as_str) == Some("pause")
-                && let Some(map) = out.as_object_mut()
-            {
-                map.insert(
-                    "actions".into(),
-                    json!(gamecraft_engine::pause::action_rows(self.controls())),
-                );
+            // The rows of the controls a menu lists are the host's: the engine's answer leaves
+            // them out.
+            if matches!(command, "ui.state" | "ui.open") && self.session.menu_open() {
+                let rows = self.session().menu_rows(self.controls());
+                out = self.session().ui_state_json(Some(&rows));
             }
             return Ok(out);
         }
@@ -723,6 +720,39 @@ impl Host {
         };
         outcome.map_err(|e| e.to_string())?;
         Ok(json!({"can_undo": self.session.can_undo(), "can_redo": self.session.can_redo()}))
+    }
+
+    fn configured_camera(&self, settings: WorldCamera) -> Result<CameraRequest, String> {
+        let world = self.session.current_world();
+        let entity = match settings.mode {
+            CameraMode::Fixed => None,
+            CameraMode::Follow | CameraMode::TopDown => Some(
+                settings
+                    .resolve_target(world)
+                    .ok_or_else(|| {
+                        "`camera.target` does not identify an entity in the world drawn".to_string()
+                    })?
+                    .id,
+            ),
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => world
+                .entities()
+                .find(|entity| entity.character().is_some())
+                .map(|e| e.id),
+        };
+        let eye = entity
+            .filter(|_| settings.mode == CameraMode::FirstPerson)
+            .and_then(|entity| {
+                let sim = self.session.live()?;
+                Some(Eye {
+                    position: sim.eye(entity)?,
+                    looking_deg: sim.looking_deg(entity).unwrap_or(0.0),
+                })
+            });
+        Ok(CameraRequest::Configured {
+            settings: Box::new(settings),
+            entity,
+            eye,
+        })
     }
 
     /// `attachment.posed`: the sockets of a character's model as the body is posed now, and
@@ -852,7 +882,7 @@ impl Host {
             hud: None,
             debug_shapes: self.session.debug_shapes(),
             ui: None,
-            pause: None,
+            menu: None,
             // Nothing of the interface is drawn here.
             look: None,
         };
@@ -1019,6 +1049,32 @@ impl Host {
                         .into(),
                 );
             }
+            (Some(camera), None)
+                if camera.as_object().is_some_and(|fields| {
+                    fields.is_empty()
+                        || [
+                            "mode",
+                            "projection",
+                            "fov_deg",
+                            "height_m",
+                            "near_m",
+                            "far_m",
+                            "look_at",
+                            "yaw_deg",
+                            "pitch_deg",
+                            "roll_deg",
+                            "offset",
+                            "follow_height_m",
+                            "turn_with_entity",
+                        ]
+                        .iter()
+                        .any(|key| fields.contains_key(*key))
+                }) =>
+            {
+                self.configured_camera(
+                    WorldCamera::read(camera).map_err(|why| format!("`camera`: {why}"))?,
+                )?
+            }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
             #[cfg(not(target_arch = "wasm32"))]
             (None, Some(follow)) if follow.get("map").is_some() => {
@@ -1054,7 +1110,10 @@ impl Host {
                 }
                 camera
             }
-            (None, None) => CameraRequest::Framing,
+            (None, None) => match &self.session.current_world().view.camera {
+                Some(settings) => self.configured_camera(settings.clone())?,
+                None => CameraRequest::Framing,
+            },
         };
         let time_s = match p.number("time_s").map_err(strip_owner)? {
             Some(t) if t < 0.0 => {
@@ -1165,7 +1224,10 @@ impl Host {
         let hud = match p.str("hud").map_err(strip_owner)? {
             Some(id) => {
                 self.sync_hud_keys();
-                let view = if matches!(camera, CameraRequest::FirstPerson { .. }) {
+                let view = if camera
+                    .followed()
+                    .is_some_and(|(_, first_person)| first_person)
+                {
                     gamecraft_project::hud::ViewKind::First
                 } else {
                     gamecraft_project::hud::ViewKind::Third
@@ -1180,10 +1242,10 @@ impl Host {
             None => None,
         };
         // The inventory screen over the picture: what the engine says it shows, with the
-        // pack's layout; or the pause menu, with this host's controls.
+        // pack's layout; or a menu, with this host's controls.
         let screen = p.str("ui").map_err(strip_owner)?;
-        let pause = match screen {
-            Some("pause") => {
+        let menu = match screen {
+            Some(id) if id != "inventory" => {
                 if p.get("for").is_some() || p.get("other").is_some() {
                     return Err("`for` and `other` go with `ui`: \"inventory\"".into());
                 }
@@ -1192,14 +1254,15 @@ impl Host {
                         "`hud` and `ui` are each drawn over the picture: one of them".into(),
                     );
                 }
-                Some(crate::host::PauseRequest {
-                    view: self.pause_view(),
-                })
+                let view = self
+                    .menu_view_of(id, None)
+                    .map_err(|why| format!("`ui` {}", why.replacen("`menu` is", "is", 1)))?;
+                Some(crate::host::MenuRequest { view })
             }
             _ => None,
         };
         let ui = match screen {
-            Some("pause") => None,
+            Some(id) if id != "inventory" => None,
             Some("inventory") => {
                 let world = self.session.current_world();
                 let entity = |key: &str| -> Result<Option<EntityId>, String> {
@@ -1240,10 +1303,11 @@ impl Host {
                     layout: self.session.inventory_layout(),
                 })
             }
-            Some(other) => {
-                return Err(format!(
-                    "`ui` is {other:?}; the screens are inventory and pause"
-                ));
+            Some(_) => {
+                if p.get("for").is_some() || p.get("other").is_some() {
+                    return Err("`for` and `other` go with `ui`: \"inventory\"".into());
+                }
+                None
             }
             None => {
                 if p.get("for").is_some() || p.get("other").is_some() {
@@ -1264,9 +1328,10 @@ impl Host {
                 })
             })
             .or_else(|| {
-                pause.as_ref().map(|m| {
+                menu.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
+                        "menu": m.view.menu,
                         "drawn": m.view.rows(),
                     })
                 })
@@ -1277,11 +1342,10 @@ impl Host {
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
         });
-        let look =
-            (hud.is_some() || ui.is_some() || pause.is_some()).then(|| crate::host::UiLook {
-                settings: self.session().settings().clone(),
-                texts: std::sync::Arc::new(self.session().catalog_texts()),
-            });
+        let look = (hud.is_some() || ui.is_some() || menu.is_some()).then(|| crate::host::UiLook {
+            settings: self.session().settings().clone(),
+            texts: std::sync::Arc::new(self.session().catalog_texts()),
+        });
         let request = RenderRequest {
             width,
             height,
@@ -1293,7 +1357,7 @@ impl Host {
             focus,
             held_view,
             map,
-            pause,
+            menu,
             shadow_filter,
             shadow_radius_m,
             exposure,

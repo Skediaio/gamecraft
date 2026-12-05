@@ -32,8 +32,8 @@ a key to its text.
 ```
 
 - **Keys** are 1 to 128 ASCII letters, digits, `.`, `_`, `-` and `:`, by namespace: the engine's
-  own are `hud.*`, `menu.*`, `palette.*`, `inventory.*` and `notice.*`; a pack's name its own
-  things (`mymod.quest.oak`).
+  own are `hud.*`, `menu.*`, `action.*`, `palette.*`, `inventory.*` and `notice.*`; a pack's
+  name its own things (`mymod.quest.oak`).
 - **Placeholders** are `{name}`: named, filled from the arguments. A placeholder a text names
   that the caller gives no value stays as written.
 - **Plurals** are a small subset of ICU's: `{name, plural, one {...} other {...}}`, with the
@@ -58,6 +58,8 @@ Wherever a pack's file or a command takes words for the interface, it takes eith
   value is the argument `value`, and an argument may be `{"bind": "<binding>"}` for another
   binding's value;
 - the inventory layout's `reasons` (`design/ui.md`);
+- every word of a menu: its screens' titles, its items' words and headings
+  (`design/ui.md`, *Menus as data*);
 - `message.show`'s `text`: the arguments are plain values; the message is resolved in each
   player's language whenever `sim.state` lists it (its `key` and `args` are listed too).
 
@@ -137,6 +139,12 @@ controls, the refusal line and Quit. Its words are the engine's keys (`menu.*`,
 `palette.*`) in the language in use; its rows grow with the text size. Every operation is a
 `ui.act` op: `language`, `text_size`, `palette` and `reduce_motion` are `ui.setting`.
 
+**The controls' labels are keys too**: every action the engine declares has `action.<id>` in
+`en` and `nl-BE` (the English is the action's own label), and a menu's `bindings` list shows
+the action under that key in the language in use. An action a pack declares keeps the label it
+was declared with (its `label_key` is null). `locale.check` counts the `action.*` keys as used
+when a menu shows the bindings.
+
 ## The commands
 
 | Command | What |
@@ -145,7 +153,7 @@ controls, the refusal line and Quit. Its words are the engine's keys (`menu.*`,
 | `locale.get` | a key's text in a language with its arguments, how it was found, in every language, and the keys that fell back |
 | `locale.check` | the keys of `en` a language lacks, the keys nothing uses, the placeholders that differ from `en`'s, each as a sentence |
 | `ui.setting` | changes the language, the text size, the palette or reduced motion while the world runs |
-| `ui.state`, `hud.state` | report the language, the settings, the engine's words for the screens by key, and each widget's `text_key` |
+| `ui.state`, `hud.state` | report the language, the settings, the engine's words for the screens by key, each widget's `text_key`, and each control's `label_key` |
 | `project.open` | warns with `locale.check`'s sentences |
 
 ## What is left open

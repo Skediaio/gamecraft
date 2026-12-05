@@ -497,8 +497,9 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
         )
     };
     // A treatment's kinds' effects exclude one another, so no one example shows them all:
-    // the catalog lists one of each other kind as `examples`, and no other component has
-    // them. Every example is an item a pack can declare: each goes on as one.
+    // the catalog lists one of each other kind as `examples`. Only a component whose kinds
+    // refuse each other's fields has them (a treatment and a joint); no other does. Every
+    // example is an item a pack can declare: each goes on as one.
     let more = treatment["examples"].as_array().expect("the other kinds");
     let kinds: Vec<&str> = more.iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!(
@@ -509,7 +510,7 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
     for component in list["components"].as_array().unwrap() {
         assert_eq!(
             component.get("examples").is_some(),
-            component["type"] == "treatment",
+            matches!(component["type"].as_str(), Some("treatment" | "joint")),
             "{}",
             component["type"]
         );

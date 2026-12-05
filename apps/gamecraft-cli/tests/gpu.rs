@@ -864,6 +864,79 @@ fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
     assert!(s.finish());
 }
 
+#[test]
+fn view_render_uses_the_world_camera_and_an_override() {
+    let dir = Temp::new("camera-override");
+    let root = dir.0.to_str().unwrap();
+    let mut server = Server::start("serve", &["--automation-write-root", root], &dir.0);
+    server.ok("file.new", json!({"name": "Camera"}));
+    let settings = json!({
+        "mode": "fixed", "projection": "orthographic", "height_m": 12,
+        "position": [0, 20, 0], "look_at": [0, 0, 0]
+    });
+    let configured = server.ok("camera.set", settings)["camera"].clone();
+    let picture = server.reply(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "world.png"
+        }),
+    );
+    if picture["ok"] != true && !has_gpu(picture["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(picture["result"]["camera"]["settings"], configured);
+    assert_eq!(
+        picture["result"]["camera"]["position"],
+        json!([0.0, 20.0, 0.0])
+    );
+    let override_camera = server.ok(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "override.png",
+            "camera": {"mode": "fixed", "position": [0, 3, 10], "look_at": [0, 0, 0]}
+        }),
+    );
+    assert_eq!(
+        override_camera["camera"]["position"],
+        json!([0.0, 3.0, 10.0])
+    );
+    assert_eq!(server.ok("camera.get", json!({}))["camera"], configured);
+    assert!(server.finish());
+}
+
+#[test]
+fn view_render_uses_the_world_fov_for_a_player_camera_without_its_own_fov() {
+    let dir = Temp::new("camera-fov");
+    let root = dir.0.to_str().unwrap();
+    let mut server = Server::start("serve", &["--automation-write-root", root], &dir.0);
+    server.ok("file.new", json!({"name": "Camera FOV"}));
+    server.ok(
+        "entity.add",
+        json!({"name": "Scout", "position": [0, 0, 0], "components": [{"type": "character"}]}),
+    );
+    server.ok("view.set", json!({"fov_y_deg": 90}));
+    server.ok("camera.set", json!({"mode": "third_person"}));
+    let picture = server.reply(
+        "view.render",
+        json!({"width": 64, "height": 64, "path": "world.png"}),
+    );
+    if picture["ok"] != true && !has_gpu(picture["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(picture["result"]["camera"]["fov_y_deg"], json!(90.0));
+    let explicit = server.ok(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "explicit.png",
+            "camera": {"position": [0, 3, 10], "target": [0, 0, 0], "fov_y_deg": 42}
+        }),
+    );
+    assert_eq!(explicit["camera"]["fov_y_deg"], json!(42.0));
+    assert!(server.finish());
+}
+
 /// A frame of `attachment.posed` as numbers: `[position, rotation]`, of a socket's `rest` or
 /// `posed`, or of the weapon.
 fn frame_of(socket: &Value, which: &str) -> ([f64; 3], [f64; 4]) {
@@ -1220,6 +1293,32 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
         ) > 100_000,
         "the menu in Dutch, high contrast, at 150 %"
     );
+    // The engine's other menus are drawn from their files the same way: `ui` names any menu,
+    // open or not, over the picture (the words and the size back to the defaults first). The
+    // start menu has Play, Settings and Quit; the settings menu its three settings, the
+    // languages, the four sliders and Back.
+    s.ok("ui.act", json!({"op": "language", "lang": "en"}));
+    s.ok("ui.act", json!({"op": "palette", "palette": "default"}));
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.0}));
+    for (menu, least) in [("start", 3), ("settings", 11)] {
+        let with = s.reply(
+            "view.render",
+            json!({"width": 1280, "height": 720, "path": format!("{menu}.png"), "ui": menu}),
+        );
+        assert_eq!(with["ok"], true, "{with}");
+        assert_eq!(with["result"]["ui"]["screen"], menu, "{with}");
+        let drawn = with["result"]["ui"]["drawn"].as_u64().unwrap_or(0);
+        assert!(drawn >= least, "{menu}: {drawn} rows drawn, {with}");
+        assert_eq!(with["result"]["problems"], json!([]), "{with}");
+        assert!(
+            differing(
+                &pic("plain.png"),
+                &pic(&format!("{menu}.png")),
+                (200, 80, 1100, 660)
+            ) > 900 * 580 * 9 / 10,
+            "the {menu} menu's panel over the world"
+        );
+    }
     // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
     s.ok("ui.act", json!({"op": "resume"}));
     assert_eq!(s.ok("ui.state", json!({}))["open"], json!(false));
@@ -1240,6 +1339,8 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
         );
         let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
         let _ = std::fs::copy(dir.path("dutch.png"), out.join("pause-menu-dutch.png"));
+        let _ = std::fs::copy(dir.path("start.png"), out.join("start-menu.png"));
+        let _ = std::fs::copy(dir.path("settings.png"), out.join("settings-menu.png"));
         // The evidence the localisation item names (`design/locale.md`): the menu in Dutch,
         // high contrast, at 150 %.
         let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/locale-evidence");

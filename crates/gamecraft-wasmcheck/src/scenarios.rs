@@ -5,9 +5,10 @@ use gamecraft_engine::{Session, example_world};
 use gamecraft_math::{Rng, StateHasher};
 use gamecraft_sim::TICK_HZ;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
+use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::{
-    Body, Component, EntityDraft, EntityId, Launcher, MadeOf, Shape, ShapeKind, Terrain,
-    TerrainSource, World,
+    Body, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Shape, ShapeKind,
+    Terrain, TerrainSource, World,
 };
 use serde_json::{Value, json};
 
@@ -4644,6 +4645,260 @@ pub fn ai_teams(hashes: &mut Hashes) -> Result<(), String> {
             .as_u64()
             .map_or_else(|| "none".to_owned(), |id| id.to_string());
         hashes.push((format!("{side} led by at the end"), hash_text(&leading)));
+    }
+    Ok(())
+}
+
+/// The seed of the joints scene.
+const JOINTS_SEED: u64 = 0x6a09_e667_f3bc_c909;
+/// Ticks of the joints scene: ten seconds.
+const JOINTS_TICKS: u64 = 600;
+
+/// A body of `mass_kg` with a shape and a joint, its base at `position`.
+fn jointed(
+    world: &mut World,
+    name: &str,
+    kind: ShapeKind,
+    size: [f64; 3],
+    position: [f64; 3],
+    mass_kg: f64,
+    joint: Joint,
+) -> Result<EntityId, String> {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position,
+            components: vec![
+                Component::Shape(Shape {
+                    kind,
+                    size,
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(mass_kg)),
+                Component::Joint(joint),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("{name} is not a valid entity: {e}"))
+}
+
+/// What the joints scene reads at its checkpoints.
+#[derive(Default)]
+struct Extremes {
+    /// The door's widest angle, degrees.
+    door_deg: f64,
+    /// The rope's longest length, metres.
+    rope_m: f64,
+    /// How far the chain's last link swung from the pivot's vertical, metres.
+    swing_m: f64,
+}
+
+/// A number of an answer.
+fn number(answer: &Value, field: &str) -> Result<f64, String> {
+    answer
+        .get(field)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("`{field}` is not a number in {answer}"))
+}
+
+/// Reads the three joints with `joint.inspect` and the chain's end with `sim.state`, and
+/// keeps the extremes.
+fn read_joints(
+    play: &mut Play<'_>,
+    extremes: &mut Extremes,
+    ids: [EntityId; 3],
+) -> Result<(), String> {
+    let [door, bob, last] = ids;
+    let answer = run(&mut play.session, "joint.inspect", &json!({"entity": door}))?;
+    extremes.door_deg = extremes.door_deg.max(number(&answer, "angle_deg")?);
+    let answer = run(&mut play.session, "joint.inspect", &json!({"entity": bob}))?;
+    extremes.rope_m = extremes.rope_m.max(number(&answer, "length_m")?);
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let body = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .and_then(|bodies| {
+            bodies
+                .iter()
+                .find(|body| body.get("id").and_then(Value::as_u64) == Some(last.0))
+        })
+        .ok_or_else(|| format!("the chain's last link is not a body of the state: {state}"))?;
+    let x = body
+        .get("position")
+        .and_then(|position| position.get(0))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("the chain's last link has no position: {body}"))?;
+    extremes.swing_m = extremes.swing_m.max((x - 4.0).abs());
+    Ok(())
+}
+
+/// A number in thousandths, as text: the same on every target where the number is.
+fn thousandths(value: f64) -> String {
+    ((value * 1000.0).round() as i64).to_string()
+}
+
+/// Joints through the simulation and the commands (`docs/design/physics.md`, *Joints*) on
+/// flat ground: a door on a hinge to the world (a revolute joint about y, 0 to 90 degrees)
+/// pushed open at its free edge at tick 30, a pendulum on a rope (a distance joint to the
+/// world, 2 m, starting 30 degrees from the vertical) and a chain of three boxes (a hinge
+/// about z to the world, two fixed joints) pushed sideways at tick 60; at tick 120 the door's
+/// limits are widened with `joint.set` while it plays. The state hash is recorded every 60
+/// ticks; at every checkpoint the joints are read with `joint.inspect` and the extremes are
+/// recorded in thousandths at the end, with the door's last angle and the problems.
+///
+/// This is the oracle that joints give the same bits on every target: a joint is made where
+/// the bodies stand (sums, products and square roots), the library steps it, the simulation
+/// writes the poses back, and the commands reach it. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("joints", JOINTS_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    // The door: 1 m wide, 2 m high, 4 cm thick, hanging 2 cm above the ground, its left edge
+    // on the world's y axis; the hinge is that edge.
+    let door = jointed(
+        &mut world,
+        "Door",
+        ShapeKind::Box,
+        [1.0, 2.0, 0.04],
+        [0.5, 0.02, 0.0],
+        20.0,
+        Joint {
+            anchor: [-0.5, 0.0, 0.0],
+            ..Joint::to_world(JointKind::Revolute(Revolute {
+                axis: [0.0, 1.0, 0.0],
+                limits_deg: Some([0.0, 90.0]),
+                motor: None,
+            }))
+        },
+    )?;
+    // The pendulum: a ball of 0.2 m on a 2 m rope from [0, 2, 0], its centre 30 degrees from
+    // the vertical: x = 2 sin 30, y = 2 - 2 cos 30. The base is the centre less the radius.
+    let bob = jointed(
+        &mut world,
+        "Bob",
+        ShapeKind::Sphere,
+        [0.2; 3],
+        [1.0, 2.0 - 3.0_f64.sqrt() - 0.1, 0.0],
+        1.0,
+        Joint {
+            anchor: [0.0, 0.1, 0.0],
+            other_anchor: Some([0.0, 2.0, 0.0]),
+            ..Joint::to_world(JointKind::Distance(Distance {
+                min_m: None,
+                max_m: 2.0,
+            }))
+        },
+    )?;
+    // The chain: three boxes of 0.4 m from a pivot at [4, 4, 0]; the first hangs from a
+    // hinge about z, the others are fixed to the one above.
+    let mut links: Vec<EntityId> = Vec::new();
+    for n in 0..3_usize {
+        let above = n.checked_sub(1).and_then(|n| links.get(n).copied());
+        let joint = match above {
+            None => Joint {
+                anchor: [0.0, 0.4, 0.0],
+                ..Joint::to_world(JointKind::Revolute(Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    limits_deg: None,
+                    motor: None,
+                }))
+            },
+            Some(above) => Joint {
+                anchor: [0.0, 0.4, 0.0],
+                other_anchor: Some([0.0, 0.0, 0.0]),
+                ..Joint::to_entity(JointKind::Fixed(Fixed {}), above)
+            },
+        };
+        let link = jointed(
+            &mut world,
+            &format!("Link {}", n + 1),
+            ShapeKind::Box,
+            [0.4; 3],
+            [4.0, 3.6 - n as f64 * 0.4, 0.0],
+            1.0,
+            joint,
+        )?;
+        links.push(link);
+    }
+    let last_link = *links
+        .last()
+        .ok_or_else(|| "the chain has no last link".to_owned())?;
+    world
+        .validate()
+        .map_err(|e| format!("the joints scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut extremes = Extremes::default();
+    play.step(30)?;
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": door, "impulse_ns": [0.0, 0.0, -40.0], "at": [1.0, 1.0, 0.02]}),
+    )?;
+    play.step(30)?;
+    read_joints(&mut play, &mut extremes, [door, bob, last_link])?;
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": last_link, "impulse_ns": [0.5, 0.0, 0.0]}),
+    )?;
+    play.step(60)?;
+    read_joints(&mut play, &mut extremes, [door, bob, last_link])?;
+    run(
+        &mut play.session,
+        "joint.set",
+        &json!({"entity": door, "limits_deg": [0.0, 120.0]}),
+    )?;
+    for tick in (180..=JOINTS_TICKS).step_by(60) {
+        play.play_to(tick)?;
+        read_joints(&mut play, &mut extremes, [door, bob, last_link])?;
+    }
+    let answer = run(&mut play.session, "joint.inspect", &json!({"entity": door}))?;
+    let end_deg = number(&answer, "angle_deg")?;
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "widest door angle, thousandths of a degree".to_owned(),
+        thousandths(extremes.door_deg),
+    ));
+    hashes.push((
+        "longest rope, thousandths of a metre".to_owned(),
+        thousandths(extremes.rope_m),
+    ));
+    hashes.push((
+        "widest chain swing, thousandths of a metre".to_owned(),
+        thousandths(extremes.swing_m),
+    ));
+    hashes.push((
+        "door angle at the end, thousandths of a degree".to_owned(),
+        thousandths(end_deg),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing.
+    if extremes.door_deg < 85.0 || extremes.door_deg > 91.5 || end_deg < 85.0 {
+        return Err(format!(
+            "the door did not stop at its limit: widest {}, at the end {end_deg}",
+            extremes.door_deg
+        ));
+    }
+    if extremes.rope_m > 2.03 {
+        return Err(format!(
+            "the rope was longer than its length: {}",
+            extremes.rope_m
+        ));
+    }
+    if extremes.swing_m < 0.03 {
+        return Err(format!("the chain did not swing: {}", extremes.swing_m));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the joints scene has problems: {problems:?}"));
     }
     Ok(())
 }
