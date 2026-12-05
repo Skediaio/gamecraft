@@ -20,5 +20,50 @@
     "time_of_day_h": 15.0,
     "wind_direction_deg": 250.0,
     "wind_speed_mps": 2.0
-  }
+  },
+  "scripts": [
+    {
+      "id": "welcome",
+      "when": {
+        "event": "start"
+      },
+      "source": "emit(\"message.show\", #{text: \"Search the supply crate ahead of you.\", seconds: 6, role: \"objective\"});"
+    },
+    {
+      "id": "count-hits",
+      "when": {
+        "event": "hit",
+        "who": "Shooter"
+      },
+      "source": "emit(\"var.set\", #{name: \"hits\", add: 1});"
+    }
+  ],
+  "triggers": [
+    {
+      "id": "crate-searched",
+      "when": {
+        "event": "interact",
+        "target": "Supply crate"
+      },
+      "once": false,
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "searches",
+            "add": 1
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "text": "Nothing in the crate this time.",
+            "to": "$who",
+            "seconds": 3,
+            "role": "warning"
+          }
+        }
+      ]
+    }
+  ]
 }

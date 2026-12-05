@@ -6,6 +6,12 @@
   "widgets": [
     {"kind": "compass_tape", "anchor": "top", "offset": [0, 0.04], "size": 0.026, "bind": "heading_deg",
      "length": 0.5, "span_deg": 120, "labels": true, "color": [0.84, 0.83, 0.76, 0.9]},
+    {"kind": "text", "anchor": "top_left", "offset": [0.02, 0.03], "size": 0.024, "bind": "var.hits",
+     "format": "HITS {}", "color": [0.84, 0.83, 0.76, 0.9], "backing": [0, 0, 0, 0.41]},
+    {"kind": "text", "anchor": "top_left", "offset": [0.02, 0.065], "size": 0.024, "bind": "var.searches",
+     "format": "SEARCHES {}", "color": [0.84, 0.83, 0.76, 0.9], "backing": [0, 0, 0, 0.41]},
+    {"kind": "notices", "anchor": "top", "offset": [0, 0.1], "size": 0.026, "lines": 3,
+     "color": [0.92, 0.9, 0.84, 0.95], "backing": [0, 0, 0, 0.45]},
     {"kind": "icon", "anchor": "bottom_right", "offset": [-0.02, -0.085], "size": 0.045, "bind": "weapon.mode",
      "images": {"safe": "ui/hud/safe.png", "semi": "ui/hud/semi.png", "burst": "ui/hud/burst.png", "auto": "ui/hud/auto.png"}},
     {"kind": "text", "anchor": "bottom_right", "offset": [-0.02, -0.06], "size": 0.02, "bind": "weapon.mode",

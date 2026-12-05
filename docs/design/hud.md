@@ -6,6 +6,11 @@ lists widgets, each bound to a named value of the player character. A pack ships
 player or the window chooses one, and a picture (`view.render {hud}`) draws exactly what the
 window draws. The engine ships one profile of its own, `builtin`.
 
+A widget may also be bound to a **world variable** (`var.score`) and show a number or words a
+pack's script put there, and a `notices` widget shows the **notices** a script, a trigger or a
+game master gives the players (`message.show`): the interface reads what the scenario does, and
+nothing of it is a second store (*Bindings*, *Notices*).
+
 ## Where things live
 
 | Layer | What |
@@ -54,6 +59,7 @@ there.
 | `prompt` | the bound key's name in a frame and the bound words | `key_action`, `image` (a key frame image behind the key name), `color`, `role` |
 | `marker` | a hit marker fading over `fade_s` | `image`, `fade_s`, `color`, `role` |
 | `screen_effect` | `vignette`, `veil`, `desaturate`, `blur`, `flash` over the frame | `effect`, `color`, `role`, `curve` |
+| `notices` | the notices showing for the character, the newest first, at most `lines` of them, each fading out over `fade_s` before it goes; reads no binding | `lines` (1 to 8, 4), `fade_s` (0 to 60 s, 0.5), `color`, `role`, `backing` |
 
 **`format`**: `{}` the value, `{upper}`, `{0}` to `{6}` the value with that many decimals,
 `{name}` another binding, `{{` and `}}` braces. Or a text **by key**: `{"key": "hud.dead",
@@ -91,17 +97,57 @@ of text.
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
 | `weapon.chambered`, `weapon.pouch.full`, `weapon.pouch.partly`, `load.counted_kg`, `held.item`, `held.view` | **read `null` until the mechanisms exist** (chamber, pouch by feel, counted load, held item: items and containers, slice 1 and 5) |
+| `var.<name>` | the world variable `name` of `vars` (`design/scenarios.md`): a number, a boolean or a text, as `var.set`, a trigger or a script left it; `null` until it is set and after `var.remove` |
+
+**A world variable** is read as any binding is, in the document when nothing is played and in the
+running world while it is: a widget bound to `var.score` is not drawn until the variable exists,
+and shows its value then (a text as words, a number with `{}` or `{N}` decimals, a bar as a
+share, an icon by the value's reading). A variable may hold any of the three kinds, so every kind
+of widget takes one; while it holds a kind the widget cannot draw (a text where a bar wants a
+number) the widget is not drawn. A `when`, a `{var.other}` of a `format` and a `{"bind":
+"var.other"}` argument of a text by key read one too. The name is the variable's as the world
+names it (at most 200 characters, one that is not a space); `var.` alone or `var.   ` is
+refused naming `bind`. So a pack's script counts (`emit("var.set", #{name: "score", add: 1})`)
+and the HUD shows the score: there is no counter of the HUD's own.
 
 A world that is not played reads the document: the document's launcher and health, no memory of
 shots or hits, no interactable. For a character with weapon slots the document's weapon in its
 hands is read too: the well's magazine as written (its rounds over its capacity).
 
+## Notices
+
+A **notice** is a line a script, a trigger or a game master shows the players: `message.show
+{text, to?, seconds?, role?}` (`design/scenarios.md`, *Messages*), the one command there is; a
+script emits it (`emit("message.show", #{text: "Level 2.", seconds: 3, role: "objective"})`), a
+trigger's step or the game master sends it. `role` is what the line is for, `objective`,
+`warning`, `friend`, `foe` or `health`, and colours it: the palette's colour for the role under
+every palette, the default's too (`design/locale.md`, *The palettes*), so a warning is orange
+whatever the profile's words are. A line without a role has the widget's colour.
+
+A `notices` widget shows them for its character: the messages addressed to it (to it, to a tag
+it has, or to everyone) that still show, the newest first, at most `lines` of them, each with a
+backing when the widget names one, fading out over the last `fade_s` seconds before it goes
+(`fade_s: 0`: it goes at once). The block leans on its anchor as any widget does: a top anchor
+stacks the lines downward from it, a bottom anchor upwards to it; each line is centred on a
+`top` or `bottom` anchor and flush left on a `top_left` one. A line too wide for the frame is
+cut after a whole glyph with `...` (at most 256 characters are laid out). Its `when` and `views`
+hold as for any widget.
+
+Notices are **presentation, outside the world, the state hash and the journal**, as the HUD's
+memory is: a message is kept in the session's play log with the tick it goes at, thrown away
+with the log when the simulation stops, and the state hash (the simulation's) never walks it. A
+message an agent sends is journaled as before (`journal.md`), so a replay shows it again; a
+message a script or a trigger shows is derived from the journaled tick, as every emitted command
+is. The messages of a script that counts are not: the count is a variable, the world's, hashed.
+
 ## Pictures and `hud.state`
 
 `hud.state {for?, profile?, view?}` answers, per widget, its kind, binding, value, text, image,
-strength, key and whether it is **drawn**: it is the oracle tests read, and what the renderer
-draws is exactly this list. `view.render {hud: "<id>"}` draws that profile for the followed
-character and answers `hud: {profile, drawn}`.
+strength, key, the `lines` of a `notices` widget (`{text, text_key?, role, left_s}`) and whether
+it is **drawn**: it is the oracle tests read, and what the renderer draws is exactly this list.
+`notices` lists every notice showing for the character, oldest first, as `message.show` answers
+it with `left_s`, how long it still has in seconds (0 at the tick it goes). `view.render {hud:
+"<id>"}` draws that profile for the followed character and answers `hud: {profile, drawn}`.
 
 The key name on a prompt comes from the host's controls (`ActionMap::key_label`): `interact`
 bound to `KeyE` shows `E`.
@@ -136,7 +182,8 @@ no default key.
 
 `builtin` reproduces the old window HUD by its design: fire mode, magazine and pouch by feel
 (shown for 3 s after a shot, reload, mode change or check), the empty and reloading warnings, the
-hit vignette, the death screen (veil, "YOU ARE DEAD", killer and distance, restart line). The
+hit vignette, the death screen (veil, "YOU ARE DEAD", killer and distance, restart line), and the
+notices top centre (four lines, fading over half a second). The
 base this slice was built on no longer held the old hard-coded drawing, and the letters are
 egui's now, so the profile follows its design and thresholds and the tests check **layout and
 content** (`hud.state` values; positions and sizes of the painted shapes within a tolerance; the

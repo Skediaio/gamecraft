@@ -190,10 +190,13 @@ built, saved and changed with commands like everything else.
   obstacle to a character yet (`design/physics.md`).
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
-  `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?}` puts a
-  line in `sim.state` while playing; `to` is a character or `tag:<tag>` (`tag:player`), and
-  `sim.state {for: "Player"}` lists only what that player sees. In a trigger its `text` may hold `{var:name}`, `{who}` and
-  `{target}`: `"{var:enemies_left} left"`.
+  `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?, role?}` puts a
+  line in `sim.state` while playing, and a notice on the players' HUD (`hud.state {for}` lists
+  it with the time it has left; `role` `objective` or `warning` colours it); `to` is a character
+  or `tag:<tag>` (`tag:player`), and `sim.state {for: "Player"}` lists only what that player
+  sees. In a trigger its `text` may hold `{var:name}`, `{who}` and `{target}`:
+  `"{var:enemies_left} left"`. A HUD widget may bind `var.<name>`, so a variable a script sets
+  is the game's score on the screen (`design/hud.md`, *Bindings*).
 - **Timers.** `timer.add {id, duration_s}` names a countdown; `timer.start {id}` starts it while
   playing and a `timer` event happens when it runs out; `timer.stop {id}` stops it. `sim.state`
   lists each with `remaining_s`.
