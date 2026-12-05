@@ -15,7 +15,8 @@
 //!
 //! An **off-mesh link** (`docs/design/navigation.md`, *Off-mesh links*) is a one-way portal of
 //! no width from the rectangle it starts in to the one it lands on: the search crosses it for
-//! the kind's cost, its length times a factor ([`link_cost`]), when the agent `can`; the funnel
+//! the walk to where it starts and the kind's cost, its length times a factor ([`link_cost`]),
+//! when the agent `can`; the funnel
 //! runs over each stretch of walking between two links, so the path goes through both points of
 //! a link and cuts no corner across it. The landing of a link that lies in another tile is
 //! found there when the search asks for that tile.
@@ -917,11 +918,14 @@ pub fn find_path_opening(
         let next = search.beside(current.node);
         for (there, portal, link) in next {
             let mid = ((portal.p.x + portal.q.x) / 2, (portal.p.z + portal.q.z) / 2);
-            // A link costs its length (heights included) times its kind's factor, from where
-            // it starts; a portal costs the walk from the last one to its middle.
+            // A link costs the walk to where it starts and its length (heights included) times
+            // its kind's factor; a portal costs the walk from the last one to its middle.
             let g = current.g
                 + match link {
-                    Some(use_) => link_length(&portal.p, &portal.q) * link_cost(use_.kind),
+                    Some(use_) => {
+                        distance(here, (portal.p.x, portal.p.z))
+                            + link_length(&portal.p, &portal.q) * link_cost(use_.kind)
+                    }
                     None => distance(here, mid),
                 };
             if best.get(&there.node).is_some_and(|b| *b <= g) {

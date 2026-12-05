@@ -368,6 +368,10 @@ pub struct Solid {
     pub top: f64,
     /// Whether its top is a surface to stand on (a box or a cylinder; not a sphere).
     pub standable: bool,
+    /// A door's panel: often thinner than a voxel, it takes every column whose square it
+    /// crosses, not only those whose centre it holds, so no way is planned through a closed
+    /// door but its link (`raster`, step 2).
+    pub panel: bool,
 }
 
 /// The solids of one entity: its solid shape and the boxes of its solid model, as the
@@ -443,6 +447,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                 bottom: py,
                 top: py + height,
                 standable,
+                panel: entity.door().is_some(),
             });
         }
     }
@@ -482,6 +487,7 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
                 bottom: cy - hy,
                 top: cy + hy,
                 standable: true,
+                panel: false,
             });
         });
     }
@@ -526,6 +532,7 @@ fn tipped_solid(
         bottom: ly,
         top: uy,
         standable: true,
+        panel: false,
     })
 }
 

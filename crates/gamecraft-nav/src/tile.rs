@@ -321,8 +321,9 @@ impl TileMesh {
     /// from the walkable ground before the panel to the ground behind it, each a metre or so
     /// from the panel ([`Door::sides`]), as [`LinkKind::Door`] links that name the door. A
     /// side that is not walkable ground for this agent within [`LINK_SNAP_M`] keeps the door
-    /// as [`RejectedLink`] with its reason, once per direction. A door whose panel is not in
-    /// the tile is placed there.
+    /// as [`RejectedLink`] with its reason, once per direction. Each direction is placed by
+    /// the tile its start lies in, so a door on a tile's border gives the tile before it one
+    /// way and the tile behind it the other.
     fn place_doors(&mut self, input: &TileInput<'_>) {
         let snap = (LINK_SNAP_M / VOXEL_M * FIXED as f64).round() as i64;
         // Where a character stands to go through: clear of the panel by its own radius.
@@ -337,13 +338,6 @@ impl TileMesh {
             let Some(panel) = gamecraft_world::Door::panel(entity) else {
                 continue;
             };
-            if self.tile_of_fixed(
-                to_fixed(entity.position[0]).unwrap_or(0),
-                to_fixed(entity.position[2]).unwrap_or(0),
-            ) != Some(self.tile)
-            {
-                continue;
-            }
             let stand_m = radius + panel.thickness_m / 2.0 + 2.0 * VOXEL_M;
             let Some([front, back]) = door.sides(entity, stand_m) else {
                 self.reject(
@@ -361,6 +355,7 @@ impl TileMesh {
                 ) else {
                     continue;
                 };
+                // The tile the start lies in places this direction.
                 if self.tile_of_fixed(sx, sz) != Some(self.tile) {
                     continue;
                 }
