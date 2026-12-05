@@ -39,6 +39,16 @@ words. The ICU subset rather than the whole of MessageFormat: a plural and a nam
 are what a HUD, a menu and a notice need, and a file that uses more is refused, naming the key,
 rather than half understood. Left to the developer: pack fonts for scripts egui's default font
 lacks, and a right-to-left layout.
+
+Added 2026-12-05, on merging the mixer (the entry below): **the player's volumes are a block
+of the settings column too.** Their labels are the engine's keys (`menu.volume`,
+`menu.volume.master`, `.music`, `.effects`, `.ui`), resolved by the engine in the language in
+use, so the menu's words speak every language it ships; a click or a drag on a slider is
+`audio.player.set`, as an agent would send it. The panel is 8 % in from each side and its
+columns are 30, 40 and 30 %, for a slider needs a label, a track and a value side by side; the
+settings column fits at every text size of the menu but 200 %, where each slider takes two
+lines and the menu's `scroll` moves the column.
+
 ### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
 
 Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
@@ -66,8 +76,8 @@ Roadmap M8, *Found by comparing with other engines*: every engine has a mixer an
   sounded; `audio.bus.list` shows both. So an agent sets what it means and still sees what a
   player hears mid-fade.
 - **Not built now** (`design/sound.md`, *What is left out*): a position within a track, a
-  seamless join between files, streaming, and a player's own volume slider in the window (the
-  `--volume` flag and the `mute` action stay the player's master).
+  seamless join between files and streaming. (A player's own volume slider was left out here
+  at first; it came in the same day as `audio.player.set` and the menu's sliders, above.)
 
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
