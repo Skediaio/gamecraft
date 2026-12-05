@@ -35,7 +35,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          against the canonical skeleton (joints missing and extra by name, a parent other than \
          the canonical one, a bind pose that is not the rest pose, vertices without weights, \
          weights that do not sum to one, more than four influences, counted per mesh), its \
-         materials and the textures they use, the extensions read and left out, `problems` in \
+         materials and the textures they use (the texture coordinate transform applied to them \
+         and a transmission, drawn as thin glass), the extensions read, approximated and \
+         left out, `problems` in \
          sentences and a `verdict`: `ok`, `drawn_with_problems` or `refused`, which is what a \
          character wearing the model is drawn as (refused: the magenta box). A joint map \
          beside the model (`<file>.joints.json`, {\"their_name\": \"canonical_name\"}) is \
@@ -70,7 +72,9 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 .default(json!(PICTURE_DEFAULT.1)),
         ],
         "{file, verdict, readable, triangles, bounds, nodes, nodes_total, sockets, clips, lod, \
-         skins, materials, extensions, joint_map, problems, notes, picture?: {mime, base64 | \
+         skins, materials: [{name, textures, alpha, glass, texture_transform?: {offset, \
+         rotation, scale}, transmission?}], extensions: {read, approximated, left_out, \
+         required}, joint_map, problems, notes, picture?: {mime, base64 | \
          path, bytes, width, height, camera, problems} | {skipped}}",
         json!({"path": "examples/characters/mannequin.glb"}),
     )]

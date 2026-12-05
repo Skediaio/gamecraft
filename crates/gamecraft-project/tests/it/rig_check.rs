@@ -233,17 +233,23 @@ fn the_engine_s_own_models_pass() {
     assert_eq!(body.to_json()["verdict"], "ok");
 }
 
-/// An extension the engine does not read is left out by name, a problem.
+/// An extension the engine does not read is left out by name, a problem; one it approximates
+/// (a texture transform, since 2026-12-05) is read and said per material instead (`features`).
 #[test]
 fn extensions_left_out_are_named() {
     let (mut doc, bin) = rig(&canonical(), &weighted(&[1]), None);
-    doc["extensionsUsed"] = json!(["KHR_texture_transform", "KHR_materials_emissive_strength"]);
+    doc["extensionsUsed"] = json!([
+        "KHR_materials_unlit",
+        "KHR_materials_emissive_strength",
+        "KHR_texture_transform"
+    ]);
     let r = check(&glb(&(doc, bin)), None);
     assert_eq!(r.extensions.read, ["KHR_materials_emissive_strength"]);
-    assert_eq!(r.extensions.left_out, ["KHR_texture_transform"]);
+    assert_eq!(r.extensions.approximated, ["KHR_texture_transform"]);
+    assert_eq!(r.extensions.left_out, ["KHR_materials_unlit"]);
     assert_eq!(r.verdict, Verdict::DrawnWithProblems);
     assert!(
-        problems(&r).contains("`KHR_texture_transform`"),
+        problems(&r).contains("`KHR_materials_unlit`"),
         "{}",
         problems(&r)
     );

@@ -654,12 +654,70 @@ the store in place*).
   image), a separate occlusion map, the normal map with its scale, emissive (a glTF emissive of
   1 is 1000 cd/m2; glTF has no unit), alpha modes (mask cut out, and lit as leaves when
   double-sided, as VisionCraft does; blend blended), double-sided; a material named like glass
-  is the renderer's thin glass. Not read: emissive textures (the renderer's material has no
-  emissive map), texture transforms, skins and animation, `KHR_materials_transmission` (the
-  workspace builds `gltf` without it), data: URIs (an import turns data: images into files of
-  the store). A missing or broken model, or one whose buffer or texture was not handed, is a
+  is the renderer's thin glass. What a file may rely on, what is approximated and what is left
+  out with a sentence is the next item, *What a glTF file may assume*; a texture transform and a
+  transmission are read since 2026-12-04, emissive textures and `data:` URIs are not (the
+  renderer's material has no emissive map; an import turns data: images into files of the
+  store). A missing or broken model, or one whose buffer or texture was not handed, is a
   small magenta box (0.5 m times the scales) at each entity and one problem line naming the
   asset, the file and the entities; it is read again when a file it waited for arrives.
+- **What a glTF file may assume** (2026-12-04). What a model exported by a general 3D tool may
+  rely on when the engine reads it, in one list, and what it is told when it relies on more.
+  One pass over the file finds it (`gamecraft_project::features`), made by every reader, so
+  `model.check` (its `materials`, `extensions`, `problems` and `notes`), `asset.list` (a
+  model's `warnings`) and the renderer (a picture's `problems`) say the same of one file. Every
+  sentence names the mesh, the material, the texture or the image and the feature, never the
+  place an image lives (a buffer view, a file beside the model, the texture store), so a model
+  reads the same before and after its images move to the store. Nothing is left out silently.
+  - **The conventions.** The file is Y up, in metres, with -Z forward, exactly as the engine
+    is: nothing is converted, scaled or turned. A node 1 m up and 1 m forward of its parent is
+    1 m up and 1 m forward of it in the engine, and a metre is a metre. A test of both readers
+    pins it (`gamecraft-project`'s bounds and the vertices the renderer uploads,
+    `tests/it/features.rs` and `tests/import.rs`). A Blender glTF export with its defaults
+    (+Y up) needs no setting changed; an export in Z up or in centimetres is drawn on its back
+    and a hundred times too big, as any glTF viewer draws it.
+  - **Read as they are**: `KHR_materials_emissive_strength` (with the emissive factor) and
+    `MSFT_lod`. A file may *require* `KHR_materials_emissive_strength`,
+    `KHR_texture_transform` and `KHR_materials_transmission`, the three the `gltf` crate is
+    built with; a file that requires any other extension, `MSFT_lod` included, the crate
+    refuses as not glTF, before the engine reads it.
+  - **Read as a stated approximation**, said per material:
+    - `KHR_texture_transform`: `uv' = offset + R(rotation) * (scale * uv)` (a rotation of the
+      UVs, counter-clockwise, in radians) is applied to the texture coordinates once, per
+      vertex: an affine map is the same before and after interpolation. The extension's
+      `texCoord` is read where it is 0. One texture coordinate set serves every texture of a
+      material: a transform every texture of the material shares is applied; where textures
+      have transforms of their own, the base colour texture's (else the first texture's) is
+      applied to all, and every other texture is a problem saying which it got instead of its
+      own. A texture on `TEXCOORD_1` or higher is mapped with `TEXCOORD_0`, a problem. A
+      transform that is not well formed is left out, a problem naming its field, except on a
+      slot the `gltf` crate types itself (the base colour, the metallic-roughness and the
+      emissive texture): there the file is not glTF and is refused as such. The workspace
+      builds `gltf` with the extension on, because the crate refuses a file that requires an
+      extension it is built without, as exporters write this one.
+    - `KHR_materials_transmission`: the factor makes the material the renderer's thin glass,
+      whatever its name: its base colour is the tint and its opacity what is not transmitted
+      (0.9 transmits: opacity 0.1; the coverage of a blended material multiplies it). A
+      transmission texture is not read (a problem: the whole material is glass of the factor),
+      and glass's textures and glow are left out, a problem. Its `alphaMode` stays; a `MASK`
+      on glass is left out, a problem.
+  - **Left out, a problem that says so**: an emissive texture (the renderer's material has no
+    emissive map: the material glows with its emissive factor and strength alone); morph
+    targets (not played); a primitive drawn as points or lines (triangle lists, strips and
+    fans are drawn); an image that is not PNG or JPEG (WebP, KTX2: drawn without it; its
+    format is read from its bytes, its MIME type and its file name's extension); every other
+    extension in `extensionsUsed`, by name, with what it loses where the engine knows it
+    (`KHR_materials_unlit` is drawn as a lit material, `KHR_lights_punctual` lights nothing:
+    a `light` component does).
+  - **Not drawn at all**, refused by every reader with the reason (on a character: the magenta
+    box): the file requires an extension the engine does not read (export it without); a mesh
+    is in `KHR_draco_mesh_compression` or `EXT_meshopt_compression` (the meshes are named:
+    export without compression); an image is a `data:` URI (save as `.glb`, with its images as
+    files beside it, or import the model into a pack: its texture store takes such images).
+  - **Tangents.** The file's `TANGENT` is not read: the renderer builds a normal map's frame
+    per pixel from screen-space derivatives, so the file's tangents change nothing, there or
+    not. A note per normal-mapped material says so. Generating MikkTSpace tangents where a file
+    has none would change nothing either until VisionCraft's mesh takes tangents (*Open*).
 - **Levels of detail** (2026-11-25; `decisions.md`, *Models change level per ground cell*). A
   glTF model may carry lower-detail versions, read by `gamecraft_project::lod` from the file
   itself: by names ending in `_LOD0`, `_LOD1`, ... (a node's or its mesh's, anywhere in the
@@ -764,6 +822,14 @@ the store in place*).
 - The glow of a `model`'s `emissive` in the far levels: a cell's merged mesh holds the asset's
   materials, so a lit window goes dark where the merged mesh takes over. The merged meshes
   would need a part per (material, override) with a variant material each.
+
+- An emissive texture and the file's tangents (2026-12-04): VisionCraft v0.2.6's `Material`
+  has no emissive map slot and its `Mesh` takes no tangents, so both stay behind the adapter,
+  said per material (`gamecraft-render` is the one crate that names VisionCraft). The first
+  needs VisionCraft to add an emissive map (sampled with the material's texture coordinates,
+  times the emissive factor and strength); the second a tangent per vertex or a normal map read
+  in a frame of the file's tangents, with MikkTSpace tangents generated here where a file has
+  none.
 
 - Asset kinds beyond models (textures for terrain layers, sounds); assets in the project index.
 - Version ranges and conflicts between two mods that change the same thing (last one wins, with a

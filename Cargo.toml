@@ -59,7 +59,16 @@ turso = { version = "0.8.3", default-features = false }
 # loops, functions, modules, closures, clock or custom syntax; a bump is a deliberate change.
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "no_function", "no_module", "no_closure", "no_time", "no_custom_syntax"] }
 # Models in packs (MIT/Apache-2.0): glTF 2.0 and GLB, parser only, as VisionCraft reads its library.
-gltf = { version = "1", default-features = false, features = ["utils", "names", "KHR_materials_emissive_strength"] }
+# `KHR_texture_transform` and `KHR_materials_transmission` are enabled so that the crate opens
+# a file that requires them (it refuses a required extension it does not know); what the engine
+# does with them is read from the file's JSON (`gamecraft-project/src/features.rs`).
+gltf = { version = "1", default-features = false, features = [
+    "utils",
+    "names",
+    "KHR_materials_emissive_strength",
+    "KHR_texture_transform",
+    "KHR_materials_transmission",
+] }
 # Texture images of models (MIT/Apache-2.0), pure Rust on every target.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Image encoding only (pictures for agents).
