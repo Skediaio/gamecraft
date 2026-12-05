@@ -5692,6 +5692,25 @@ stays here until M5 is done.
 An authoritative server with replication and prediction is assumed. Open: the transport for
 browsers, and whether determinism is used for more than testing (rollback, lockstep).
 
+**The design of 2026-12-05** (`design/networking.md`, a proposal, nothing built) recommends
+an input-authoritative server whose journal every client simulates, prediction with rollback
+on the client, a hash check every 60 ticks and a snapshot (a save and the entries since) at
+join, on return and on a mismatch. The developer settles:
+
+- **The model**: input-authoritative with prediction and rollback (recommended); state
+  snapshots and prediction if clients must stay light; lockstep if a round trip of input
+  delay is acceptable.
+- **The whole world on every client**, readable in a browser: accepted for M9 (recommended);
+  state replication with interest management for games with hidden information.
+- **Who simulates the behaviours**: everybody, as part of the world (recommended); or the
+  server alone, its decisions sent as commands, for worlds too heavy for a browser.
+- **The transport for browsers**: WebSocket first, WebTransport later behind the same link
+  trait (recommended).
+- **The snapshot at join**: a save, replayed, with epochs of ten minutes (recommended; it
+  follows the decision of 2026-12-04 on the checkpoint); or a binary state snapshot now.
+- **An absent player's character**: a neutral input (recommended); or its last input held.
+- **The bind address**: `127.0.0.1` by default, opened on purpose by the host (recommended).
+
 ### A game's own assets, and attachment points (blocks the first game outside this repository)
 
 The engine repository holds only the small example packs that test it (rule 16), under CC0 or
