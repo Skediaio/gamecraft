@@ -23,6 +23,7 @@ use crate::road::Road;
 use crate::scale::Scale;
 use crate::team::Team;
 use crate::treatment::Treatment;
+use crate::vehicle::Vehicle;
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -101,11 +102,13 @@ pub enum Component {
     Team(Team),
     /// What holds the entity's rigid body to another, or to the world, while playing.
     Joint(Joint),
+    /// A vehicle: the entity's rigid body on wheels that are data, driven by its input.
+    Vehicle(Vehicle),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 30] = [
+    pub const KINDS: [&'static str; 31] = [
         "shape",
         "plant",
         "character",
@@ -136,13 +139,14 @@ impl Component {
         "treatment",
         "team",
         "joint",
+        "vehicle",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team` or `joint`),
+    /// `team`, `joint` or `vehicle`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -176,6 +180,7 @@ impl Component {
             Component::Treatment(_) => "treatment",
             Component::Team(_) => "team",
             Component::Joint(_) => "joint",
+            Component::Vehicle(_) => "vehicle",
         }
     }
 
@@ -212,6 +217,7 @@ impl Component {
             Component::Treatment(t) => t.validate(ctx),
             Component::Team(t) => t.validate(ctx),
             Component::Joint(j) => j.validate(ctx),
+            Component::Vehicle(v) => v.validate(ctx),
         }
     }
 }

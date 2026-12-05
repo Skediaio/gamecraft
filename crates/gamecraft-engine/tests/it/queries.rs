@@ -753,7 +753,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "collision",
             "treatment",
             "team",
-            "joint"
+            "joint",
+            "vehicle"
         ]
     );
     for c in list {
@@ -798,10 +799,10 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             continue;
         }
         let mut components = Vec::new();
-        if c["type"] == json!("body") || c["type"] == json!("joint") {
+        if matches!(c["type"].as_str(), Some("body" | "joint" | "vehicle")) {
             components.push(json!({"type": "shape", "kind": "box"}));
-            if c["type"] == json!("joint") {
-                // A joint needs the entity's body.
+            if matches!(c["type"].as_str(), Some("joint" | "vehicle")) {
+                // A joint or a vehicle needs the entity's body.
                 components.push(json!({"type": "body"}));
             }
         }

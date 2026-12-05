@@ -7,7 +7,7 @@ use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Health,
     HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink, Plant, Plates,
-    Road, Scale, Shape, ShapeCollider, Team, Water, Weapons, WorldError, Zone,
+    Road, Scale, Shape, ShapeCollider, Team, Vehicle, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -615,6 +615,22 @@ impl Entity {
         })
     }
 
+    /// The vehicle component, if any: the entity's body on its wheels while playing.
+    pub fn vehicle(&self) -> Option<&Vehicle> {
+        self.components.iter().find_map(|c| match c {
+            Component::Vehicle(v) => Some(v),
+            _ => None,
+        })
+    }
+
+    /// The vehicle component, if any, to change.
+    pub fn vehicle_mut(&mut self) -> Option<&mut Vehicle> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Vehicle(v) => Some(v),
+            _ => None,
+        })
+    }
+
     /// The `plates` component, if any: the armour a character wears over zones of its body.
     pub fn plates(&self) -> Option<&Plates> {
         self.components.iter().find_map(|c| match c {
@@ -799,6 +815,16 @@ impl Entity {
                      `body` component, or leave `other` out to joint it to the world",
                 ));
             }
+        }
+        // A vehicle is the entity's rigid body on its wheels: without a body there is
+        // nothing to drive.
+        if self.vehicle().is_some() && self.body().is_none() {
+            return Err(ctx.invalid(
+                "components.vehicle",
+                "set",
+                "a vehicle is the entity's rigid body on wheels that are data; add a `body` \
+                 component first (body.add) or remove the `vehicle`",
+            ));
         }
         for (i, c) in self.components.iter().enumerate() {
             let kind = c.kind();

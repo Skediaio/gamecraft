@@ -79,6 +79,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "sound-heard",
             "bodies-600-ticks",
             "joints-hinge-rope-chain",
+            "vehicles-straight-turn-stop",
             "character-body-lanes",
             "vault-wall",
             "hurting-fall",
@@ -1052,6 +1053,90 @@ fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
     let swing: i64 = o.hashes[13].1.parse().unwrap();
     assert!(swing >= 30, "{swing}");
     assert_eq!(o.hashes[15].1, "", "{:?}", o.hashes[15]);
+}
+
+/// The vehicles scene's checkpoints, every 60 ticks for twelve seconds and after each command.
+/// They move only when the Rapier version moves (the root `Cargo.toml`) or when vehicles, the
+/// tick or the commands change on purpose: re-pin them then, natively and in CI's `wasm-hash`
+/// job.
+const VEHICLES_HASHES: [&str; 18] = [
+    "eebfa2c4005f1673",
+    "19cf0ad7307948f3",
+    "46530dfadff9be67",
+    "246a47c1bfff0c9a",
+    "200c986c7225aab1",
+    "35f9e7400a657c61",
+    "1d6c114b3c99639d",
+    "44f53960805779ac",
+    "dea687f93e03cab2",
+    "52c699e3f953de84",
+    "e12e084a633a7f78",
+    "94510ace6c41f44f",
+    "1d034a34a03a78c1",
+    "17b53a54b64995e8",
+    "a7b2b6a6797f23d3",
+    "92abd33d9adec3ad",
+    "e56180fc8027bf0c",
+    "a02c1f0bc546487f",
+];
+
+#[test]
+fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
+    let o = outcome("vehicles-straight-turn-stop");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(18),
+        [
+            "speed after three seconds, thousandths of a metre per second",
+            "heading after the turn, thousandths of a degree",
+            "steer of the first wheel at half the narrowed lock, thousandths of a degree",
+            "speed at the end of the braking, thousandths of a metre per second",
+            "base height at the end, thousandths of a metre",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    // Ticks 0 and 60, the command at tick 60, then every 60 with a command between, and the
+    // removal at 660 before the last checkpoint.
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "tick 60",
+            "full throttle",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "steering",
+            "tick 300",
+            "lock narrowed",
+            "tick 360",
+            "braking",
+            "tick 420",
+            "tick 480",
+            "tick 540",
+            "tick 600",
+            "tick 660",
+            "vehicle removed",
+            "tick 720",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..18].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, VEHICLES_HASHES, "golden hash changed");
+    // The closed form after three seconds, a left turn, half the narrowed lock, a standstill,
+    // the body on its collider, and nothing gone wrong.
+    let straight: i64 = o.hashes[18].1.parse().unwrap();
+    assert!((7_000..=7_700).contains(&straight), "{straight}");
+    let turned: i64 = o.hashes[19].1.parse().unwrap();
+    assert!((20_000..=80_000).contains(&turned), "{turned}");
+    let steer: i64 = o.hashes[20].1.parse().unwrap();
+    assert!((14_990..=15_010).contains(&steer), "{steer}");
+    let stopped: i64 = o.hashes[21].1.parse().unwrap();
+    assert!(stopped.abs() <= 50, "{stopped}");
+    let base: i64 = o.hashes[22].1.parse().unwrap();
+    assert!(base.abs() <= 20, "{base}");
+    assert_eq!(o.hashes[23].1, "", "{:?}", o.hashes[23]);
 }
 
 /// The guards on their graphs (`behaviour-graph`) hash the problems of the start, every ten

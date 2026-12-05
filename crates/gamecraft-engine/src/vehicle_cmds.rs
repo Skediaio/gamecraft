@@ -1,0 +1,479 @@
+//! Vehicles (`docs/design/physics.md`, *Vehicles*): `vehicle.add`, `vehicle.set` and
+//! `vehicle.remove`, which put the `vehicle` component on an entity with a body, change its
+//! wheels and its numbers, or take it off (World commands: the component is document data, and
+//! the running world's physics makes the vehicle again, or drops it, from the next tick), and
+//! `vehicle.inspect`, a play command that reads a vehicle as the last step left it: its speed,
+//! its yaw rate, its input and each wheel's contact, suspension, steering and impulses. Driving
+//! is input: `sim.input` with `throttle`, `steer` and `brake` names the vehicle itself.
+
+use crate::error::{CommandError, bad, failed};
+use crate::params::Params;
+use crate::session::{Edit, Handler, Registration, Session};
+use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
+use gamecraft_world::{Component, EntityId, Vehicle, Wheel};
+use serde_json::{Value, json};
+
+/// The commands of this module.
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: add_spec,
+        handler: Handler::World(add),
+    },
+    Registration {
+        spec: set_spec,
+        handler: Handler::World(set),
+    },
+    Registration {
+        spec: remove_spec,
+        handler: Handler::World(remove),
+    },
+    Registration {
+        spec: inspect_spec,
+        handler: Handler::Play(inspect),
+    },
+];
+
+/// The notation of a wheel in the parameters' documentation.
+const WHEEL_DOC: &str = "{position, radius_m, suspension_m, stiffness, damping, friction_slip, \
+     drive, steer}";
+
+/// The fields of a wheel, as its object in `wheels` may name them.
+const WHEEL_FIELDS: [&str; 8] = [
+    "position",
+    "radius_m",
+    "suspension_m",
+    "stiffness",
+    "damping",
+    "friction_slip",
+    "drive",
+    "steer",
+];
+
+const WHEELS_PARAM_DOC: &str = "The wheels: an array of {position, radius_m, suspension_m, \
+     stiffness, damping, friction_slip, drive, steer}. Only `position` is required; the rest \
+     take their defaults (0.35 m, 0.3 m, 30, 5, 10.5, false, false), and `wheels` replaces the \
+     whole list, so to change one wheel give them all.";
+
+/// A wheel as the answers show it: every field.
+fn wheel_json(wheel: &Wheel) -> Value {
+    json!({
+        "position": wheel.position,
+        "radius_m": wheel.radius_m,
+        "suspension_m": wheel.suspension_m,
+        "stiffness": wheel.stiffness,
+        "damping": wheel.damping,
+        "friction_slip": wheel.friction_slip,
+        "drive": wheel.drive,
+        "steer": wheel.steer,
+    })
+}
+
+/// A vehicle as the answers show it: every field, its wheels in their order.
+pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
+    json!({
+        "wheels": vehicle.wheels.iter().map(wheel_json).collect::<Vec<_>>(),
+        "max_steer_deg": vehicle.max_steer_deg,
+        "engine_force_n": vehicle.engine_force_n,
+        "brake_force_n": vehicle.brake_force_n,
+        "rolling_resistance": vehicle.rolling_resistance,
+        "drag": vehicle.drag,
+    })
+}
+
+/// The notation of a vehicle in the answers' shapes.
+const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
+     friction_slip, drive, steer}], max_steer_deg, engine_force_n, brake_force_n, \
+     rolling_resistance, drag}";
+
+/// The entity `p` names, in the world of `world`.
+fn entity_of(p: &Params<'_>, world: &gamecraft_world::World) -> Result<EntityId, CommandError> {
+    p.entity_named("entity", world)?
+        .ok_or_else(|| bad("missing `entity` (id or name)"))
+}
+
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The wheels of the `wheels` parameter, when given: an array of wheel objects, each
+/// `position` (required) and the other fields with their defaults. A value of the wrong
+/// shape is refused naming `wheels`, the wheel and the field; a number out of its range is
+/// left to the document's check, which names it the same way.
+fn wheels_of(p: &Params<'_>) -> Result<Option<Vec<Wheel>>, CommandError> {
+    let Some(given) = p.value("wheels") else {
+        return Ok(None);
+    };
+    let Some(list) = given.as_array() else {
+        return Err(bad(format!(
+            "`wheels` must be an array of wheels {WHEEL_DOC}, got {}",
+            kind(given)
+        )));
+    };
+    let mut wheels = Vec::with_capacity(list.len());
+    for (index, value) in list.iter().enumerate() {
+        wheels.push(wheel_of(value, index)?);
+    }
+    Ok(Some(wheels))
+}
+
+/// The wheel `value` gives, the `index`th of the list.
+fn wheel_of(value: &Value, index: usize) -> Result<Wheel, CommandError> {
+    let Some(object) = value.as_object() else {
+        return Err(bad(format!(
+            "`wheels[{index}]` must be a wheel {WHEEL_DOC}, got {}",
+            kind(value)
+        )));
+    };
+    let at = |field: &str| format!("wheels[{index}].{field}");
+    for key in object.keys() {
+        if !WHEEL_FIELDS.contains(&key.as_str()) {
+            return Err(bad(format!(
+                "`{}` is not a field of a wheel; the nearest is \"{}\" (a wheel has {})",
+                at(key),
+                nearest(key, WHEEL_FIELDS.iter().copied()).unwrap_or("position"),
+                WHEEL_FIELDS.join(", ")
+            )));
+        }
+    }
+    let number = |field: &str, default: f64| -> Result<f64, CommandError> {
+        match object.get(field) {
+            None => Ok(default),
+            Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+                bad(format!(
+                    "`{}` must be a finite number, got {}",
+                    at(field),
+                    kind(v)
+                ))
+            }),
+        }
+    };
+    let flag = |field: &str| -> Result<bool, CommandError> {
+        match object.get(field) {
+            None => Ok(false),
+            Some(v) => v.as_bool().ok_or_else(|| {
+                bad(format!(
+                    "`{}` must be true or false, got {}",
+                    at(field),
+                    kind(v)
+                ))
+            }),
+        }
+    };
+    let position = match object.get("position") {
+        None => {
+            return Err(bad(format!(
+                "missing `{}`: [x, y, z] of the wheel's centre in the entity's own frame, \
+                 metres from its base, such as [0.8, 0, -1.3] for a front wheel on the right",
+                at("position")
+            )));
+        }
+        Some(v) => match v.as_array() {
+            Some(parts) if parts.len() == 3 => {
+                let mut xyz = [0.0; 3];
+                for (i, (slot, part)) in xyz.iter_mut().zip(parts.iter()).enumerate() {
+                    *slot = part.as_f64().filter(|x| x.is_finite()).ok_or_else(|| {
+                        bad(format!(
+                            "`{}[{i}]` must be a finite number, got {}",
+                            at("position"),
+                            kind(part)
+                        ))
+                    })?;
+                }
+                xyz
+            }
+            _ => {
+                return Err(bad(format!(
+                    "`{}` must be [x, y, z], got {}",
+                    at("position"),
+                    kind(v)
+                )));
+            }
+        },
+    };
+    Ok(Wheel {
+        position,
+        radius_m: number("radius_m", Wheel::default().radius_m)?,
+        suspension_m: number("suspension_m", Wheel::default().suspension_m)?,
+        stiffness: number("stiffness", Wheel::default().stiffness)?,
+        damping: number("damping", Wheel::default().damping)?,
+        friction_slip: number("friction_slip", Wheel::default().friction_slip)?,
+        drive: flag("drive")?,
+        steer: flag("steer")?,
+    })
+}
+
+/// The vehicle the parameters say, on top of `was` (the entity's vehicle, when it has one):
+/// a field left out keeps its value; `wheels` replaces the whole list.
+fn vehicle_of(p: &Params<'_>, was: Option<&Vehicle>) -> Result<Vehicle, CommandError> {
+    let mut vehicle = was.cloned().unwrap_or_default();
+    if let Some(wheels) = wheels_of(p)? {
+        vehicle.wheels = wheels;
+    }
+    if let Some(v) = p.f64("max_steer_deg")? {
+        vehicle.max_steer_deg = v;
+    }
+    if let Some(v) = p.f64("engine_force_n")? {
+        vehicle.engine_force_n = v;
+    }
+    if let Some(v) = p.f64("brake_force_n")? {
+        vehicle.brake_force_n = v;
+    }
+    if let Some(v) = p.f64("rolling_resistance")? {
+        vehicle.rolling_resistance = v;
+    }
+    if let Some(v) = p.f64("drag")? {
+        vehicle.drag = v;
+    }
+    Ok(vehicle)
+}
+
+fn add_spec() -> CommandSpec {
+    spec(
+        "vehicle.add",
+        "Add Vehicle",
+        "Gives the entity a `vehicle` component: from the next tick, or from the start of the \
+         simulation, the physics carries its `body` on wheels that are data. Each wheel is a \
+         ray from its `position` in the entity's own frame, straight down (the entity's -y), \
+         of its rest length plus its radius: a wheel on the ground pushes the body with its \
+         spring (`stiffness`, newtons per kilogram of body per metre of compression: a \
+         vehicle sags `g / (wheels x stiffness)`, 8 cm with the default 30) and its damper. \
+         Driving is input (sim.input for the vehicle's entity: `throttle`, `steer`, `brake`), \
+         divided over the `drive` wheels as the engine's force and over all wheels as the \
+         brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`. The \
+         rolling resistance and the drag hold it back; nothing else does, so give the engine \
+         a force that can reach the speed wanted. The entity needs a `body` (body.add), and \
+         a shape or a model that is its chassis: put the wheels below it, so its collider \
+         does not touch the ground first. A vehicle rests on its springs awake: it never \
+         sleeps. Every number is checked and refused by name with the nearest valid value.",
+        vec![
+            param("entity", T::Entity, "The entity: its id or name.").required(),
+            param("wheels", T::Array, WHEELS_PARAM_DOC).required(),
+            param(
+                "max_steer_deg",
+                T::Number,
+                "How far the steering wheels turn at full `steer`, 0 to 90. Left out, 45.",
+            )
+            .unit("deg"),
+            param(
+                "engine_force_n",
+                T::Number,
+                "The engine's force at full `throttle` (-1 reverses), 0 to 1e8: a car of \
+                 1200 kg reaches about 10 m/s with 4000 N against a drag of 40 and the default \
+                 rolling resistance. Left out, 5000.",
+            )
+            .unit("N"),
+            param(
+                "brake_force_n",
+                T::Number,
+                "The brakes' force at full `brake`, 0 to 1e8: 6000 N stops 1200 kg from \
+                 10 m/s in 10 m. Left out, 10000.",
+            )
+            .unit("N"),
+            param(
+                "rolling_resistance",
+                T::Number,
+                "What holds a wheel on the ground back, as a share of the weight it carries \
+                 (0 to 1): 0.015 is a car tyre on tarmac. Left out, 0.015.",
+            ),
+            param(
+                "drag",
+                T::Number,
+                "What holds the vehicle back over its speed squared, in newtons per \
+                 (m/s)^2, 0 to 1e4: the steady speed is the square root of the engine's \
+                 force less the rolling resistance, over the drag. Left out, 0.5.",
+            )
+            .unit("N/(m/s)^2"),
+        ],
+        &format!("{{entity, vehicle: {VEHICLE_SHAPE}}}"),
+        json!({"entity": "Crate", "wheels": [
+            {"position": [-0.8, 0.0, -1.3], "steer": true},
+            {"position": [0.8, 0.0, -1.3], "steer": true},
+            {"position": [-0.8, 0.0, 1.3], "drive": true},
+            {"position": [0.8, 0.0, 1.3], "drive": true}
+        ], "max_steer_deg": 35, "engine_force_n": 4000, "drag": 40}),
+    )
+}
+
+fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let id = entity_of(&p, &edit.world)?;
+    let vehicle = vehicle_of(&p, None)?;
+    let shown = vehicle_json(&vehicle);
+    match edit.world.entity_mut(id) {
+        Some(entity) => entity.set_component(Component::Vehicle(vehicle)),
+        None => return Err(failed(format!("no entity {id} in the world"))),
+    }
+    Ok(json!({"entity": id.0, "vehicle": shown}))
+}
+
+fn set_spec() -> CommandSpec {
+    spec(
+        "vehicle.set",
+        "Set Vehicle",
+        "Changes the vehicle of the entity: a field left out keeps its value. `wheels` \
+         replaces the whole list. While playing, the vehicle is made again on its body where \
+         it stands, its wheels' travel forgotten, and goes on with its input; the springs \
+         start at rest, so a change of `stiffness` or of the wheels shows from the next sag. \
+         Refused for an entity without a vehicle (vehicle.add gives one).",
+        vec![
+            param("entity", T::Entity, "The entity: its id or name.").required(),
+            param("wheels", T::Array, WHEELS_PARAM_DOC),
+            param(
+                "max_steer_deg",
+                T::Number,
+                "How far the steering wheels turn at full `steer`, 0 to 90.",
+            )
+            .unit("deg"),
+            param(
+                "engine_force_n",
+                T::Number,
+                "The engine's force at full `throttle`.",
+            )
+            .unit("N"),
+            param(
+                "brake_force_n",
+                T::Number,
+                "The brakes' force at full `brake`.",
+            )
+            .unit("N"),
+            param(
+                "rolling_resistance",
+                T::Number,
+                "What holds a wheel on the ground back, as a share of the weight, 0 to 1.",
+            ),
+            param(
+                "drag",
+                T::Number,
+                "What holds it back over its speed squared.",
+            )
+            .unit("N/(m/s)^2"),
+        ],
+        &format!("{{entity, vehicle: {VEHICLE_SHAPE}}}"),
+        json!({"entity": "Crate", "max_steer_deg": 30, "brake_force_n": 8000}),
+    )
+}
+
+fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let id = entity_of(&p, &edit.world)?;
+    let was = edit.world.entity(id).and_then(|e| e.vehicle().cloned());
+    let Some(was) = was else {
+        return Err(failed(format!(
+            "entity {id} has no vehicle to set; give it one with vehicle.add"
+        )));
+    };
+    let vehicle = vehicle_of(&p, Some(&was))?;
+    let shown = vehicle_json(&vehicle);
+    match edit.world.entity_mut(id) {
+        Some(entity) => entity.set_component(Component::Vehicle(vehicle)),
+        None => return Err(failed(format!("no entity {id} in the world"))),
+    }
+    Ok(json!({"entity": id.0, "vehicle": shown}))
+}
+
+fn remove_spec() -> CommandSpec {
+    spec(
+        "vehicle.remove",
+        "Remove Vehicle",
+        "Takes the `vehicle` component off the entity: the physics no longer carries its body \
+         on wheels from the next tick, its input goes with it, and the body falls or rests on \
+         its own collider. Taking it off an entity that has no vehicle changes nothing.",
+        vec![param("entity", T::Entity, "The entity: its id or name.").required()],
+        "{entity, removed}",
+        json!({"entity": "Crate"}),
+    )
+}
+
+fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let id = entity_of(&p, &edit.world)?;
+    let removed = edit
+        .world
+        .entity_mut(id)
+        .ok_or_else(|| failed(format!("no entity {id} in the world")))?
+        .remove_component("vehicle")
+        .is_some();
+    Ok(json!({"entity": id.0, "removed": removed}))
+}
+
+fn inspect_spec() -> CommandSpec {
+    spec(
+        "vehicle.inspect",
+        "Inspect Vehicle",
+        "Reads the vehicle of the entity as the last step left it, while a simulation runs: \
+         its speed along its facing (`speed_mps`; negative in reverse), its yaw rate and \
+         whether the body sleeps (a vehicle on its wheels does not), the input it was last \
+         given (`input`, null without one), and each wheel: whether it is on the ground \
+         (`contact`), and on which entity (`on`, null for the terrain), where (`point`), the \
+         ground's `normal`, how far the spring is compressed (`suspension_m`, its rest \
+         length less the sag), how far it steers (`steer_deg`), the force it pushes with, how \
+         fast it slips sideways along its axle (`slip_mps`), how far it has spun \
+         (`spin_deg`), and the impulses it gave along its rolling direction and along its \
+         axle in the last step. Before the first step the wheels are not on the ground.",
+        vec![param("entity", T::Entity, "The vehicle: its id or name.").required()],
+        "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, position, contact, \
+         on, point, normal, suspension_m, steer_deg, force_n, slip_mps, spin_deg, \
+         forward_impulse_ns, side_impulse_ns}]}",
+        json!({"entity": "Crate"}),
+    )
+    .play()
+}
+
+fn inspect(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = session
+        .live_mut()
+        .ok_or_else(|| failed("no simulation is running; start one with sim.start"))?;
+    let id = entity_of(&p, sim.world())?;
+    state_json(sim, id)
+}
+
+/// Every vehicle of the running world as `sim.state` lists them, in id order.
+pub(crate) fn vehicles_json(sim: &gamecraft_sim::Sim) -> Result<Vec<Value>, CommandError> {
+    sim.vehicles()
+        .map(|id| state_json(sim, id))
+        .collect::<Result<Vec<_>, _>>()
+}
+
+/// A vehicle of the running world as the last step left it: `vehicle.inspect`'s answer and
+/// one of `sim.state`'s `vehicles`.
+fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandError> {
+    let state = sim.vehicle(id).map_err(failed)?;
+    let component = sim.world().entity(id).and_then(|e| e.vehicle());
+    let wheels: Vec<Value> = state
+        .wheels
+        .iter()
+        .enumerate()
+        .map(|(index, wheel)| {
+            json!({
+                "index": index,
+                "position": component.and_then(|v| v.wheels.get(index)).map(|w| w.position),
+                "contact": wheel.contact,
+                "on": wheel.on.map(|id| id.0),
+                "point": wheel.point,
+                "normal": wheel.normal,
+                "suspension_m": wheel.suspension_m,
+                "steer_deg": wheel.steer_deg,
+                "force_n": wheel.force_n,
+                "slip_mps": wheel.slip_mps,
+                "spin_deg": wheel.spin_deg,
+                "forward_impulse_ns": wheel.forward_impulse_ns,
+                "side_impulse_ns": wheel.side_impulse_ns,
+            })
+        })
+        .collect();
+    let input = sim
+        .vehicle_input(id)
+        .map(|input| crate::play_cmds::vehicle_input_json(id.0, input));
+    Ok(json!({
+        "entity": id.0,
+        "speed_mps": state.speed_mps,
+        "yaw_rate_dps": state.yaw_rate_dps,
+        "sleeping": state.sleeping,
+        "input": input,
+        "wheels": wheels,
+    }))
+}

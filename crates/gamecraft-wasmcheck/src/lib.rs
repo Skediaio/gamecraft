@@ -178,6 +178,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::joints,
     },
     Scenario {
+        name: "vehicles-straight-turn-stop",
+        run: scenarios::vehicles,
+    },
+    Scenario {
         name: "character-body-lanes",
         run: scenarios::character_bodies,
     },

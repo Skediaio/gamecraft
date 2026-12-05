@@ -1296,6 +1296,54 @@ const BODY_FIELDS: &[Field] = &[
     ),
 ];
 
+const VEHICLE_FIELDS: &[Field] = &[
+    field(
+        "wheels",
+        "[{position, radius_m, suspension_m, stiffness, damping, friction_slip, drive, steer}]",
+        None,
+        "Required, 1 to 32. The wheels in the entity's own frame: `position` [x, y, z] from \
+         its base (required); `radius_m` 0.01 to 50 (left out 0.35); `suspension_m` the \
+         spring's rest length, 0.01 to 50 (0.3): the wheel hangs a ray of that length and its \
+         radius below its position, and the spring travels as far each way; `stiffness` above \
+         0 to 2000, newtons per kilogram of body per metre of compression (30); `damping` 0 \
+         to 100 per metre per second (5); `friction_slip` above 0 to 100, how hard the tyre \
+         grips for its load (10.5); `drive` the engine turns it (false); `steer` it steers \
+         (false). A wheel rolls towards the entity's -z, its facing.",
+    ),
+    field(
+        "max_steer_deg",
+        "number",
+        Some("deg"),
+        "How far the steering wheels turn at a full steer, 0 to 90. Left out: 45.",
+    ),
+    field(
+        "engine_force_n",
+        "number",
+        Some("N"),
+        "The engine's force at a full throttle, 0 to 1e8; a negative throttle reverses it. \
+         Left out: 5000.",
+    ),
+    field(
+        "brake_force_n",
+        "number",
+        Some("N"),
+        "The brakes' force at a full brake, 0 to 1e8. Left out: 10000.",
+    ),
+    field(
+        "rolling_resistance",
+        "number",
+        None,
+        "What holds a wheel on the ground back, as a share of the weight, 0 to 1 (0.015 is a \
+         car tyre on tarmac). Left out: 0.015.",
+    ),
+    field(
+        "drag",
+        "number",
+        Some("N/(m/s)^2"),
+        "What holds the vehicle back over its speed squared, 0 to 1e4. Left out: 0.5.",
+    ),
+];
+
 const JOINT_FIELDS: &[Field] = &[
     field(
         "kind",
@@ -1698,6 +1746,26 @@ const KINDS: &[Kind] = &[
         fields: JOINT_FIELDS,
         minimal: || json!({"type": "joint", "kind": "fixed"}),
         example: || json!({"type": "joint", "kind": "revolute", "anchor": [-0.5, 0.0, 0.0], "axis": [0.0, 1.0, 0.0], "limits_deg": [0.0, 90.0], "motor": {"target_dps": 45.0, "max_torque_nm": 30.0}}),
+    },
+    Kind {
+        kind: "vehicle",
+        summary: "A vehicle carries the entity's `body` on wheels that are data, while a \
+                  simulation runs: each wheel a ray below its position, a spring and a damper \
+                  pushing the body, a tyre that grips for its load. The entity needs a `body`, \
+                  and its shape or model is the chassis. sim.input drives it by its own id with \
+                  `throttle`, `steer` and `brake`; vehicle.add, vehicle.set, vehicle.remove and \
+                  vehicle.inspect drive it while playing. Taking the entity or its body away \
+                  takes the vehicle and its input along.",
+        fields: VEHICLE_FIELDS,
+        minimal: || json!({"type": "vehicle", "wheels": [{"position": [0.0, 0.0, -1.0]}]}),
+        example: || {
+            json!({"type": "vehicle", "wheels": [
+            {"position": [-0.8, 0.0, -1.3], "steer": true},
+            {"position": [0.8, 0.0, -1.3], "steer": true},
+            {"position": [-0.8, 0.0, 1.3], "drive": true},
+            {"position": [0.8, 0.0, 1.3], "drive": true}
+        ], "max_steer_deg": 35.0, "engine_force_n": 4000.0, "brake_force_n": 8000.0, "rolling_resistance": 0.02, "drag": 40.0})
+        },
     },
 ];
 
