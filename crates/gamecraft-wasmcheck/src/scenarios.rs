@@ -30,6 +30,13 @@ const SKIRMISH_PLAYTHROUGH: &str = include_str!("../../../examples/skirmish/play
 /// about 53 s).
 const SKIRMISH_END_S: u64 = 60;
 
+/// The Tumble example, as committed.
+const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
+/// The playthrough that wins Tumble: three balls thrown at the stack.
+const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
+/// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
+const TUMBLE_END_S: u64 = 30;
+
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
 
@@ -221,6 +228,17 @@ pub fn skirmish(hashes: &mut Hashes) -> Result<(), String> {
         SKIRMISH_WORLD,
         SKIRMISH_PLAYTHROUGH,
         SKIRMISH_END_S,
+        "clear",
+    )
+}
+
+/// Tumble won by its playthrough: three balls thrown at a stack of crates on a plinth.
+pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        TUMBLE_WORLD,
+        TUMBLE_PLAYTHROUGH,
+        TUMBLE_END_S,
         "clear",
     )
 }

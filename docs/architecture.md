@@ -201,11 +201,12 @@ The simulation's promise (rule 3) rests on five habits:
 Proven across targets: `cargo xtask wasm-hash` (and CI) runs the scenarios of
 `gamecraft-wasmcheck` natively and compiled to `wasm32-unknown-unknown` in Node, and every hash
 is bit-identical: the example world played for 600 ticks with every kind of input (hashed every
-60 ticks), the Lantern and Skirmish prototypes played through to the end (every 60 ticks; their
-final hashes are the golden hashes of the CLI tests), `query.aim` solutions in still air and in
-wind, a 4 km noise terrain with layers, paint rules and sculpting (heights in bands of 128 rows,
-layer weights, interpolated heights and normals), two `entity.scatter` calls with the
-document they leave, and the same boxes scattered on a 20 degree slope, flush, capped and half,
+60 ticks), the Lantern and Skirmish prototypes and the Tumble example played through to the
+end (every 60 ticks; their final hashes are the golden hashes of the CLI tests), `query.aim`
+solutions in still air and in wind, a 4 km noise terrain with layers, paint rules and sculpting
+(heights in bands of 128 rows, layer weights, interpolated heights and normals), two
+`entity.scatter` calls with the document they leave, and the same boxes scattered on a 20 degree
+slope, flush, capped and half,
 and on flat ground (`scatter-slope`: the three angles of every copy, which go through the maths
 crate's own trigonometry), a road that levels the ground under it (rebuilt edit by edit and built
 in one go from the saved document, then a character walked for a second in both sessions), the
