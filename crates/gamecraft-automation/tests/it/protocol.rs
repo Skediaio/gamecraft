@@ -478,6 +478,39 @@ fn every_listed_example_runs() {
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
+        // The pick-up commands' examples need a light body within Scout's reach and a
+        // `throw` block on it (the example world's crate has no body: giving it one would
+        // change its hash); the throw and the put-down need it in Scout's hands already.
+        if matches!(id, "body.pick_up" | "body.put_down" | "body.throw") {
+            let mut world = fresh.session().document().clone();
+            let ground = world
+                .build_ground()
+                .unwrap()
+                .unwrap()
+                .field
+                .height_at(0.0, -1.2)
+                .unwrap();
+            let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+            crate_.position = [0.0, ground, -1.2];
+            crate_.set_component(gamecraft_world::Component::Body(gamecraft_world::Body {
+                mass_kg: Some(5.0),
+                ..gamecraft_world::Body::default()
+            }));
+            let scout = world.entity_mut(gamecraft_world::EntityId(3)).unwrap();
+            let mut character = scout.character().unwrap().clone();
+            character.throw = Some(gamecraft_world::Throw::default());
+            scout.set_component(gamecraft_world::Component::Character(character));
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+            ok(&mut fresh, "sim.step", json!({"ticks": 30}));
+            if id != "body.pick_up" {
+                ok(
+                    &mut fresh,
+                    "body.pick_up",
+                    json!({"entity": "Crate", "by": "Scout"}),
+                );
+            }
+        }
         // The body commands' examples need a body on the example world's crate (the
         // example world has none: giving it one would change its hash), and the play
         // ones a running simulation; so does `query.contacts`.

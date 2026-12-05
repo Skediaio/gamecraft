@@ -783,6 +783,69 @@ what the window says beside it (`enter_prompt`).
   get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the
   take-over makes the controller again: so it was for part 1).
 
+### Pick up and throw (2026-12-05)
+
+A character with a `throw` block on its `character` component takes a light rigid body in its
+hands and throws it: the mechanism of a crate pushed onto a plate, a ball thrown through a
+ring, a barrel lobbed over a wall. The block is data:
+
+```json
+{"type": "character", "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18,
+                                 "charge_s": 1.0, "up_bias_deg": 10}}
+```
+
+`max_mass_kg` (0.1 to 100, 20) is the heaviest dynamic body it lifts; `min_speed_mps` to
+`max_speed_mps` (0.1 to 60, 5 to 18) is the speed a throw leaves at, for a tap and after the
+whole `charge_s` (0.05 to 10, 1 s) of holding; `up_bias_deg` (0 to 89, 10) raises the throw
+over the look, so a level aim lobs the body a little and a player does not throw into the
+ground at their feet. `{}` takes every default. A character without the block takes nothing, as
+every character did before.
+
+**The same three actions as the controls use**: a press of `interact` (the key or the pad's
+west button) with nothing to act on in reach takes the nearest body it reaches and faces; with a
+body in its hands the same press puts it down where it is. The primary action (`fire`), held
+with a body in the hands, charges a throw; letting it go throws the body along the look raised
+by `up_bias_deg`, at `min_speed_mps` to `max_speed_mps` over `charge_s`, with the thrower's own
+velocity added (a running throw goes further). While it holds a body its launcher fires
+nothing, as while it vaults. The commands are the same three: `body.pick_up {entity, by}`,
+`body.put_down {entity}` and `body.throw {entity, charge?}`, recorded in the journal, refused
+with a sentence for every case (too heavy: the mass and the limit; too far: the distance and
+the reach; in another's hands; held by a joint; a vehicle; a character seated, swimming, down or
+without the block).
+
+**What can be taken**: a dynamic body of the rigid-body world (`sync_rigids`), within the
+character's `reach_m` (2 m) from the eye to the body's centre less its bounding radius, within
+45 degrees of its facing, not jointed, not a vehicle, light enough for the block. The nearest
+such body is the one a press takes.
+
+**A held body stays a dynamic body** whose collision groups are set to none (`Groups::NONE`: it
+meets nothing while held) and which is teleported to the hand point every tick, after the
+physics step, with zero velocity: along the look yaw, ahead by the capsule radius, 0.25 m and
+the body's bounding radius, 0.4 m under the eye and never below 0.15 m over the feet; the
+entity's pose is written from it. Keeping it a dynamic body keeps every bookkeeping whole
+(`is_dynamic`, `write_state`, `sync_rigids`): a kinematic or removed body would have needed a
+second notion of "has a rigid body".
+
+**A throw** sets the body's velocity to the thrower's velocity plus the speed times
+`direction(yaw, pitch + up_bias clamped to ±89°)`, restores its groups and lets it meet the
+world again from the next tick. The charge is the ticks held over `round(charge_s * 60)`, at
+most 600; at least one, so a tap gives `min_speed_mps` plus a sixtieth of the range.
+
+**State and hash**: what is held is simulation state, hashed only while any character holds a
+body (`HASH_MARK_HOLDING`: who, the body, the ticks, whether it charges): a world in which
+nobody picks anything up hashes as it did. `sim.state` lists a character's `held` (`{body,
+ticks, charge, speed_mps, direction}`) only while it holds one. Events `picked_up`, `put_down`
+and `thrown` fire triggers and play sounds; `held(who)` in an expression gives the body's id, 0
+for empty hands. A command that touches the entity of a held body (a world command that
+rebuilds it, `body.impulse`, `body.teleport`, `body.set_velocity`) is refused until it is let
+go, or, for an edit, lets it go (a `put_down` event).
+
+**The aim arc** is a HUD widget (`arc`, bound to `throw.arc`: `design/hud.md`, *Bindings*): the
+same pure function the simulation uses, `gamecraft_sim::throw::arc`, integrated with the
+physics' own step (four substeps of semi-implicit Euler a tick, gravity as the world's), sampled
+every 0.3 m up to 128 points and 5 s, ended where the body's centre comes to the ground. It
+lands within 2 cm of the closed form and of where a thrown body lands in the simulation.
+
 ### Never crash
 
 The library is not written under the golden rules: lookups by handle panic on a stale handle,

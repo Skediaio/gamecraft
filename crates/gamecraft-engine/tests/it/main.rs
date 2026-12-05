@@ -87,6 +87,7 @@ mod take_over;
 mod teams;
 mod terrain_bake;
 mod terrain_cmds;
+mod throw;
 mod tick_walks;
 mod timer_cmds;
 mod tourniquet;

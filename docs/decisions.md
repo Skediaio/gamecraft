@@ -8,6 +8,40 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: A held body stays a dynamic body that meets nothing; the throw reuses `interact` and the primary action; the aim arc is a HUD widget
+
+Roadmap item t114, the engine's *pick up and throw* (`design/physics.md`, *Pick up and throw*):
+a `throw` block on the `character` component, `body.pick_up`, `body.put_down` and `body.throw`,
+the `picked_up`, `put_down` and `thrown` events, `held(who)` in an expression and the HUD's
+`held.body`, `throw.charge` and `throw.arc`. Decisions:
+
+- **A held body stays a dynamic body** of the rigid-body world, with collision groups that
+  meet nothing, teleported to the hand point after each physics step with zero velocity. Chosen
+  over a kinematic body or taking it out of the world for a tick: both need a second notion of
+  "has a rigid body" in `is_dynamic`, `write_state` and `sync_rigids`, and an entity rebuilt
+  while held would have come back as the wrong kind. The cost is a teleport a tick per held
+  body, which is bounded by the number of characters.
+- **No new control actions.** A press of `interact` takes the nearest light body in reach when
+  nothing else is there to act on, and puts a held body down; the primary action, held, charges
+  a throw and lets go of it, and the launcher fires nothing meanwhile (as while it vaults).
+  Chosen over `interact` plus a second button: the brief allows "interact", and every extra
+  action is a key and a pad button that a pack's bindings must find room for.
+- **The throw's numbers are the block's**: mass limit, slowest and fastest speed, charge time
+  and an upward bias of the look (10 degrees by default), so a level aim lobs a little instead
+  of driving the body into the ground at the thrower's feet.
+- **Hashed only while somebody holds something**, under a mark of its own, as seats and actions
+  are: a world in which nobody picks anything up hashes as it did, and every pinned hash
+  outside the Tumble example stayed.
+- **The aim arc is a HUD widget** (`arc`, bound to `throw.arc`), drawn by the renderer among
+  its depth-tested world lines from the points the engine works out, off until a pack's profile
+  has it. Chosen over a field of the `view` settings: it is an aid a pack or a player chooses,
+  it follows the HUD's rules (a profile, a palette, a language, `hud.state`), and a picture
+  from `view.render` has it too. Its maths is the simulation's own `gamecraft_sim::throw::arc`,
+  the same four substeps of semi-implicit Euler a tick, so it lands where the body lands.
+- **Triggers do not run the three commands**: they act on the simulation between two ticks, as
+  `body.impulse` does, and stay with the agent and the journal. A pack plays a sound on the
+  events instead.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;

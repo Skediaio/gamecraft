@@ -39,7 +39,10 @@ name no theme (AGENTS.md rule 16):
     picks the turn), `{event: "lamp", "on"?, "who"?, "target"?}` (the `flashlight` action
     switched a light) and `{event: "weapon", "who"?, "from"?, "to"?}` (a character switched the
     `weapons` it carries: `from` and `to` keep only the switches out of and into the slots of
-    those names; `held-weapon.md`, *Carried in slots*). `zone` and `target` are entity
+    those names; `held-weapon.md`, *Carried in slots*) and `{event: "picked_up" | "put_down" |
+    "thrown", "who"?, "target"?}` (since 2026-12-05: a character took a rigid body in its
+    hands, let go of it or threw it; `who` the character, `target` the body;
+    `physics.md`, *Pick up and throw*). `zone` and `target` are entity
     references; `who` filters the acting entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
@@ -104,8 +107,11 @@ expected, may be the text of an expression instead of a value.
   `position(e)` (as `[x, y, z]`), `distance(a, b)` (two entities, two points, or one of
   each), `ground(x, z)`, `count("tag")` (the characters with the tag), `action(e, "name")`
   (the value of an action a pack declares for the character: 1 for a button that is on, an
-  axis's value, 0 when off) and `action_went_on(e, "name")` (1 in the tick it turned on, else
-  0; `controls.md`, *A pack's own actions*) read the running
+  axis's value, 0 when off), `action_went_on(e, "name")` (1 in the tick it turned on, else
+  0; `controls.md`, *A pack's own actions*) and `held(e)` (since 2026-12-05: the id of the
+  rigid body the character holds in its hands, 0 for empty hands; `physics.md`, *Pick up and
+  throw*), `id(e)` (the entity's id, to compare with `held(e)`; an error names an entity there
+is not) read the running
   world, read-only, as it is when the expression is evaluated: the condition when the event is
   handled, a parameter when its step runs. An entity is given by its id or its name, resolved
   as the commands resolve it. An expression writes nothing: it answers with a value, and the

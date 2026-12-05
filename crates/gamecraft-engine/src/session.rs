@@ -226,6 +226,7 @@ const MODULES: &[&[Registration]] = &[
     crate::terrain_bake_cmds::SPECS,
     crate::nav_cmds::SPECS,
     crate::body_cmds::SPECS,
+    crate::throw_cmds::SPECS,
     crate::joint_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
     crate::seat_cmds::SPECS,

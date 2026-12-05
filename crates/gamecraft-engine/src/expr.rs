@@ -145,6 +145,15 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
         "action_went_on",
         "action_went_on(entity, \"name\"): whether the action turned on in this tick",
     ),
+    (
+        "held",
+        "held(entity): the id of the rigid body a character holds in its hands, 0 when it \
+        holds none",
+    ),
+    (
+        "id",
+        "id(entity): the entity's id, to compare with held(entity)",
+    ),
 ];
 
 /// What Rhai's arithmetic and logic packages register, besides the operators: exact
@@ -555,6 +564,8 @@ pub(crate) struct Host {
     on: BTreeMap<EntityId, BTreeMap<String, f64>>,
     /// The actions that turned on in the tick that just ran (`action_went_on`).
     went_on: BTreeSet<(EntityId, String)>,
+    /// The rigid body in the hands of each character that holds one (`held`), by character.
+    held: BTreeMap<EntityId, EntityId>,
 }
 
 impl Host {
@@ -566,6 +577,7 @@ impl Host {
             characters: Vec::new(),
             on: BTreeMap::new(),
             went_on: BTreeSet::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -578,6 +590,7 @@ impl Host {
                 characters: Vec::new(),
                 on: BTreeMap::new(),
                 went_on: BTreeSet::new(),
+                held: BTreeMap::new(),
             };
         };
         let characters: Vec<EntityId> = sim.bodies().map(|(id, _)| id).collect();
@@ -591,6 +604,7 @@ impl Host {
             characters,
             on,
             went_on: sim.actions_went_on().clone(),
+            held: sim.holdings().map(|(who, held)| (who, held.body)).collect(),
         }
     }
 }
@@ -941,6 +955,31 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
                     )));
                 }
                 Ok(i64::from(host.went_on.contains(&(id, name.to_string()))))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "held",
+            move |value: Dynamic| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .held
+                    .get(&id)
+                    .map_or(0, |body| i64::try_from(body.0).unwrap_or(i64::MAX)))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "id",
+            move |value: Dynamic| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(i64::try_from(id.0).unwrap_or(i64::MAX))
             },
         );
     }

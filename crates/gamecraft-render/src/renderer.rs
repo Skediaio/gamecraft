@@ -3485,11 +3485,16 @@ impl WorldRenderer {
     /// tracers and reticles, with a second queue for annotations drawn over occluders.
     fn place_overlay_lines(&mut self, view: Mat4, proj: Mat4, size: [u32; 2], sights: &[Segment]) {
         let (tested, top) = self.debug_draw.frame(view, proj, size);
+        // The HUD's arcs go with the tested lines: whatever stands between hides them.
+        let arcs = self.hud.as_ref().map_or_else(Vec::new, |frame| {
+            crate::hud::arc_segments(frame, &self.theme, size[1])
+        });
         let tested: Vec<_> = self
             .tracer_lines
             .iter()
             .chain(&self.reticle_lines)
             .copied()
+            .chain(arcs.iter().flat_map(line_pair))
             .chain(tested.iter().flat_map(line_pair))
             .collect();
         if tested != self.tested_lines {
