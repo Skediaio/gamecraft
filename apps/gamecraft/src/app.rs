@@ -472,6 +472,10 @@ impl App {
         if game.take_quit() {
             self.closing = true;
         }
+        // Play again on a menu of the game's: from the document, as its own restart (F5).
+        if game.take_restart() {
+            game.restart();
+        }
         // A screen the game opened by itself (the inventory on `interact`) wants the pointer.
         let free_now = game.pointer_is_free();
         if free_now && self.captured {

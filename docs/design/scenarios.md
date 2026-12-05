@@ -88,7 +88,11 @@ expected, may be the text of an expression instead of a value.
   never Rhai's maths package, whose sines and powers call the platform's library: `pow`,
   `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `hypot`, `ln`, `exp`,
   `to_degrees`, `to_radians`, `min`, `max`, `clamp(x, lo, hi)`, `floor`, `ceil`, `round`,
-  beside Rhai's exact `abs`, `sign`, `is_zero`, `is_odd` and `is_even`. The transcendental
+  beside Rhai's exact `abs`, `sign`, `is_zero`, `is_odd` and `is_even`. A variable's number
+  is a real: `whole(x)` makes it a whole one (an error names it when it is not whole or too
+  large; a whole divided by a whole truncates, so `whole(7) / whole(2)` is 3), `text(x)` makes
+  a number, a boolean or a text a text, and texts join with `+`: `"r" + text(3)` is `"r3"`,
+  a variable's name by index. The transcendental
   ones are one call of `gamecraft_math::Portable` each, so the same expression gives the same
   bits natively and in the browser (`cargo xtask wasm-hash`, the scenario `expressions`, whose
   hashes depend on

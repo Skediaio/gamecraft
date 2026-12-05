@@ -67,6 +67,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "skirmish-playthrough",
             "hollow-bell-playthrough",
             "tumble-playthrough",
+            "stackfall-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -673,6 +674,16 @@ fn the_hollow_bell_playthrough_is_won() {
     assert_eq!(o.hashes[48].0, "tick 2880");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective escape");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_stackfall_playthrough_is_won() {
+    let o = outcome("stackfall-playthrough");
+    assert_eq!(o.hashes.len(), 10 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[10].0, "tick 600");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective five");
     assert_eq!(won, "done");
 }
 

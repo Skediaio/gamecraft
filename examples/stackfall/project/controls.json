@@ -1,0 +1,16 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {"name": "move_left", "kind": "button", "label": "Move the piece left", "group": "stackfall",
+     "bindings": [{"input": "ArrowLeft"}]},
+    {"name": "move_right", "kind": "button", "label": "Move the piece right", "group": "stackfall",
+     "bindings": [{"input": "ArrowRight"}]},
+    {"name": "rotate", "kind": "button", "label": "Turn the piece a quarter clockwise", "group": "stackfall",
+     "bindings": [{"input": "ArrowUp"}]},
+    {"name": "soft_drop", "kind": "button", "label": "Soft drop (held)", "group": "stackfall",
+     "bindings": [{"input": "ArrowDown"}]},
+    {"name": "hard_drop", "kind": "button", "label": "Hard drop", "group": "stackfall",
+     "bindings": [{"input": "Space"}]}
+  ],
+  "bindings": null
+}

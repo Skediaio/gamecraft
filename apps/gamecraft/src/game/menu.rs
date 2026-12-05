@@ -52,6 +52,19 @@ impl Game {
         self.session().menu_open()
     }
 
+    /// Whether the open menu makes the game wait: its file says `pause` (a game's own start,
+    /// pause and game-over screens), and the window holds the simulation's ticks until it
+    /// closes.
+    pub fn menu_waits(&self) -> bool {
+        self.menu_open() && self.session().menu_pauses()
+    }
+
+    /// Takes the request to play again from a document (`ui.act` with `restart`): `true` once
+    /// for each; the window restarts as its own restart does.
+    pub fn take_restart(&mut self) -> bool {
+        self.session_mut().take_restart()
+    }
+
     /// The action whose key the menu waits for, when a rebind is under way.
     pub fn menu_rebinding(&self) -> Option<String> {
         self.session().menu_rebinding().map(|s| s.to_string())

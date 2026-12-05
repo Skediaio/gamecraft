@@ -151,6 +151,41 @@ fn the_skirmish_project_resolves_to_the_committed_world() {
     assert_eq!(layer_of("Patrol Alpha").as_deref(), Some("enemies"));
 }
 
+/// Stackfall as a project: its pack's HUD, menus and keys aside, it is the committed world,
+/// its camera included, and it plays the same.
+#[test]
+fn the_stackfall_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("stackfall-project");
+    let dir = examples().join("stackfall");
+    let project = exported(&dir.join("project"), &temp);
+    assert_eq!(
+        project.view.camera.clone().unwrap().projection,
+        gamecraft_world::CameraProjection::Orthographic,
+        "the project keeps the orthographic camera"
+    );
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    assert_eq!(without_layers(project.clone()), without_layers(committed));
+    let played = json_of(&[
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "10",
+    ]);
+    let lone = json_of(&[
+        "play",
+        &text(&dir.join("world.gamecraft")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "10",
+    ]);
+    assert_eq!(played["hash"], lone["hash"], "{played}");
+    assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
+}
+
 /// The Hollow Bell as a project: its pack's sounds, HUD and controls aside, it is the
 /// committed world, its sound settings included (a project's `world.json` keeps them since
 /// 2026-12-05) and it plays the same.

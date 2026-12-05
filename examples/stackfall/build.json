@@ -1,0 +1,7871 @@
+[
+ [
+  "terrain.set",
+  {
+   "kind": "flat",
+   "size_m": 64,
+   "cell_m": 2
+  }
+ ],
+ [
+  "environment.set",
+  {
+   "time_of_day_h": 12.5,
+   "day_of_year": 172,
+   "cloud_cover": 0.2,
+   "wind_speed_mps": 1.0
+  }
+ ],
+ [
+  "camera.set",
+  {
+   "mode": "fixed",
+   "projection": "orthographic",
+   "height_m": 23.0,
+   "position": [
+    0,
+    10.5,
+    40
+   ],
+   "look_at": [
+    0,
+    10.5,
+    0
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    -0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      12,
+      1,
+      1.4
+     ],
+     "color": [
+      0.22,
+      0.24,
+      0.3
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -5.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      1,
+      20,
+      1.4
+     ],
+     "color": [
+      0.3,
+      0.33,
+      0.42
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    5.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      1,
+      20,
+      1.4
+     ],
+     "color": [
+      0.3,
+      0.33,
+      0.42
+     ],
+     "solid": true
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    0.5,
+    -0.7
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      10,
+      20,
+      0.1
+     ],
+     "color": [
+      0.07,
+      0.08,
+      0.12
+     ],
+     "solid": false
+    }
+   ]
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    0.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    1.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    2.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    3.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    4.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    5.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_5"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_5",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    6.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_6"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_6",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    7.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_7"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_7",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    8.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_8"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_8",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    9.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_9"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_9",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    10.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_10"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_10",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    11.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_11"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_11",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    12.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_12"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_12",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    13.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_13"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_13",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    14.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_14"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_14",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    15.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_15"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_15",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    16.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_16"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_16",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    17.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_17"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_17",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    18.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_18"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_18",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -4.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b0_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b0_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -3.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b1_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b1_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -2.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b2_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b2_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -1.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b3_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b3_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    -0.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b4_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b4_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b5_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b5_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    1.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b6_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b6_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    2.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b7_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b7_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    3.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b8_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b8_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    4.5,
+    19.5,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "b9_19"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "b9_19",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    -10,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "p0"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "p0",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    -10,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "p1"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "p1",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    -10,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "p2"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "p2",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    -10,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "p3"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "p3",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "position": [
+    0,
+    -10,
+    0
+   ],
+   "components": [
+    {
+     "type": "shape",
+     "kind": "box",
+     "size": [
+      0.92,
+      0.92,
+      0.92
+     ],
+     "color": [
+      1,
+      1,
+      1
+     ],
+     "solid": false
+    }
+   ],
+   "name": "p4"
+  }
+ ],
+ [
+  "entity.set",
+  {
+   "id": "p4",
+   "visible": false
+  }
+ ],
+ [
+  "entity.add",
+  {
+   "name": "Player",
+   "at": [
+    28,
+    28
+   ],
+   "components": [
+    {
+     "type": "character"
+    }
+   ]
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "phase",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "score",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "lines",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "level",
+   "value": 1
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "rng",
+   "value": 20261205
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "px",
+   "value": 3
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "py",
+   "value": 16
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "pk",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "fall",
+   "value": 45
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "drop",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "want_rot",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "do_check",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "do_spawn",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "do_lock",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "pending",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "sd",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "rl",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "rr",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "shifting",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "st",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "sf",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c0x",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c0y",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c1x",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c1y",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c2x",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c2y",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c3x",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c3y",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c4x",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "c4y",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r0",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r1",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r2",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r3",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r4",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r5",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r6",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r7",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r8",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r9",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r10",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r11",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r12",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r13",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r14",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r15",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r16",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r17",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r18",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "r19",
+   "value": 0
+  }
+ ],
+ [
+  "objective.add",
+  {
+   "id": "five",
+   "title": "Clear 5 lines before the stack reaches the top"
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "start",
+   "when": {
+    "event": "start"
+   },
+   "do": [
+    {
+     "command": "var.set",
+     "params": {
+      "name": "do_spawn",
+      "value": 1
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "won",
+   "when": {
+    "event": "var",
+    "name": "lines"
+   },
+   "if": {
+    "var": "lines",
+    "op": ">=",
+    "value": 5
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "five",
+      "status": "done"
+     }
+    },
+    {
+     "command": "var.set",
+     "params": {
+      "name": "phase",
+      "value": 3
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "lost",
+   "when": {
+    "event": "var",
+    "name": "phase"
+   },
+   "if": {
+    "var": "phase",
+    "op": "==",
+    "value": 2
+   },
+   "do": [
+    {
+     "command": "objective.set",
+     "params": {
+      "id": "five",
+      "status": "failed"
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "check",
+   "when": {
+    "event": "var",
+    "name": "do_check"
+   },
+   "source": "if variable(\"do_check\") == 1 {\n  emit(\"var.set\", #{name: \"do_check\", value: 0});\n  let cnt = 0;\n  let y0 = -1;\n  for yy in 0..20 {\n    let row = whole(variable(\"r\" + text(yy)));\n    let full = 1;\n    for x in 0..10 { if (row / whole(pow(10, x))) % 10 == 0 { full = 0; } }\n    if full == 1 { cnt = cnt + 1; if y0 < 0 { y0 = yy; } }\n  }\n  if cnt > 0 {\n    if variable(\"pending\") == 1 {\n      emit(\"var.set\", #{name: \"pending\", value: 0});\n      let lines = whole(variable(\"lines\")) + cnt;\n      let level = 1 + lines / 10;\n      emit(\"var.set\", #{name: \"lines\", value: lines});\n      emit(\"var.set\", #{name: \"level\", value: level});\n      emit(\"var.set\", #{name: \"score\", value: variable(\"score\") + 100 * level * cnt * cnt});\n    }\n    for yy in y0..19 {\n      emit(\"var.set\", #{name: \"r\" + text(yy), value: variable(\"r\" + text(yy + 1))});\n    }\n    emit(\"var.set\", #{name: \"r19\", value: 0});\n    emit(\"var.set\", #{name: \"shifting\", value: 1});\n    emit(\"var.set\", #{name: \"st\", value: y0});\n    emit(\"var.set\", #{name: \"sf\", value: y0 + 1});\n  }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "control",
+   "when": {
+    "event": "tick",
+    "period_ticks": 1
+   },
+   "source": "if variable(\"phase\") == 1 {\n  if action_went_on(\"Player\", \"rotate\") == 1 { emit(\"var.set\", #{name: \"want_rot\", value: 1}); }\n  if action_went_on(\"Player\", \"hard_drop\") == 1 { emit(\"var.set\", #{name: \"drop\", value: 1}); }\n  if action(\"Player\", \"soft_drop\") == 1 {\n    let sd = whole(variable(\"sd\")) + 1;\n    emit(\"var.set\", #{name: \"sd\", value: sd});\n    if sd % 6 == 0 { emit(\"var.set\", #{name: \"fall\", value: 0}); }\n  } else if variable(\"sd\") != 0 { emit(\"var.set\", #{name: \"sd\", value: 0}); }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "gravity",
+   "when": {
+    "event": "tick",
+    "period_ticks": 1
+   },
+   "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let drop = whole(variable(\"drop\"));\n  let t = 45 - 5 * whole(variable(\"level\"));\n  if t < 3 { t = 3; }\n  let fall = whole(variable(\"fall\")) - 1;\n  emit(\"var.set\", #{name: \"fall\", value: fall});\n  if drop == 1 || fall <= 0 {\n    let y = py;\n    let f = 1;\n    while f == 1 {\n      f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = y - 1 + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n      if f == 1 { y = y - 1; if drop != 1 { f = 0; } }\n    }\n    let moved = py - y;\n    if moved > 0 {\n      emit(\"var.set\", #{name: \"py\", value: y});\n      emit(\"var.set\", #{name: \"fall\", value: t});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, y + c[i * 2 + 1] + 0.5, 0.0]}); }\n      if drop == 1 {\n        emit(\"var.set\", #{name: \"drop\", value: 0});\n        emit(\"var.set\", #{name: \"score\", value: variable(\"score\") + 2 * moved});\n      }\n    }\n    if moved == 0 || drop == 1 { emit(\"var.set\", #{name: \"do_lock\", value: 1}); }\n  }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "lock",
+   "when": {
+    "event": "var",
+    "name": "do_lock"
+   },
+   "source": "if variable(\"do_lock\") == 1 {\n  emit(\"var.set\", #{name: \"do_lock\", value: 0});\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let k = whole(variable(\"pk\"));\n  for yy in 0..4 {\n    let ry = py + yy;\n    if ry >= 0 && ry < 20 {\n      let old = whole(variable(\"r\" + text(ry)));\n      let nr = old;\n      for i in 0..5 {\n        if c[i * 2 + 1] == yy {\n          let p = whole(pow(10, px + c[i * 2]));\n          nr = nr - (nr / p) % 10 * p + (k + 1) * p;\n        }\n      }\n      if nr != old { emit(\"var.set\", #{name: \"r\" + text(ry), value: nr}); }\n    }\n  }\n  for i in 0..5 {\n    let x = px + c[i * 2];\n    let y = py + c[i * 2 + 1];\n    emit(\"entity.set_component\", #{id: \"b\" + text(x) + \"_\" + text(y), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: colors[k]} });\n    emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(y), visible: true});\n  }\n  emit(\"var.set\", #{name: \"pending\", value: 1});\n  emit(\"var.set\", #{name: \"do_check\", value: 1});\n  emit(\"var.set\", #{name: \"do_spawn\", value: 1});\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "shift",
+   "when": {
+    "event": "tick",
+    "period_ticks": 1
+   },
+   "source": "if (variable(\"phase\") == 1 || variable(\"phase\") == 3) && variable(\"shifting\") == 1 {\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let st = whole(variable(\"st\"));\n  let row = whole(variable(\"r\" + text(st)));\n  for x in 0..10 {\n    let d = (row / whole(pow(10, x))) % 10;\n    if d != 0 {\n      emit(\"entity.set_component\", #{id: \"b\" + text(x) + \"_\" + text(st), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: colors[d - 1]} });\n      emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(st), visible: true});\n    }\n  }\n  let sf = whole(variable(\"sf\"));\n  if sf < 20 { for x in 0..10 { emit(\"entity.set\", #{id: \"b\" + text(x) + \"_\" + text(sf), visible: false}); } }\n  if st == 19 {\n    emit(\"var.set\", #{name: \"shifting\", value: 0});\n    emit(\"var.set\", #{name: \"do_check\", value: 1});\n  } else {\n    emit(\"var.set\", #{name: \"st\", value: st + 1});\n    emit(\"var.set\", #{name: \"sf\", value: sf + 1});\n  }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "key_left",
+   "when": {
+    "event": "tick",
+    "period_ticks": 1
+   },
+   "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let mv = 0;\n  if action_went_on(\"Player\", \"move_left\") == 1 { mv = 1; emit(\"var.set\", #{name: \"rl\", value: 0}); }\n  else if action(\"Player\", \"move_left\") == 1 {\n    let h = whole(variable(\"rl\")) + 1;\n    emit(\"var.set\", #{name: \"rl\", value: h});\n    if h >= 15 && h % 5 == 0 { mv = 1; }\n  }\n  if mv == 1 {\n    let px = whole(variable(\"px\")) - 1;\n    let py = whole(variable(\"py\"));\n    let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n    let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n    if f == 1 {\n      emit(\"var.set\", #{name: \"px\", value: px});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]}); }\n    }\n  }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "key_right",
+   "when": {
+    "event": "tick",
+    "period_ticks": 1
+   },
+   "source": "if variable(\"phase\") == 1 && variable(\"shifting\") == 0 {\n  let mv = 0;\n  if action_went_on(\"Player\", \"move_right\") == 1 { mv = 1; emit(\"var.set\", #{name: \"rr\", value: 0}); }\n  else if action(\"Player\", \"move_right\") == 1 {\n    let h = whole(variable(\"rr\")) + 1;\n    emit(\"var.set\", #{name: \"rr\", value: h});\n    if h >= 15 && h % 5 == 0 { mv = 1; }\n  }\n  if mv == 1 {\n    let px = whole(variable(\"px\")) - -1;\n    let py = whole(variable(\"py\"));\n    let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n    let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n    if f == 1 {\n      emit(\"var.set\", #{name: \"px\", value: px});\n      for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]}); }\n    }\n  }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "rotate",
+   "when": {
+    "event": "var",
+    "name": "want_rot"
+   },
+   "source": "if variable(\"want_rot\") == 1 {\n  emit(\"var.set\", #{name: \"want_rot\", value: 0});\n  let sizes = [3,2,3,2,3,3,4];\n  let n = sizes[whole(variable(\"pk\"))];\n  let c = [whole(variable(\"c0x\")), whole(variable(\"c0y\")), whole(variable(\"c1x\")), whole(variable(\"c1y\")), whole(variable(\"c2x\")), whole(variable(\"c2y\")), whole(variable(\"c3x\")), whole(variable(\"c3y\")), whole(variable(\"c4x\")), whole(variable(\"c4y\"))];\n  let d = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];\n  for i in 0..5 {\n    d[i * 2] = n - 1 - c[i * 2 + 1];\n    d[i * 2 + 1] = c[i * 2];\n  }\n  let px = whole(variable(\"px\"));\n  let py = whole(variable(\"py\"));\n  let f = 1;\nfor i in 0..5 {\n  let x = px + d[i * 2];\n  let y = py + d[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n  if f == 1 {\n    for i in 0..5 {\n      emit(\"var.set\", #{name: \"c\" + text(i) + \"x\", value: d[i * 2]});\n      emit(\"var.set\", #{name: \"c\" + text(i) + \"y\", value: d[i * 2 + 1]});\n    }\n    for i in 0..5 { emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + d[i * 2] - 4.5, py + d[i * 2 + 1] + 0.5, 0.0]}); }\n  }\n}"
+  }
+ ],
+ [
+  "script.add",
+  {
+   "id": "spawn",
+   "when": {
+    "event": "var",
+    "name": "do_spawn"
+   },
+   "source": "if variable(\"do_spawn\") == 1 {\n  emit(\"var.set\", #{name: \"do_spawn\", value: 0});\n  let r = whole(variable(\"rng\"));\n  let k = r % 7;\n  r = (r * 48271) % 2147483647;\n  let table = [111212121.0, 10010101.0, 10112121.0, 10011111.0, 111211010.0, 1001112112.0, 1020313.0];\n  let t = whole(table[k]);\nlet c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];\nfor j in 0..10 { c[j] = (t / whole(pow(10, 9 - j))) % 10; }\n  let px = 3;\n  let py = 16;\n  let f = 1;\nfor i in 0..5 {\n  let x = px + c[i * 2];\n  let y = py + c[i * 2 + 1];\n  if x < 0 || x > 9 || y < 0 { f = 0; }\n  else if y < 20 {\n    let row = whole(variable(\"r\" + text(y)));\n    if (row / whole(pow(10, x))) % 10 != 0 { f = 0; }\n  }\n}\n  for i in 0..5 {\n    emit(\"var.set\", #{name: \"c\" + text(i) + \"x\", value: c[i * 2]});\n    emit(\"var.set\", #{name: \"c\" + text(i) + \"y\", value: c[i * 2 + 1]});\n  }\n  emit(\"var.set\", #{name: \"pk\", value: k});\n  emit(\"var.set\", #{name: \"px\", value: px});\n  emit(\"var.set\", #{name: \"py\", value: py});\n  emit(\"var.set\", #{name: \"rng\", value: r});\n  let t = 45 - 5 * whole(variable(\"level\"));\n  if t < 3 { t = 3; }\n  emit(\"var.set\", #{name: \"fall\", value: t});\n  let colors = [[0.95,0.7,0.15],[0.95,0.4,0.35],[0.3,0.85,0.55],[0.35,0.65,0.98],[0.65,0.45,0.95],[0.95,0.5,0.75],[0.6,0.9,0.25]];\n  let col = colors[k];\n  for i in 0..5 {\n    emit(\"entity.set\", #{id: \"p\" + text(i), position: [px + c[i * 2] - 4.5, py + c[i * 2 + 1] + 0.5, 0.0]});\n    emit(\"entity.set_component\", #{id: \"p\" + text(i), component: #{type: \"shape\", kind: \"box\", size: [0.92, 0.92, 0.92], color: col} });\n    emit(\"entity.set\", #{id: \"p\" + text(i), visible: true});\n  }\n  if f == 0 { emit(\"var.set\", #{name: \"phase\", value: 2}); }\n}"
+  }
+ ]
+]

@@ -174,3 +174,111 @@ fn bad_parameters_name_the_parameter() {
     );
     assert!(s.menu_open(), "the menu stays open");
 }
+
+/// A game's own menus, as a pack gives them: a start screen that opens while `phase` is 0,
+/// and a game-over screen that opens when `phase` is 2, shows the score and plays again.
+/// Both make the game wait.
+fn game_menus() -> gamecraft_project::menu::Catalog {
+    use gamecraft_project::menu::{Catalog, Menu};
+    use std::sync::Arc;
+    let read = |v: Value| Arc::new(Menu::parse(&v.to_string(), "pack/menus/x.json").unwrap());
+    let start = read(json!({
+        "gamecraft_menu": 1, "id": "start", "pause": true,
+        "opens": {"var": "phase", "op": "==", "value": 0},
+        "screens": [{
+            "title": "Stackfall",
+            "columns": [{"items": [
+                {"kind": "button", "id": "play", "text": "Play",
+                 "act": {"op": "command", "command": "var.set",
+                         "params": {"name": "phase", "value": 1}}}
+            ]}],
+            "foot": {"items": [
+                {"kind": "button", "id": "quit", "text": "Quit", "act": {"op": "quit"}}
+            ]}
+        }]
+    }));
+    let over = read(json!({
+        "gamecraft_menu": 1, "id": "gameover", "pause": true,
+        "opens": {"var": "phase", "op": "==", "value": 2},
+        "screens": [{"title": "Full", "columns": [{"items": [
+            {"kind": "text", "id": "score",
+             "text": {"key": "stackfall.over", "args": {"score": {"bind": "var.score"}}}},
+            {"kind": "button", "id": "again", "text": "Play again", "act": {"op": "restart"}}
+        ]}]}]
+    }));
+    let mut catalog = Catalog::engine();
+    catalog.add_pack("stackfall", &[start, over]);
+    catalog
+}
+
+/// The pack's one word, in English.
+fn game_texts() -> std::collections::BTreeMap<String, gamecraft_project::locale::Table> {
+    let mut en = gamecraft_project::locale::Table::new();
+    en.insert(
+        "stackfall.over".into(),
+        "The stack is full. Score {score}".into(),
+    );
+    let mut tables = std::collections::BTreeMap::new();
+    tables.insert("en".into(), en);
+    tables
+}
+
+#[test]
+fn a_game_s_menus_open_by_a_variable_make_the_game_wait_and_its_button_plays_again() {
+    let mut s = common::example();
+    s.set_menus(game_menus());
+    s.set_locale_tables(&[game_texts()]);
+    s.run("var.set", &json!({"name": "phase", "value": 0}))
+        .unwrap();
+    assert!(!s.menu_open());
+    assert!(s.sync_menus(), "the start screen opens: phase is 0");
+    assert_eq!(s.open_menu(), Some(("start", "main")));
+    assert!(s.menu_pauses(), "the game waits behind it");
+    assert!(!s.sync_menus(), "and stays open while the phase is 0");
+    s.run("sim.start", &json!({})).unwrap();
+    // Play: the button's command, as a host sends it; the start screen goes by itself.
+    s.run("var.set", &json!({"name": "phase", "value": 1}))
+        .unwrap();
+    assert!(s.sync_menus(), "closed: phase is 1");
+    assert!(!s.menu_open());
+    assert!(!s.menu_pauses());
+    // The game ends: a script's `var.set`, then the screen follows at once, with the score.
+    s.run("var.set", &json!({"name": "score", "value": 1200}))
+        .unwrap();
+    s.run("var.set", &json!({"name": "phase", "value": 2}))
+        .unwrap();
+    assert!(s.sync_menus(), "the game-over screen opens");
+    assert_eq!(s.open_menu(), Some(("gameover", "main")));
+    assert!(s.menu_pauses());
+    let state = s.run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["menu"], json!("gameover"));
+    assert_eq!(state["pause"], json!(true));
+    assert_eq!(state["restart"], json!(false));
+    assert_eq!(state["columns"][0][0]["kind"], json!("text"));
+    assert_eq!(
+        state["columns"][0][0]["text"],
+        json!("The stack is full. Score 1200")
+    );
+    assert_eq!(state["columns"][0][1]["act"], json!({"op": "restart"}));
+    // Play again is asked, and taken once; the engine leaves the restart to its host.
+    assert!(!s.take_restart());
+    s.menu_ask_restart();
+    assert_eq!(
+        s.run("ui.state", &json!({})).unwrap()["restart"],
+        json!(true)
+    );
+    assert!(s.take_restart());
+    assert!(!s.take_restart(), "asked once");
+    // Played away from: the screen closes when its condition stops holding.
+    s.run("var.set", &json!({"name": "phase", "value": 1}))
+        .unwrap();
+    assert!(s.sync_menus());
+    assert!(!s.menu_open());
+    assert!(!s.menu_pauses());
+    // The engine's own pause menu neither waits nor follows a condition: opened by hand, it
+    // stays until it is closed.
+    s.run("ui.open", &json!({"screen": "pause"})).unwrap();
+    assert!(!s.menu_pauses());
+    assert!(!s.sync_menus());
+    assert!(s.menu_open());
+}

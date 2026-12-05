@@ -1298,7 +1298,7 @@ mod tests {
     use gamecraft_project::menu::Menu;
     use gamecraft_project::menu::{ActionRow, Catalog, MixRow, ProfileRow, SettingsView, Values};
     use serde_json::json;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// The renderer's fonts, as a window measures with them without a painter.
     fn measure() -> EguiMeasure {
@@ -1353,6 +1353,8 @@ mod tests {
             refusal: Some("refused".into()),
             scroll: 2,
             quit: false,
+            restart: false,
+            vars: BTreeMap::new(),
         }
     }
 

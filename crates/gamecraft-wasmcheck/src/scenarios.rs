@@ -49,6 +49,14 @@ const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraf
 const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
+/// The Stackfall example, as committed.
+const STACKFALL_WORLD: &str = include_str!("../../../examples/stackfall/world.gamecraft");
+/// The playthrough that wins the Stackfall example: its scripts read the keys, pack the well
+/// into variables and name what they show by index.
+const STACKFALL_PLAYTHROUGH: &str = include_str!("../../../examples/stackfall/playthrough.json");
+/// The Stackfall example is played to 10 s, as its CLI test does (its playthrough wins at
+/// 6 s).
+const STACKFALL_END_S: u64 = 10;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -268,6 +276,18 @@ pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
         TUMBLE_PLAYTHROUGH,
         TUMBLE_END_S,
         "clear",
+    )
+}
+
+/// The Stackfall example won by its playthrough: five lines, the scripts' texts joined,
+/// variables named by index and whole numbers divided, the same natively and as wasm.
+pub fn stackfall(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        STACKFALL_WORLD,
+        STACKFALL_PLAYTHROUGH,
+        STACKFALL_END_S,
+        "five",
     )
 }
 

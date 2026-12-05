@@ -38,6 +38,26 @@ impl Host {
         Some(self.rebind(&action, key))
     }
 
+    /// Plays again from the document (`ui.act` with `restart`): the simulation stops and
+    /// starts again, each as an agent would send it; the entries of the answer. A host a
+    /// window draws leaves the request for the window, which restarts with all it keeps of
+    /// a game ([`Host::leaves_restart`]).
+    pub fn restart(&mut self) -> Vec<Value> {
+        self.session_mut().take_restart();
+        let mut out = Vec::new();
+        if self.session().is_playing() {
+            out.push(sent(self, "sim.stop", json!({})).0);
+        }
+        out.push(sent(self, "sim.start", json!({})).0);
+        out
+    }
+
+    /// Whether a window draws this host and takes the request to restart itself: then the
+    /// menu's `restart` is left for it.
+    pub fn leaves_restart(&self) -> bool {
+        self.frame.is_some()
+    }
+
     /// Rebinds `action` to `key` through `input.bind` (replace on): the entry of the answer
     /// and, on the menu, the refusal or its end. A conflict is refused before it is made
     /// ([`Host::conflict_of`]): nothing is bound, the menu shows why, and the wait goes on.
@@ -167,6 +187,14 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
             host.session_mut().menu_refusal(error);
         }
         MenuOp::Quit => host.session_mut().menu_ask_quit(),
+        // Play again: a window takes the request at its next frame (it restarts with all it
+        // keeps of a game); a host no window draws does it at once.
+        MenuOp::Restart => {
+            host.session_mut().menu_ask_restart();
+            if !host.leaves_restart() {
+                sent_out.extend(host.restart());
+            }
+        }
         // A button of a menu: the menu it names takes this one's place, where `back` returns.
         MenuOp::Open { menu, screen } => {
             host.session_mut().ui_open_menu(&menu, screen.as_deref())?;
