@@ -61,7 +61,9 @@
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
-use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, HeightField, WalkStyle, World};
+use gamecraft_world::{
+    Behaviour, BehaviourMode, Entity, EntityId, HeightField, LinkKind, WalkStyle, World,
+};
 use serde::Serialize;
 
 use std::collections::BTreeMap;
@@ -74,7 +76,8 @@ use crate::perception::{self, effective_range_m, sees, sight_of};
 use crate::solid::Solids;
 use crate::steer::Steer;
 use crate::vegetation::PlantSpecies;
-use crate::walk::Walk;
+use crate::walk::{Crossing, LinkStart, Walk, crossing_failed, try_ticks};
+use crate::walk::{LINK_ARRIVE_M, LINK_REACH_M};
 use crate::{Body, DT, GRAVITY_MPS2, Input, Posture, Stance};
 
 /// The label of the aim error's random stream (forked from the world seed).
@@ -542,8 +545,10 @@ impl Mind<'_> {
         // The way to the cover: round its corners as the behaviour asks for the mesh, like any
         // other way it walks.
         let walking = |to: [f64; 3], steer: Option<&mut Steer>, wanted: &mut Option<[f64; 3]>| {
-            let input = self.head_for(to, true, steer, wanted);
-            let steering = b.path == WalkStyle::Nav && (input.forward != 0.0 || input.right != 0.0);
+            let (input, link) = self.head_for(to, true, steer, wanted);
+            let steering = b.path == WalkStyle::Nav
+                && (input.forward != 0.0 || input.right != 0.0)
+                && link.is_none();
             (input, steering)
         };
         let (input, steering, phase) = match c.phase {
@@ -754,9 +759,19 @@ impl Mind<'_> {
     /// or is over. The brain's waypoint is the route point the walk leads to. A corner within
     /// [`CORNER_M`] counts as reached, the last one of a stretch (the point of the route)
     /// within [`ARRIVE_M`]: the walk goes on to the next corner or stretch at once. The point
-    /// a move ends at is walked up to like a corner, as a straight walk ends on its point.
-    fn follow(&self, brain: &mut Brain, walk: &mut Walk) -> Input {
+    /// a move ends at is walked up to like a corner, as a straight walk ends on its point,
+    /// unless another character stands on it ([`Mind::taken`]): then it counts from
+    /// [`ARRIVE_M`], as far as avoidance lets it come. A corner that starts an off-mesh link
+    /// is crossed from there ([`Mind::cross`]).
+    fn follow(&self, brain: &mut Brain, walk: &mut Walk) -> Decision {
         brain.waypoint = walk.point();
+        // Over a link: from its start to its landing, first, whatever else is near.
+        if let Some(decision) = self.crossing(walk) {
+            return decision;
+        }
+        if walk.blocked().is_some() {
+            return self.still();
+        }
         // Back at the point of the route another way (it returned to it in a straight line):
         // the rest of the stretch is not walked backwards.
         if !walk.at_last_corner()
@@ -767,56 +782,196 @@ impl Mind<'_> {
             walk.skip_rest();
         }
         let Some([x, z]) = walk.target() else {
-            return self.stand(self.me.rotation_y_deg);
+            return self.still();
         };
         let target = [x, self.me.position[1], z];
-        let there = if walk.at_last_corner() && !walk.is_single() {
+        // A link starts at this corner: up to it, then over it.
+        if let Some(link) = walk.link() {
+            if horizontal(self.me.position, target) > LINK_REACH_M {
+                return self.walking(self.go(target, false));
+            }
+            walk.crossing_from(walk.corner(), self.tick);
+            return self.cross(link);
+        }
+        let taken = self.behaviour.path == WalkStyle::Nav && self.taken(target);
+        let there = if walk.at_last_corner() && (!walk.is_single() || taken) {
             ARRIVE_M
         } else {
             CORNER_M
         };
         if horizontal(self.me.position, target) > there {
-            return self.go(target, false);
+            return self.walking(self.go(target, false));
         }
         walk.advance();
         match walk.target() {
-            Some([x, z]) => self.go([x, self.me.position[1], z], false),
-            None => self.stand(self.me.rotation_y_deg),
+            Some([x, z]) => self.walking(self.go([x, self.me.position[1], z], false)),
+            None => self.still(),
         }
+    }
+
+    /// Whether another character stands on the point `to`: its disc meets the disc this
+    /// character would have there. A character that walks the mesh cannot come closer
+    /// ([`crate::avoid`] keeps the two apart), so a point that is taken counts as reached
+    /// from [`ARRIVE_M`].
+    fn taken(&self, to: [f64; 3]) -> bool {
+        let Some(mine) = self.me.character().map(|c| c.radius_m) else {
+            return false;
+        };
+        self.characters.iter().any(|&id| {
+            if id == self.me.id {
+                return false;
+            }
+            let Some(other) = self.world.entity(id) else {
+                return false;
+            };
+            let Some(theirs) = other.character().map(|c| c.radius_m) else {
+                return false;
+            };
+            horizontal(other.position, to) <= CORNER_M + mine + theirs
+        })
     }
 
     /// An input that goes to `to` as the behaviour asks for the mesh ([`crate::steer`]): along
     /// its steer when that is for the goal and still its way; held when the steer has no way;
     /// else in a straight line. A steer for another place than `to`, or a way the character
     /// was pushed off, still takes it as far as it leads (or holds it) and the goal is put in
-    /// `wanted`: the engine plans again from where the character stands.
+    /// `wanted`: the engine plans again from where the character stands. The second of the
+    /// pair is the link the input crosses, when it does.
     fn head_for(
         &self,
         to: [f64; 3],
         run: bool,
         steer: Option<&mut Steer>,
         wanted: &mut Option<[f64; 3]>,
-    ) -> Input {
+    ) -> (Input, Option<LinkStart>) {
         let Some(steer) = steer else {
             *wanted = Some(to);
-            return self.go(to, run);
+            return (self.go(to, run), None);
         };
         if !steer.is_for(to) || steer.off_the_way(self.me.position[0], self.me.position[2]) {
             *wanted = Some(to);
         }
+        if let Some(decision) = self.crossing(steer) {
+            return (decision.input, decision.link);
+        }
         if steer.blocked().is_some() {
-            return self.stand(self.me.rotation_y_deg);
+            return (self.stand(self.me.rotation_y_deg), None);
         }
         let here = self.me.position;
         while let Some([x, z]) = steer.target() {
             let corner = [x, here[1], z];
+            if let Some(link) = steer.link() {
+                if horizontal(here, corner) > LINK_REACH_M {
+                    return (self.go(corner, run), None);
+                }
+                steer.crossing_from(steer.corner(), self.tick);
+                let decision = self.cross(link);
+                return (decision.input, decision.link);
+            }
             if horizontal(here, corner) > CORNER_M {
-                return self.go(corner, run);
+                return (self.go(corner, run), None);
             }
             steer.advance();
         }
         // Past the last corner: the rest of the way, never far, in a straight line.
-        self.go(to, run)
+        (self.go(to, run), None)
+    }
+
+    /// The link `route` is crossing, while it is ([`Linker`]): the decision that goes on with
+    /// it; `None` when none is being crossed, or when it just ended (the character is past
+    /// its landing: the corner after it is the one to walk to) or failed (not past it in
+    /// [`try_ticks`]: the route is blocked with the reason and the character holds).
+    fn crossing<R: Linker>(&self, route: &mut R) -> Option<Decision> {
+        let crossing = route.crossing()?;
+        let Some(link) = route.link_at(crossing.corner) else {
+            route.crossed();
+            return None;
+        };
+        let here = self.me.position;
+        let landing = [link.landing[0], here[1], link.landing[2]];
+        // Past the landing: at its place on the ground plane and at its height (a body still
+        // climbing or falling towards it is not there yet).
+        let climbing = self
+            .bodies
+            .get(&self.me.id)
+            .is_some_and(|b| b.climbing.is_some());
+        let arrived = !climbing
+            && horizontal(here, landing) <= CORNER_M
+            && (here[1] - link.landing[1]).abs() <= LINK_ARRIVE_M;
+        if arrived {
+            // It counts as reached too (the character stands on it), so the corner after it
+            // is the one to walk to, unless it was the last.
+            let last = crossing.corner + 2 >= route.corners_len();
+            route.crossed();
+            route.advance();
+            if !last {
+                route.advance();
+            }
+            return None;
+        }
+        let length = distance3(here, link.landing);
+        let ticks = self.tick.saturating_sub(crossing.since);
+        if ticks > try_ticks(link.kind, length) {
+            let at = route
+                .corner_at(crossing.corner)
+                .unwrap_or([here[0], here[2]]);
+            route.block_with(crossing_failed(link.kind, at, ticks));
+            return None;
+        }
+        Some(self.cross(link))
+    }
+
+    /// The decision that crosses `link` from where the character stands: a ladder is climbed
+    /// by the simulation ([`crate::climb`]), so the input stands facing the landing and the
+    /// link is asked for; a jump down is walked off, towards the landing; a vault is walked
+    /// at with `vault` held (a press a tick until the simulation takes it). Nobody gives way
+    /// while crossing: the character is committed to the link.
+    fn cross(&self, link: LinkStart) -> Decision {
+        let here = self.me.position;
+        let landing = [link.landing[0], here[1], link.landing[2]];
+        let input = match link.kind {
+            LinkKind::Ladder => {
+                self.stand(yaw_towards(here, landing).unwrap_or(self.me.rotation_y_deg))
+            }
+            LinkKind::Drop => self.go(landing, false),
+            LinkKind::Vault => {
+                let mut input = self.go(landing, false);
+                input.vault = true;
+                input
+            }
+        };
+        Decision {
+            input,
+            wanted: None,
+            gives_way: false,
+            closes_on: None,
+            link: Some(link),
+        }
+    }
+
+    /// A decision that stands still.
+    fn still(&self) -> Decision {
+        Decision {
+            input: self.stand(self.me.rotation_y_deg),
+            wanted: None,
+            gives_way: false,
+            closes_on: None,
+            link: None,
+        }
+    }
+
+    /// A decision that walks `input` over the mesh when the behaviour asks for the mesh and
+    /// the input moves: then it gives way to other characters ([`crate::avoid`]).
+    fn walking(&self, input: Input) -> Decision {
+        let gives_way =
+            self.behaviour.path == WalkStyle::Nav && (input.forward != 0.0 || input.right != 0.0);
+        Decision {
+            input,
+            wanted: None,
+            gives_way,
+            closes_on: None,
+            link: None,
+        }
     }
 
     /// One decision: updates `brain` and gives the input it writes, with the way it asks the
@@ -831,15 +986,11 @@ impl Mind<'_> {
     ) -> Decision {
         let mut wanted = None;
         let on_the_mesh = self.behaviour.path == WalkStyle::Nav;
-        let walking = |input: Input, closes_on: Option<EntityId>| {
-            let steering = on_the_mesh && (input.forward != 0.0 || input.right != 0.0);
-            (input, steering, closes_on)
-        };
-        let plain = |input: Input| Decision {
-            input,
-            wanted: None,
-            steering: false,
-            closes_on: None,
+        let walking = |pair: (Input, Option<LinkStart>), closes_on: Option<EntityId>| {
+            let (input, link) = pair;
+            let gives_way =
+                on_the_mesh && (input.forward != 0.0 || input.right != 0.0) && link.is_none();
+            (input, gives_way, closes_on, link)
         };
         let b = self.behaviour;
         let time_factor = ai::time_factor(b.skill);
@@ -955,22 +1106,27 @@ impl Mind<'_> {
             }
             None
         };
-        let (input, steering, closes_on) = match from_cover {
-            Some(covered) => (covered.0, covered.1, None),
+        let (input, gives_way, closes_on, link) = match from_cover {
+            Some(covered) => (covered.0, covered.1, None, None),
             None => match brain.state {
                 BrainState::Alert { .. } => match enemy {
-                    Some(t) => (self.aim(t, false, error_mrad), false, None),
-                    None => (self.stand(self.me.rotation_y_deg), false, None),
+                    Some(t) => (self.aim(t, false, error_mrad), false, None, None),
+                    None => (self.stand(self.me.rotation_y_deg), false, None, None),
                 },
                 BrainState::Engage { .. } => match enemy {
-                    Some(t) if horizontal(self.me.position, t.position) <= b.engage_range_m => {
-                        (self.aim(t, true, error_mrad), false, None)
+                    // In range, unless it is on a link: a character on a ladder or a vault
+                    // goes on with it to the landing.
+                    Some(t)
+                        if horizontal(self.me.position, t.position) <= b.engage_range_m
+                            && !steer.as_ref().is_some_and(|s| s.crossing().is_some()) =>
+                    {
+                        (self.aim(t, true, error_mrad), false, None, None)
                     }
                     Some(t) => walking(
                         self.head_for(t.position, true, steer, &mut wanted),
                         Some(t.id),
                     ),
-                    None => (self.stand(self.me.rotation_y_deg), false, None),
+                    None => (self.stand(self.me.rotation_y_deg), false, None, None),
                 },
                 BrainState::Search { point: [x, z], .. } => {
                     let to = [x, self.me.position[1], z];
@@ -983,6 +1139,7 @@ impl Mind<'_> {
                             )),
                             false,
                             None,
+                            None,
                         )
                     }
                 }
@@ -992,35 +1149,37 @@ impl Mind<'_> {
                         walking(self.head_for(home, false, steer, &mut wanted), None)
                     } else {
                         brain.state = BrainState::base(b.mode);
-                        (self.stand(self.me.rotation_y_deg), false, None)
+                        (self.stand(self.me.rotation_y_deg), false, None, None)
                     }
                 }
                 BrainState::Patrol => {
+                    // A patrol that walks its route over the mesh gives way too ([`avoid`]).
                     if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
-                        return plain(self.follow(brain, walk));
+                        return self.follow(brain, walk);
                     }
                     let mut target = self.home(brain);
                     if horizontal(self.me.position, target) <= ARRIVE_M && !b.route.is_empty() {
                         brain.waypoint = (brain.waypoint + 1) % b.route.len();
                         target = self.home(brain);
                     }
-                    (self.go(target, false), false, None)
+                    (self.go(target, false), false, None, None)
                 }
                 BrainState::Guard => {
                     if horizontal(self.me.position, brain.post) > ARRIVE_M {
-                        (self.go(brain.post, false), false, None)
+                        (self.go(brain.post, false), false, None, None)
                     } else {
-                        (self.stand(brain.post_yaw_deg), false, None)
+                        (self.stand(brain.post_yaw_deg), false, None, None)
                     }
                 }
-                BrainState::Idle => (self.stand(self.me.rotation_y_deg), false, None),
+                BrainState::Idle => (self.stand(self.me.rotation_y_deg), false, None, None),
             },
         };
         Decision {
             input,
             wanted,
-            steering,
+            gives_way,
             closes_on,
+            link,
         }
     }
 }
@@ -1042,11 +1201,86 @@ pub(crate) struct Decision {
     /// The goal the engine is asked for a way to over the mesh ([`crate::steer`]): the
     /// behaviour asks for the mesh, is on its way to it, and has no way for it.
     pub wanted: Option<[f64; 3]>,
-    /// Whether the character steers this tick: it is on its way towards what moves over the
-    /// mesh, walking, so it gives way to other characters ([`crate::avoid`]).
-    pub steering: bool,
+    /// Whether the character gives way to other characters this tick ([`crate::avoid`]): it
+    /// walks over the mesh towards something, a patrol's next corner or what moves, and is
+    /// not crossing a link.
+    pub gives_way: bool,
     /// The enemy it closes on this tick, when it is: one it does not give way to.
     pub closes_on: Option<EntityId>,
+    /// The link the input crosses this tick, when it does ([`Mind::cross`]).
+    pub link: Option<LinkStart>,
+}
+
+/// A route or a way with links on it, for the crossing they share ([`Mind::crossing`]).
+trait Linker {
+    /// The link being crossed, while the character is between its start and its landing.
+    fn crossing(&self) -> Option<Crossing>;
+    /// The link that starts at corner `index`, if any.
+    fn link_at(&self, index: usize) -> Option<LinkStart>;
+    /// The corner `index` of the route or way.
+    fn corner_at(&self, index: usize) -> Option<[f64; 2]>;
+    /// How many corners the stretch being walked (the way) has.
+    fn corners_len(&self) -> usize;
+    /// The link is crossed: the character is past its landing.
+    fn crossed(&mut self);
+    /// The corner was reached: the next one is the one to walk to.
+    fn advance(&mut self);
+    /// Blocks the route or way with `reason` (a link that was not crossed in time).
+    fn block_with(&mut self, reason: String);
+}
+
+impl Linker for Walk {
+    fn crossing(&self) -> Option<Crossing> {
+        self.crossing()
+    }
+    fn link_at(&self, index: usize) -> Option<LinkStart> {
+        self.link_at(index)
+    }
+    fn corner_at(&self, index: usize) -> Option<[f64; 2]> {
+        self.current().corners.get(index).copied()
+    }
+    fn corners_len(&self) -> usize {
+        self.current().corners.len()
+    }
+    fn crossed(&mut self) {
+        self.crossed();
+    }
+    fn advance(&mut self) {
+        Walk::advance(self);
+    }
+    fn block_with(&mut self, reason: String) {
+        self.block_with(reason);
+    }
+}
+
+impl Linker for Steer {
+    fn crossing(&self) -> Option<Crossing> {
+        self.crossing()
+    }
+    fn link_at(&self, index: usize) -> Option<LinkStart> {
+        self.link_at(index)
+    }
+    fn corner_at(&self, index: usize) -> Option<[f64; 2]> {
+        self.corners.get(index).copied()
+    }
+    fn corners_len(&self) -> usize {
+        self.corners.len()
+    }
+    fn crossed(&mut self) {
+        self.crossed();
+    }
+    fn advance(&mut self) {
+        Steer::advance(self);
+    }
+    fn block_with(&mut self, reason: String) {
+        self.block_with(reason);
+    }
+}
+
+/// The distance between two places, heights included.
+fn distance3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 /// A character's chest where its posture puts it (its position without a character

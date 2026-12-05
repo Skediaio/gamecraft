@@ -808,3 +808,314 @@ fn clock_ms() -> f64 {
         .as_secs_f64()
         * 1000.0
 }
+
+/// A platform 1.5 m high, 4 by 5 m, centred at (0, 5.5): its top is a ledge on every side,
+/// too high to step down and low enough to jump off.
+fn ledge(s: &mut Session) {
+    wall_at(s, "Platform", 0.0, 0.0, 5.5, [4.0, 1.5, 5.0]);
+}
+
+/// A ladder from the ground east of the platform onto its top, as an entity with a `nav_link`.
+fn ladder(s: &mut Session) -> u64 {
+    s.run(
+        "entity.add",
+        &json!({
+            "name": "Ladder",
+            "position": [0, 0, 0],
+            "components": [{"type": "nav_link", "kind": "ladder", "from": [2.5, 0, 5.5], "to": [1, 1.5, 5.5]}],
+        }),
+    )
+    .unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn a_path_jumps_down_a_ledge_for_an_agent_that_can_drop() {
+    let mut s = flat(80.0);
+    ledge(&mut s);
+    s.run("nav.build", &json!({"tile_m": 16})).unwrap();
+    let answer = s
+        .run(
+            "nav.path",
+            &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4]}),
+        )
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let links = answer["links"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "{answer}");
+    assert_eq!(links[0]["kind"], "drop");
+    assert_eq!(links[0]["entity"], Value::Null, "found by the mesh");
+    assert_eq!(answer["agent"]["can"], json!(["drop"]));
+    assert_eq!(answer["agent"]["max_drop_m"], 2.0);
+    let pts = points(&answer);
+    let at = links[0]["at"].as_u64().unwrap() as usize;
+    // The start of the jump on the platform, the landing on the ground: both corners.
+    assert!((pts[at][1] - 1.5).abs() < 1e-9, "{pts:?}");
+    assert!(pts[at + 1][1].abs() < 1e-9, "{pts:?}");
+    assert!(
+        links[0]["from"][1].as_f64().unwrap() == 1.5 && links[0]["to"][1].as_f64().unwrap() == 0.0,
+        "{links:?}"
+    );
+    assert!(answer["length_m"].as_f64().unwrap() < 16.0, "{answer}");
+    // An agent that drops at most 1 m has no way off the platform: the link is not for it.
+    let short = s
+        .run(
+            "nav.path",
+            &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4], "agent": {"max_drop_m": 1}}),
+        )
+        .unwrap();
+    assert_eq!(short["ok"], false, "{short}");
+    assert!(
+        short["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not connected for this agent"),
+        "{short}"
+    );
+    assert_eq!(short["agent"]["max_drop_m"], 1.0);
+    // One that crosses nothing does not either, and the answer says what it can.
+    let walker = s
+        .run(
+            "nav.path",
+            &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4], "agent": {"can": []}}),
+        )
+        .unwrap();
+    assert_eq!(walker["ok"], false, "{walker}");
+    assert_eq!(walker["agent"]["can"], json!([]));
+    assert_eq!(walker["agent"]["max_drop_m"], 2.0, "still said");
+}
+
+#[test]
+fn a_ladder_link_is_climbed_by_a_character_that_can_and_not_by_one_that_cannot() {
+    let mut s = flat(80.0);
+    ledge(&mut s);
+    let ladder = ladder(&mut s);
+    s.run(
+        "entity.add",
+        &json!({
+            "name": "Climber",
+            "at": [6, 5.5],
+            "components": [{"type": "character", "can": ["ladder"], "max_drop_m": 0.5}],
+        }),
+    )
+    .unwrap();
+    s.run("nav.build", &json!({"tile_m": 16})).unwrap();
+    // Up, by name: the character's own agent.
+    let up = s
+        .run(
+            "nav.path",
+            &json!({"from": [6, 0, 5.5], "to": [0, 1.5, 6.5], "agent": "Climber"}),
+        )
+        .unwrap();
+    assert_eq!(up["ok"], true, "{up}");
+    let links = up["links"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "{up}");
+    assert_eq!(links[0]["kind"], "ladder");
+    assert_eq!(links[0]["entity"], ladder);
+    assert_eq!(up["agent"]["can"], json!(["ladder"]));
+    assert_eq!(up["agent"]["max_drop_m"], 0.5);
+    let pts = points(&up);
+    let at = links[0]["at"].as_u64().unwrap() as usize;
+    assert!(
+        pts[at][1].abs() < 1e-9 && (pts[at + 1][1] - 1.5).abs() < 1e-9,
+        "{pts:?}"
+    );
+    // Back down the ladder for the same character (no drop of 1.5 m for it).
+    let down = s
+        .run(
+            "nav.path",
+            &json!({"from": [0, 1.5, 5.5], "to": [6, 0, 5.5], "agent": "Climber"}),
+        )
+        .unwrap();
+    assert_eq!(down["links"].as_array().unwrap().len(), 1, "{down}");
+    assert_eq!(down["links"][0]["kind"], "ladder");
+    // The default character drops off instead: it cannot climb, and 1.5 m is within its drop.
+    let plain = s
+        .run(
+            "nav.path",
+            &json!({"from": [0, 1.5, 5.5], "to": [6, 0, 5.5]}),
+        )
+        .unwrap();
+    assert_eq!(plain["ok"], true, "{plain}");
+    assert_eq!(plain["links"][0]["kind"], "drop", "{plain}");
+    // A character that crosses nothing and drops 10 cm has no way off.
+    let stuck = s
+        .run(
+            "entity.add",
+            &json!({
+                "name": "Walker",
+                "at": [6, 5.5],
+                "components": [{"type": "character", "can": [], "max_drop_m": 0.1}],
+            }),
+        )
+        .unwrap();
+    assert!(stuck["id"].is_u64(), "{stuck}");
+    let off = s
+        .run(
+            "nav.path",
+            &json!({"from": [0, 1.5, 5.5], "to": [6, 0, 5.5], "agent": "Walker"}),
+        )
+        .unwrap();
+    assert_eq!(off["ok"], false, "{off}");
+    // The kinds are checked: a misspelt one names the parameter.
+    refuse(
+        &mut s,
+        "nav.path",
+        json!({"from": [0, 0], "to": [1, 0], "agent": {"can": ["fly"]}}),
+        &["agent.can[0]"],
+    );
+    refuse(
+        &mut s,
+        "nav.path",
+        json!({"from": [0, 0], "to": [1, 0], "agent": {"max_drop_m": 20}}),
+        &["max_drop_m"],
+    );
+    refuse(
+        &mut s,
+        "nav.path",
+        json!({"from": [0, 0], "to": [1, 0], "agent": {"can": "ladder"}}),
+        &["agent.can"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "Bad", "at": [0, 0], "components": [{"type": "character", "can": ["ladder", "ladder"]}]}),
+        &["character.can[1]"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "Bad", "at": [0, 0], "components": [{"type": "nav_link", "kind": "drop"}]}),
+        &["kind"],
+    );
+}
+
+#[test]
+fn nav_links_lists_the_links_and_the_rejected_and_info_counts_them() {
+    let mut s = flat(80.0);
+    ledge(&mut s);
+    let ladder = ladder(&mut s);
+    // A link that cannot be placed: its start is 3 m in the air over flat ground.
+    let floating = s
+        .run(
+            "entity.add",
+            &json!({
+                "name": "Floating",
+                "position": [0, 0, 0],
+                "components": [{"type": "nav_link", "kind": "vault", "from": [-20, 3, 0], "to": [20, 0, 0]}],
+            }),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    s.run("nav.build", &json!({"tile_m": 16})).unwrap();
+    // Around the platform: the drops at its ledges and the ladder both ways.
+    let listed = s
+        .run("nav.links", &json!({"near": [0, 5.5], "radius_m": 8}))
+        .unwrap();
+    let links = listed["links"].as_array().unwrap();
+    assert!(
+        links.iter().filter(|l| l["kind"] == "drop").count() >= 2,
+        "{listed}"
+    );
+    let ladders: Vec<&Value> = links.iter().filter(|l| l["kind"] == "ladder").collect();
+    assert_eq!(ladders.len(), 2, "{listed}");
+    for l in ladders {
+        assert_eq!(l["entity"], ladder);
+        assert_eq!(
+            l["can_cross"], false,
+            "the default character does not climb"
+        );
+        assert!(l["polygon"].is_u64() && l["to_polygon"].is_u64(), "{l}");
+        assert_eq!(l["tile"], json!([0, 0]));
+        assert_eq!(l["to_tile"], json!([0, 0]));
+    }
+    assert!(
+        links
+            .iter()
+            .filter(|l| l["kind"] == "drop")
+            .all(|l| l["can_cross"] == true)
+    );
+    assert_eq!(listed["rejected"].as_array().unwrap().len(), 0, "{listed}");
+    assert_eq!(listed["agent"]["can"], json!(["drop"]));
+    // Farther out: the floating one's start is refused, with the reason; its other direction
+    // is placed (it starts on the ground) and lands nowhere: said so too.
+    let all = s.run("nav.links", &json!({"radius_m": 64})).unwrap();
+    let rejected = all["rejected"].as_array().unwrap();
+    assert_eq!(rejected.len(), 1, "{all}");
+    assert_eq!(rejected[0]["entity"], floating);
+    assert_eq!(rejected[0]["name"], "Floating");
+    assert_eq!(rejected[0]["tile"], json!([-2, 0]));
+    assert!(
+        rejected[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("its start [-20, 3, 0]"),
+        "{rejected:?}"
+    );
+    let dead: Vec<&Value> = all["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["entity"] == floating)
+        .collect();
+    assert_eq!(dead.len(), 1, "{all}");
+    assert_eq!(dead[0]["to_polygon"], Value::Null, "{dead:?}");
+    assert_eq!(dead[0]["to_tile"], Value::Null);
+    assert_eq!(
+        dead[0]["can_cross"], false,
+        "the default character does not vault"
+    );
+    // The counts, over all and per tile: the ladder both ways, and the one way of the
+    // floating link that starts on the ground (dead on the way, but placed).
+    let info = s.run("nav.info", &json!({})).unwrap();
+    assert!(
+        info["links"]["drop"].as_u64().unwrap() >= 2,
+        "the ledges: {info}"
+    );
+    assert_eq!(info["links"]["ladder"], 2, "{info}");
+    assert_eq!(info["links"]["vault"], 1, "{info}");
+    assert_eq!(info["rejected"], 1);
+    let tile = info["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["tile"] == json!([0, 0]))
+        .unwrap();
+    assert!(
+        tile["links"]["drop"].is_u64() && tile["links"]["ladder"] == 2,
+        "{tile}"
+    );
+    // A character that crosses nothing is told so per link: it can cross none of them.
+    let walker = s
+        .run(
+            "nav.links",
+            &json!({"near": [0, 5.5], "radius_m": 8, "agent": {"can": []}}),
+        )
+        .unwrap();
+    assert!(
+        walker["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["can_cross"] == false),
+        "{walker}"
+    );
+    assert_eq!(walker["agent"]["can"], json!([]));
+    // Bad parameters name what is wrong.
+    refuse(&mut s, "nav.links", json!({"radius_m": 0}), &["radius_m"]);
+    refuse(
+        &mut s,
+        "nav.links",
+        json!({"radius_m": 5000}),
+        &["tiles", "radius_m"],
+    );
+    refuse(&mut s, "nav.links", json!({"near": "here"}), &["near"]);
+    refuse(
+        &mut s,
+        "nav.links",
+        json!({"agent": {"can": ["fly"]}}),
+        &["agent.can[0]"],
+    );
+}

@@ -27,7 +27,7 @@
 
 use crate::nav_cmds::{Source, character_agent, standing_place};
 use crate::session::Session;
-use crate::walk::{cut_reason, tiles_crossed};
+use crate::walk::{corners, cut_reason, link_starts, tiles_crossed};
 use gamecraft_nav::path::{self, DEFAULT_SNAP_M, PathResult, Place};
 use gamecraft_nav::{AgentKey, quantise_mm, to_fixed};
 use gamecraft_sim::{MAX_WALK_CORNERS, Sim, Steer};
@@ -173,18 +173,9 @@ fn plan(
     };
     src.key = Some(key);
     Some(match path::find_path(src, key, from, to, DEFAULT_SNAP_M) {
-        PathResult::Found(found) if found.points.len() <= MAX_WALK_CORNERS => Steer::new(
-            goal,
-            found
-                .points
-                .iter()
-                .map(|p| {
-                    let [x, _, z] = p.metres();
-                    [x, z]
-                })
-                .collect(),
-            None,
-        ),
+        PathResult::Found(found) if found.points.len() <= MAX_WALK_CORNERS => {
+            Steer::linked(goal, corners(&found), link_starts(&found))
+        }
         PathResult::Found(_) => blocked(
             goal,
             &format!("the way has more than {MAX_WALK_CORNERS} corners; bring the goal closer"),

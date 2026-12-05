@@ -237,6 +237,21 @@ const CHARACTER_FIELDS: &[Field] = &[
         "Steepest walkable slope, 1 to 89.",
     ),
     field(
+        "max_drop_m",
+        "number",
+        Some("m"),
+        "The deepest jump down the character takes off a ledge on its way over the navigation \
+         mesh, 0.01 to 10. Left out: 2.",
+    ),
+    field(
+        "can",
+        "[kind]",
+        None,
+        "The kinds of off-mesh link the character crosses on its way over the mesh, any of \
+         \"drop\", \"ladder\", \"vault\", each once. Left out or []: it only walks (and a jump \
+         down of at most max_drop_m).",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -722,6 +737,37 @@ const CABLE_FIELDS: &[Field] = &[
     ),
 ];
 
+const NAV_LINK_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "\"ladder\"|\"vault\"",
+        None,
+        "What crosses it: a ladder is climbed, a vault is leapt over an obstacle. A jump down \
+         is not declared: the mesh finds those at ledges.",
+    ),
+    field(
+        "from",
+        "[x, y, z]",
+        Some("m"),
+        "Where the character stands before the link: an offset from the entity's position in \
+         its frame (turned by its rotation_y_deg, times its scale), each within ±1000000, on \
+         the ground it stands on.",
+    ),
+    field(
+        "to",
+        "[x, y, z]",
+        Some("m"),
+        "Where the character stands after it: an offset in the same frame, on the ground it \
+         lands on, within 64 m of from and not the same place.",
+    ),
+    field(
+        "both_ways",
+        "boolean",
+        None,
+        "The link can be crossed back too. Left out: true.",
+    ),
+];
+
 const LAUNCHER_FIELDS: &[Field] = &[
     field(
         "muzzle_velocity_mps",
@@ -1138,7 +1184,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",
@@ -1265,6 +1311,18 @@ const KINDS: &[Kind] = &[
         fields: CABLE_FIELDS,
         minimal: || json!({"type": "cable"}),
         example: || json!({"type": "cable", "from_entity": 3, "from": [0, 7, 0], "to_entity": 5, "to": [0, 7, 0], "sag_m": 1.5, "radius_m": 0.02, "color": [0.05, 0.05, 0.05]}),
+    },
+    Kind {
+        kind: "nav_link",
+        summary: "An off-mesh link for the navigation mesh: a ladder or a vault between two \
+                  points, each on walkable ground, crossed by a character whose `can` names \
+                  the kind. Placed on the tile of its start, where it snaps to the ground \
+                  within 1 m; the end snaps the same way, and a link that cannot be placed is \
+                  listed under `rejected` by nav.links. Its cost on a path is its length times \
+                  3 (ladder) or 2 (vault) a metre of walking.",
+        fields: NAV_LINK_FIELDS,
+        minimal: || json!({"type": "nav_link", "kind": "ladder"}),
+        example: || json!({"type": "nav_link", "kind": "ladder", "from": [0, 0, 0], "to": [0, 3, 0], "both_ways": false}),
     },
     Kind {
         kind: "decal",

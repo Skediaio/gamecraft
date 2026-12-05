@@ -21,6 +21,7 @@ mod layer;
 mod materials;
 mod mixer;
 mod model;
+mod nav_link;
 mod night;
 mod orientation;
 mod parts;
