@@ -842,34 +842,51 @@ impl Vehicle {
     }
 }
 
-/// What holds a vehicle back that the controller has not: the drag of the air over its
-/// speed squared, and the rolling resistance of its wheels on the ground, as one impulse at
-/// the centre of mass, never more than what stops it in this step (so it cannot push the
-/// vehicle backwards).
-fn resist(body: &mut RigidBody, spec: &VehicleSpec, on_ground: bool, dt: f64) {
-    let velocity = body.linvel();
-    let speed_squared = velocity.dot(velocity);
-    if !(speed_squared.is_finite() && speed_squared > 0.0) {
-        return;
+/// How much more velocity the step just taken left in a body than it moved with on average:
+/// the step adds its gravity to the velocity before the body moves by it, substep by
+/// substep, so the body moved with the mean of the velocities along the way and ends with
+/// the last of them. Nothing without gravity or substeps.
+fn gravity_kick(world: &PhysicsWorld, dt: f64) -> Vector {
+    let substeps = world.integration_parameters.num_solver_iterations;
+    if substeps <= 1 {
+        return Vector::ZERO;
     }
+    world.gravity * (dt * (substeps - 1) as f64 / (2.0 * substeps as f64))
+}
+
+/// What holds a vehicle back that the controller has not: the drag of the air against its
+/// motion, over the speed squared, and the rolling resistance of its wheels on the ground, a
+/// share of its weight against the way it rolls (the entity's facing). Each as one impulse at
+/// the centre of mass, never more than what stops that motion in this step (so it cannot
+/// push the vehicle backwards). `moved` is the velocity the body moved with on average over
+/// the step ([`gravity_kick`]): at rest that is nothing, so nothing holds a resting vehicle
+/// but its springs.
+fn resist(body: &mut RigidBody, spec: &VehicleSpec, on_ground: bool, moved: Vector, dt: f64) {
     let mass = body.mass();
     if !(mass.is_finite() && mass > 0.0) {
         return;
     }
-    let speed = speed_squared.sqrt();
-    let mut force = spec.drag * speed_squared;
-    if on_ground {
-        force += spec.rolling_resistance * mass * GRAVITY_MPS2;
+    let speed_squared = moved.dot(moved);
+    if speed_squared.is_finite() && speed_squared > 0.0 {
+        let speed = speed_squared.sqrt();
+        let force = spec.drag * speed_squared;
+        if force.is_finite() && force > 0.0 {
+            let impulse = (force * dt).min(mass * speed);
+            body.apply_impulse(moved * (-impulse / speed), false);
+        }
     }
-    if !(force.is_finite() && force > 0.0) {
+    if !on_ground || !(spec.rolling_resistance.is_finite() && spec.rolling_resistance > 0.0) {
         return;
     }
-    let stop = mass * speed;
-    let impulse = (force * dt).min(stop);
-    // Minus the unit vector of the speed, times the impulse over the mass: a change of
-    // velocity against the motion.
-    let change = velocity * (-impulse / stop);
-    body.apply_impulse(change, false);
+    // The way the wheels roll: the entity's -z, its facing, turned into the world.
+    let forward = body.rotation() * vector([0.0, 0.0, -1.0]);
+    let along = moved.dot(forward);
+    if !(along.is_finite() && along != 0.0) {
+        return;
+    }
+    let force = spec.rolling_resistance * mass * GRAVITY_MPS2;
+    let impulse = (force * dt).min(mass * along.abs());
+    body.apply_impulse(forward * (-impulse * along.signum()), false);
 }
 
 /// The world as a joint to the world holds on to: a fixed body at the origin, without a
@@ -1616,6 +1633,22 @@ impl Physics {
             // The wheel rays meet everything but the chassis itself: a ray that starts on
             // its own collider must not find it.
             let filter = QueryFilter::default().exclude_rigid_body(chassis);
+            // The controller reads the chassis's velocity as it is now, at the end of the
+            // step: it carries the whole tick's gravity, while the body moved with the mean
+            // of the step, a smaller kick. Handed the mean, the springs' damper sees what
+            // moved the body (a resting body: nothing, so it sags by exactly
+            // `g / (wheels x stiffness)`), not the gravity that landed after. The kick is
+            // taken off again below, the controller's impulses staying.
+            let kick = gravity_kick(&self.world, dt);
+            let moved = self
+                .world
+                .bodies
+                .get(chassis)
+                .map(|body| body.linvel() - kick)
+                .unwrap_or(Vector::ZERO);
+            if let Some(body) = self.world.bodies.get_mut(chassis) {
+                body.set_linvel(moved, false);
+            }
             let queries = self.world.broad_phase.as_query_pipeline_mut(
                 self.world.narrow_phase.query_dispatcher(),
                 &mut self.world.bodies,
@@ -1626,12 +1659,13 @@ impl Physics {
             let Some(body) = self.world.bodies.get_mut(chassis) else {
                 continue;
             };
+            body.set_linvel(body.linvel() + kick, false);
             let on_ground = vehicle
                 .controller
                 .wheels()
                 .iter()
                 .any(|wheel| wheel.raycast_info().is_in_contact);
-            resist(body, &vehicle.spec, on_ground, dt);
+            resist(body, &vehicle.spec, on_ground, moved, dt);
             // A body on its springs is held up by an impulse every tick: asleep, the
             // impulses would pile up in its velocity until something woke it, and it would
             // jump. So it is kept awake while a wheel touches anything.
