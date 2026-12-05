@@ -518,3 +518,100 @@ fn bad_vehicle_parameters_are_named() {
     assert_eq!(r["verdict"], "refused", "{r}");
     assert!(r.get("vehicle").is_none(), "{r}");
 }
+
+/// The `vehicle` parameter with every field `vehicle.add` takes since vehicle dynamics
+/// step 1 (`design/vehicle-dynamics.md`): the strut's and the tyre's numbers on each wheel,
+/// and the vehicle's `wheel_substeps` and `anti_roll`. Only the wheels' count and the seats'
+/// ids are read, so none of them may make a check refuse or warn.
+fn step_one_car() -> Value {
+    let mut v = car();
+    v["wheel_substeps"] = json!(16);
+    v["anti_roll"] = json!([{"wheels": [0, 1], "n_per_m": 15000.0}]);
+    for wheel in v["wheels"].as_array_mut().unwrap() {
+        wheel["spring_n_per_m"] = json!(36000.0);
+        wheel["bump_n_s_per_m"] = json!(1500.0);
+        wheel["rebound_n_s_per_m"] = json!(2000.0);
+        wheel["travel_m"] = json!(0.2);
+        wheel["bump_stop_m"] = json!(0.05);
+        wheel["wheel_mass_kg"] = json!(35.0);
+        wheel["tyre_pressure_kpa"] = json!(220.0);
+        wheel["tyre_width_m"] = json!(0.205);
+        wheel["tyre_sidewall_m"] = json!(0.123);
+        wheel["tyre_damping_n_s_per_m"] = json!(200.0);
+    }
+    v
+}
+
+#[test]
+fn the_fields_of_vehicle_dynamics_step_1_are_the_component_s_own_and_refuse_nothing() {
+    let dir = TempDir::new("model-check-vehicle-step-1");
+    std::fs::write(dir.join("car.glb"), vehicle_glb(&[], &[])).unwrap();
+    let mut h = host_in(&dir);
+    let full = step_one_car();
+    // As any vehicle: checked against its wheels and seats, nothing wrong with it, and the
+    // report is the one of the same component without those fields.
+    let r = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "car.glb", "vehicle": full.clone()}),
+    );
+    assert_eq!(r["verdict"], "ok", "{r}");
+    assert_eq!(r["vehicle"]["wheels"].as_array().unwrap().len(), 4, "{r}");
+    assert_eq!(r["vehicle"]["wheels"][3]["hub"], "hub_3", "{r}");
+    assert_eq!(
+        r["vehicle"]["seats"][0]["camera"], "socket_camera_driver",
+        "{r}"
+    );
+    assert_eq!(r["vehicle"]["problems"], json!([]), "{r}");
+    let plain = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "car.glb", "vehicle": car()}),
+    );
+    assert_eq!(
+        r["vehicle"], plain["vehicle"],
+        "the fields of step 1 change nothing"
+    );
+    assert_eq!(r["problems"], plain["problems"]);
+    assert_eq!(r["notes"], plain["notes"]);
+    // A field of the component that does not exist is still refused by name.
+    let mut typo = step_one_car();
+    typo["wheel_substep"] = json!(8);
+    let e = err(
+        &mut h,
+        "model.check",
+        json!({"path": "car.glb", "vehicle": typo}),
+    );
+    assert!(e.contains("unknown field `wheel_substep`"), "{e}");
+    // The same through an import: the model is imported and its wheels are said.
+    let dir = TempDir::new("model-check-vehicle-step-1-import");
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.new", json!({"name": "Game"}));
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    std::fs::create_dir_all(dir.join("downloads")).unwrap();
+    std::fs::write(
+        dir.join("downloads/car.glb"),
+        vehicle_glb(&["wheel_2"], &[]),
+    )
+    .unwrap();
+    let done = ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/car.glb", "to": "vehicles/car.glb", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "https://example.org/car", "vehicle": full}),
+    );
+    assert!(dir.join("game/assets/vehicles/car.glb").is_file(), "{done}");
+    assert_eq!(done["vehicle"]["wheels"][2]["wheel"], Value::Null, "{done}");
+    assert!(
+        done["vehicle"]["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("has no node `wheel_2`")),
+        "{done}"
+    );
+}
