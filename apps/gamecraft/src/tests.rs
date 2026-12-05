@@ -5785,13 +5785,15 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
 /// The window finds the ground under a character's foot as the engine's queries do
 /// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
 /// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground
-/// through a shape that is not solid, nothing within a metre of the ground, and nothing
-/// without a terrain.
+/// through a shape that is not solid, the ground through a body the character's collision
+/// layers let it walk through (and the body's top when they do not), nothing within a metre
+/// of the ground, and nothing without a terrain.
 #[test]
 fn the_window_finds_the_ground_under_a_foot() {
     use crate::game::ground_under;
     use gamecraft_render::foot_ik::GroundUnderFoot;
-    use gamecraft_world::{HeightField, Shape, ShapeKind};
+    use gamecraft_world::layers::LayerTable;
+    use gamecraft_world::{Body, Collision, HeightField, Layers, Shape, ShapeKind};
 
     fn under(
         world: &World,
@@ -5801,10 +5803,12 @@ fn the_window_finds_the_ground_under_a_foot() {
         y: f64,
         z: f64,
     ) -> Option<GroundUnderFoot> {
+        let layers = LayerTable::of(world);
         ground_under(
             world,
             heights,
             None,
+            &layers,
             world.entity(stander).unwrap(),
             &[[x as f32, y as f32, z as f32]],
         )
@@ -5830,11 +5834,19 @@ fn the_window_finds_the_ground_under_a_foot() {
     let flat_heights: HeightField = flat.build().unwrap();
     let mut world = World::new("feet", 1);
     world.terrain = Some(sloped);
+    world.physics = Some(Layers::of(&["ghost"]));
+    // The stander collides with the default layer only.
     let stander = world
         .add_entity(EntityDraft {
             name: "Stander".into(),
             position: [0.0; 3],
-            components: vec![Component::Character(Character::default())],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Collision(Collision {
+                    layer: None,
+                    collides_with: Some(vec!["default".to_string()]),
+                }),
+            ],
             ..EntityDraft::default()
         })
         .unwrap();
@@ -5897,6 +5909,52 @@ fn the_window_finds_the_ground_under_a_foot() {
         level(through).is_some_and(|h| h.abs() < 1e-6),
         "{through:?}"
     );
+    // A crate that is a body: its top under a foot above it where the character meets it,
+    // and the ground under a foot inside it where the collision layers let the character
+    // walk through it (what its collisions pass over, as its walk does); a character on
+    // every layer, with its foot inside the crate it meets, finds nothing: the ray started
+    // inside a solid.
+    for (name, x, layer) in [("crate", 6.0, None), ("ghost crate", 9.0, Some("ghost"))] {
+        let mut components = vec![
+            Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [1.0, 1.0, 1.0],
+                ..Shape::default()
+            }),
+            Component::Body(Body::default()),
+        ];
+        if let Some(layer) = layer {
+            components.push(Component::Collision(Collision::on(layer)));
+        }
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: [x, 0.0, 0.0],
+                components,
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let over = |h: f64| h + 1.0;
+    let crate_top = under(&world, stander, flat, 6.0, over(ankle), 0.0);
+    assert_eq!(crate_top.map(|g| g.height_m), Some(1.0), "the crate's top");
+    let walked_through = under(&world, stander, flat, 9.0, ankle, 0.0);
+    assert!(
+        level(walked_through).is_some_and(|h| h.abs() < 1e-6),
+        "through the ghost crate: {walked_through:?}"
+    );
+    let everyone = world
+        .add_entity(EntityDraft {
+            name: "Everyone".into(),
+            position: [9.0, 0.0, 0.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let inside = under(&world, everyone, flat, 9.0, ankle, 0.0);
+    assert!(inside.is_none(), "{inside:?}");
+    let on_it = under(&world, everyone, flat, 9.0, over(ankle), 0.0);
+    assert_eq!(on_it.map(|g| g.height_m), Some(1.0));
     // Far above the ground: nothing within the reach.
     let far = under(&world, stander, flat, 0.0, 2.0, 0.0);
     assert!(far.is_none(), "{far:?}");
@@ -5904,10 +5962,12 @@ fn the_window_finds_the_ground_under_a_foot() {
     let none = under(&world, stander, None, -0.208, ankle, -0.004);
     assert!(none.is_none(), "{none:?}");
     // Both feet at once: one entry per ankle, in order (the step's top, then the ground).
+    let layers = LayerTable::of(&world);
     let both = ground_under(
         &world,
         flat,
         None,
+        &layers,
         world.entity(stander).unwrap(),
         &[
             [0.208, ankle as f32, -0.004],

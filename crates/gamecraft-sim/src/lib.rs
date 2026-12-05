@@ -222,7 +222,7 @@ use std::sync::Arc;
 use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
-use gamecraft_world::layers::LayerTable;
+use gamecraft_world::layers::{LayerMasks, LayerTable};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
     Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
@@ -316,6 +316,49 @@ pub use zones::Limbs;
 /// not a body (its collider moves with it: [`Sim::is_body`]).
 pub fn is_solid(world: &World, entity: &Entity) -> bool {
     colliders::fixed(world, entity).is_some()
+}
+
+/// Whether the collisions of the character `character` pass over the entity `id` of `world`:
+/// whether it is no obstacle to the character's walk, the one rule for the walk itself
+/// ([`Sim::step`]) and for a host that asks on the character's behalf (the ground under its
+/// feet, a held weapon's ray), so the two cannot disagree. Passed over: the character itself,
+/// another character (characters do not collide with each other), anything that is no
+/// collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model
+/// without boxes), a body whose `collision` component and the character's do not let each
+/// other through ([`physics::meet`], by the `layers` of the world), and an entity that is
+/// not in the world. Met: a fixed solid, whatever its layer (the walk's circle stops at it
+/// whatever the capsule's pairs), and a body on a layer they share. `character` not being
+/// in the world passes over everything.
+pub fn collisions_pass_over(
+    world: &World,
+    layers: &LayerTable,
+    character: EntityId,
+    id: EntityId,
+) -> bool {
+    let Some(me) = world.entity(character) else {
+        return true;
+    };
+    let Some(other) = world.entity(id) else {
+        return true;
+    };
+    if other.character().is_some() {
+        return true;
+    }
+    if other.body().is_none() {
+        return !is_solid(world, other);
+    }
+    !physics::meet(
+        groups_of_masks(layers.masks(me.collision())),
+        groups_of_masks(layers.masks(other.collision())),
+    )
+}
+
+/// The collision layers of one collider from the table's masks.
+fn groups_of_masks(masks: LayerMasks) -> Groups {
+    Groups {
+        on: masks.on,
+        with: masks.with,
+    }
 }
 
 /// Simulation ticks per second.
@@ -7245,11 +7288,10 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     }
 }
 
-/// Whether the sorted list of ids holds `id`.
-/// The bodies a character's walk takes no notice of, by the collision layers: those whose
-/// `collision` component and the character's do not let each other through. They are no
-/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
-/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+/// The bodies a character's walk takes no notice of, by the collision layers
+/// ([`collisions_pass_over`]): the rigid bodies it passes over. They are no obstacles for
+/// its circle: it neither stops at them nor pushes them, and the physics gives its capsule
+/// no pair with them either. Only bodies that are among the solids; in id order.
 fn walked_through(
     world: &World,
     layers: &LayerTable,
@@ -7257,33 +7299,21 @@ fn walked_through(
     solids: &solid::Solids,
     character: EntityId,
 ) -> Vec<EntityId> {
-    let Some(entity) = world.entity(character) else {
+    if world.entity(character).is_none() {
         return Vec::new();
-    };
-    let mine = layers.masks(entity.collision());
-    let mine = Groups {
-        on: mine.on,
-        with: mine.with,
-    };
+    }
     rigids
         .iter()
         .copied()
         .filter(|id| {
             solids.moving(*id).is_some()
-                && world.entity(*id).is_some_and(|body| {
-                    let its = layers.masks(body.collision());
-                    !physics::meet(
-                        mine,
-                        Groups {
-                            on: its.on,
-                            with: its.with,
-                        },
-                    )
-                })
+                && world.entity(*id).is_some()
+                && collisions_pass_over(world, layers, character, *id)
         })
         .collect()
 }
 
+/// Whether the sorted list of ids holds `id`.
 fn sorted_has(list: &[EntityId], id: EntityId) -> bool {
     list.binary_search(&id).is_ok()
 }

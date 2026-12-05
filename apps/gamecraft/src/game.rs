@@ -39,9 +39,10 @@ use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook};
 use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
-use gamecraft_sim::{DT, Posture, Sim};
+use gamecraft_sim::{DT, Posture, Sim, collisions_pass_over};
 use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
+use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{Character, Entity, EntityId, FireMode, HeightField, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -371,12 +372,14 @@ fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), S
 /// The ground under a character's feet from where its ankles stood
 /// ([`gamecraft_render::foot_ik::under_feet`], for [`Game::feet_ground`]): a ray down from
 /// [`STEP_HEIGHT_M`] over each ankle, as `query.raycast` casts one ([`ray::cast_in`]) through
-/// the terrain, a road's surface, a solid's shape and a solid model's collider boxes, the
-/// character's own entity and what is not solid ([`solid`]) passed over.
+/// the terrain, a road's surface, a solid's shape and a solid model's collider boxes, what the
+/// character's collisions pass over passed over
+/// ([`gamecraft_sim::collisions_pass_over`], by the collision layers `layers`).
 pub(crate) fn ground_under(
     world: &World,
     heights: Option<&HeightField>,
     index: Option<&SpatialIndex>,
+    layers: &LayerTable,
     e: &Entity,
     ankles: &[[f32; 3]],
 ) -> FootGround {
@@ -392,22 +395,11 @@ pub(crate) fn ground_under(
                 origin,
                 [0.0, -1.0, 0.0],
                 max_m,
-                |id| id == e.id || !solid(world, id),
+                |id| collisions_pass_over(world, layers, e.id, id),
             )?;
             Some((found.hit.distance_m, found.hit.normal))
         },
     )
-}
-
-/// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
-/// solid `shape`, or a `model` that is solid (its collider boxes), on an entity that is not a
-/// character. What a held weapon is kept out of; everything else a ray can hit (a trigger, a
-/// pane, a body) is no wall to it.
-fn solid(world: &World, id: EntityId) -> bool {
-    world.entity(id).is_some_and(|e| {
-        e.character().is_none()
-            && (e.shape().is_some_and(|s| s.solid) || e.model().is_some_and(|m| m.solid))
-    })
 }
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
@@ -1854,11 +1846,13 @@ impl Game {
     /// A ray cast in the running world as the engine's queries cast one: from a point along a
     /// direction, up to `reach` metres, to the first of the terrain, a road's surface, a
     /// solid's shape and a solid model's collider boxes ([`ray::cast_in`]), saying how far it
-    /// is. The player's own entity and what is not solid ([`solid`]) are passed over. `None`
-    /// while nothing plays: the index is the simulation's.
+    /// is. What the player's collisions pass over
+    /// ([`gamecraft_sim::collisions_pass_over`]) is passed over. `None` while nothing plays:
+    /// the index is the simulation's.
     fn solid_cast(&self) -> Option<impl Fn(DVec3, DVec3, f64) -> Option<f64> + '_> {
         let sim = self.session().live()?;
-        let (world, heights, index) = (sim.world(), sim.heights(), sim.index());
+        let (world, heights, index, layers) =
+            (sim.world(), sim.heights(), sim.index(), sim.layers());
         let player = self.player()?;
         Some(move |from: DVec3, along: DVec3, reach: f64| {
             let direction = ray::normalize(along.to_array())?;
@@ -1869,7 +1863,7 @@ impl Game {
                 from.to_array(),
                 direction,
                 reach,
-                |id| id == player || !solid(world, id),
+                |id| collisions_pass_over(world, layers, player, id),
             )
             .map(|found| found.hit.distance_m)
         })
@@ -1953,22 +1947,34 @@ impl Game {
     /// collider boxes ([`ray::cast_in`]); its height over the entity's position and the
     /// surface's normal in world axes. The ray starts [`STEP_HEIGHT_M`] over the ankle, as
     /// high as the simulation lets a character step, and reaches [`GROUND_LIMIT_M`] below
-    /// the ankle; the character's own entity and what is not solid ([`solid`]) are passed
-    /// over, as the character's collisions pass them. No ground there, a ray that started
-    /// inside a solid or a surface that faces down (`None` for that foot): the foot keeps its
-    /// clip. A character the renderer did not pose, or that lies down, is left out. The
-    /// renderer never queries the simulation itself: this is the host's half.
+    /// the ankle; what the character's collisions pass over is passed over
+    /// ([`gamecraft_sim::collisions_pass_over`]), the one rule of its walk. No ground there,
+    /// a ray that started inside a solid or a surface that faces down (`None` for that foot):
+    /// the foot keeps its clip. A character the renderer did not pose, or that lies down, is
+    /// left out. The renderer never queries the simulation itself: this is the host's half.
     pub fn feet_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, FootGround> {
         let session = self.session();
         let (world, heights) = (session.current_world(), session.current_heights());
-        let index = session.live().map(Sim::index);
+        let sim = session.live();
+        let stopped;
+        let layers = match sim {
+            Some(sim) => sim.layers(),
+            None => {
+                stopped = LayerTable::of(world);
+                &stopped
+            }
+        };
+        let index = sim.map(Sim::index);
         world
             .entities()
             .filter_map(|e| {
                 e.character()?;
                 let feet = renderer.character_feet(e.id)?;
                 let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
-                Some((e.id, ground_under(world, heights, index, e, &ankles)))
+                Some((
+                    e.id,
+                    ground_under(world, heights, index, layers, e, &ankles),
+                ))
             })
             .collect()
     }

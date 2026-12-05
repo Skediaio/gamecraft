@@ -16,11 +16,11 @@
 
 use crate::common;
 
-use common::{add_character, flat_world, noise_world, pos, walk};
-use gamecraft_sim::{DT, GRAVITY_MPS2, Sim};
+use common::{add_character, add_shape, flat_world, noise_world, pos, walk};
+use gamecraft_sim::{DT, GRAVITY_MPS2, Sim, collisions_pass_over};
 use gamecraft_world::{
-    Body, Component, EntityDraft, EntityId, Model, ModelBounds, Scale, Shape, ShapeKind,
-    TerrainSource, World,
+    Body, Collision, Component, EntityDraft, EntityId, Layers, Model, ModelBounds, Scale, Shape,
+    ShapeKind, TerrainSource, World,
 };
 use std::collections::BTreeMap;
 
@@ -904,6 +904,171 @@ fn a_character_stops_at_a_heavy_body_without_waking_it() {
     sim.impulse_body(cube, [2.0, 0.0, 0.0], [0.0; 3], None)
         .unwrap();
     assert_ne!(sim.state_hash(), hash);
+}
+
+/// A character at (0, 0, 6) that collides with the default layer only, in a flat world with
+/// the layer `ghost`.
+fn picky_walker_world() -> (World, EntityId) {
+    let mut world = flat_world(GROUND);
+    world.physics = Some(Layers::of(&["ghost"]));
+    let walker = add_character(&mut world, [0.0, GROUND, 6.0]);
+    world
+        .entity_mut(walker)
+        .unwrap()
+        .components
+        .push(Component::Collision(Collision {
+            layer: None,
+            collides_with: Some(vec!["default".to_string()]),
+        }));
+    (world, walker)
+}
+
+/// The walker of a [`picky_walker_world`] after walking north for ten seconds into the
+/// `obstacle` it adds: where it is on z.
+fn walked_into(obstacle: impl FnOnce(&mut World) -> EntityId) -> f64 {
+    let (mut world, walker) = picky_walker_world();
+    obstacle(&mut world);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.set_input(walker, walk(0.0)).unwrap();
+    sim.step(600);
+    pos(&sim, walker)[2]
+}
+
+/// What a character's collisions pass over is one rule for its walk and for a host that asks
+/// on the character's behalf (`gamecraft_sim::collisions_pass_over`: the ground under its
+/// feet, a held weapon's ray): a fixed solid shape is met; a shape that is not solid, a
+/// `nav_link`, another character and the character itself are passed over; a body is met
+/// unless the collision layers keep them apart, and the walk then goes through it.
+#[test]
+fn what_a_character_s_collisions_pass_over_is_one_rule() {
+    use gamecraft_world::layers::LayerTable;
+    use gamecraft_world::{LinkKind, NavLink, ShapeKind};
+    let (mut world, hero) = picky_walker_world();
+    let wall = add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [4.0, 3.0, 1.0],
+        [0.0, GROUND, 0.0],
+        0.0,
+        true,
+    );
+    let pane = add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [4.0, 3.0, 1.0],
+        [10.0, GROUND, 0.0],
+        0.0,
+        false,
+    );
+    let ghost_wall = add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [4.0, 3.0, 1.0],
+        [20.0, GROUND, 0.0],
+        0.0,
+        true,
+    );
+    world
+        .entity_mut(ghost_wall)
+        .unwrap()
+        .components
+        .push(Component::Collision(Collision::on("ghost")));
+    let link = world
+        .add_entity(EntityDraft {
+            name: "Link".into(),
+            position: [30.0, GROUND, 0.0],
+            components: vec![Component::NavLink(NavLink::between(
+                LinkKind::Ladder,
+                [0.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let other = add_character(&mut world, [0.0, GROUND, 4.0]);
+    let cube = cube_at(&mut world, "Crate", [40.0, GROUND, 0.0], None);
+    let ghost_cube = cube_at(&mut world, "Ghost cube", [50.0, GROUND, 0.0], Some("ghost"));
+    let plain = add_character(&mut world, [60.0, GROUND, 6.0]);
+
+    let layers = LayerTable::of(&world);
+    let over = |id| collisions_pass_over(&world, &layers, hero, id);
+    assert!(!over(wall), "a fixed solid shape is met");
+    assert!(over(pane), "a shape that is not solid is passed over");
+    assert!(!over(ghost_wall), "a fixed solid is met whatever its layer");
+    assert!(over(link), "a nav link is passed over");
+    assert!(over(other), "another character is passed over");
+    assert!(over(hero), "the character itself is passed over");
+    assert!(!over(cube), "a body on a layer they share is met");
+    assert!(
+        over(ghost_cube),
+        "a body the layers keep apart is passed over"
+    );
+    assert!(
+        over(EntityId(9999)),
+        "what is not in the world is passed over"
+    );
+    assert!(collisions_pass_over(&world, &layers, EntityId(9999), wall));
+    // A character without a `collision` component is on every layer: it meets the ghost cube.
+    assert!(!collisions_pass_over(&world, &layers, plain, ghost_cube));
+
+    // The walk agrees: it stops at the wall and at the crate (a metre box: half a metre and
+    // the character's radius away), and goes through the ghost cube, as the rule says.
+    let stops_at = 0.8;
+    for (what, z) in [
+        (
+            "the wall",
+            walked_into(|world| {
+                add_shape(
+                    world,
+                    ShapeKind::Box,
+                    [4.0, 3.0, 1.0],
+                    [0.0, GROUND, 0.0],
+                    0.0,
+                    true,
+                )
+            }),
+        ),
+        (
+            "the crate",
+            walked_into(|world| cube_at(world, "Crate", [0.0, GROUND, 0.0], None)),
+        ),
+    ] {
+        assert!(
+            (z - stops_at).abs() < 0.05,
+            "{what}: the walker is at z = {z}, expected about {stops_at}"
+        );
+    }
+    let z = walked_into(|world| cube_at(world, "Ghost cube", [0.0, GROUND, 0.0], Some("ghost")));
+    println!("through the ghost cube: the walker is at z = {z}");
+    assert!(
+        (z + 10.0).abs() < 0.3,
+        "through the ghost cube: the walker is at z = {z}"
+    );
+}
+
+/// A cube of 1 m with a body too heavy to push, its base at `position`, on the layer `layer`
+/// (the default layer without one).
+fn cube_at(world: &mut World, name: &str, position: [f64; 3], layer: Option<&str>) -> EntityId {
+    let mut components = vec![
+        Component::Shape(Shape {
+            kind: ShapeKind::Box,
+            size: [1.0; 3],
+            ..Shape::default()
+        }),
+        Component::Body(Body::of_mass(2000.0)),
+    ];
+    if let Some(layer) = layer {
+        components.push(Component::Collision(Collision::on(layer)));
+    }
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position,
+            components,
+            ..EntityDraft::default()
+        })
+        .unwrap()
 }
 
 #[test]
