@@ -249,6 +249,7 @@ fn the_won_shift_is_a_menu_with_the_score() {
     let state = s.ok("ui.state", json!({}));
     assert_eq!(state["menu"], json!("won"), "{state}");
     assert_eq!(state["pause"], json!(true), "{state}");
+    assert_eq!(state["title"], json!("Every parcel delivered"), "{state}");
     let shown = words(&state).join(" | ");
     assert!(
         shown.contains("Score ") && shown.contains("the six parcels") && shown.contains("s left"),
@@ -292,8 +293,8 @@ fn the_lost_shifts_are_menus_too_with_the_score_and_play_again() {
         let state = s.ok("ui.state", json!({}));
         assert_eq!(state["menu"], json!(id), "{id}: {state}");
         assert_eq!(state["pause"], json!(true), "{id}: {state}");
+        assert_eq!(state["title"], json!(title), "{id}: {state}");
         let shown = words(&state).join(" | ");
-        assert!(shown.contains(title), "{id}: {shown}");
         assert!(
             shown.contains("Score ") && shown.contains("of 6 parcels delivered"),
             "{id}: {shown}"
