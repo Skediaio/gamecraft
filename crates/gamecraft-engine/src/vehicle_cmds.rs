@@ -235,6 +235,7 @@ fn wheel_of(value: &Value, index: usize) -> Result<Wheel, CommandError> {
         friction_slip: number("friction_slip", Wheel::default().friction_slip)?,
         drive: flag("drive")?,
         steer: flag("steer")?,
+        ..Wheel::default()
     })
 }
 

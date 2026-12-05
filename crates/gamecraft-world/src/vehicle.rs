@@ -14,27 +14,31 @@
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT, SEAT_ROLE_MAX_CHARS,
-    VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
-    VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M,
-    VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG,
-    VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX,
-    VEHICLE_WHEELS_MAX, WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_DEFAULT,
-    WHEEL_FRICTION_SLIP_MAX, WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M,
-    WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
-    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
+    ANTI_ROLL_MAX_N_PER_M, MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT,
+    SEAT_ROLE_MAX_CHARS, TYRE_DAMPING_MAX_N_S_PER_M, TYRE_PRESSURE_MAX_KPA, TYRE_SIDEWALL_MAX_M,
+    TYRE_SIDEWALL_MIN_M, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M, VEHICLE_BRAKE_FORCE_DEFAULT_N,
+    VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX, VEHICLE_ENGINE_FORCE_DEFAULT_N,
+    VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M,
+    VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG, VEHICLE_MAX_STEER_LIMIT_DEG,
+    VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX, VEHICLE_WHEEL_SUBSTEPS_DEFAULT,
+    VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX, WHEEL_DAMPER_MAX_N_S_PER_M,
+    WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX,
+    WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG, WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M,
+    WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M, WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX,
+    WHEEL_SUSPENSION_DEFAULT_M, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
 
 /// A wheel of a vehicle: where it hangs on the entity's body, and how its spring and its tyre
-/// behave. It has no collider of its own: the physics casts a ray down from `position` each
-/// tick, and the spring holds the body over whatever the ray meets.
+/// behave. It has no collider of its own: the physics casts the wheel's shape down the
+/// entity's own y from `position` each tick, and the spring holds the body over whatever the
+/// cast meets.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wheel {
     /// Where the wheel hangs, in the entity's own frame: metres from its base along its own
-    /// axes. The ray of the suspension starts there and goes down the entity's own y; a
+    /// axes. The strut of the suspension starts there and goes down the entity's own y; a
     /// wheel on the bottom face of a body has y 0 here. Required.
     pub position: [f64; 3],
     /// The wheel's radius, metres, [`WHEEL_RADIUS_MIN_M`] to [`WHEEL_RADIUS_MAX_M`]. Left out:
@@ -86,6 +90,76 @@ pub struct Wheel {
     /// false. Written only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub steer: bool,
+    /// The stiffness of its spring, newtons per metre of compression: the spring's own
+    /// number, whatever the body weighs. Above 0 and at most [`WHEEL_SPRING_MAX_N_PER_M`].
+    /// Left out: `stiffness` for each kilogram of the body. Written only when given.
+    /// (`docs/design/vehicle-dynamics.md`, *Step 1*.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring_n_per_m: Option<f64>,
+    /// How the strut resists being compressed (bump): the force per metre per second of
+    /// compression. 0 to [`WHEEL_DAMPER_MAX_N_S_PER_M`]. Left out: `damping` for each
+    /// kilogram of the body. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bump_n_s_per_m: Option<f64>,
+    /// How the strut resists being released (rebound): the force per metre per second of
+    /// extension. 0 to [`WHEEL_DAMPER_MAX_N_S_PER_M`]. Left out: as the bump. Written only
+    /// when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebound_n_s_per_m: Option<f64>,
+    /// How far the spring travels from its rest to fully compressed, metres; it extends as
+    /// far again. Above 0 and at most [`WHEEL_SUSPENSION_MAX_M`]. Left out: the rest length
+    /// (`suspension_m`). Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel_m: Option<f64>,
+    /// Over how many metres before full compression the bump stop stiffens the spring.
+    /// Above 0 and below `travel_m` (or the rest length when the travel is not given). Left
+    /// out: [`crate::limits::WHEEL_BUMP_STOP_DEFAULT_M`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bump_stop_m: Option<f64>,
+    /// The mass of the wheel with its tyre, kilograms, [`WHEEL_MASS_MIN_KG`] to
+    /// [`WHEEL_MASS_MAX_KG`]: it is stepped between the spring and the tyre. Giving any
+    /// `tyre_...` field or this one gives the wheel a tyre. Left out: no tyre, and the wheel
+    /// has no mass of its own (the tyre-less wheel of `docs/design/physics.md`, *Vehicles*).
+    /// Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_mass_kg: Option<f64>,
+    /// The tyre's inflation pressure, kilopascals, 0 (flat) to [`TYRE_PRESSURE_MAX_KPA`]:
+    /// with `tyre_width_m` and `tyre_sidewall_m` it sets how stiff the tyre is. It may be
+    /// changed while the vehicle is driven (`vehicle.set`). Left out, once the wheel has a
+    /// tyre: [`crate::limits::TYRE_PRESSURE_DEFAULT_KPA`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tyre_pressure_kpa: Option<f64>,
+    /// The tyre's section width, metres, [`TYRE_WIDTH_MIN_M`] to [`TYRE_WIDTH_MAX_M`]: the
+    /// wheel is cast as a cylinder of this width. Left out, once the wheel has a tyre:
+    /// [`crate::limits::TYRE_WIDTH_DEFAULT_M`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tyre_width_m: Option<f64>,
+    /// The tyre's sidewall height, metres, [`TYRE_SIDEWALL_MIN_M`] to
+    /// [`TYRE_SIDEWALL_MAX_M`] and below `radius_m`: how far the tyre deflects before the
+    /// rim meets the ground. Left out, once the wheel has a tyre:
+    /// [`crate::limits::TYRE_SIDEWALL_DEFAULT_M`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tyre_sidewall_m: Option<f64>,
+    /// How much the tyre resists being squashed: the force per metre per second of its
+    /// deflection, 0 to [`TYRE_DAMPING_MAX_N_S_PER_M`]. Left out, once the wheel has a tyre:
+    /// [`crate::limits::TYRE_DAMPING_DEFAULT_N_S_PER_M`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tyre_damping_n_s_per_m: Option<f64>,
+}
+
+/// An anti-roll bar of a vehicle: a torsion spring between the two wheels of an axle. When
+/// one wheel of the pair compresses more than the other the bar pushes the body down on the
+/// other side: the body rolls less in a corner, and a wheel that lifts is held down by its
+/// partner's load.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AntiRollBar {
+    /// The two wheels it joins, by their place in the vehicle's `wheels`.
+    pub wheels: [usize; 2],
+    /// How hard it resists a difference in travel: the force it adds to each wheel, in
+    /// newtons per metre by which their springs are compressed differently. 0 to
+    /// [`ANTI_ROLL_MAX_N_PER_M`].
+    pub n_per_m: f64,
 }
 
 impl Wheel {
@@ -95,6 +169,24 @@ impl Wheel {
             position,
             ..Wheel::default()
         }
+    }
+
+    /// Whether the wheel has a tyre: any of `tyre_pressure_kpa`, `tyre_width_m`,
+    /// `tyre_sidewall_m`, `tyre_damping_n_s_per_m` or `wheel_mass_kg` is given. A wheel
+    /// without one is a tyre-less wheel on a spring, as every wheel was before step 1 of
+    /// `docs/design/vehicle-dynamics.md`.
+    pub fn has_tyre(&self) -> bool {
+        self.tyre_pressure_kpa.is_some()
+            || self.tyre_width_m.is_some()
+            || self.tyre_sidewall_m.is_some()
+            || self.tyre_damping_n_s_per_m.is_some()
+            || self.wheel_mass_kg.is_some()
+    }
+
+    /// Its spring's travel from rest to fully compressed, metres: `travel_m`, else the rest
+    /// length.
+    pub fn travel_m_or_rest(&self) -> f64 {
+        self.travel_m.unwrap_or(self.suspension_m)
     }
 
     /// Its own fields, each within its range.
@@ -157,6 +249,132 @@ impl Wheel {
                 "it must be above 0: a tyre with no grip slides over everything; give at least 0.1",
             ));
         }
+        // The suspension and the tyre of step 1 (docs/design/vehicle-dynamics.md).
+        let at = |field: &str| format!("vehicle.wheels[{index}].{field}");
+        if let Some(v) = self.spring_n_per_m {
+            ctx.range(
+                || at("spring_n_per_m"),
+                v,
+                0.0,
+                WHEEL_SPRING_MAX_N_PER_M,
+                " newtons per metre",
+            )?;
+            if v <= 0.0 {
+                return Err(ctx.invalid(
+                    at("spring_n_per_m"),
+                    v,
+                    "it must be above 0: a spring has a stiffness; give at least 1 newton per \
+                     metre",
+                ));
+            }
+        }
+        if let Some(v) = self.bump_n_s_per_m {
+            ctx.range(
+                || at("bump_n_s_per_m"),
+                v,
+                0.0,
+                WHEEL_DAMPER_MAX_N_S_PER_M,
+                " newtons per metre per second",
+            )?;
+        }
+        if let Some(v) = self.rebound_n_s_per_m {
+            ctx.range(
+                || at("rebound_n_s_per_m"),
+                v,
+                0.0,
+                WHEEL_DAMPER_MAX_N_S_PER_M,
+                " newtons per metre per second",
+            )?;
+        }
+        if let Some(v) = self.travel_m {
+            ctx.range(|| at("travel_m"), v, 0.0, WHEEL_SUSPENSION_MAX_M, " metres")?;
+            if v <= 0.0 {
+                return Err(ctx.invalid(
+                    at("travel_m"),
+                    v,
+                    "it must be above 0: a spring needs travel to work in; give at least 0.01 \
+                     metres",
+                ));
+            }
+        }
+        if let Some(v) = self.bump_stop_m {
+            let travel = self.travel_m_or_rest();
+            if !v.is_finite() || v <= 0.0 {
+                return Err(ctx.invalid(
+                    at("bump_stop_m"),
+                    v,
+                    "it must be above 0: the stop is the last part of the travel; give at least \
+                     0.001 metres",
+                ));
+            }
+            if v >= travel {
+                return Err(ctx.invalid(
+                    at("bump_stop_m"),
+                    v,
+                    format!(
+                        "it must be within the wheel's travel_m ({travel} metres; the rest \
+                         length when travel_m is left out): give less than {travel}"
+                    ),
+                ));
+            }
+        }
+        if let Some(v) = self.wheel_mass_kg {
+            ctx.range(
+                || at("wheel_mass_kg"),
+                v,
+                WHEEL_MASS_MIN_KG,
+                WHEEL_MASS_MAX_KG,
+                " kilograms (at least 1: a lighter wheel rings on its springs)",
+            )?;
+        }
+        if let Some(v) = self.tyre_pressure_kpa {
+            ctx.range(
+                || at("tyre_pressure_kpa"),
+                v,
+                0.0,
+                TYRE_PRESSURE_MAX_KPA,
+                " kilopascals",
+            )?;
+        }
+        if let Some(v) = self.tyre_width_m {
+            ctx.range(
+                || at("tyre_width_m"),
+                v,
+                TYRE_WIDTH_MIN_M,
+                TYRE_WIDTH_MAX_M,
+                " metres",
+            )?;
+        }
+        if let Some(v) = self.tyre_sidewall_m {
+            ctx.range(
+                || at("tyre_sidewall_m"),
+                v,
+                TYRE_SIDEWALL_MIN_M,
+                TYRE_SIDEWALL_MAX_M,
+                " metres",
+            )?;
+            if v.is_finite() && v >= self.radius_m {
+                return Err(ctx.invalid(
+                    at("tyre_sidewall_m"),
+                    v,
+                    format!(
+                        "it must be below the wheel's radius_m ({} metres): the rim is the rest; \
+                         give at most {}",
+                        self.radius_m,
+                        ((self.radius_m * 1000.0).floor() - 1.0) / 1000.0
+                    ),
+                ));
+            }
+        }
+        if let Some(v) = self.tyre_damping_n_s_per_m {
+            ctx.range(
+                || at("tyre_damping_n_s_per_m"),
+                v,
+                0.0,
+                TYRE_DAMPING_MAX_N_S_PER_M,
+                " newtons per metre per second",
+            )?;
+        }
         Ok(())
     }
 }
@@ -173,6 +391,16 @@ impl Default for Wheel {
             friction_slip: default_friction_slip(),
             drive: false,
             steer: false,
+            spring_n_per_m: None,
+            bump_n_s_per_m: None,
+            rebound_n_s_per_m: None,
+            travel_m: None,
+            bump_stop_m: None,
+            wheel_mass_kg: None,
+            tyre_pressure_kpa: None,
+            tyre_width_m: None,
+            tyre_sidewall_m: None,
+            tyre_damping_n_s_per_m: None,
         }
     }
 }
@@ -221,6 +449,14 @@ fn is_default_friction_slip(v: &f64) -> bool {
 
 fn is_false(set: &bool) -> bool {
     !*set
+}
+
+fn default_wheel_substeps() -> u32 {
+    VEHICLE_WHEEL_SUBSTEPS_DEFAULT
+}
+
+fn is_default_wheel_substeps(n: &u32) -> bool {
+    *n == VEHICLE_WHEEL_SUBSTEPS_DEFAULT
 }
 
 /// The roles of a seat the engine understands.
@@ -475,6 +711,21 @@ pub struct Vehicle {
         skip_serializing_if = "is_default_enter_prompt"
     )]
     pub enter_prompt: String,
+    /// How many steps of the wheels the vehicle's simulation runs in each tick, 1 to
+    /// [`VEHICLE_WHEEL_SUBSTEPS_MAX`]: the springs, the dampers and the tyres are stepped
+    /// this many times between two steps of the body (`docs/design/vehicle-dynamics.md`,
+    /// *Principles*). Left out: [`VEHICLE_WHEEL_SUBSTEPS_DEFAULT`]. Written only when not
+    /// the default.
+    #[serde(
+        default = "default_wheel_substeps",
+        skip_serializing_if = "is_default_wheel_substeps"
+    )]
+    pub wheel_substeps: u32,
+    /// Its anti-roll bars, in the order they are listed: a torsion spring between two wheels
+    /// of an axle, each wheel on at most one bar. None by default. Written only when not
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anti_roll: Vec<AntiRollBar>,
 }
 
 impl Default for Vehicle {
@@ -490,6 +741,8 @@ impl Default for Vehicle {
             seats: Vec::new(),
             enter_reach_m: default_enter_reach(),
             enter_prompt: default_enter_prompt(),
+            wheel_substeps: default_wheel_substeps(),
+            anti_roll: Vec::new(),
         }
     }
 }
@@ -525,6 +778,65 @@ impl Vehicle {
         }
         for (index, wheel) in self.wheels.iter().enumerate() {
             wheel.validate(ctx, index)?;
+        }
+        if self.wheel_substeps < 1 || self.wheel_substeps > VEHICLE_WHEEL_SUBSTEPS_MAX {
+            return Err(ctx.invalid(
+                "vehicle.wheel_substeps",
+                self.wheel_substeps,
+                format!(
+                    "it must be a whole number from 1 to {VEHICLE_WHEEL_SUBSTEPS_MAX} (the \
+                     steps of the wheels in each tick)"
+                ),
+            ));
+        }
+        // Each bar joins two different wheels, and a wheel is on at most one bar.
+        let mut bar_of: Vec<Option<usize>> = vec![None; self.wheels.len()];
+        for (index, bar) in self.anti_roll.iter().enumerate() {
+            let at = |field: &str| format!("vehicle.anti_roll[{index}].{field}");
+            ctx.range(
+                || at("n_per_m"),
+                bar.n_per_m,
+                0.0,
+                ANTI_ROLL_MAX_N_PER_M,
+                " newtons per metre",
+            )?;
+            let [left, right] = bar.wheels;
+            if left == right {
+                return Err(ctx.invalid(
+                    at("wheels"),
+                    format!("[{left}, {right}]"),
+                    "the two wheels must be different: a bar joins the left and the right wheel \
+                     of an axle, such as [0, 1]",
+                ));
+            }
+            for (side, &wheel) in bar.wheels.iter().enumerate() {
+                let wheel_at = || format!("vehicle.anti_roll[{index}].wheels[{side}]");
+                if wheel >= self.wheels.len() {
+                    return Err(ctx.invalid(
+                        wheel_at,
+                        wheel,
+                        format!(
+                            "it must be the place of a wheel, below the vehicle's {} wheels: \
+                             give 0 to {}",
+                            self.wheels.len(),
+                            self.wheels.len() - 1
+                        ),
+                    ));
+                }
+                if let Some(Some(other)) = bar_of.get(wheel) {
+                    return Err(ctx.invalid(
+                        wheel_at,
+                        wheel,
+                        format!(
+                            "wheel {wheel} is already on anti_roll[{other}]: a wheel is on at \
+                             most one bar"
+                        ),
+                    ));
+                }
+                if let Some(slot) = bar_of.get_mut(wheel) {
+                    *slot = Some(index);
+                }
+            }
         }
         ctx.range(
             "vehicle.max_steer_deg",

@@ -241,7 +241,7 @@ pub use treatment::{
     TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
     Treatment, TreatmentKind,
 };
-pub use vehicle::{SEAT_ROLES, Seat, Vehicle, Wheel};
+pub use vehicle::{AntiRollBar, SEAT_ROLES, Seat, Vehicle, Wheel};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
