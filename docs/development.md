@@ -75,7 +75,10 @@ sccache; 217 MiB of check artifacts) where layers L0 to L4 from an emptied wasm 
 `winit`, `wgpu` and `gilrs` built for the web.
 
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
-`GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does.
+`GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does. One picture
+test (`gamecraft-render`'s `pose_gear`) dresses a character in the gear of a pack that is not
+in this repository; `GAMECRAFT_EXTERNAL_PACKS` names that pack's `packs/` folder (relative to
+the repository's root, or absolute), and without it the test skips.
 
 A test binary that needs the GPU makes one device for all of its tests and runs them one at a
 time: `gpu()` in `crates/gamecraft-render/tests/gpu.rs` and in

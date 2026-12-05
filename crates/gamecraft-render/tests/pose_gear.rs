@@ -868,14 +868,14 @@ fn drawing_a_holding_soldier_leaves_the_state_hash_alone() {
 }
 
 /// A soldier in the game's kit with the game's rifles (read-only, from the game's repository:
-/// `GAMECRAFT_SALVO_PACKS` names its `packs/` folder (relative to the repository's root, or absolute); nothing of it is copied here). The
+/// `GAMECRAFT_EXTERNAL_PACKS` names its `packs/` folder (relative to the repository's root, or absolute); nothing of it is copied here). The
 /// rifleman's default loadout, as the pack's `items.json` lists it, is the worn list as it
 /// is. Low ready and aimed, from the side and the front three-quarter; the stills are the
 /// evidence. Skips when the variable is not set.
 #[test]
 fn a_soldier_in_the_games_kit_holds_the_games_rifles() {
-    let Some(packs) = std::env::var_os("GAMECRAFT_SALVO_PACKS").map(|p| repo().join(p)) else {
-        println!("skipping: GAMECRAFT_SALVO_PACKS is not set");
+    let Some(packs) = std::env::var_os("GAMECRAFT_EXTERNAL_PACKS").map(|p| repo().join(p)) else {
+        println!("skipping: GAMECRAFT_EXTERNAL_PACKS is not set");
         return;
     };
     let Some((_gpu, adapter)) = gpu() else {
