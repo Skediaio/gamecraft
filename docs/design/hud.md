@@ -169,9 +169,10 @@ passes.
   luminance.
 - `blur` is drawn as a haze with a soft edge; the frame is not filtered.
 - `vignette`, `veil` and `flash` are drawn as they say (the vignette is nested edge strips).
-- The text is egui's default font (every glyph, lower case included); a pack font comes later.
-  A text widget's `size` is the height of its capitals as a share of the frame's height; the
-  font's em size is 1.4 times that.
+- The text is the pack's font when its pack names one (`design/ui.md`, *Fonts*), else egui's
+  default font (every glyph, lower case included); a character the pack's font lacks is drawn
+  by egui's and told. A text widget's `size` is the height of its capitals as a share of the
+  frame's height; the font's em size is 1.4 times that.
 
 ## Input actions
 

@@ -24,6 +24,7 @@ skirmish/                      a pack (a game is a pack too)
     soldier.json               one prefab per file
     house.json
   assets/                      models, textures, sounds, each with a .license.json beside it
+    fonts/                     the fonts of its interface (fonts/<id>.ttf or .otf), when it names any
   scripts/                     (M5)
 ```
 
@@ -230,12 +231,15 @@ What the files are, where it differs from the method above or adds to it:
 - **Prefab files** are named after the prefab's id (`prefabs/<id>.json`, the id ASCII letters,
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
-  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?}` (`sounds`: the samples a
+  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?,
+  "fonts"?}` (`sounds`: the samples a
   pack gives: one sample per blast band, crack miss distance, step and impact, and its sound
   events as layers, `design/sound.md`, *The samples a pack gives* and *Layers*, 2026-11-30;
   written only when there are any; `icon`: a PNG inside `assets/`, an asset with its licence
   record like any other, which `cargo xtask export` gives the game's AppImage and desktop
-  entry, 2026-12-04) (the version key may be left out:
+  entry, 2026-12-04; `fonts`: `{"body": "<id>", "title"?: "<id>"}`, the font files under
+  `assets/fonts/` its screens are written in, assets with their records like any other,
+  checked whole at the open, `design/ui.md`, *Fonts*, 2026-12-05) (the version key may be left out:
   it is version 1, `design/formats.md`). The search path: a dependency's
   `path` relative to the pack that names it, else `packs/<id>` in the project. There are no
   built-in packs yet. Versions are not checked (*Open*).
@@ -546,7 +550,8 @@ the store in place*).
   the store and any file elsewhere (`../sounds/x.ogg`) need one, how a model came to name it. A later pack's asset replaces an earlier one's of the same path (`Project::assets`).
   The host lists `assets/` recursively (16 folders deep at most, links out of the pack refused)
   and reads for the gate the records, the `.gltf` documents and the JSON chunks of the `.glb`
-  files (only the chunk, `glb_json_len`) as text; the binary files are read when measured and
+  files (only the chunk, `glb_json_len`) as text, and the font files (`assets/fonts/`) whole
+  (the project checks them at the open); the other binary files are read when measured and
   when a renderer needs them.
 - **Map sheets.** A pack's `maps[].image` accepts a licensed PNG or JPEG path or an object
   with `tiles` (rows of those paths) and `tile_px` (the nominal tile width and height).

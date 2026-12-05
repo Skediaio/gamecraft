@@ -31,7 +31,7 @@ milestone below has a *Done when*. The order:
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
 3. **M9, many players**: a design first, then the server and replication, proven by the
    networked example.
-4. **What is open in M3, M6, M7, M8, M10 and M11**, in the order the examples run into it,
+4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
 
 The two decisions that blocked general use are taken: physics is Rapier behind one module
@@ -51,7 +51,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05) done | pack fonts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-05) done | |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -1342,9 +1342,21 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   Escape, or when the other goes out of reach, is gone or may no longer be taken from; the character
   stands still meanwhile and the simulation runs on. Magazines show by feel (the HUD profile's
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
-  **Open:** pack fonts (egui's default font is used), scrolling a long slot (the rest is
-  counted, "+N more"), egui-winit (the window feeds the screen through its own pointer path,
-  `design/ui.md`), a split of a stack on the screen.
+  **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
+  the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+- ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
+  pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
+  files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and
+  the window's egui layer draws its HUD, its menus and its inventory screen in them: the body's
+  font in front of egui's, the titles' in a family of their own. A font is checked whole at the
+  open (`gamecraft_project::fonts::check`: the SFNT structure and a Unicode character map, 4 MiB
+  at most), since epaint panics on a file it cannot parse; an error names the pack and the file.
+  A character the pack's font lacks is drawn by egui's own per glyph and told once, a box when
+  no font has it: the localisation keeps working. `asset.list` gives them `kind` `font`,
+  `project.info` lists them with their licence and use, `project.export` with `with_assets`
+  and `cargo xtask export` carry them, and a web export's marker names them for the page. The
+  Skyllop example uses Aileron (Sora Sagano, CC0): regular and bold. **Open:** `asset.import`
+  of a font file, a third place (a HUD's numbers), right-to-left layout.
 - ~~**Localisation and accessibility**~~: done 2026-12-04 (`design/locale.md`). A pack gives
   `lang/<bcp47>.json`: a flat map from a key to its text, with named placeholders and a plural
   form (a small ICU-like subset, the categories of CLDR); the engine ships its own strings as
@@ -1360,8 +1372,8 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   warning, objective, health), which a palette remaps; the palettes keep 3:1 between friend and
   foe and between warning and health under the Machado 2009 simulation. Commands:
   `locale.list`, `locale.get`, `locale.check`, `ui.setting`; `ui.state` and `hud.state` report
-  the language, the settings and the words by key. **Open:** pack fonts for scripts egui's
-  default font lacks, right-to-left layout.
+  the language, the settings and the words by key. **Open:** right-to-left layout (a script
+  egui's default font lacks is covered by a pack's own font since 2026-12-05, *Pack fonts*).
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 
