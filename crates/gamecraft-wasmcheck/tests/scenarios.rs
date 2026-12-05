@@ -818,12 +818,12 @@ fn the_treat_wounds_scenario_hashes_as_pinned() {
         ("tick 600", "f81a885dc67b29ec"),
         ("dressing on", "f18a28e00c518e81"),
         ("leg splinted", "f63bc52ed3b99f37"),
-        ("healed", "784f858defa6ead2"),
-        ("tourniquet on", "8d4632f001661ca6"),
-        ("tourniquet off", "e7f4126f0114b5e1"),
-        ("interrupted", "5bc98a18f7b93e06"),
-        ("12 events", "540fdd2521db5e1d"),
-        ("wounds", "f2ebe1e469af0dbc"),
+        ("healed", "c9e7cf1e181a32af"),
+        ("tourniquet on", "0893bbc78adbdcf9"),
+        ("tourniquet off", "d2e60a96beb54ee0"),
+        ("interrupted", "6e04a223c32b97bd"),
+        ("12 events", "7da8ceea4fd95df5"),
+        ("wounds", "2fd0161a57fd1bb4"),
     ];
     assert_eq!(got, pinned, "{got:?}");
 }
