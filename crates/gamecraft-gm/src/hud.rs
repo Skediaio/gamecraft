@@ -46,6 +46,26 @@ fn named(entity: &Entity) -> String {
     }
 }
 
+/// What the panel says of a character that is down, from its `gm.overview` row: **dead** when
+/// it died while down; down and alive with how long it has before it bleeds out, or that it is
+/// stabilised (nothing of its wounds bleeding, waiting for a revive); and only "down" when the
+/// row says no more (a world without the `incapacitation` block, where health 0 is death as
+/// ever, or the document while editing).
+fn down_word(row: &Value) -> String {
+    if row.get("died").is_some_and(Value::is_object) {
+        return "dead".into();
+    }
+    let dies_in = row.get("down_dies_in_s").and_then(Value::as_f64);
+    if let Some(s) = dies_in.filter(|s| s.is_finite()) {
+        return format!("down, bleeds out in {} s", s.ceil().max(0.0) as u64);
+    }
+    if row.get("down_since_tick").is_some() {
+        "down, stabilised".into()
+    } else {
+        "down".into()
+    }
+}
+
 /// One line of the panel for a selected entity: its name, its side, its health and its
 /// order with the behaviour's state, from its `gm.overview` row when it has one; its tags.
 pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
@@ -67,7 +87,7 @@ pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
                 parts.push(format!("hp {:.0}", health.max(0.0)));
             }
             if flag("down") {
-                parts.push("down".into());
+                parts.push(down_word(row));
             }
             let mode = row.get("mode").and_then(Value::as_str).unwrap_or("none");
             let mut order = format!("order {mode}");
@@ -163,6 +183,32 @@ mod tests {
                 }))
             ),
             "West 0 · no team · hp 0 · down · order idle, taken over · #squad-a #walker"
+        );
+        // Down and alive on its clock, stabilised, and dead: said apart, from what
+        // `gm.overview` lists as `sim.state` does.
+        let downed = |more: serde_json::Value| {
+            let mut r = serde_json::json!({"team": "red", "health": 0.0, "down": true, "mode": "idle",
+                "down_since_tick": 120, "downed_by": 7});
+            for (k, v) in more.as_object().unwrap() {
+                r[k] = v.clone();
+            }
+            row(&e, Some(&r))
+        };
+        assert_eq!(
+            downed(serde_json::json!({"down_dies_in_s": 10.0})),
+            "West 0 · team red · hp 0 · down, bleeds out in 10 s · order idle · #squad-a #walker"
+        );
+        assert_eq!(
+            downed(serde_json::json!({"down_dies_in_s": 241.0 / 60.0})),
+            "West 0 · team red · hp 0 · down, bleeds out in 5 s · order idle · #squad-a #walker"
+        );
+        assert_eq!(
+            downed(serde_json::json!({"down_dies_in_s": null})),
+            "West 0 · team red · hp 0 · down, stabilised · order idle · #squad-a #walker"
+        );
+        assert_eq!(
+            downed(serde_json::json!({"died": {"tick": 720, "cause": "clock"}})),
+            "West 0 · team red · hp 0 · dead · order idle · #squad-a #walker"
         );
         // A number that is not a number says nothing; a negative health is shown as 0.
         assert_eq!(

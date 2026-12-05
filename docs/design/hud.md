@@ -85,6 +85,7 @@ of text.
 | `weapon.recent` | true for 3 s after a shot, reload, mode change or check (what the old HUD used to show the ammunition) |
 | `stance` | `stand`, `crouch`, `prone` |
 | `health.share`, `health.down`, `health.bleeding` | 0 to 1; bleeding is the rate over 500 ml/min, 0 when not bleeding |
+| `health.dead`, `health.down_dies_in_s` | dead is health 0 without a record of being down and alive (`design/ballistics.md`, *Down, revive and die*: a world without the `incapacitation` block, a death while down, the document while editing); the clock is how long a character down and alive has before it bleeds out, whole seconds rounded up, `null` when it is stabilised or not down and alive. The built-in profile says "YOU ARE DOWN" with the clock (or that it is stabilised) for the one, "YOU ARE DEAD" for the other |
 | `heading_deg` | 0 to 360, north 0, clockwise |
 | `interact.prompt` | the prompt of the interactable the character would reach and face now, the one `interact` acts on: an `interactable`'s own, a lootable body's `loot_prompt`, an item on the ground's `pickup_prompt` (`design/inventory.md`); `null` when there is none |
 | `hit.marker_s` | seconds since a shot of this character hit something |

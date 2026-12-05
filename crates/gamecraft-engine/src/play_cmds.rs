@@ -324,22 +324,10 @@ fn characters(sim: &Sim) -> Vec<Value> {
             }
             // Only while its `health` has an `incapacitation` block that is on and it went
             // down: since when, who downed it, how long it has (null: stabilised), and when
-            // and of what it died.
-            if let Some(downed) = sim.downed(id)
-                && let Value::Object(fields) = &mut listed
-            {
-                fields.insert("down_since_tick".to_owned(), json!(downed.since_tick));
-                fields.insert("downed_by".to_owned(), json!(downed.who));
-                if let Some((tick, cause)) = downed.death {
-                    fields.insert(
-                        "died".to_owned(),
-                        json!({"tick": tick, "cause": cause.name()}),
-                    );
-                } else {
-                    fields.insert(
-                        "down_dies_in_s".to_owned(),
-                        json!(downed.dies_in_s(sim.tick())),
-                    );
+            // and of what it died ([`downed_fields`]).
+            if let Value::Object(fields) = &mut listed {
+                for (key, value) in downed_fields(sim, id).into_iter().flatten() {
+                    fields.insert(key.to_owned(), value);
                 }
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
@@ -1583,6 +1571,26 @@ fn listen(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     };
     sim.listen(at).map_err(failed)?;
     Ok(json!({ "at": at, "tick": sim.tick() }))
+}
+
+/// What `sim.state` and `gm.overview` list for a character whose `health` has an
+/// `incapacitation` block that is on and that went down: since when it is down, who downed
+/// it, and how long it has before it dies (null while it is stabilised, nothing of its wounds
+/// bleeding) or, once it died, when and of what (`design/ballistics.md`, *Down, revive and
+/// die*). `None` for a character with no such record (on its feet, or dead at once in a world
+/// without the block).
+pub(crate) fn downed_fields(sim: &Sim, id: EntityId) -> Option<Vec<(&'static str, Value)>> {
+    let downed = sim.downed(id)?;
+    let mut fields = vec![
+        ("down_since_tick", json!(downed.since_tick)),
+        ("downed_by", json!(downed.who)),
+    ];
+    if let Some((tick, cause)) = downed.death {
+        fields.push(("died", json!({"tick": tick, "cause": cause.name()})));
+    } else {
+        fields.push(("down_dies_in_s", json!(downed.dies_in_s(sim.tick()))));
+    }
+    Some(fields)
 }
 
 fn state_spec() -> CommandSpec {
