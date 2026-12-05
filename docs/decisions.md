@@ -105,6 +105,58 @@ Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodat
 - **An element's `name` tag names its entity** (at most 200 characters), so a player or an
   agent finds a road or a lake by name; no other tag is kept in the world.
 
+### 2026-12-05: A game's controls list names what the game uses: the pack unbinds the rest, and its menus' lists say `bound_only`
+
+The examples' polish, after the stills of Courier and Skyllop showed "Look left and right
+(pixels right)" in the controls of games with a fixed camera (`design/ui.md`, *Menus as data*).
+A pack can leave an action out of its controls list in two ways: by unbinding it in its
+`controls.json` (the layer replaces the engine's default with no binding) or by a menu's
+`bindings` item listing only the actions that have a binding (`bound_only: true`). Both are
+used, for different reasons:
+
+- **Unbinding is the truth of the game, not of the list.** An action a game has no use for is
+  not bound: the key does nothing, `input.actions` says so, and no menu shows it as something
+  to press. Listing only chosen actions while the key still works would be a lie. So Courier
+  unbinds the mouse look (its camera is fixed), the map actions (the pack has no sheet) and the
+  weapons, as Skyllop unbinds what a hopper does not do. Chosen over an item naming the
+  actions it shows (an `only` list): that would be a second list to keep in step with the
+  first, and the controls file already is the game's list.
+- **`bound_only` is for the "not bound" rows.** The engine's defaults bind some sixty actions;
+  a game that unbinds most of them would show most of its controls list as "not bound", which
+  tells a player nothing. A game's `bindings` items say `bound_only`, so the list is what the
+  game uses. The engine's own menus keep every action: a world of the engine uses most of
+  them, and a "not bound" row is where a player binds one from the menu.
+- The labels of the look axes lost their "(pixels right)": the units are the binding's, not
+  the player's (`action.look_x`, `action.look_y` in the engine's languages).
+- **Found on the way, and why the list lied in two games:** a controls file with one wrong
+  entry is refused as a whole (a warning of `project.open`, the defaults play). Skyllop's named
+  `move_back` and Stackfall's declared `move_right`, an engine action: in the window A and D
+  moved the hopper the wrong way and the mouse looked, Stackfall's arrow keys and Space did
+  nothing, while every test (which sends `sim.input`) stayed green. The packs are fixed, and
+  `apps/gamecraft-cli/tests/projects.rs` opens every example and fails when its controls file is
+  not used or a key its start screen names is not bound. The refusal stays whole (a half-used
+  file would bind the player's keys by accident); a game's keys are proven from its pack, not
+  from its scripts.
+
+The trade-off: with `bound_only` an action the game leaves unbound cannot be bound from that
+menu. That is the pack's choice to make: a player who wants a key the game does not use is
+editing the game, and `input.bind` and the user's controls layer are for that.
+
+### 2026-12-05: A menu's text wraps at the column's width, and a line that cannot fit is a problem of the picture
+
+Skyllop's start screen cut its longest rule after 64 characters ("... A fall costs a life
+to"): a text item was drawn as one line of at most 64 characters, and the column was wider
+than the line needed only below 100 %. Decided (`design/ui.md`, *One layout*): a text item is
+laid out by the renderer's fonts at its column's width and wraps at a word, over as many lines
+as it needs, whatever its length; a row is as tall as its lines. When the lines do not fit
+above the foot, the picture's `problems` say which menu, screen and item, how many lines it
+takes and how many pixels were left, and the items after it are not drawn: never a silent cut.
+Chosen over shrinking the text to fit (the engine never shrinks words: a player's text size
+is the player's) and over cutting with an ellipsis (a rule the player cannot read is a rule
+the game does not have). The example games' lines are written to fit one line at 150 % in a
+16:9 or a 16:10 window, and a test lays out every menu of the three games at 100 % and 150 %
+in both languages.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;

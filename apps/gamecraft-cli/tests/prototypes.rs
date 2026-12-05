@@ -304,8 +304,12 @@ fn courier_is_lost_by_standing_in_the_street_until_caught_three_times() {
 const COURIER_LOST_HASH: &str = "b6af6f420842bedd";
 
 /// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
-/// 6 s). A change means the simulation, the scripts or the example changed.
-const STACKFALL_HASH: &str = "55b18497a7b429ce";
+/// 6 s). A change means the simulation, the scripts or the example changed. Re-pinned
+/// 2026-12-05: the pack's actions `move_left` and `move_right` became `shift_left` and
+/// `shift_right` (`move_right` is an engine action, so the pack's controls file was refused
+/// and its keys did nothing in the window); the last input record names the actions, and
+/// their names are hashed while the record is there.
+const STACKFALL_HASH: &str = "4ca269daacebf04a";
 
 #[test]
 fn stackfall_world_is_what_its_build_script_builds() {

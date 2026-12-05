@@ -2645,7 +2645,7 @@ mod tests {
         let ids: Vec<&str> = language.rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["system", "en", "nl-BE"]);
         assert!(language.rows[2].chosen && !language.rows[0].chosen);
-        assert_eq!(language.rows[0].text, "The system's language");
+        assert_eq!(language.rows[0].text, "System");
         assert_eq!(
             language.rows[0].act,
             Some(json!({"op": "language", "lang": null}))

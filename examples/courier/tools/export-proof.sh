@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exports Courier as a Linux AppImage and proves the bundle plays: the AppImage's own command
-# line (`AppRun cli`) opens the game it carries, plays the playthrough and draws the three
+# line (`AppRun cli`) opens the game it carries, plays the playthrough and draws the seven
 # pictures over the control protocol, from the files in the bundle only. Run from the root of
 # the repository, on a build machine with a GPU and the release binaries built (the export
 # builds them unless `--no-build`; pass extra options in `EXPORT_OPTS`):
@@ -51,7 +51,7 @@ for line in log.read_text().splitlines():
         )
     elif "tick" in result and result["tick"] in (0, 16640, 17400):
         print(f"id {reply['id']}: tick {result['tick']}, hash {result.get('hash', '-')}")
-assert pictures == 3, f"{pictures} pictures"
+assert pictures == 7, f"{pictures} pictures"
 assert bad == 0, f"{bad} refused requests"
 PY
 echo "won: $(grep -c '"status":"done"' proof/shots.log) done statuses in the log"

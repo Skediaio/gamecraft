@@ -3133,7 +3133,8 @@ impl WorldRenderer {
     /// The menu to draw over every live frame and picture from now on, or `None` for none
     /// (`docs/design/ui.md`): what it shows comes from the engine and the host (`ui.state`),
     /// laid out by [`crate::menu`] in the place of the HUD's widgets (its screen effects stay
-    /// under it). A window hands the pointer's place for the rows to light.
+    /// under it). A window hands the pointer's place for the rows to light. A picture says in
+    /// its `problems` what the layout could not draw of it (a line that does not fit).
     pub fn set_menu(&mut self, frame: Option<crate::menu::MenuFrame>) {
         self.menu = frame;
     }
@@ -3263,15 +3264,16 @@ impl WorldRenderer {
         let theme = self.theme;
         let texts = self.texts.clone();
         if let Some(menu) = self.menu.clone() {
+            let mut problems = Vec::new();
             let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
-                crate::menu::paint(
+                problems = crate::menu::paint(
                     painter,
                     &menu,
                     [width.max(1) as f32, height.max(1) as f32],
                     &theme,
                 );
             });
-            return Some((built, Vec::new()));
+            return Some((built, problems));
         }
         if let Some(screen) = self.inventory.clone() {
             let found = self.ui_images(screen.images());

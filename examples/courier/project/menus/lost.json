@@ -1,0 +1,81 @@
+{
+  "gamecraft_menu": 1,
+  "id": "lost",
+  "pause": true,
+  "opens": {
+    "all": [
+      {
+        "var": "result",
+        "op": "==",
+        "value": 3
+      },
+      {
+        "var": "run_left_s",
+        "op": ">",
+        "value": 0
+      }
+    ]
+  },
+  "screens": [
+    {
+      "id": "lost",
+      "title": {
+        "key": "courier.lost_title"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "why",
+              "text": {
+                "key": "courier.lost_why"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "score",
+              "text": {
+                "key": "courier.over_score",
+                "args": {
+                  "score": {
+                    "bind": "var.score"
+                  },
+                  "delivered": {
+                    "bind": "var.delivered"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "button",
+              "id": "again",
+              "text": {
+                "key": "courier.again"
+              },
+              "act": {
+                "op": "restart"
+              },
+              "space": 1
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": false,
+        "items": [
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
