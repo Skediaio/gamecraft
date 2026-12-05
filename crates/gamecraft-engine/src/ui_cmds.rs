@@ -29,6 +29,7 @@ use gamecraft_project::inventory_ui::{
     ScreenView, Scroll, SlotView,
 };
 use gamecraft_project::locale::Translate;
+use gamecraft_project::menu::ActionRow;
 use gamecraft_sim::{DT, Event, EventKind};
 use gamecraft_world::inventory::NESTING_MAX;
 use gamecraft_world::{Entity, EntityId, MassNotes, World};
@@ -778,7 +779,12 @@ fn plan(
 
 /// `ui.state`'s answer.
 fn state_json(session: &Session) -> Value {
-    let mut out = screen_json(session);
+    state_json_with(session, None)
+}
+
+/// `ui.state`'s answer with the controls' rows a host owns ([`Session::ui_state_json`]).
+fn state_json_with(session: &Session, actions: Option<&[ActionRow]>) -> Value {
+    let mut out = screen_json(session, actions);
     if let (Value::Object(screen), Value::Object(locale)) = (&mut out, session.ui_texts()) {
         for (key, value) in locale {
             // The pause menu's settings are the richer view (the languages, the choices).
@@ -792,9 +798,9 @@ fn state_json(session: &Session) -> Value {
 }
 
 /// The open screen, before the language's part is added.
-fn screen_json(session: &Session) -> Value {
+fn screen_json(session: &Session, actions: Option<&[ActionRow]>) -> Value {
     if session.menu_open() {
-        return session.menu_json(None);
+        return session.menu_json(actions);
     }
     let layout = session.ui.layout.is_some();
     match session.ui.open.as_ref() {
@@ -1007,6 +1013,14 @@ fn state_spec() -> CommandSpec {
 
 fn state(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
     Ok(state_json(session))
+}
+
+impl Session {
+    /// `ui.state`'s answer for a menu with the controls' rows a host owns (`actions`); what
+    /// the engine answers when they are left out.
+    pub fn ui_state_json(&self, actions: Option<&[ActionRow]>) -> Value {
+        state_json_with(self, actions)
+    }
 }
 
 fn act_spec() -> CommandSpec {

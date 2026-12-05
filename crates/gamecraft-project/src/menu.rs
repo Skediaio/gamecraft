@@ -615,7 +615,7 @@ impl Menu {
             value: None,
             space: item.space,
             rows: Vec::new(),
-            max_rows: usize::MAX,
+            max_rows: MAX_LIST_ROWS,
             min_rows: 1,
             act: None,
         };
