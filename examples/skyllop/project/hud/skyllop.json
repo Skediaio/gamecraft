@@ -169,12 +169,17 @@
       "anchor": "top",
       "offset": [
         0.0,
-        0.13
+        0.2
       ],
       "size": 0.03,
       "lines": 3,
       "fade_s": 0.5,
-      "backing": true
+      "backing": [
+        0.08,
+        0.1,
+        0.16,
+        0.55
+      ]
     }
   ]
 }

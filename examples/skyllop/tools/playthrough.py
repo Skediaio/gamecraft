@@ -20,14 +20,13 @@ compared with it tick by tick.
 import argparse
 import json
 import os
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, HERE)
 import generate as G  # noqa: E402
-from cli import Cli  # noqa: E402
+from cli import Cli, build  # noqa: E402
 
 DT = 1.0 / 60.0
 SPEED = G.PLAYER["walk_speed_mps"]
@@ -475,7 +474,7 @@ def main():
                     help="do not build the CLI in this checkout first")
     args = ap.parse_args()
     if not args.no_build:
-        subprocess.run(["cargo", "build", "-q", "-p", "gamecraft-cli"], cwd=ROOT, check=True)
+        build(ROOT)
     cli = Cli(ROOT, cli=args.cli, file_=args.world)
     try:
         cli.ask("sim.start")

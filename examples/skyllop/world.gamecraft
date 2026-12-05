@@ -186,7 +186,7 @@
       ]
     }
   ],
-  "next_entity_id": 109,
+  "next_entity_id": 89,
   "derived_children": true,
   "entities": [
     {
@@ -278,7 +278,7 @@
       "name": "Slab 1 keel",
       "position": [
         5.0,
-        -3.64,
+        -1.84,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -288,14 +288,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            4.32,
-            2.6,
-            4.32
+            3.6,
+            1.8,
+            3.6
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -362,7 +362,7 @@
       "name": "Slab 2 keel",
       "position": [
         16.25,
-        -3.64,
+        -1.84,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -372,14 +372,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            3.96,
-            2.6,
-            3.96
+            3.3,
+            1.8,
+            3.3
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -446,7 +446,7 @@
       "name": "Slab 3 keel",
       "position": [
         24.75,
-        -2.44,
+        -0.64,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -456,14 +456,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            3.24,
-            2.6,
-            3.24
+            2.7,
+            1.8,
+            2.7
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -530,7 +530,7 @@
       "name": "Slab 4 keel",
       "position": [
         37.0,
-        -2.44,
+        -0.64,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -540,14 +540,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            4.32,
-            2.6,
-            4.32
+            3.6,
+            1.8,
+            3.6
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -614,7 +614,7 @@
       "name": "Slab 5 keel",
       "position": [
         59.25,
-        0.36,
+        2.16,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -624,14 +624,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            5.4,
-            2.6,
-            5.4
+            4.5,
+            1.8,
+            4.5
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -698,7 +698,7 @@
       "name": "Slab 6 keel",
       "position": [
         68.25,
-        1.56,
+        3.36,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -708,14 +708,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            2.52,
-            2.6,
-            2.52
+            2.1,
+            1.8,
+            2.1
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -782,7 +782,7 @@
       "name": "Slab 7 keel",
       "position": [
         75.25,
-        2.76,
+        4.56,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -792,14 +792,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            2.52,
-            2.6,
-            2.52
+            2.1,
+            1.8,
+            2.1
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -866,7 +866,7 @@
       "name": "Slab 8 keel",
       "position": [
         82.75,
-        3.96,
+        5.76,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -876,14 +876,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            3.24,
-            2.6,
-            3.24
+            2.7,
+            1.8,
+            2.7
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -950,7 +950,7 @@
       "name": "Slab 9 keel",
       "position": [
         111.0,
-        3.96,
+        5.76,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -960,14 +960,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            4.32,
-            2.6,
-            4.32
+            3.6,
+            1.8,
+            3.6
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -1034,7 +1034,7 @@
       "name": "Slab 10 keel",
       "position": [
         121.45,
-        5.16,
+        6.96,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -1044,14 +1044,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
+            1.5,
             1.8,
-            2.6,
-            1.8
+            1.5
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -1118,7 +1118,7 @@
       "name": "Slab 11 keel",
       "position": [
         127.7,
-        6.36,
+        8.16,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -1128,14 +1128,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            2.16,
-            2.6,
-            2.16
+            1.8,
+            1.8,
+            1.8
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -1202,7 +1202,7 @@
       "name": "Slab 12 keel",
       "position": [
         134.2,
-        5.36,
+        7.16,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -1212,14 +1212,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            2.88,
-            2.6,
-            2.88
+            2.4,
+            1.8,
+            2.4
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -1286,7 +1286,7 @@
       "name": "Slab 13 keel",
       "position": [
         146.2,
-        5.36,
+        7.16,
         0.0
       ],
       "rotation_y_deg": 0.0,
@@ -1296,14 +1296,14 @@
           "type": "shape",
           "kind": "cylinder",
           "size": [
-            8.64,
-            2.6,
-            8.64
+            7.2,
+            1.8,
+            7.2
           ],
           "color": [
-            0.0908,
-            0.0513,
-            0.0423
+            0.1559,
+            0.1022,
+            0.0844
           ],
           "solid": false
         }
@@ -1828,566 +1828,6 @@
     },
     {
       "id": 79,
-      "name": "Rock 1",
-      "position": [
-        -30.0,
-        -19.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            14.0,
-            5.0,
-            10.0
-          ],
-          "color": [
-            0.2961,
-            0.117,
-            0.2122
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 80,
-      "name": "Rock 1 cap",
-      "position": [
-        -30.0,
-        -14.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            14.0,
-            0.3,
-            10.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 81,
-      "name": "Rock 2",
-      "position": [
-        18.0,
-        18.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            22.0,
-            8.0,
-            14.0
-          ],
-          "color": [
-            0.0908,
-            0.0513,
-            0.0423
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 82,
-      "name": "Rock 2 cap",
-      "position": [
-        18.0,
-        26.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            22.0,
-            0.3,
-            14.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 83,
-      "name": "Rock 3",
-      "position": [
-        60.0,
-        -12.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            10.0,
-            4.0,
-            8.0
-          ],
-          "color": [
-            0.2961,
-            0.117,
-            0.2122
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 84,
-      "name": "Rock 3 cap",
-      "position": [
-        60.0,
-        -8.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            10.0,
-            0.3,
-            8.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 85,
-      "name": "Rock 4",
-      "position": [
-        84.0,
-        20.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            30.0,
-            10.0,
-            20.0
-          ],
-          "color": [
-            0.0908,
-            0.0513,
-            0.0423
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 86,
-      "name": "Rock 4 cap",
-      "position": [
-        84.0,
-        30.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            30.0,
-            0.3,
-            20.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 87,
-      "name": "Rock 5",
-      "position": [
-        118.0,
-        -7.5,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            9.0,
-            3.5,
-            7.0
-          ],
-          "color": [
-            0.2961,
-            0.117,
-            0.2122
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 88,
-      "name": "Rock 5 cap",
-      "position": [
-        118.0,
-        -4.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            9.0,
-            0.3,
-            7.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 89,
-      "name": "Rock 6",
-      "position": [
-        150.0,
-        13.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            26.0,
-            9.0,
-            16.0
-          ],
-          "color": [
-            0.0908,
-            0.0513,
-            0.0423
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 90,
-      "name": "Rock 6 cap",
-      "position": [
-        150.0,
-        22.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            26.0,
-            0.3,
-            16.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 91,
-      "name": "Rock 7",
-      "position": [
-        185.0,
-        -16.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            16.0,
-            6.0,
-            10.0
-          ],
-          "color": [
-            0.2961,
-            0.117,
-            0.2122
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 92,
-      "name": "Rock 7 cap",
-      "position": [
-        185.0,
-        -10.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            16.0,
-            0.3,
-            10.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 93,
-      "name": "Rock 8",
-      "position": [
-        40.0,
-        20.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            60.0,
-            20.0,
-            40.0
-          ],
-          "color": [
-            0.0908,
-            0.0513,
-            0.0423
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 94,
-      "name": "Rock 8 cap",
-      "position": [
-        40.0,
-        40.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            60.0,
-            0.3,
-            40.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 95,
-      "name": "Rock 9",
-      "position": [
-        -60.0,
-        -36.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            50.0,
-            16.0,
-            30.0
-          ],
-          "color": [
-            0.2961,
-            0.117,
-            0.2122
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 96,
-      "name": "Rock 9 cap",
-      "position": [
-        -60.0,
-        -20.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            50.0,
-            0.3,
-            30.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 97,
-      "name": "Rock 10",
-      "position": [
-        100.0,
-        20.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            80.0,
-            24.0,
-            50.0
-          ],
-          "color": [
-            0.0908,
-            0.0513,
-            0.0423
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 98,
-      "name": "Rock 10 cap",
-      "position": [
-        100.0,
-        44.0,
-        0.0
-      ],
-      "rotation_y_deg": 0.0,
-      "scale": 1.0,
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            80.0,
-            0.3,
-            50.0
-          ],
-          "color": [
-            0.8879,
-            0.7913,
-            0.552
-          ],
-          "solid": false
-        }
-      ]
-    },
-    {
-      "id": 99,
       "name": "Pebble 1",
       "position": [
         14.0,
@@ -2415,7 +1855,7 @@
       ]
     },
     {
-      "id": 100,
+      "id": 80,
       "name": "Pebble 2",
       "position": [
         29.0,
@@ -2443,7 +1883,7 @@
       ]
     },
     {
-      "id": 101,
+      "id": 81,
       "name": "Pebble 3",
       "position": [
         44.0,
@@ -2471,7 +1911,7 @@
       ]
     },
     {
-      "id": 102,
+      "id": 82,
       "name": "Pebble 4",
       "position": [
         58.0,
@@ -2499,7 +1939,7 @@
       ]
     },
     {
-      "id": 103,
+      "id": 83,
       "name": "Pebble 5",
       "position": [
         72.0,
@@ -2527,7 +1967,7 @@
       ]
     },
     {
-      "id": 104,
+      "id": 84,
       "name": "Pebble 6",
       "position": [
         90.0,
@@ -2555,7 +1995,7 @@
       ]
     },
     {
-      "id": 105,
+      "id": 85,
       "name": "Pebble 7",
       "position": [
         104.0,
@@ -2583,7 +2023,7 @@
       ]
     },
     {
-      "id": 106,
+      "id": 86,
       "name": "Pebble 8",
       "position": [
         125.0,
@@ -2611,7 +2051,7 @@
       ]
     },
     {
-      "id": 107,
+      "id": 87,
       "name": "Pebble 9",
       "position": [
         140.0,
@@ -2639,7 +2079,7 @@
       ]
     },
     {
-      "id": 108,
+      "id": 88,
       "name": "Pebble 10",
       "position": [
         160.0,
@@ -3620,7 +3060,7 @@
         "event": "var",
         "name": "hurt"
       },
-      "source": "if variable(\"hurt\") == 1 {\n  emit(\"var.set\", #{name: \"hurt\", value: 0});\n  let lives = whole(variable(\"lives\")) - 1;\n  emit(\"var.set\", #{name: \"lives\", value: lives});\n  emit(\"sound.emit\", #{entity: \"Player\", level_db: 96.0, event: \"skyllop.hurt\"});\n  if lives <= 0 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 1});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else {\n    let at = position(\"Start pad\");\n    if variable(\"checkpoint\") == 1 { at = position(\"Checkpoint pad\"); }\n    emit(\"entity.set\", #{id: \"Player\", position: [at[0], at[1] + 0.02, at[2]]});\n    emit(\"message.show\", #{text: #{key: \"skyllop.msg_back\", args: #{value: lives}}, seconds: 2.5, role: \"warning\"});\n  }\n}"
+      "source": "if variable(\"hurt\") == 1 {\n  emit(\"var.set\", #{name: \"hurt\", value: 0});\n  let lives = whole(variable(\"lives\")) - 1;\n  emit(\"var.set\", #{name: \"lives\", value: lives});\n  emit(\"sound.emit\", #{entity: \"Player\", level_db: 96.0, event: \"skyllop.hurt\"});\n  let at = position(\"Start pad\");\n  if variable(\"checkpoint\") == 1 { at = position(\"Checkpoint pad\"); }\n  emit(\"entity.set\", #{id: \"Player\", position: [at[0], at[1] + 0.02, at[2]]});\n  if lives <= 0 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 1});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else {\n    emit(\"message.show\", #{text: #{key: \"skyllop.msg_back\", args: #{value: lives}}, seconds: 2.5, role: \"warning\"});\n  }\n}"
     },
     {
       "id": "phases",

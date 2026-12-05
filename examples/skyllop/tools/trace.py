@@ -17,7 +17,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, HERE)
-from cli import Cli  # noqa: E402
+from cli import Cli, build  # noqa: E402
 
 
 def state(cli):
@@ -49,6 +49,8 @@ def main():
     ap.add_argument("--cli", default="target/debug/gamecraft-cli")
     args = ap.parse_args()
     file_ = args.file if os.path.isabs(args.file) else os.path.relpath(args.file, ROOT)
+    if args.cli == "target/debug/gamecraft-cli":
+        build(ROOT)
     cli = Cli(ROOT, cli=args.cli, file_=file_)
     try:
         cli.ask("sim.start")

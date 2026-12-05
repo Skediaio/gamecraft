@@ -40,7 +40,7 @@ TERRACOTTA = rgb("cc7554")
 PLUM = rgb("94607f")
 TEAL = rgb("4a9a94")
 SAND = rgb("e0b36a")
-KEEL = rgb("55403a")
+KEEL = rgb("6e5a52")
 CORAL = rgb("d93a2c")
 CHARCOAL = rgb("2b2730")
 GOLD = rgb("ffc23d")
@@ -132,8 +132,8 @@ def r3(v):
     return round(float(v), 3)
 
 
-def box(name, x0, x1, y0, y1, depth, colour, solid=True, visible=True):
-    """An axis-aligned box by its extents in x and y, centred on z = 0."""
+def box(name, x0, x1, y0, y1, depth, colour, solid=True, visible=True, z=0.0):
+    """An axis-aligned box by its extents in x and y, `depth` deep, centred on z = `z`."""
     comp = {"type": "shape", "kind": "box",
             "size": r3([x1 - x0, y1 - y0, depth]),
             "color": colour}
@@ -142,7 +142,7 @@ def box(name, x0, x1, y0, y1, depth, colour, solid=True, visible=True):
     if not visible:
         comp["visible"] = False
     return ["entity.add", {"name": name,
-                           "position": r3([(x0 + x1) / 2, y0, 0.0]),
+                           "position": r3([(x0 + x1) / 2, y0, z]),
                            "components": [comp]}]
 
 
@@ -152,11 +152,15 @@ def slab(index, x0, x1, top, depth, colour):
         box(f"Slab {index} base", x0, x1, top - CAP - BASE, top - CAP, depth, colour),
         box(f"Slab {index} cap", x0, x1, top - CAP, top, depth, CREAM),
     ]
-    radius = min(x1 - x0, depth) * 0.36
+    # A round bottom of rock under the base, a little narrower than the slab on all sides,
+    # so the base overhangs it: the look of a floating island.
+    belly = 1.8
+    radius = min((x1 - x0) * 0.3, depth * 0.3)
     out.append(["entity.add", {"name": f"Slab {index} keel",
-                               "position": r3([(x0 + x1) / 2, top - CAP - BASE - 2.6, 0.0]),
+                               "position": r3([(x0 + x1) / 2, top - CAP - BASE - belly / 2 + 0.1,
+                                               0.0]),
                                "components": [{"type": "shape", "kind": "cylinder",
-                                               "size": r3([2 * radius, 2.6, 2 * radius]),
+                                               "size": r3([2 * radius, belly, 2 * radius]),
                                                "color": KEEL, "solid": False}]}])
     return out
 
@@ -289,18 +293,8 @@ def world_commands():
                                                "size": [2.0, 0.06, 2.0], "color": TEAL,
                                                "solid": False}]}])
 
-    # Distant rocks for parallax, none of them solid.
-    rocks = [
-        (-30.0, -14.0, -48.0, 14.0, 5.0, 10.0), (18.0, 26.0, -70.0, 22.0, 8.0, 14.0),
-        (60.0, -8.0, -60.0, 10.0, 4.0, 8.0), (84.0, 30.0, -95.0, 30.0, 10.0, 20.0),
-        (118.0, -4.0, -55.0, 9.0, 3.5, 7.0), (150.0, 22.0, -80.0, 26.0, 9.0, 16.0),
-        (185.0, -10.0, -60.0, 16.0, 6.0, 10.0), (40.0, 40.0, -130.0, 60.0, 20.0, 40.0),
-        (-60.0, -20.0, -110.0, 50.0, 16.0, 30.0), (100.0, 44.0, -150.0, 80.0, 24.0, 50.0),
-    ]
-    for i, (x, y, z, w, h, d) in enumerate(rocks, start=1):
-        out.append(box(f"Rock {i}", x - w / 2, x + w / 2, y - h, y, d, PLUM if i % 2 else KEEL,
-                       solid=False))
-        out.append(box(f"Rock {i} cap", x - w / 2, x + w / 2, y, y + 0.3, d, CREAM, solid=False))
+    # No other big shapes in the picture: anything slab-like that cannot be stood on
+    # misleads (tried and looked at, 2026-12-05). Only small pebbles give the parallax.
     # Pebbles drifting near the course.
     pebbles = [(14.0, -6.0, 7.0, 1.2), (29.0, 8.0, -9.0, 1.6), (44.0, 10.0, 9.0, 1.0),
                (58.0, -3.0, -10.0, 1.4), (72.0, 12.0, 8.0, 1.1), (90.0, 2.0, -12.0, 2.0),
@@ -476,13 +470,13 @@ if variable("hurt") == 1 {
   let lives = whole(variable("lives")) - 1;
   emit("var.set", #{name: "lives", value: lives});
   emit("sound.emit", #{entity: "Player", level_db: 96.0, event: "skyllop.hurt"});
+  let at = position("Start pad");
+  if variable("checkpoint") == 1 { at = position("Checkpoint pad"); }
+  emit("entity.set", #{id: "Player", position: [at[0], at[1] + 0.02, at[2]]});
   if lives <= 0 {
     emit("var.set", #{name: "over_reason", value: 1});
     emit("var.set", #{name: "phase", value: 2});
   } else {
-    let at = position("Start pad");
-    if variable("checkpoint") == 1 { at = position("Checkpoint pad"); }
-    emit("entity.set", #{id: "Player", position: [at[0], at[1] + 0.02, at[2]]});
     emit("message.show", #{text: #{key: "skyllop.msg_back", args: #{value: lives}}, seconds: 2.5, role: "warning"});
   }
 }''')
@@ -624,8 +618,8 @@ def project_files():
                  {"all": [playing, {"bind": "var.tokens", "op": "<", "value": TOKENS_NEEDED}]}),
             text("bottom", [0.0, -0.06], 0.03, "var.tokens", {"key": "skyllop.hud_go"},
                  {"all": [playing, {"bind": "var.tokens", "op": ">=", "value": TOKENS_NEEDED}]}),
-            {"kind": "notices", "anchor": "top", "offset": [0.0, 0.13], "size": 0.03,
-             "lines": 3, "fade_s": 0.5, "backing": True},
+            {"kind": "notices", "anchor": "top", "offset": [0.0, 0.2], "size": 0.03,
+             "lines": 3, "fade_s": 0.5, "backing": [0.08, 0.1, 0.16, 0.55]},
         ],
     }
 
@@ -642,8 +636,9 @@ def project_files():
                 {"kind": "text", "id": "rules2", "text": {"key": "skyllop.rules2"}},
                 {"kind": "text", "id": "rules3", "text": {"key": "skyllop.rules3"}},
                 {"kind": "text", "id": "rules4", "text": {"key": "skyllop.rules4"}},
-                {"kind": "text", "id": "keys", "text": {"key": "skyllop.keys"}},
-                {"kind": "button", "id": "play", "text": {"key": "menu.play"},
+                {"kind": "text", "id": "keys1", "text": {"key": "skyllop.keys1"}},
+                {"kind": "text", "id": "keys2", "text": {"key": "skyllop.keys2"}},
+                {"kind": "button", "id": "play", "text": {"key": "menu.play"}, "space": 1,
                  "act": {"op": "command", "command": "var.set",
                          "params": {"name": "phase", "value": 1}}},
                 {"kind": "button", "id": "settings", "text": {"key": "menu.settings"},
@@ -723,7 +718,8 @@ def project_files():
         "skyllop.rules2": "Gather tokens: the beacon lights at 8 of the 12.",
         "skyllop.rules3": "Red bars sweep two slabs: jump over them. A fall costs a life too.",
         "skyllop.rules4": "Three lives, one checkpoint halfway, 2:30 on the clock.",
-        "skyllop.keys": "D or right: run east   A or left: run west   Space: jump (hold for higher)   Esc: pause",
+        "skyllop.keys1": "D or right: run east.  A or left: run west.",
+        "skyllop.keys2": "Space: jump; hold it for a higher jump.  Esc: pause.",
         "skyllop.again": "Play again",
         "skyllop.won": "The beacon is reached",
         "skyllop.won_score": "Score {score}: {tokens} tokens and the time left",
@@ -750,7 +746,8 @@ def project_files():
         "skyllop.rules2": "Verzamel penningen: de baken licht op bij 8 van de 12.",
         "skyllop.rules3": "Rode balken vegen twee platen af: spring erover. Een val kost ook een leven.",
         "skyllop.rules4": "Drie levens, één checkpoint op het halve pad, 2:30 op de klok.",
-        "skyllop.keys": "D of rechts: naar het oosten   A of links: naar het westen   Spatie: springen (inhouden voor hoger)   Esc: pauze",
+        "skyllop.keys1": "D of rechts: naar het oosten.  A of links: naar het westen.",
+        "skyllop.keys2": "Spatie: springen; inhouden voor een hogere sprong.  Esc: pauze.",
         "skyllop.again": "Opnieuw spelen",
         "skyllop.won": "De baken is bereikt",
         "skyllop.won_score": "Score {score}: {tokens} penningen en de resterende tijd",
@@ -792,11 +789,15 @@ def write_json(path, value):
 
 def main():
     write_json(os.path.join(PACK, "build.json"), world_commands())
-    # Losing: run east and never jump, three times over the first gap.
+    # Losing: run east and never jump, three times over the first gap (the third fall ends
+    # the game at 5.8 s and brings the hopper back to the pad), then stop running: the
+    # hopper stands on the pad as the game-over screen leaves it.
     write_json(os.path.join(PACK, "lose.json"), [
         ["var.set", {"name": "phase", "value": 1}],
         ["sim.input", {"entity": "Player", "yaw_deg": -90.0, "forward": 1.0}],
-        ["sim.step", {"ticks": 30 * TICK_HZ}],
+        ["sim.step", {"ticks": 360}],
+        ["sim.input", {"entity": "Player", "forward": 0.0}],
+        ["sim.step", {"ticks": 90}],
     ])
     # Losing: stand still until the clock runs out.
     write_json(os.path.join(PACK, "lose-time.json"), [

@@ -47,9 +47,16 @@
             },
             {
               "kind": "text",
-              "id": "keys",
+              "id": "keys1",
               "text": {
-                "key": "skyllop.keys"
+                "key": "skyllop.keys1"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys2",
+              "text": {
+                "key": "skyllop.keys2"
               }
             },
             {
@@ -58,6 +65,7 @@
               "text": {
                 "key": "menu.play"
               },
+              "space": 1,
               "act": {
                 "op": "command",
                 "command": "var.set",

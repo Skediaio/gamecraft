@@ -982,7 +982,7 @@
     },
     {
       "id": "respawn",
-      "source": "if variable(\"hurt\") == 1 {\n  emit(\"var.set\", #{name: \"hurt\", value: 0});\n  let lives = whole(variable(\"lives\")) - 1;\n  emit(\"var.set\", #{name: \"lives\", value: lives});\n  emit(\"sound.emit\", #{entity: \"Player\", level_db: 96.0, event: \"skyllop.hurt\"});\n  if lives <= 0 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 1});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else {\n    let at = position(\"Start pad\");\n    if variable(\"checkpoint\") == 1 { at = position(\"Checkpoint pad\"); }\n    emit(\"entity.set\", #{id: \"Player\", position: [at[0], at[1] + 0.02, at[2]]});\n    emit(\"message.show\", #{text: #{key: \"skyllop.msg_back\", args: #{value: lives}}, seconds: 2.5, role: \"warning\"});\n  }\n}",
+      "source": "if variable(\"hurt\") == 1 {\n  emit(\"var.set\", #{name: \"hurt\", value: 0});\n  let lives = whole(variable(\"lives\")) - 1;\n  emit(\"var.set\", #{name: \"lives\", value: lives});\n  emit(\"sound.emit\", #{entity: \"Player\", level_db: 96.0, event: \"skyllop.hurt\"});\n  let at = position(\"Start pad\");\n  if variable(\"checkpoint\") == 1 { at = position(\"Checkpoint pad\"); }\n  emit(\"entity.set\", #{id: \"Player\", position: [at[0], at[1] + 0.02, at[2]]});\n  if lives <= 0 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 1});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else {\n    emit(\"message.show\", #{text: #{key: \"skyllop.msg_back\", args: #{value: lives}}, seconds: 2.5, role: \"warning\"});\n  }\n}",
       "when": {
         "event": "var",
         "name": "hurt"
