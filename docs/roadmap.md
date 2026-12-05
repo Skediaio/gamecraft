@@ -302,8 +302,8 @@ Worlds of real size, made of reusable parts, by anyone.
 - The first pack, "nature": terrain materials, skies and props from VisionCraft's asset library,
   and the plant species moved out of the engine. Not built yet.
 - A second example game, a small puzzle of GameCraft's own design that loads no pack: the guard
-  that the engine assumes no genre. Not built yet: *Stackfall* (*Versatile engine*) is that
-  puzzle.
+  that the engine assumes no genre: *Stackfall* (*Versatile engine*), done 2026-12-05
+  (`examples/stackfall`).
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
 a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
@@ -1647,6 +1647,7 @@ top-down arcade game, a racer on the vehicles, a short platformer).
 1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
+   **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
    thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
    (`examples/tumble`).
