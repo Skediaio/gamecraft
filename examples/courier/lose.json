@@ -33,7 +33,7 @@
    "entity": "Player",
    "face": [
     -16.2,
-    -16.0
+    -14.5
    ],
    "forward": 1,
    "run": false,
@@ -45,7 +45,7 @@
  [
   "sim.step",
   {
-   "ticks": 204
+   "ticks": 182
   }
  ],
  [
@@ -59,7 +59,1283 @@
  [
   "sim.step",
   {
-   "ticks": 10200
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "face": [
+    -16.2,
+    -14.5
+   ],
+   "forward": 1,
+   "run": false,
+   "pace": 1.0,
+   "stance": "stand",
+   "interact": false
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "face": [
+    -16.2,
+    -14.5
+   ],
+   "forward": 1,
+   "run": false,
+   "pace": 1.0,
+   "stance": "stand",
+   "interact": false
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
+  }
+ ],
+ [
+  "sim.input",
+  {
+   "entity": "Player",
+   "forward": 0,
+   "right": 0
+  }
+ ],
+ [
+  "sim.step",
+  {
+   "ticks": 60
   }
  ]
 ]

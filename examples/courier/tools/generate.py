@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Generates the town of Courier from a seed, as engine commands only.
 
-Writes `build.json` (the `gamecraft-cli run` script that builds the world from nothing),
-`playthrough.json` (the `gamecraft-cli play` script of a courier who delivers every parcel and
-wins) and `lose.json` (a courier who walks into the watch three times and loses) next to this
-tool's parent directory. Standard library only.
+Writes `build.json` (the `gamecraft-cli run` script that builds the world from nothing) and
+`lose.json` (the `gamecraft-cli play` script of a courier who walks into the watch three times
+and loses) next to this tool's parent directory. The winning `playthrough.json` is searched
+against the engine's patrol timetable by `tools/plan_search.py`. Standard library only.
 
     python3 tools/generate.py [--seed 5]
 
@@ -48,10 +48,16 @@ INNER_X = STREET_X + STREET_W / 2      # 16.5: where the side blocks begin
 CORE_X = STREET_X - STREET_W / 2        # 11.5: where the centre blocks end
 INNER_Z = MAIN_Z + STREET_W / 2        # 2.5: where the main street's blocks begin
 
-RUN_S = 180.0          # the shift lasts three minutes
-PARCEL_S = 45.0        # a parcel must be at its door within this many seconds of its pick-up
+RUN_S = 360.0          # the shift lasts six minutes
+PARCEL_S = 75.0        # a parcel must be at its door within this many seconds of its pick-up
 LIVES = 3
 PARCEL_COUNT = 6
+# What the watch hears of a parcel (design/sound.md: a level is heard to twice the distance
+# for every 6 dB over the threshold of 40 dB): picking one up is a rustle of 50 dB, heard
+# within 3 m; the knock of a delivery is 56 dB, within 7 m, so a patrol at the door comes
+# looking. The whistle of a catch (90 dB) is heard all over town.
+PICK_DB = 50
+DROP_DB = 56
 
 # Colours.
 STONE = [0.52, 0.49, 0.44]
@@ -69,30 +75,34 @@ HOUSE_COLORS = [
     [0.76, 0.60, 0.50], [0.60, 0.64, 0.50], [0.86, 0.70, 0.60], [0.55, 0.42, 0.36],
 ]
 
-WALK = 3.2             # the courier's walking speed
+WALK = 3.6             # the courier's walking speed
 CROUCH_SHARE = 0.6     # a crouched character walks at this share of its walking speed
-RUN = 5.2              # its running speed
+RUN = 5.6              # its running speed
 TICK_HZ = 60
 
 # The pick-up points: a courtyard each. (x, z)
-DEPOT = (-27.0, -16.0)
-MARKET = (27.0, 16.0)
+DEPOT = (-27.0, -14.5)
+MARKET = (27.0, 14.5)
 WELL = (-27.0, 16.0)
 PICKUPS = {"depot": DEPOT, "market": MARKET, "well": WELL}
+
+WATCH_WALK = 1.5       # a patrol's walking speed (the courier walks 3.6, so it outwalks the watch)
+WATCH_RUN = 4.6
+VIEW_M = 9.0           # how far a patrol sees
 
 # The patrols: a name and a route of ground points.
 PATROLS = [
     # The watch: five patrols, each on its own beat. Where each one is when the shift starts
     # (the first point of its route) leaves the depot's neighbourhood quiet for the first
     # parcel: the west patrol starts at the south end of its street, the mill and inn patrols
-    # at the main street's corners, walking away from them.
+    # at the main street's corners, walking away from them. The mill and inn patrols go out
+    # along a street and back, and their way back to the first point is the same street, so a
+    # patrol never leaves the streets.
     ("Patrol West", [(-STREET_X, 26.0), (-STREET_X, -26.0)]),
     ("Patrol East", [(STREET_X, 26.0), (STREET_X, -26.0)]),
     ("Patrol Main", [(36.0, MAIN_Z), (-36.0, MAIN_Z)]),
-    # The last two go out along a street and back, and their way back to the first point is
-    # the same street, so a patrol never leaves the streets.
     ("Patrol Mill", [(-STREET_X, MAIN_Z), (-STREET_X, 26.0), (-STREET_X, MAIN_Z), (-36.0, MAIN_Z)]),
-    ("Patrol Inn", [(STREET_X, MAIN_Z), (STREET_X, -26.0), (STREET_X, MAIN_Z), (36.0, MAIN_Z)]),
+    ("Patrol Inn", [(STREET_X, MAIN_Z), (36.0, MAIN_Z)]),
 ]
 
 
@@ -355,11 +365,11 @@ def build(seed):
     for name, route in PATROLS:
         add(cmd("entity.add", {"name": name, "position": [route[0][0], 0.0, route[0][1]],
                                "components": [
-                                   {"type": "character", "walk_speed_mps": 1.7, "run_speed_mps": 4.6},
+                                   {"type": "character", "walk_speed_mps": WATCH_WALK, "run_speed_mps": WATCH_RUN},
                                    {"type": "shape", "kind": "cylinder", "size": [1.4, 0.06, 1.4],
                                     "color": WATCH_DISC, "solid": False},
                                    {"type": "behaviour", "mode": "patrol", "route": route,
-                                    "team": "watch", "path": "nav", "view_range_m": 10.0,
+                                    "team": "watch", "path": "nav", "view_range_m": VIEW_M,
                                     "fov_deg": 100.0, "engage_range_m": 1.0, "reaction_s": 0.5,
                                     "search_s": 5.0, "spot_time_s": 0.4, "calm_s": 3.0},
                                    {"type": "zone", "shape": "circle", "radius_m": 1.3, "height_m": 2.0},
@@ -375,11 +385,16 @@ def build(seed):
                                {"type": "light", "color": [1.0, 0.85, 0.1], "intensity_cd": 300.0,
                                 "range_m": 6.0}], "layer": "game"}))
 
-    # The scenario: variables, objectives, the triggers that detect, the scripts that rule.
+    # The scenario: variables, objectives, the triggers that detect (they only count: a `var`
+    # event fires when the value changes, so a flag set to 1 again would not run its script),
+    # the scripts that rule.
     for name, value in {
         "stage": 1, "parcel": 1, "parcel_left_s": PARCEL_S, "run_left_s": RUN_S, "lives": LIVES,
         "score": 0, "delivered": 0, "lost": 0, "result": 0, "caught_flash": 0.0, "target_m": 0,
         "target_bearing": 0,
+        # The triggers count what happened; a script runs when its counter changes (a `var`
+        # event fires only when the value does).
+        "fetch_go": 0, "deliver_go": 0, "lost_go": 0, "caught_go": 0, "time_up_go": 0,
     }.items():
         add(cmd("var.set", {"name": name, "value": value}))
     add(cmd("objective.add", {"id": "shift",
@@ -392,28 +407,34 @@ def build(seed):
     add(cmd("trigger.add", {"id": "fetch", "once": False,
                             "when": {"event": "interact", "target": "Parcel", "who": "tag:player"},
                             "if": {"var": "stage", "op": "==", "value": 1}, "do": [
-                                {"command": "var.set", "params": {"name": "fetch_go", "value": 1}}]}))
-    for i, business in enumerate(businesses):
+                                {"command": "var.set", "params": {"name": "fetch_go", "add": 1}}]}))
+    for i, (_pickup, business) in enumerate(order()):
         add(cmd("trigger.add", {"id": f"deliver-{business.lower()}", "once": False,
                                 "when": {"event": "enter", "zone": f"Doorstep {business}",
                                          "who": "tag:player"},
                                 "if": {"all": [{"var": "stage", "op": "==", "value": 2},
                                                {"var": "parcel", "op": "==", "value": i + 1}]},
-                                "do": [{"command": "var.set", "params": {"name": "deliver_go", "value": 1}}]}))
+                                "do": [{"command": "var.set", "params": {"name": "deliver_go", "add": 1}}]}))
     for name, route in PATROLS:
         add(cmd("trigger.add", {"id": f"catch-{name.lower().replace(' ', '-')}", "once": False,
                                 "when": {"event": "enter", "zone": name, "who": "tag:player"},
                                 "if": {"var": "result", "op": "==", "value": 0}, "do": [
-                                    {"command": "var.set", "params": {"name": "caught_go", "value": 1}}]}))
+                                    {"command": "var.set", "params": {"name": "caught_go", "add": 1}}]}))
     for sid, when, source in scripts(order(), doors):
         add(cmd("script.add", {"id": sid, "when": when, "source": source}))
     return script, doors
 
 
+# The six parcels in order: (pick-up key, door). Two per pick-up, each door near its
+# pick-up, so the courier crosses town once per area and the shift stays a few minutes
+# (`tools/plan_search.py --order` tries another one).
+ORDER = [("depot", "Bakery"), ("depot", "Forge"), ("well", "Mill"), ("well", "Inn"),
+         ("market", "School"), ("market", "Chandlery")]
+
+
 def order():
     """The six parcels in order: (pick-up key, door)."""
-    return [("depot", "Bakery"), ("depot", "Forge"), ("market", "Chandlery"),
-            ("well", "Mill"), ("market", "School"), ("depot", "Inn")]
+    return list(ORDER)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -446,12 +467,12 @@ def scripts(parcels, doors):
 if variable("result") == 0 {{
     let run = variable("run_left_s") - 0.1;
     emit("var.set", #{{name: "run_left_s", value: max(run, 0.0)}});
-    if run <= 0.0 {{ emit("var.set", #{{name: "time_up_go", value: 1}}); }}
+    if run <= 0.0 {{ emit("var.set", #{{name: "time_up_go", add: 1}}); }}
 }}
 if variable("stage") == 2 {{
     let left = variable("parcel_left_s") - 0.1;
     emit("var.set", #{{name: "parcel_left_s", value: max(left, 0.0)}});
-    if left <= 0.0 {{ emit("var.set", #{{name: "lost_go", value: 1}}); }}
+    if left <= 0.0 {{ emit("var.set", #{{name: "lost_go", add: 1}}); }}
 }}
 if variable("caught_flash") > 0.0 {{
     let flash = variable("caught_flash") - 0.1;
@@ -480,7 +501,7 @@ if variable("stage") != 1 {{ return; }}
 emit("entity.remove", #{{id: "Parcel"}});
 emit("entity.set", #{{id: "Marker", position: [tx, 0.0, tz]}});
 emit("var.set", #{{name: "stage", value: 2}});
-emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: 70, event: "parcel.pick"}});
+emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: {PICK_DB}, event: "parcel.pick"}});
 emit("message.show", #{{text: "Picked up. Take it to the " + door + " before its timer runs out.", seconds: 5}});
 """
     on_deliver = f"""
@@ -490,9 +511,9 @@ if variable("stage") != 2 {{ return; }}
 let bonus = round(variable("parcel_left_s")) * 2.0;
 emit("var.set", #{{name: "score", add: 100.0 + bonus}});
 emit("var.set", #{{name: "delivered", add: 1}});
-emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: 80, event: "parcel.drop"}});
-let n = variable("delivered") + 1.0;
-if n >= 6.0 {{
+emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: {DROP_DB}, event: "parcel.drop"}});
+let n = variable("parcel") + 1.0;
+if n > {PARCEL_COUNT}.0 {{
     emit("var.set", #{{name: "score", add: round(variable("run_left_s"))}});
     emit("var.set", #{{name: "result", value: 1}});
     emit("var.set", #{{name: "stage", value: 0}});
@@ -514,9 +535,9 @@ if variable("stage") != 2 {{ return; }}
 {ladder("nx", [str(p[0]) for p in pickups[1:] + [DEPOT]])}
 {ladder("nz", [str(p[1]) for p in pickups[1:] + [DEPOT]])}
 emit("var.set", #{{name: "lost", add: 1}});
-emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: 70, event: "parcel.lost"}});
-let n = variable("delivered") + variable("lost");
-if n >= 6.0 {{
+emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: {PICK_DB}, event: "parcel.lost"}});
+let n = variable("parcel") + 1.0;
+if n > {PARCEL_COUNT}.0 {{
     emit("var.set", #{{name: "result", value: 3}});
     emit("var.set", #{{name: "stage", value: 0}});
     emit("objective.set", #{{id: "shift", status: "failed"}});
@@ -596,7 +617,7 @@ def ticks(distance, speed):
 # the mouths of the alleys and passages the legs go through (each alley is 2.5 m wide, each
 # passage 2 m; a leg walks its middle line, so every leg is a straight line).
 POINTS = {
-    "depot": (-27.0, -16.0), "well": (-27.0, 16.0), "market": (27.0, 16.0),
+    "depot": DEPOT, "well": WELL, "market": MARKET,
     "Inn": (-15.7, -10.5), "Bakery": (-8.5, -1.7), "Mill": (-28.25, 1.7), "Forge": (0.0, 1.7),
     "Chandlery": (15.7, -10.5), "School": (15.7, 10.5),
     # The main street's north side (z -1.8) and south side (z 1.8), by the alley mouths.
@@ -607,7 +628,7 @@ POINTS = {
     "south_c": (0.0, 1.8), "south_e": (14.0, 1.8), "south_es": (24.0, 1.8),
     # Alley ends in the courtyards and passages to the side streets.
     "alley_wn": (-24.0, -9.0), "alley_ws": (-24.0, 8.0), "alley_es": (24.0, 8.0),
-    "pass_wn": (-16.2, -16.0), "pass_ws": (-16.2, 14.5), "pass_es": (16.2, 14.5),
+    "pass_wn": (-16.2, -14.5), "pass_ws": (-16.2, 14.5), "pass_es": (16.2, 14.5),
     "pass_en": (16.2, -14.5),
     "west_s": (-14.0, -16.0), "west_n": (-14.0, 14.5), "east_s": (14.0, 14.5), "east_n": (14.0, -14.5),
     "cross_w": (-14.0, 1.8), "cross_e": (14.0, 1.8),
@@ -625,7 +646,7 @@ class Route:
     def __init__(self):
         self.ops = []
         self.steps = []
-        self.at = (-27.0, -14.6)
+        self.at = (DEPOT[0], DEPOT[1] + 1.4)
 
     def go(self, b, pace=1.0, run=False, crouch=False, name=None):
         """Walk to `b` at `pace` (a share of the walking speed; a slower step is quieter),
@@ -661,45 +682,17 @@ class Route:
         self.steps.append(["sim.step", {"ticks": 1}])
 
 
-def playthrough(doors):
-    """A courier who wins: every leg along streets and through alleys in straight lines,
-    walking (running is loud), stepping into alleys and courtyards when the watch comes.
-    The waits are `tools/plan_check.py --auto`'s, against the idle timetable of the patrols."""
-    r = Route()
-    r.interact()                                   # the first parcel lies at the depot
-    r.to("pass_wn"); r.to("Inn", crouch=True)      # 1. depot -> Inn
-    r.to("pass_wn", crouch=True); r.to("depot"); r.interact()   # 2. back for the second parcel
-    r.to("alley_wn", "hide_wn")                    # into the alley until the main street is clear
-    r.to("north_wn", "north_w", "Bakery", "north_cn_e", crouch=True)   #    -> Bakery
-    r.to("hide_cn_e")
-    r.to("north_cn_e", "south_c", "Forge", "south_cs_w", crouch=True)   # 3. -> Forge
-    r.to("hide_cs_w")
-    r.to("south_cs_w", "south_c", "south_e", "south_es", crouch=True)
-    r.to("alley_es", "es_court", crouch=True)
-    r.to("pass_es", "market"); r.interact()        # 4. -> the market
-    r.to("es_court", "pass_es"); r.to("east_s", "School", crouch=True)   # -> School
-    r.to("east_s", crouch=True); r.to("hide_es_pass")
-    r.to("east_s", crouch=True); r.to("pass_es", "market"); r.interact()   # 5. -> the market again
-    r.to("es_court", "pass_es"); r.to("east_s", "cross_e", "east_n", crouch=True)
-    r.to("hide_en_pass")
-    r.to("east_n", "Chandlery", crouch=True)       # 6. -> Chandlery
-    r.to("east_n", crouch=True); r.to("hide_en_pass")
-    r.to("east_n", "cross_e", "north_e", "north_c", "north_cn_w", crouch=True)   # 7. west
-    r.to("hide_cn_w")
-    r.to("north_w", "north_wn", "south_ws", crouch=True)
-    r.to("alley_ws", "hide_ws")
-    r.to("alley_ws", "well"); r.interact()
-    r.to("alley_ws"); r.to("south_ws", "Mill", crouch=True)   #    -> Mill
-    return r
-
-
 def lose(doors):
     """A courier who loses: picks up the first parcel, walks into the west street and stands
-    there until the watch has caught them three times."""
+    there until the watch has caught them three times. After each catch the watch brings them
+    to the depot, so they walk back into the street. The waits are short steps: a step's script
+    budget is spent per `sim.step`, and one long step would silence the scripts."""
     r = Route()
     r.interact()
-    r.to("pass_wn")
-    r.wait(170.0)
+    for _ in range(3):
+        r.to("pass_wn")
+        for _ in range(30):
+            r.wait(1.0)
     return r
 
 
@@ -710,7 +703,7 @@ def main():
     script, doors = build(args.seed)
     (EXAMPLE / "build.json").write_text(json.dumps(script, indent=1, ensure_ascii=False) + "\n",
                                         encoding="utf-8")
-    for name, route in (("playthrough", playthrough(doors)), ("lose", lose(doors))):
+    for name, route in (("lose", lose(doors)),):
         (EXAMPLE / f"{name}.json").write_text(json.dumps(route.steps, indent=1) + "\n",
                                               encoding="utf-8")
     for business, at in doors.items():

@@ -25,22 +25,40 @@ generate = importlib.util.module_from_spec(spec)
 sys.modules["generate"] = generate
 spec.loader.exec_module(generate)
 
-SEE_M = 10.0        # the watch's view range (the patrols' behaviour component)
+SEE_M = generate.VIEW_M   # the watch's view range (the patrols' behaviour component)
 FOV_DEG = 100.0     # and its field of view
 CATCH_M = 1.3       # the radius of a patrol's catch zone
 THRESHOLD_DB = 40.0
+# Margins: the timetable has the patrols to half a metre and the engine steps its own way, so
+# a plan that passes a threshold exactly is a plan that fails one run in two.
+HEAR_BY = 1.5       # a step is taken as heard half again as far
+SEE_BY = 1.15       # a character as seen a little farther
+TOO_NEAR_M = 4.0    # a patrol this close is a danger whatever it looks at
 
 
-def houses():
-    """The footprints of every house of the town: a line of sight through one is blocked."""
-    out = []
+def footprints():
+    """`HOUSE`: the footprints of the houses, which block a line of sight; `SOLID`: those and
+    every solid box the build script puts on the ground (a market counter, a post), which no
+    leg may cross. The depot's roof is at 3.2 m and stops nobody."""
+    houses, solid = [], []
     for block in generate.BLOCKS.values():
         for (x0, z0, w, d, _door, _tag) in block.houses():
-            out.append((x0, z0, x0 + w, z0 + d))
-    return out
+            houses.append((x0, z0, x0 + w, z0 + d))
+    solid += houses
+    script, _doors = generate.build(5)
+    for command, params in script:
+        if command != "entity.add":
+            continue
+        for component in params.get("components", []):
+            if component.get("type") == "shape" and component.get("solid", True) \
+                    and component.get("kind") == "box" and params["position"][1] < 2.0:
+                px, _py, pz = params["position"]
+                sx, _sy, sz = component["size"]
+                solid.append((px - sx / 2, pz - sz / 2, px + sx / 2, pz + sz / 2))
+    return houses, solid
 
 
-HOUSE = houses()
+HOUSE, SOLID = footprints()
 
 
 def blocked(ax, az, bx, bz):
@@ -110,9 +128,9 @@ def leg(table, x, z, t, bx, bz, speed, crouch=False):
             fx, fz = facing(c["yaw"])
             dot = (fx * (px - c["x"]) + fz * (pz - c["z"])) / dist if dist > 1e-6 else 1.0
             angle = math.degrees(math.acos(max(-1.0, min(1.0, dot))))
-            seen = (dist <= see_m(speed) and angle <= FOV_DEG / 2
+            seen = (dist <= see_m(speed) * SEE_BY and angle <= FOV_DEG / 2
                     and not blocked(c["x"], c["z"], px, pz))
-            heard = dist <= hear_m(pace, crouch)
+            heard = dist <= hear_m(pace, crouch) * HEAR_BY
             prev = nearest.get(c["name"])
             better = prev is None or (seen and not prev[3]) or (not seen and not prev[3] and (
                 (heard and not prev[4]) or (heard == prev[4] and dist < prev[0])))
@@ -120,7 +138,7 @@ def leg(table, x, z, t, bx, bz, speed, crouch=False):
                 nearest[c["name"]] = (dist, sec, angle, seen, heard)
     flags = []
     for name, (dist, sec, angle, seen, heard) in sorted(nearest.items()):
-        if dist < CATCH_M + 0.7:
+        if dist < TOO_NEAR_M:
             flags.append(f"CAUGHT by {name} at {sec}s")
         elif seen:
             flags.append(f"SEEN by {name} at {sec}s ({dist:.1f} m, {angle:.0f} deg)")
@@ -140,9 +158,9 @@ def standing(table, x, z, t, seconds):
             fx, fz = facing(c["yaw"])
             dot = (fx * (x - c["x"]) + fz * (z - c["z"])) / dist if dist > 1e-6 else 1.0
             angle = math.degrees(math.acos(max(-1.0, min(1.0, dot))))
-            if dist < CATCH_M + 0.7:
+            if dist < TOO_NEAR_M:
                 flags.append(f"CAUGHT by {c['name']} at {sec}s")
-            elif (dist <= SEE_M and angle <= FOV_DEG / 2
+            elif (dist <= SEE_M * SEE_BY and angle <= FOV_DEG / 2
                   and not blocked(c["x"], c["z"], x, z)):
                 flags.append(f"SEEN by {c['name']} at {sec}s ({dist:.1f} m)")
     return flags

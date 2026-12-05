@@ -2784,7 +2784,7 @@
    "position": [
     -27.0,
     0.0,
-    -16.0
+    -14.5
    ],
    "components": [
     {
@@ -2819,7 +2819,7 @@
    "position": [
     -27.9,
     0,
-    -18.2
+    -16.7
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -2848,7 +2848,7 @@
    "position": [
     27.0,
     0.0,
-    16.0
+    14.5
    ],
    "components": [
     {
@@ -2883,7 +2883,7 @@
    "position": [
     26.1,
     0,
-    13.8
+    12.3
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -2976,7 +2976,7 @@
    "position": [
     -29.35,
     0,
-    -18.35
+    -16.85
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -3005,7 +3005,7 @@
    "position": [
     -24.95,
     0,
-    -18.35
+    -16.85
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -3034,7 +3034,7 @@
    "position": [
     -29.35,
     0,
-    -13.95
+    -12.45
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -3063,7 +3063,7 @@
    "position": [
     -24.95,
     0,
-    -13.95
+    -12.45
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -3092,7 +3092,7 @@
    "position": [
     -27.0,
     3.2,
-    -16.0
+    -14.5
    ],
    "rotation_y_deg": 0.0,
    "components": [
@@ -3122,13 +3122,13 @@
    "position": [
     -27.0,
     0.0,
-    -14.6
+    -13.1
    ],
    "components": [
     {
      "type": "character",
-     "walk_speed_mps": 3.2,
-     "run_speed_mps": 5.2
+     "walk_speed_mps": 3.6,
+     "run_speed_mps": 5.6
     },
     {
      "type": "shape",
@@ -3176,7 +3176,7 @@
    "components": [
     {
      "type": "character",
-     "walk_speed_mps": 1.7,
+     "walk_speed_mps": 1.5,
      "run_speed_mps": 4.6
     },
     {
@@ -3209,7 +3209,7 @@
      ],
      "team": "watch",
      "path": "nav",
-     "view_range_m": 10.0,
+     "view_range_m": 9.0,
      "fov_deg": 100.0,
      "engage_range_m": 1.0,
      "reaction_s": 0.5,
@@ -3246,7 +3246,7 @@
    "components": [
     {
      "type": "character",
-     "walk_speed_mps": 1.7,
+     "walk_speed_mps": 1.5,
      "run_speed_mps": 4.6
     },
     {
@@ -3279,7 +3279,7 @@
      ],
      "team": "watch",
      "path": "nav",
-     "view_range_m": 10.0,
+     "view_range_m": 9.0,
      "fov_deg": 100.0,
      "engage_range_m": 1.0,
      "reaction_s": 0.5,
@@ -3316,7 +3316,7 @@
    "components": [
     {
      "type": "character",
-     "walk_speed_mps": 1.7,
+     "walk_speed_mps": 1.5,
      "run_speed_mps": 4.6
     },
     {
@@ -3349,7 +3349,7 @@
      ],
      "team": "watch",
      "path": "nav",
-     "view_range_m": 10.0,
+     "view_range_m": 9.0,
      "fov_deg": 100.0,
      "engage_range_m": 1.0,
      "reaction_s": 0.5,
@@ -3386,7 +3386,7 @@
    "components": [
     {
      "type": "character",
-     "walk_speed_mps": 1.7,
+     "walk_speed_mps": 1.5,
      "run_speed_mps": 4.6
     },
     {
@@ -3427,7 +3427,7 @@
      ],
      "team": "watch",
      "path": "nav",
-     "view_range_m": 10.0,
+     "view_range_m": 9.0,
      "fov_deg": 100.0,
      "engage_range_m": 1.0,
      "reaction_s": 0.5,
@@ -3464,7 +3464,7 @@
    "components": [
     {
      "type": "character",
-     "walk_speed_mps": 1.7,
+     "walk_speed_mps": 1.5,
      "run_speed_mps": 4.6
     },
     {
@@ -3491,21 +3491,13 @@
        0.0
       ],
       [
-       14.0,
-       -26.0
-      ],
-      [
-       14.0,
-       0.0
-      ],
-      [
        36.0,
        0.0
       ]
      ],
      "team": "watch",
      "path": "nav",
-     "view_range_m": 10.0,
+     "view_range_m": 9.0,
      "fov_deg": 100.0,
      "engage_range_m": 1.0,
      "reaction_s": 0.5,
@@ -3537,7 +3529,7 @@
    "position": [
     -27.0,
     0.0,
-    -16.0
+    -14.5
    ],
    "components": [
     {
@@ -3571,7 +3563,7 @@
    "position": [
     -27.0,
     0.0,
-    -16.0
+    -14.5
    ],
    "components": [
     {
@@ -3621,14 +3613,14 @@
   "var.set",
   {
    "name": "parcel_left_s",
-   "value": 45.0
+   "value": 75.0
   }
  ],
  [
   "var.set",
   {
    "name": "run_left_s",
-   "value": 180.0
+   "value": 360.0
   }
  ],
  [
@@ -3688,6 +3680,41 @@
   }
  ],
  [
+  "var.set",
+  {
+   "name": "fetch_go",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "deliver_go",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "lost_go",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "caught_go",
+   "value": 0
+  }
+ ],
+ [
+  "var.set",
+  {
+   "name": "time_up_go",
+   "value": 0
+  }
+ ],
+ [
   "objective.add",
   {
    "id": "shift",
@@ -3739,7 +3766,7 @@
      "command": "var.set",
      "params": {
       "name": "fetch_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -3774,7 +3801,7 @@
      "command": "var.set",
      "params": {
       "name": "deliver_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -3809,42 +3836,7 @@
      "command": "var.set",
      "params": {
       "name": "deliver_go",
-      "value": 1
-     }
-    }
-   ]
-  }
- ],
- [
-  "trigger.add",
-  {
-   "id": "deliver-chandlery",
-   "once": false,
-   "when": {
-    "event": "enter",
-    "zone": "Doorstep Chandlery",
-    "who": "tag:player"
-   },
-   "if": {
-    "all": [
-     {
-      "var": "stage",
-      "op": "==",
-      "value": 2
-     },
-     {
-      "var": "parcel",
-      "op": "==",
-      "value": 3
-     }
-    ]
-   },
-   "do": [
-    {
-     "command": "var.set",
-     "params": {
-      "name": "deliver_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -3870,6 +3862,41 @@
      {
       "var": "parcel",
       "op": "==",
+      "value": 3
+     }
+    ]
+   },
+   "do": [
+    {
+     "command": "var.set",
+     "params": {
+      "name": "deliver_go",
+      "add": 1
+     }
+    }
+   ]
+  }
+ ],
+ [
+  "trigger.add",
+  {
+   "id": "deliver-inn",
+   "once": false,
+   "when": {
+    "event": "enter",
+    "zone": "Doorstep Inn",
+    "who": "tag:player"
+   },
+   "if": {
+    "all": [
+     {
+      "var": "stage",
+      "op": "==",
+      "value": 2
+     },
+     {
+      "var": "parcel",
+      "op": "==",
       "value": 4
      }
     ]
@@ -3879,7 +3906,7 @@
      "command": "var.set",
      "params": {
       "name": "deliver_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -3914,7 +3941,7 @@
      "command": "var.set",
      "params": {
       "name": "deliver_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -3923,11 +3950,11 @@
  [
   "trigger.add",
   {
-   "id": "deliver-inn",
+   "id": "deliver-chandlery",
    "once": false,
    "when": {
     "event": "enter",
-    "zone": "Doorstep Inn",
+    "zone": "Doorstep Chandlery",
     "who": "tag:player"
    },
    "if": {
@@ -3949,7 +3976,7 @@
      "command": "var.set",
      "params": {
       "name": "deliver_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -3975,7 +4002,7 @@
      "command": "var.set",
      "params": {
       "name": "caught_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -4001,7 +4028,7 @@
      "command": "var.set",
      "params": {
       "name": "caught_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -4027,7 +4054,7 @@
      "command": "var.set",
      "params": {
       "name": "caught_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -4053,7 +4080,7 @@
      "command": "var.set",
      "params": {
       "name": "caught_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -4079,7 +4106,7 @@
      "command": "var.set",
      "params": {
       "name": "caught_go",
-      "value": 1
+      "add": 1
      }
     }
    ]
@@ -4093,7 +4120,7 @@
     "event": "tick",
     "period_ticks": 6
    },
-   "source": "if variable(\"result\") == 0 {\n    let run = variable(\"run_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"run_left_s\", value: max(run, 0.0)});\n    if run <= 0.0 { emit(\"var.set\", #{name: \"time_up_go\", value: 1}); }\n}\nif variable(\"stage\") == 2 {\n    let left = variable(\"parcel_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"parcel_left_s\", value: max(left, 0.0)});\n    if left <= 0.0 { emit(\"var.set\", #{name: \"lost_go\", value: 1}); }\n}\nif variable(\"caught_flash\") > 0.0 {\n    let flash = variable(\"caught_flash\") - 0.1;\n    emit(\"var.set\", #{name: \"caught_flash\", value: max(flash, 0.0)});\n}\n"
+   "source": "if variable(\"result\") == 0 {\n    let run = variable(\"run_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"run_left_s\", value: max(run, 0.0)});\n    if run <= 0.0 { emit(\"var.set\", #{name: \"time_up_go\", add: 1}); }\n}\nif variable(\"stage\") == 2 {\n    let left = variable(\"parcel_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"parcel_left_s\", value: max(left, 0.0)});\n    if left <= 0.0 { emit(\"var.set\", #{name: \"lost_go\", add: 1}); }\n}\nif variable(\"caught_flash\") > 0.0 {\n    let flash = variable(\"caught_flash\") - 0.1;\n    emit(\"var.set\", #{name: \"caught_flash\", value: max(flash, 0.0)});\n}\n"
   }
  ],
  [
@@ -4115,7 +4142,7 @@
     "event": "var",
     "name": "fetch_go"
    },
-   "source": "if variable(\"stage\") != 1 { return; }\nlet tx = -8.5;\nif variable(\"parcel\") == 2.0 { tx = 0.0; }\nif variable(\"parcel\") == 3.0 { tx = 15.7; }\nif variable(\"parcel\") == 4.0 { tx = -28.25; }\nif variable(\"parcel\") == 5.0 { tx = 15.7; }\nif variable(\"parcel\") == 6.0 { tx = -15.7; }\nlet tz = -1.7;\nif variable(\"parcel\") == 2.0 { tz = 1.7; }\nif variable(\"parcel\") == 3.0 { tz = -10.5; }\nif variable(\"parcel\") == 4.0 { tz = 1.7; }\nif variable(\"parcel\") == 5.0 { tz = 10.5; }\nif variable(\"parcel\") == 6.0 { tz = -10.5; }\nlet door = \"Bakery\";\nif variable(\"parcel\") == 2.0 { door = \"Forge\"; }\nif variable(\"parcel\") == 3.0 { door = \"Chandlery\"; }\nif variable(\"parcel\") == 4.0 { door = \"Mill\"; }\nif variable(\"parcel\") == 5.0 { door = \"School\"; }\nif variable(\"parcel\") == 6.0 { door = \"Inn\"; }\nemit(\"entity.remove\", #{id: \"Parcel\"});\nemit(\"entity.set\", #{id: \"Marker\", position: [tx, 0.0, tz]});\nemit(\"var.set\", #{name: \"stage\", value: 2});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 70, event: \"parcel.pick\"});\nemit(\"message.show\", #{text: \"Picked up. Take it to the \" + door + \" before its timer runs out.\", seconds: 5});\n"
+   "source": "if variable(\"stage\") != 1 { return; }\nlet tx = -8.5;\nif variable(\"parcel\") == 2.0 { tx = 0.0; }\nif variable(\"parcel\") == 3.0 { tx = -28.25; }\nif variable(\"parcel\") == 4.0 { tx = -15.7; }\nif variable(\"parcel\") == 5.0 { tx = 15.7; }\nif variable(\"parcel\") == 6.0 { tx = 15.7; }\nlet tz = -1.7;\nif variable(\"parcel\") == 2.0 { tz = 1.7; }\nif variable(\"parcel\") == 3.0 { tz = 1.7; }\nif variable(\"parcel\") == 4.0 { tz = -10.5; }\nif variable(\"parcel\") == 5.0 { tz = 10.5; }\nif variable(\"parcel\") == 6.0 { tz = -10.5; }\nlet door = \"Bakery\";\nif variable(\"parcel\") == 2.0 { door = \"Forge\"; }\nif variable(\"parcel\") == 3.0 { door = \"Mill\"; }\nif variable(\"parcel\") == 4.0 { door = \"Inn\"; }\nif variable(\"parcel\") == 5.0 { door = \"School\"; }\nif variable(\"parcel\") == 6.0 { door = \"Chandlery\"; }\nemit(\"entity.remove\", #{id: \"Parcel\"});\nemit(\"entity.set\", #{id: \"Marker\", position: [tx, 0.0, tz]});\nemit(\"var.set\", #{name: \"stage\", value: 2});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 50, event: \"parcel.pick\"});\nemit(\"message.show\", #{text: \"Picked up. Take it to the \" + door + \" before its timer runs out.\", seconds: 5});\n"
   }
  ],
  [
@@ -4126,7 +4153,7 @@
     "event": "var",
     "name": "deliver_go"
    },
-   "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = 27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = -27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -16.0;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 16.0; }\nif variable(\"parcel\") == 5.0 { nz = -16.0; }\nif variable(\"parcel\") == 6.0 { nz = -16.0; }\nlet bonus = round(variable(\"parcel_left_s\")) * 2.0;\nemit(\"var.set\", #{name: \"score\", add: 100.0 + bonus});\nemit(\"var.set\", #{name: \"delivered\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 80, event: \"parcel.drop\"});\nlet n = variable(\"delivered\") + 1.0;\nif n >= 6.0 {\n    emit(\"var.set\", #{name: \"score\", add: round(variable(\"run_left_s\"))});\n    emit(\"var.set\", #{name: \"result\", value: 1});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"done\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"done\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"message.show\", #{text: \"Every parcel delivered. You win. Press F5 to run again.\", seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 45.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: \"Delivered. The next parcel waits at the marker.\", seconds: 6});\n"
+   "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = -27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = 27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -14.5;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 14.5; }\nif variable(\"parcel\") == 5.0 { nz = 14.5; }\nif variable(\"parcel\") == 6.0 { nz = -14.5; }\nlet bonus = round(variable(\"parcel_left_s\")) * 2.0;\nemit(\"var.set\", #{name: \"score\", add: 100.0 + bonus});\nemit(\"var.set\", #{name: \"delivered\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 56, event: \"parcel.drop\"});\nlet n = variable(\"parcel\") + 1.0;\nif n > 6.0 {\n    emit(\"var.set\", #{name: \"score\", add: round(variable(\"run_left_s\"))});\n    emit(\"var.set\", #{name: \"result\", value: 1});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"done\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"done\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"message.show\", #{text: \"Every parcel delivered. You win. Press F5 to run again.\", seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 75.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: \"Delivered. The next parcel waits at the marker.\", seconds: 6});\n"
   }
  ],
  [
@@ -4137,7 +4164,7 @@
     "event": "var",
     "name": "lost_go"
    },
-   "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = 27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = -27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -16.0;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 16.0; }\nif variable(\"parcel\") == 5.0 { nz = -16.0; }\nif variable(\"parcel\") == 6.0 { nz = -16.0; }\nemit(\"var.set\", #{name: \"lost\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 70, event: \"parcel.lost\"});\nlet n = variable(\"delivered\") + variable(\"lost\");\nif n >= 6.0 {\n    emit(\"var.set\", #{name: \"result\", value: 3});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"message.show\", #{text: \"The last parcel is lost: the shift is over. Press F5 to run again.\", seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 45.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: \"Too late: the parcel is lost. The next one waits at the marker.\", seconds: 6});\n"
+   "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = -27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = 27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -14.5;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 14.5; }\nif variable(\"parcel\") == 5.0 { nz = 14.5; }\nif variable(\"parcel\") == 6.0 { nz = -14.5; }\nemit(\"var.set\", #{name: \"lost\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 50, event: \"parcel.lost\"});\nlet n = variable(\"parcel\") + 1.0;\nif n > 6.0 {\n    emit(\"var.set\", #{name: \"result\", value: 3});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"message.show\", #{text: \"The last parcel is lost: the shift is over. Press F5 to run again.\", seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 75.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: \"Too late: the parcel is lost. The next one waits at the marker.\", seconds: 6});\n"
   }
  ],
  [
@@ -4148,7 +4175,7 @@
     "event": "var",
     "name": "caught_go"
    },
-   "source": "if variable(\"result\") != 0 { return; }\nlet lives = variable(\"lives\") - 1.0;\nemit(\"var.set\", #{name: \"lives\", value: lives});\nemit(\"var.set\", #{name: \"caught_flash\", value: 2.5});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 90, event: \"caught\"});\nif variable(\"stage\") == 2 {\n    let p = position(\"Player\");\n    emit(\"entity.add\", #{name: \"Parcel\", position: p, components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\n    emit(\"entity.set\", #{id: \"Marker\", position: p});\n    emit(\"var.set\", #{name: \"stage\", value: 1});\n}\nemit(\"entity.set\", #{id: \"Player\", position: [-27.0, 0.0, -14.6]});\nif lives <= 0.0 {\n    emit(\"var.set\", #{name: \"result\", value: 2});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"message.show\", #{text: \"Caught three times: the shift is over. Press F5 to run again.\", seconds: 60});\n    return;\n}\nemit(\"message.show\", #{text: \"Caught! The watch brings you back to the depot.\", seconds: 6});\n"
+   "source": "if variable(\"result\") != 0 { return; }\nlet lives = variable(\"lives\") - 1.0;\nemit(\"var.set\", #{name: \"lives\", value: lives});\nemit(\"var.set\", #{name: \"caught_flash\", value: 2.5});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 90, event: \"caught\"});\nif variable(\"stage\") == 2 {\n    let p = position(\"Player\");\n    emit(\"entity.add\", #{name: \"Parcel\", position: p, components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\n    emit(\"entity.set\", #{id: \"Marker\", position: p});\n    emit(\"var.set\", #{name: \"stage\", value: 1});\n}\nemit(\"entity.set\", #{id: \"Player\", position: [-27.0, 0.0, -13.1]});\nif lives <= 0.0 {\n    emit(\"var.set\", #{name: \"result\", value: 2});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"message.show\", #{text: \"Caught three times: the shift is over. Press F5 to run again.\", seconds: 60});\n    return;\n}\nemit(\"message.show\", #{text: \"Caught! The watch brings you back to the depot.\", seconds: 6});\n"
   }
  ],
  [
