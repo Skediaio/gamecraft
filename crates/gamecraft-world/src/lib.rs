@@ -131,6 +131,7 @@ pub mod swim;
 pub mod team;
 mod terrain;
 pub mod text;
+pub mod throw;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
@@ -244,6 +245,7 @@ pub use swim::{SWIM_FLOAT_DEPTH_DEFAULT_M, SWIM_SPEED_DEFAULT_MPS, Swim};
 pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
+pub use throw::Throw;
 pub use tiles::CachedBuild;
 pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,

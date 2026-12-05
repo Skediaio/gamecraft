@@ -82,6 +82,21 @@ pub(crate) fn dynamic(world: &World, entity: &Entity) -> Result<BodySpec, SimErr
     })
 }
 
+/// The radius of the smallest ball round the centre of a collider's shape that holds the
+/// whole shape, metres.
+pub(crate) fn bounding_radius(shape: &Shape) -> f64 {
+    match *shape {
+        Shape::Cuboid { half } => {
+            (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt()
+        }
+        Shape::Ball { radius } => radius,
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => (half_height * half_height + radius * radius).sqrt(),
+    }
+}
+
 /// The fixed colliders of a solid entity: its solid shape, else its solid model's boxes.
 /// `None` for anything that is not solid, for a character (it keeps the solids the characters
 /// meet) and for a body (its collider moves with it).

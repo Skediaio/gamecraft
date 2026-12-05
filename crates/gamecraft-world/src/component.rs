@@ -523,6 +523,12 @@ pub struct Character {
     /// jump*). Left out: it jumps while grounded, under the world's gravity, as it always did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump: Option<crate::jump::Jump>,
+    /// That it takes a light rigid body in its hands and throws it, with the mass limit and
+    /// the throw's speeds, charge and upward bias (`crate::throw`,
+    /// `docs/design/physics.md`, *Pick up and throw*). Left out: it takes nothing, as every
+    /// character did before the block existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throw: Option<crate::throw::Throw>,
 }
 
 impl Default for Character {
@@ -542,6 +548,7 @@ impl Default for Character {
             max_drop_m: None,
             swim: None,
             jump: None,
+            throw: None,
         }
     }
 }
@@ -634,6 +641,9 @@ impl Character {
         }
         if let Some(jump) = &self.jump {
             jump.validate(ctx)?;
+        }
+        if let Some(throw) = &self.throw {
+            throw.validate(ctx)?;
         }
         if let Some(load) = &self.load {
             load.validate(ctx)?;
