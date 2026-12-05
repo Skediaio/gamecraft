@@ -10,7 +10,8 @@
 //! rows than its `min_rows` gives way with its heading, each takes at most its `max_rows` and
 //! leaves the later ones their `min_rows`, and the bindings fill the column. A bindings row
 //! whose label and keys do not fit on one line (measured, [`Measure`]) takes the label over
-//! several lines and the keys on a line of their own below, so no label is cut up to 150 %.
+//! several lines, wrapped at a word, and the keys over lines of their own below, wrapped at a
+//! key, so nothing of the engine's own controls is cut up to 150 % ([`RowText`]).
 //! A column without a list whose items do not all fit moves by blocks (a block starts at
 //! each heading) with the menu's `scroll`. [`paint`] draws exactly those rectangles with egui
 //! ([`crate::ui`]) in the words of the view and under the [`Theme`], and the window hit-tests
@@ -117,9 +118,13 @@ const FOOT_GAP: f32 = 0.25;
 /// A bindings row: its padding at each side, and the gap between its label and its keys, in
 /// capitals. No share of the row is kept for the keys: the words are measured, and a row
 /// whose label and keys do not fit side by side takes the label over more lines and the keys
-/// on a line of their own below.
+/// over lines of their own below.
 const ROW_PAD: f32 = 0.6;
 const KEYS_GAP: f32 = 0.5;
+/// A key wider than its line (PadRightTrigger2 at 150 % in the engine's pause menu) is drawn
+/// smaller to stay whole, down to this share of the row's capitals; a key still wider is cut
+/// between characters with an ellipsis.
+const KEYS_SHRINK_MIN: f32 = 0.75;
 /// A slider's label, in capitals, at the left of its row, and its value at the right; the
 /// track is between them. The words grow with the capitals, so the rooms need not: the
 /// longest label of the engine's languages ("Hoofdvolume") and "100%" fit in them.
@@ -166,10 +171,62 @@ pub struct Placed {
     /// blocks it has, the first drawn, how many fit from the top. The menu's `scroll` moves
     /// them where they do not all fit.
     pub blocks: ListWindow,
-    /// The most lines a bindings row's label takes at this size: as many as fit the room of
-    /// its list, so one row never fills the column nor crosses into the foot. A longer label
-    /// is cut on that line with an ellipsis ([`label_cut`]). 0 without a bindings list.
+    /// The most lines a bindings row takes at this size, its label's and its keys' together:
+    /// as many as fit the room of its list, so one row never fills the column nor crosses into
+    /// the foot. Beyond them a label is cut on its last line with an ellipsis ([`label_cut`])
+    /// and keys on theirs ([`keys_lines`]). 0 without a bindings list.
+    pub row_lines: usize,
+}
+
+/// The words of a bindings row as [`place`] lays them out and [`paint`] draws them: the
+/// label, wrapped at a word over its lines from the top of the row, and the keys, wrapped at
+/// a key over their lines below, each line ending at the right edge of the row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowText {
+    /// The label as it is drawn: whole, or its longest start that fits its lines with an
+    /// ellipsis ([`label_cut`]); [`Self::label_lines`] lines in the row.
+    pub label: String,
+    /// Over how many lines the label wraps in the row.
     pub label_lines: usize,
+    /// The keys, one line each, in their order ([`keys_lines`]).
+    pub keys: Vec<KeysLine>,
+    /// Whether the label and the keys share one line, side by side.
+    pub one_line: bool,
+}
+
+/// A line of a bindings row's keys: its words and the size they are drawn at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeysLine {
+    /// The keys joined by ` / `, a line but the last ending with ` /`, as the list goes on
+    /// below it, and a key's name is never split. The last line ends with an ellipsis when the
+    /// keys do not fit the room of the list, and so does a key too wide for its line even
+    /// shrunk ([`KEYS_SHRINK_MIN`]), cut between characters.
+    pub text: String,
+    /// The capitals its words are drawn at, over the row's: 1, or less for a key wider than
+    /// its line, shrunk to stay whole.
+    pub size: f32,
+}
+
+impl RowText {
+    /// Over how many lines the row is: one when its label and its keys share a line, else the
+    /// label's lines and the keys' (never fewer than one).
+    pub fn lines(&self) -> usize {
+        if self.one_line {
+            1
+        } else {
+            (self.label_lines + self.keys.len()).max(1)
+        }
+    }
+
+    /// The row's height: [`ROW_OVER_CAPS`] capitals for a row on one line; else a line height
+    /// for every line over the first, and a row for the last (the keys').
+    pub fn height(&self, measure: &dyn Measure, caps: f32) -> f32 {
+        let row_h = caps * ROW_OVER_CAPS;
+        match self.lines() {
+            1 => row_h,
+            n => (n as f32 - 1.0) * measure.line_height(caps) + row_h,
+        }
+    }
 }
 
 /// An element as it is drawn.
@@ -193,6 +250,8 @@ pub struct PlacedRow {
     pub id: String,
     pub area: Area,
     pub index: usize,
+    /// The words of a bindings row as they are drawn ([`RowText`]); empty for any other row.
+    pub text: RowText,
 }
 
 /// What a point of the picture is on the menu: an element (its place in
@@ -277,25 +336,35 @@ pub fn slider_track(area: &Area, caps: f32) -> (f32, f32) {
     }
 }
 
-/// The words of a bindings row's keys: what is bound (`W / S / PadLeftStickY`), the words for
-/// "not bound" when nothing is, or the words for "press a key" while the menu waits for the
-/// row's key (`waiting`).
+/// The words of a bindings row's keys on one line: what is bound (`W / S / PadLeftStickY`),
+/// the words for "not bound" when nothing is, or the words for "press a key" while the menu
+/// waits for the row's key (`waiting`).
 pub fn keys_text(
     view: &MenuView,
     row: &gamecraft_project::menu::ElementRow,
     waiting: bool,
 ) -> String {
+    key_parts(view, row, waiting).join(" / ")
+}
+
+/// The keys of a bindings row as words that wrap: what is bound, one key each; or the one
+/// text for "not bound" or "press a key".
+fn key_parts(
+    view: &MenuView,
+    row: &gamecraft_project::menu::ElementRow,
+    waiting: bool,
+) -> Vec<String> {
     if waiting {
-        view.text("menu.press_key").to_string()
+        vec![view.text("menu.press_key").to_string()]
     } else if row.keys.is_empty() {
-        view.text("menu.not_bound").to_string()
+        vec![view.text("menu.not_bound").to_string()]
     } else {
-        row.keys.join(" / ")
+        row.keys.clone()
     }
 }
 
 /// A bindings row's label as it is drawn within `wrap_w` pixels: whole when it takes at most
-/// `max_lines` lines ([`Placed::label_lines`]); else its longest start that does, with an
+/// `max_lines` lines ([`Placed::row_lines`]); else its longest start that does, with an
 /// ellipsis. The start is sought between characters (a byte inside one never splits it), so
 /// the search always moves and ends.
 pub fn label_cut(
@@ -305,58 +374,165 @@ pub fn label_cut(
     wrap_w: f32,
     max_lines: usize,
 ) -> String {
-    if measure.lines(label, caps, wrap_w) <= max_lines {
-        return label.to_string();
+    cut_that_fits(label, &|text| {
+        measure.lines(text, caps, wrap_w) <= max_lines
+    })
+}
+
+/// A line of words as it is drawn within `max_w` pixels: whole when it is not wider; else its
+/// longest start that is not, with an ellipsis, between characters.
+pub fn text_cut(measure: &dyn Measure, text: &str, caps: f32, max_w: f32) -> String {
+    cut_that_fits(text, &|words| measure.width(words, caps) <= max_w)
+}
+
+/// `text` whole when `fits` says of it that it does; else its longest start of which `fits`
+/// says so once an ellipsis is added, trimmed at its end. The starts are the characters'
+/// (a byte inside one never splits it), so the search always moves and ends; not even the
+/// ellipsis alone fitting gives the ellipsis alone.
+fn cut_that_fits(text: &str, fits: &dyn Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
     }
-    let fits = |end: usize| {
-        measure.lines(&format!("{}\u{2026}", &label[..end]), caps, wrap_w) <= max_lines
-    };
-    if fits(label.len()) {
-        return label.to_string();
-    }
-    // Where each character starts, and the end: the candidates.
-    let starts: Vec<usize> = label.char_indices().map(|(i, _)| i).collect();
+    let with_ellipsis = |end: usize| format!("{}\u{2026}", text.get(..end).unwrap_or(""));
+    // Where each character starts: the candidates, and the empty start.
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
     let (mut lo, mut hi) = (0usize, starts.len());
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
-        if fits(starts.get(mid).copied().unwrap_or(label.len())) {
+        if fits(&with_ellipsis(
+            starts.get(mid).copied().unwrap_or(text.len()),
+        )) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
     let end = starts.get(lo).copied().unwrap_or(0);
-    format!("{}\u{2026}", label[..end].trim_end())
+    format!("{}\u{2026}", text.get(..end).unwrap_or("").trim_end())
 }
 
-/// Over how many lines a bindings row `w` pixels wide takes: one when its label and its keys
-/// fit side by side (both measured, [`Measure`]); else the label's lines, wrapped in the row
-/// (at most `max_lines`, see [`label_cut`]), and one more for the keys below them. A label
-/// is never cut at the row's edge that way.
-pub fn binding_lines(
+/// The keys over lines within `wrap_w` pixels, as many as fit a line, in their order: a
+/// line but the last ends with ` /`, as the list goes on below it, and a key's name is never
+/// split. A key wider than its line is shrunk to stay whole, down to [`KEYS_SHRINK_MIN`] of
+/// the capitals; one still wider is cut between characters, with an ellipsis. At most
+/// `max_lines` lines: the keys beyond them are left out, and the last line says so with an
+/// ellipsis after its separator.
+pub fn keys_lines(
     measure: &dyn Measure,
-    view: &MenuView,
-    row: &gamecraft_project::menu::ElementRow,
-    waiting: bool,
-    w: f32,
+    keys: &[String],
     caps: f32,
+    wrap_w: f32,
     max_lines: usize,
-) -> usize {
-    let inner = (w - caps * ROW_PAD * 2.0).max(0.0);
-    let keys = keys_text(view, row, waiting);
-    if measure.width(&row.text, caps) + caps * KEYS_GAP + measure.width(&keys, caps) <= inner {
-        return 1;
+) -> Vec<KeysLine> {
+    let max_lines = max_lines.max(1);
+    // A line's words: its keys, and the separator when the list goes on below it.
+    let words_of = |line: &[&str], more: bool| {
+        let mut words = line.join(" / ");
+        if more {
+            words.push_str(" /");
+        }
+        words
+    };
+    let mut lines: Vec<Vec<&str>> = Vec::new();
+    let mut line: Vec<&str> = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        if line.is_empty() {
+            line.push(key.as_str());
+            continue;
+        }
+        let mut with_it = line.clone();
+        with_it.push(key.as_str());
+        if measure.width(&words_of(&with_it, i + 1 < keys.len()), caps) <= wrap_w {
+            line = with_it;
+        } else {
+            lines.push(std::mem::take(&mut line));
+            line.push(key.as_str());
+        }
     }
-    measure.lines(
-        &label_cut(measure, &row.text, caps, inner, max_lines),
-        caps,
-        inner,
-    ) + 1
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    let cut = lines.len() > max_lines;
+    if cut {
+        lines.truncate(max_lines);
+    }
+    let mut out: Vec<KeysLine> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let last = i + 1 == lines.len();
+        let joined = line.join(" / ");
+        let mut words = if last {
+            joined.clone()
+        } else {
+            format!("{joined} /")
+        };
+        if last && cut {
+            // As many of the line's keys as fit with the ellipsis after the separator; one
+            // wide key is shrunk or cut, below.
+            let mut kept: &[&str] = line;
+            while kept.len() > 1
+                && measure.width(&format!("{} /\u{2026}", kept.join(" / ")), caps) > wrap_w
+            {
+                kept = kept.get(..kept.len() - 1).unwrap_or(&[]);
+            }
+            words = format!("{} /\u{2026}", kept.join(" / "));
+        }
+        // A line wider than the room is drawn smaller, down to the floor, and one still wider
+        // is cut between characters. A line but the last that cannot hold its separator, even
+        // shrunk, goes without it: a whole key comes first.
+        let mut size = 1.0;
+        if measure.width(&words, caps) > wrap_w {
+            let mut fitting = fit_size(measure, &words, caps, wrap_w);
+            if fitting.is_none() && !last {
+                fitting = fit_size(measure, &joined, caps, wrap_w);
+                if fitting.is_some() {
+                    words = joined;
+                }
+            }
+            match fitting {
+                Some(shrunk) => size = shrunk,
+                None => words = text_cut(measure, &words, caps, wrap_w),
+            }
+        }
+        out.push(KeysLine { text: words, size });
+    }
+    out
 }
 
-/// A bindings row's height: one row for a row on one line; else the label's lines at the
-/// font's line height and a row for the keys.
-pub fn binding_height(
+/// The capitals `words` are drawn at for them to fit `wrap_w`: the row's own when they do,
+/// else the largest share of them, from [`KEYS_SHRINK_MIN`] up, at which they do; `None`
+/// when they do not at the floor.
+fn fit_size(measure: &dyn Measure, words: &str, caps: f32, wrap_w: f32) -> Option<f32> {
+    if measure.width(words, caps) <= wrap_w {
+        return Some(1.0);
+    }
+    shrink_to_fit(measure, words, caps, wrap_w)
+}
+
+/// The largest share of the capitals, from [`KEYS_SHRINK_MIN`] to 1, at which `words` fit
+/// `wrap_w`; `None` when they do not at the floor.
+fn shrink_to_fit(measure: &dyn Measure, words: &str, caps: f32, wrap_w: f32) -> Option<f32> {
+    if measure.width(words, caps * KEYS_SHRINK_MIN) > wrap_w {
+        return None;
+    }
+    let (mut lo, mut hi) = (KEYS_SHRINK_MIN, 1.0);
+    for _ in 0..8 {
+        let mid = (lo + hi) * 0.5;
+        if measure.width(words, caps * mid) <= wrap_w {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(lo)
+}
+
+/// A bindings row's words within a row `w` pixels wide, at most `max_lines` lines together
+/// (the room of its list, [`Placed::row_lines`]), so one row never fills the column nor
+/// crosses into the foot. One line when its label and its keys fit side by side (both
+/// measured); with the room of one line and not fitting, both are cut to it, the keys taking
+/// at most half of what is left of the gap. Else the label takes the lines it needs, at most
+/// all but one ([`label_cut`]), and the keys the lines that remain ([`keys_lines`]).
+pub fn row_text(
     measure: &dyn Measure,
     view: &MenuView,
     row: &gamecraft_project::menu::ElementRow,
@@ -364,13 +540,43 @@ pub fn binding_height(
     w: f32,
     caps: f32,
     max_lines: usize,
-) -> f32 {
-    let row_h = caps * ROW_OVER_CAPS;
-    let lines = binding_lines(measure, view, row, waiting, w, caps, max_lines);
-    if lines == 1 {
-        row_h
-    } else {
-        (lines as f32 - 1.0) * measure.line_height(caps) + row_h
+) -> RowText {
+    let inner = (w - caps * ROW_PAD * 2.0).max(0.0);
+    let gap = caps * KEYS_GAP;
+    let parts = key_parts(view, row, waiting);
+    let keys = parts.join(" / ");
+    if measure.width(&row.text, caps) + gap + measure.width(&keys, caps) <= inner {
+        return RowText {
+            label: row.text.clone(),
+            label_lines: 1,
+            keys: vec![KeysLine {
+                text: keys,
+                size: 1.0,
+            }],
+            one_line: true,
+        };
+    }
+    if max_lines <= 1 {
+        let keys_room = ((inner - gap) * 0.5).max(0.0);
+        let keys = text_cut(measure, &keys, caps, keys_room);
+        let label_room = (inner - gap - measure.width(&keys, caps)).max(0.0);
+        return RowText {
+            label: text_cut(measure, &row.text, caps, label_room),
+            label_lines: 1,
+            keys: vec![KeysLine {
+                text: keys,
+                size: 1.0,
+            }],
+            one_line: true,
+        };
+    }
+    let label = label_cut(measure, &row.text, caps, inner, max_lines - 1);
+    let label_lines = measure.lines(&label, caps, inner).min(max_lines - 1).max(1);
+    RowText {
+        label,
+        label_lines,
+        keys: keys_lines(measure, &parts, caps, inner, max_lines - label_lines),
+        one_line: false,
     }
 }
 
@@ -448,6 +654,8 @@ struct ItemBox<'a> {
     count: usize,
     /// The height of each of its rows (a bindings row that wraps is taller than one row).
     heights: Vec<f32>,
+    /// The words of its rows as they are drawn: a bindings list's ([`RowText`]).
+    texts: Vec<RowText>,
     /// The first of its rows it draws, for a list that scrolls (the bindings).
     first: usize,
 }
@@ -463,7 +671,8 @@ struct ItemBox<'a> {
 /// `scroll`: from the top while it is 0, else the first block from which all the rest fit,
 /// so its last block is reached at every size. The bindings rows are measured with `measure`
 /// ([`Measure`]): a row whose label and keys do not fit on one line takes the label over more
-/// lines and the keys below them.
+/// lines and the keys over lines below them ([`row_text`]), and its words are the placed ones
+/// ([`PlacedRow::text`]).
 pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measure) -> Placed {
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
         return Placed {
@@ -483,7 +692,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 total: 0,
                 fits: 0,
             },
-            label_lines: 0,
+            row_lines: 0,
         };
     }
     let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
@@ -586,7 +795,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         total: 0,
         fits: 0,
     };
-    let mut label_lines = 0usize;
+    let mut row_lines = 0usize;
     for (c, (col, elems)) in columns.iter().zip(view.columns.iter()).enumerate() {
         if elems.is_empty() {
             continue;
@@ -633,11 +842,16 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 dropped: false,
                 count: 0,
                 // A bindings row's height follows from the room of its list (how many
-                // lines its label may take), known further down: one row until then.
+                // lines its words may take), known further down: one row until then.
                 heights: if e.kind == ElementKind::Bindings {
                     vec![row_h; e.rows.len()]
                 } else {
                     vec![height_of(e); e.rows.len()]
+                },
+                texts: if e.kind == ElementKind::Bindings {
+                    vec![RowText::default(); e.rows.len()]
+                } else {
+                    Vec::new()
                 },
                 first: 0,
             });
@@ -675,6 +889,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                     id: source.id.clone(),
                     area,
                     index,
+                    text: it.texts.get(index).cloned().unwrap_or_default(),
                 });
             }
             PlacedElement {
@@ -823,14 +1038,14 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             if e.kind == ElementKind::Bindings {
                 // The bindings fill the column by height (a row that wraps takes more than a
                 // row's room), from the menu's scroll; with rows, they never go without one.
-                // A label takes as many lines as fit the list's room, whole rows counted from
-                // the keys' row: so the tallest row never crosses into the foot.
+                // A row takes as many lines as fit the list's room, its label and its keys
+                // together: so the tallest row never crosses into the foot.
                 let budget = left.saturating_sub(it.later_min) as f32 * row_h;
                 let max_lines =
                     (((budget - row_h) / measure.line_height(caps)).floor() as usize + 1).max(1);
-                label_lines = max_lines;
+                row_lines = max_lines;
                 for (i, row) in e.rows.iter().enumerate() {
-                    let height = binding_height(
+                    let text = row_text(
                         measure,
                         view,
                         row,
@@ -840,7 +1055,10 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                         max_lines,
                     );
                     if let Some(h) = it.heights.get_mut(i) {
-                        *h = height;
+                        *h = text.height(measure, caps);
+                    }
+                    if let Some(t) = it.texts.get_mut(i) {
+                        *t = text;
                     }
                 }
                 let (first, count, used) =
@@ -883,6 +1101,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 id: e.id.clone(),
                 area: foot_row(i),
                 index: 0,
+                text: RowText::default(),
             }],
         });
     }
@@ -895,7 +1114,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         refusal,
         list,
         blocks,
-        label_lines,
+        row_lines,
     }
 }
 
@@ -1212,10 +1431,11 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
             }
             ElementKind::Bindings => {
                 // The controls, as far as the list is scrolled; the action whose key is being
-                // pressed waits in its row. A row on one line: its label at the left, its keys
-                // at the right (a longer list is cut, and never runs over its label: the
-                // layout measured both). A row whose label and keys do not fit side by side:
-                // the label wrapped from the top of the row, the keys on the line below.
+                // pressed waits in its row. The words are the placed ones ([`RowText`]), so
+                // the picture is the layout a window hit-tests. A row on one line: its label at
+                // the left, its keys at the right. A row whose label and keys do not fit side
+                // by side: the label wrapped from the top of the row, the keys below it, a
+                // line each ending at the right edge, the last on the row's own band.
                 let pad = caps * ROW_PAD;
                 for placed_row in &placed_element.rows {
                     let Some(element_row) = element.rows.get(placed_row.index) else {
@@ -1224,30 +1444,26 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
                     let area = &placed_row.area;
                     let waiting = view.rebinding.as_deref() == Some(element_row.id.as_str());
                     button("", area, waiting, text);
-                    let keys = keys_text(view, element_row, waiting);
+                    let words = &placed_row.text;
+                    let ink = if waiting { highlight } else { dim };
+                    let right = area.x + area.w - pad;
                     let inner = area.w - pad * 2.0;
-                    let lines = binding_lines(
-                        painter,
-                        view,
-                        element_row,
-                        waiting,
-                        area.w,
-                        caps,
-                        placed.label_lines,
-                    );
-                    if lines == 1 {
+                    if words.one_line {
+                        let Some(keys) = words.keys.first() else {
+                            continue;
+                        };
                         let mid = area.centre()[1];
                         let keys_w = text_right_cut(
                             painter,
-                            &keys,
-                            (area.x + area.w - pad, mid),
-                            caps,
-                            if waiting { highlight } else { dim },
+                            &keys.text,
+                            (right, mid),
+                            caps * keys.size,
+                            ink,
                             inner,
                         );
                         text_at(
                             painter,
-                            &element_row.text,
+                            &words.label,
                             (area.x + pad, mid),
                             caps,
                             text,
@@ -1256,21 +1472,32 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
                     } else {
                         text_wrapped(
                             painter,
-                            &label_cut(painter, &element_row.text, caps, inner, placed.label_lines),
+                            &words.label,
                             (area.x + pad, area.y),
                             caps,
                             text,
                             inner,
                         );
-                        let mid = area.y + area.h - row_h * 0.5;
-                        text_right_cut(
-                            painter,
-                            &keys,
-                            (area.x + area.w - pad, mid),
-                            caps,
-                            if waiting { highlight } else { dim },
-                            inner,
-                        );
+                        let line_h = painter.line_height(caps);
+                        let lines = words.keys.len();
+                        for (j, keys) in words.keys.iter().enumerate() {
+                            // The keys' lines under the label's, a line height each; the last
+                            // one centred in the row's own band at the bottom.
+                            let mid = if j + 1 < lines {
+                                area.y + (words.label_lines + j) as f32 * line_h + line_h * 0.5
+                            } else {
+                                area.y + area.h - row_h * 0.5
+                            };
+                            // A line shrunk to hold a wide key is drawn at its own size.
+                            text_right_cut(
+                                painter,
+                                &keys.text,
+                                (right, mid),
+                                caps * keys.size,
+                                ink,
+                                inner,
+                            );
+                        }
                     }
                 }
             }
@@ -1855,13 +2082,32 @@ mod tests {
             .collect()
     }
 
+    /// The keys of a placed row as one text again: its lines joined, the separator that says
+    /// the list goes on taken off every line.
+    fn keys_whole(lines: &[KeysLine]) -> String {
+        lines
+            .iter()
+            .map(|line| line.text.trim_end_matches(" /").trim_end())
+            .collect::<Vec<&str>>()
+            .join(" / ")
+    }
+
+    /// The words of keys' lines.
+    fn texts_of(lines: &[KeysLine]) -> Vec<String> {
+        lines.iter().map(|line| line.text.clone()).collect()
+    }
+
     #[test]
     fn the_controls_fit_at_every_text_size_in_english_and_in_dutch() {
-        // The engine's actions with their words and long key lists, at 100, 150 and 200 %:
-        // no label is cut, whatever the scroll. A row whose label and keys do not fit side
-        // by side wraps its label over more lines and puts the keys on the line below (the
-        // layout measured both with the renderer's fonts); a list of keys longer than the row
-        // is the only thing cut. The whole list is reached by the scroll at every size.
+        // The engine's actions with their words and long key lists, at 100, 125, 150 and
+        // 200 %: up to 150 % nothing of a row is cut, whatever the scroll. A row whose label
+        // and keys do not fit side by side wraps its label over more lines and the keys below
+        // them at a key (the layout measured both with the renderer's fonts); at 200 %, where
+        // the room of the list is five lines, a label or a key list that needs more is cut
+        // with an ellipsis on its last line. The layout is checked on the placed rows, and the
+        // picture is checked to be the placed rows: the words painted in a row's rectangle
+        // are its placed words, nothing else. The whole list is reached by the scroll at
+        // every size.
         let size = [1280.0, 720.0];
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -1885,7 +2131,7 @@ mod tests {
                     row.keys.join(" / ")
                 }
             };
-            for scale in [1.0, 1.5, 2.0] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
                 let theme = Theme::new(Palette::Default, scale);
                 let mut values = values();
                 values.words = words(lang);
@@ -1908,7 +2154,9 @@ mod tests {
                 assert_eq!(view_rows.len(), actions.len());
                 let mut seen = BTreeSet::new();
                 let mut wrapped = 0;
+                let mut keys_wrapped = 0;
                 let mut labels_cut = 0;
+                let mut keys_cut = 0;
                 let mut scroll = 0usize;
                 loop {
                     view.scroll = scroll as u32;
@@ -1921,133 +2169,187 @@ mod tests {
                         paint(&ui.painter().clone(), &frame, size, &theme);
                     });
                     output.textures_delta.clear();
-                    // The words drawn in the rows of the controls column: from its left edge
-                    // on, and under its heading's band (the heading and its note are cut at
-                    // 200 %, where they no longer fit side by side; up to 150 % they do).
-                    let controls = placed.element("controls").unwrap();
-                    assert!(!controls.rows.is_empty(), "{lang} {scale}");
-                    let from = placed
-                        .columns
-                        .get(controls.column.unwrap_or(0))
-                        .map_or(0.0, |c| c.x);
-                    let top = controls.rows[0].area.y - 1.0;
-                    let last = &controls.rows[controls.rows.len() - 1].area;
-                    let bottom = last.y + last.h + 1.0;
-                    let texts: Vec<String> = output
+                    // Every word painted: its text, over how many lines, and where.
+                    let painted: Vec<(String, usize, egui::Pos2)> = output
                         .shapes
                         .iter()
                         .filter_map(|s| match &s.shape {
-                            egui::Shape::Text(t)
-                                if t.pos.x >= from && t.pos.y >= top && t.pos.y < bottom =>
-                            {
-                                Some(t.galley.text().to_string())
+                            egui::Shape::Text(t) => {
+                                Some((t.galley.text().to_string(), t.galley.rows.len(), t.pos))
                             }
                             _ => None,
                         })
                         .collect();
                     let caps = placed.caps;
-                    // The view's words: a label of more than its 80 characters is cut there
-                    // once, by the data, whatever the size.
-                    let words_of =
-                        |index: usize| view_rows.get(index).map_or("", |r| r.text.as_str());
+                    let controls = placed.element("controls").unwrap();
+                    assert!(!controls.rows.is_empty(), "{lang} {scale}");
                     for placed_row in &controls.rows {
                         let row = &actions[placed_row.index];
                         seen.insert(row.id.clone());
-                        // The label, on one line, or as it wraps in the row: whole up to
-                        // 150 %, or cut with an ellipsis after five lines (a sentence at
-                        // 200 %).
                         let keys = keys_of(row);
-                        let inner = placed_row.area.w - caps * ROW_PAD * 2.0;
-                        let shown = label_cut(
-                            &m,
-                            words_of(placed_row.index),
-                            caps,
-                            inner,
-                            placed.label_lines,
-                        );
-                        assert!(
-                            texts.iter().any(|t| t.replace('\n', " ") == shown),
-                            "{lang} {scale} {}: {shown:?} in {texts:?}",
-                            row.id
-                        );
-                        if shown != words_of(placed_row.index) {
-                            labels_cut += 1;
-                            assert!(
-                                shown.ends_with('\u{2026}')
-                                    && !words_of(placed_row.index).ends_with('\u{2026}'),
-                                "{lang} {scale} {}: {shown:?}",
-                                row.id
-                            );
-                        }
-                        let one_line =
+                        let area = placed_row.area;
+                        let inner = area.w - caps * ROW_PAD * 2.0;
+                        let text = &placed_row.text;
+                        // One line when the label and the keys fit side by side (measured);
+                        // else the label over its lines and the keys below.
+                        let side_by_side =
                             m.width(&row.label, caps) + caps * KEYS_GAP + m.width(&keys, caps)
                                 <= inner;
-                        let lines = ((placed_row.area.h - caps * ROW_OVER_CAPS)
-                            / m.line_height(caps)
-                            + 0.5)
-                            .max(0.0) as usize
-                            + 1;
-                        if one_line {
-                            assert!(
-                                texts.iter().any(|t| t == &keys),
-                                "{lang} {scale} {}: {keys}",
-                                row.id
-                            );
-                        } else {
-                            // Wrapped: the keys on their own line below the label's lines,
-                            // whole or cut, and the row taller than one row.
-                            wrapped += 1;
-                            assert!(
-                                lines >= 2,
-                                "{lang} {scale} {}: {:?}",
-                                row.id,
-                                placed_row.area
-                            );
-                            assert!(
-                                texts.iter().any(|t| t == &keys
-                                    || (t.ends_with('\u{2026}')
-                                        && keys.starts_with(t.trim_end_matches('\u{2026}')))),
-                                "{lang} {scale} {}: {keys} in {texts:?}",
-                                row.id
-                            );
-                            assert!(
-                                (placed_row.area.h
-                                    - ((lines - 1) as f32 * m.line_height(caps)
-                                        + caps * ROW_OVER_CAPS))
-                                    .abs()
-                                    < 0.5,
-                                "{lang} {scale} {}: {:?}",
-                                row.id,
-                                placed_row.area
-                            );
-                        }
-                        // Nothing but the keys and a label past five lines is cut: a
-                        // galley with an ellipsis is one of those.
-                        for t in texts.iter().filter(|t| t.contains('\u{2026}')) {
-                            let whole = t.replace('\n', " ");
-                            let head = t.trim_end_matches('\u{2026}');
-                            assert!(
-                                (0..actions.len()).any(|i| {
-                                    keys_of(&actions[i]).starts_with(head)
-                                        || label_cut(
-                                            &m,
-                                            words_of(i),
-                                            caps,
-                                            inner,
-                                            placed.label_lines,
-                                        ) == whole
-                                }),
-                                "{lang} {scale}: {t:?} is cut and is neither; texts {texts:?}"
-                            );
-                        }
-                    }
-                    // Nothing of the list crosses into the foot.
-                    for row in &controls.rows {
-                        assert!(
-                            row.area.y + row.area.h <= placed.refusal.y + 0.01,
-                            "{lang} {scale}: {:?}",
-                            row.area
+                        assert_eq!(
+                            text.one_line,
+                            side_by_side || placed.row_lines <= 1,
+                            "{lang} {scale} {}: {:?}",
+                            row.id,
+                            text
                         );
+                        // The label: whole, or its start with an ellipsis.
+                        let shown = &text.label;
+                        assert!(
+                            shown == &row.label
+                                || (shown.ends_with('\u{2026}')
+                                    && row.label.starts_with(shown.trim_end_matches('\u{2026}'))),
+                            "{lang} {scale} {}: {shown:?}",
+                            row.id
+                        );
+                        if shown != &row.label {
+                            labels_cut += 1;
+                        }
+                        // The keys: whole over their lines (a line but the last says the list
+                        // goes on, and is made of whole keys), or cut on the last line only.
+                        let lines = &text.keys;
+                        assert!(!lines.is_empty(), "{lang} {scale} {}: no keys", row.id);
+                        if keys_whole(lines) == keys {
+                            if lines.len() > 1 {
+                                keys_wrapped += 1;
+                            }
+                        } else {
+                            keys_cut += 1;
+                            let last = lines.last().unwrap();
+                            assert!(
+                                last.text.ends_with('\u{2026}')
+                                    && !keys.ends_with('\u{2026}')
+                                    && keys.starts_with(
+                                        last.text
+                                            .trim_end_matches('\u{2026}')
+                                            .trim_end_matches(" /")
+                                    ),
+                                "{lang} {scale} {}: {lines:?} for {keys:?}",
+                                row.id
+                            );
+                            assert!(
+                                lines
+                                    .iter()
+                                    .take(lines.len() - 1)
+                                    .all(|l| !l.text.contains('\u{2026}')),
+                                "{lang} {scale} {}: {lines:?}",
+                                row.id
+                            );
+                        }
+                        let parts = if row.keys.is_empty() {
+                            vec![words(lang)["menu.not_bound"].clone()]
+                        } else {
+                            row.keys.clone()
+                        };
+                        for (j, line) in lines.iter().enumerate() {
+                            // Each line fits the row at the size it is drawn at: the row's
+                            // own, or a smaller one for a key wider than the row (down to
+                            // three quarters of the capitals), which then stays whole.
+                            assert!(
+                                line.size >= KEYS_SHRINK_MIN - 1e-4 && line.size <= 1.0,
+                                "{lang} {scale} {}: {:?}",
+                                row.id,
+                                line
+                            );
+                            assert!(
+                                m.width(&line.text, caps * line.size) <= inner + 0.01,
+                                "{lang} {scale} {}: {line:?} is wider than the row",
+                                row.id
+                            );
+                            if line.size < 1.0 {
+                                assert!(
+                                    !line.text.contains('\u{2026}'),
+                                    "{lang} {scale} {}: {line:?}",
+                                    row.id
+                                );
+                            }
+                            if j + 1 < lines.len() {
+                                // A line but the last says the list goes on, unless it was
+                                // shrunk or cut to hold its key at all.
+                                assert!(
+                                    line.text.ends_with(" /")
+                                        || line.size < 1.0
+                                        || line.text.contains('\u{2026}'),
+                                    "{lang} {scale} {}: {line:?}",
+                                    row.id
+                                );
+                            }
+                            // The keys of a line that is not cut are whole keys.
+                            if line.text.ends_with('\u{2026}') {
+                                continue;
+                            }
+                            for key in line.text.trim_end_matches(" /").split(" / ") {
+                                assert!(
+                                    parts.iter().any(|p| p == key),
+                                    "{lang} {scale} {}: {key:?} is not a whole key",
+                                    row.id
+                                );
+                            }
+                        }
+                        // The row is as tall as its lines, and crosses into nothing.
+                        let n = text.lines();
+                        assert_eq!(
+                            n,
+                            if text.one_line {
+                                1
+                            } else {
+                                text.label_lines + lines.len()
+                            }
+                        );
+                        assert!(
+                            (area.h
+                                - ((n - 1) as f32 * m.line_height(caps) + caps * ROW_OVER_CAPS))
+                                .abs()
+                                < 0.5,
+                            "{lang} {scale} {}: {area:?}",
+                            row.id
+                        );
+                        assert!(
+                            area.y + area.h <= placed.refusal.y + 0.01,
+                            "{lang} {scale} {}: {area:?}",
+                            row.id
+                        );
+                        // The picture is the placed row: the words painted in its rectangle
+                        // are its label and its keys' lines, and the label wraps over as many
+                        // lines as the layout says.
+                        let in_row: Vec<(String, usize)> = painted
+                            .iter()
+                            .filter(|(_, _, pos)| {
+                                pos.x >= area.x
+                                    && pos.x < area.x + area.w
+                                    && pos.y >= area.y
+                                    && pos.y < area.y + area.h
+                            })
+                            .map(|(t, rows, _)| (t.replace('\n', " "), *rows))
+                            .collect();
+                        let mut got: Vec<String> = in_row.iter().map(|(t, _)| t.clone()).collect();
+                        got.sort();
+                        let mut want: Vec<String> = vec![shown.replace('\n', " ")];
+                        want.extend(texts_of(lines));
+                        want.sort();
+                        assert_eq!(got, want, "{lang} {scale} {}: the row's words", row.id);
+                        if !text.one_line {
+                            let label_painted =
+                                in_row.iter().find(|(t, _)| t == &shown.replace('\n', " "));
+                            assert_eq!(
+                                label_painted.map_or(0, |(_, rows)| *rows),
+                                text.label_lines,
+                                "{lang} {scale} {}: the label's lines",
+                                row.id
+                            );
+                        }
+                        if !side_by_side {
+                            wrapped += 1;
+                        }
                     }
                     let first = placed.list.first;
                     if first + placed.list.fits >= placed.list.total {
@@ -2061,19 +2363,145 @@ mod tests {
                     "{lang} {scale}: the scroll reaches every action"
                 );
                 // The longest labels with a long key list do not fit a 30 % column side by
-                // side at any of the three sizes: some rows wrap at each.
+                // side at any of the four sizes: some rows wrap at each.
                 assert!(
                     wrapped >= 1,
                     "{lang} {scale}: a long label wraps: {wrapped}"
                 );
-                // Up to 150 % no label is cut; at 200 % a sentence is, after five lines.
-                // Up to 150 % no label is cut (the engine's longest fits the room of the
-                // list); at 200 % a sentence is, on the last line that fits.
                 if scale <= 1.5 {
+                    // Up to 150 % neither a label nor a key list is cut: a long key list
+                    // wraps at a key instead.
                     assert_eq!(labels_cut, 0, "{lang} {scale}: a label is cut");
+                    assert_eq!(keys_cut, 0, "{lang} {scale}: a key list is cut");
+                    assert!(
+                        keys_wrapped >= 1,
+                        "{lang} {scale}: a long key list wraps: {keys_wrapped}"
+                    );
                 } else {
+                    // At 200 % the room of the list is five lines: a sentence and a long key
+                    // are cut, on their last line, with an ellipsis.
                     assert!(labels_cut >= 1, "{lang} {scale}: no label needed the cap");
+                    assert!(keys_cut >= 1, "{lang} {scale}: no key list needed the cap");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_wrap_at_a_key_and_are_cut_on_their_last_line() {
+        let m = measure();
+        let caps = 25.0;
+        let keys = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<String>>();
+        let lines =
+            |keys: &[String], w: f32, room: usize| texts_of(&keys_lines(&m, keys, caps, w, room));
+        // Whole on one line: nothing added.
+        let short = keys(&["Space", "PadSouth"]);
+        let w = m.width("Space / PadSouth", caps) + 10.0;
+        assert_eq!(lines(&short, w, 4), ["Space / PadSouth"]);
+        // Not on one line: as many as fit, the separator at the end of a line saying the
+        // list goes on (it is part of the line), never a key's name split.
+        let long = keys(&["W", "S", "PadLeftStickY"]);
+        let w = m.width("PadLeftStickY", caps) + 10.0;
+        let out = keys_lines(&m, &long, caps, w, 4);
+        assert_eq!(texts_of(&out), ["W / S /", "PadLeftStickY"], "{out:?}");
+        for line in &out {
+            assert_eq!(line.size, 1.0);
+            assert!(m.width(&line.text, caps) <= w, "{line:?}");
+        }
+        assert!(out[0].text.ends_with(" /"));
+        // Beyond the room of the list (one line here): the keys that fit, then the ellipsis
+        // after the separator.
+        assert_eq!(lines(&long, w, 1), ["W / S /…"]);
+        // A key wider than its line is drawn smaller, down to three quarters of the
+        // capitals, and stays whole: here the line with its ellipsis fits at four fifths.
+        let whole = "PadLeftStickY /\u{2026}";
+        let w = m.width(whole, caps * 0.8);
+        let out = keys_lines(&m, &keys(&["PadLeftStickY", "F"]), caps, w, 1);
+        assert_eq!(texts_of(&out), [whole], "{out:?}");
+        assert!(out[0].size < 1.0 && out[0].size >= 0.75, "{out:?}");
+        assert!(m.width(&out[0].text, caps * out[0].size) <= w, "{out:?}");
+        // Still wider at three quarters: cut between characters, with the ellipsis, at the
+        // row's own size.
+        let w = m.width(whole, caps * 0.5);
+        let out = keys_lines(&m, &keys(&["PadLeftStickY", "F"]), caps, w, 1);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].size, 1.0, "{out:?}");
+        assert!(out[0].text.ends_with('\u{2026}'), "{out:?}");
+        assert!("PadLeftStickY".starts_with(out[0].text.trim_end_matches('\u{2026}')));
+        assert!(m.width(&out[0].text, caps) <= w, "{out:?}");
+        // Two lines of keys fit two lines of room and three: the last line says nothing is
+        // left out.
+        let three = keys(&["ShiftLeft", "ShiftRight", "PadLeftThumb"]);
+        let w = m.width("ShiftLeft / ShiftRight /", caps) + 2.0;
+        for room in [2usize, 3] {
+            assert_eq!(
+                lines(&three, w, room),
+                ["ShiftLeft / ShiftRight /", "PadLeftThumb"],
+                "{room}"
+            );
+        }
+        // A line too narrow for its keys with the separator after them takes fewer of them,
+        // the separator included.
+        let w = m.width("ShiftLeft / ShiftRight", caps) + 2.0;
+        assert_eq!(
+            lines(&three, w, 3),
+            ["ShiftLeft /", "ShiftRight /", "PadLeftThumb"]
+        );
+        // Keys give way to the ellipsis: with the room of one line, the keys of the line
+        // are dropped until the ellipsis after the separator fits.
+        let abc = keys(&["A", "B", "C"]);
+        let w = m.width("A / B", caps) + 2.0;
+        assert_eq!(lines(&abc, w, 1), ["A /…"]);
+        // Nothing bound: one line with the words for it; nothing at all: one empty line.
+        assert_eq!(
+            lines(&keys(&["niet gebonden"]), 400.0, 4),
+            ["niet gebonden"]
+        );
+        assert_eq!(lines(&[], 400.0, 4), [""]);
+        // A line but the last that cannot hold its separator, even shrunk, keeps its key
+        // whole without it, shrunk if it must.
+        let w = m.width("Ctrl+WheelUp /", caps * KEYS_SHRINK_MIN) - 1.0;
+        let out = keys_lines(&m, &keys(&["Ctrl+WheelUp", "X"]), caps, w, 4);
+        assert_eq!(texts_of(&out), ["Ctrl+WheelUp", "X"], "{out:?}");
+        assert!(
+            out[0].size < 1.0 && out[0].size >= KEYS_SHRINK_MIN,
+            "{out:?}"
+        );
+        // However narrow the row, no line is wider than it at its size, and a cut is on the
+        // last line only: whole when the room and the width hold everything, else the last
+        // line says what is left out.
+        let wide = keys(&["Ctrl+WheelUp", "Ctrl+WheelDown", "Ctrl+WheelLeft", "X"]);
+        // (from the width at which the widest key still fits shrunk: a narrower line cuts
+        // every key, the last or not)
+        let widest = m.width("Ctrl+WheelDown", caps);
+        for w in [
+            widest * KEYS_SHRINK_MIN + 1.0,
+            widest * 0.9,
+            widest * 1.5,
+            400.0,
+        ] {
+            for room in [1usize, 2, 8] {
+                let out = keys_lines(&m, &wide, caps, w, room);
+                assert!(out.len() <= room, "{out:?}");
+                for (i, line) in out.iter().enumerate() {
+                    assert!(
+                        m.width(&line.text, caps * line.size) <= w + 0.01,
+                        "{line:?} {w}"
+                    );
+                    if i + 1 < out.len() {
+                        assert!(
+                            !line.text.contains('\u{2026}'),
+                            "only the last line: {out:?}"
+                        );
+                    }
+                }
+                let whole =
+                    keys_whole(&out) == "Ctrl+WheelUp / Ctrl+WheelDown / Ctrl+WheelLeft / X";
+                assert_eq!(
+                    whole,
+                    !out.last().unwrap().text.contains('\u{2026}'),
+                    "{out:?} {w} {room}"
+                );
             }
         }
     }
