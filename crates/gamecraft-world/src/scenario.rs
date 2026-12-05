@@ -331,6 +331,17 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
     },
+    /// A locked door was unlocked with its key by the character `who`: a behaviour at the
+    /// door that holds it, a character's `interact` or `door.open` with `who` (`docs/design/
+    /// navigation.md`, *Doors*). The door is unlocked from then on, and swings open.
+    DoorUnlocked {
+        /// Only this entity (any door when left out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
     /// Simulated time since the start reached `at_s`.
     Time {
         /// Seconds of simulated time, 0 to 1e9.
@@ -589,6 +600,7 @@ impl When {
             When::DoorOpened { .. } => "door_opened",
             When::DoorClosed { .. } => "door_closed",
             When::DoorLockedRefused { .. } => "door_locked_refused",
+            When::DoorUnlocked { .. } => "door_unlocked",
             When::Time { .. } => "time",
             When::Timer { .. } => "timer",
             When::Var { .. } => "var",
@@ -628,6 +640,7 @@ impl When {
                 | When::DoorOpened { .. }
                 | When::DoorClosed { .. }
                 | When::DoorLockedRefused { .. }
+                | When::DoorUnlocked { .. }
                 | When::Hit { .. }
                 | When::Down { .. }
                 | When::Heard { .. }
@@ -672,6 +685,7 @@ impl When {
             | When::DoorOpened { target, who }
             | When::DoorClosed { target, who }
             | When::DoorLockedRefused { target, who }
+            | When::DoorUnlocked { target, who }
             | When::Hit { who, target }
             | When::Down { who, target }
             | When::Heard { who, target }

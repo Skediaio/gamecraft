@@ -6,6 +6,14 @@
 //! door and says which; a behaviour opens the door on its route and walks through; a
 //! take-over keeps the swing, the same after a listed change as after a whole one; the
 //! state hash follows the swing and nothing else; and the document's pose is the closed one.
+//!
+//! Doors that close (`docs/design/navigation.md`, *Closing by itself*, *Closing behind*, *A
+//! key holder*): a door with `close_after_s` closes by itself `close_after_s` after it stood
+//! open, to the tick, by the same swing, and waits for a character in its sweep; a behaviour
+//! with `close_behind` closes the door it opened on its way once it is through and clear, and
+//! never before it passed; a door left open stays open; a key holder at a locked door unlocks
+//! it and opens it (`door_unlocked`, `door_opened`), by `interact` as on its way; and the
+//! countdown and who will close are in the state hash.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -97,8 +105,16 @@ fn door_event(events: &[gamecraft_sim::Event], kind: &str) -> Option<(Option<Ent
         EventKind::DoorLockedRefused { who, target } if kind == "door_locked_refused" => {
             Some((*who, *target))
         }
+        EventKind::DoorUnlocked { who, target } if kind == "door_unlocked" => Some((*who, *target)),
         _ => None,
     })
+}
+
+/// The tick of the event of `kind` in `events`, if any.
+fn event_tick(events: &[gamecraft_sim::Event], kind: &str) -> Option<u64> {
+    events
+        .iter()
+        .find_map(|e| (e.kind.name() == kind).then_some(e.tick))
 }
 
 fn rest(at: [f64; 3]) -> Pose {
@@ -592,4 +608,526 @@ fn a_door_out_of_reach_or_a_door_that_is_none_is_refused() {
         door_event(&sim.take_events(), "door_opened"),
         Some((None, door))
     );
+}
+
+/// A door that stands open from the start (`open` true) with `close_after_s`: the timer is
+/// armed when the simulation takes the world over, from tick 0.
+fn self_closing(open: bool, close_after_s: f64) -> Door {
+    Door {
+        open,
+        close_after_s: Some(close_after_s),
+        ..Door::new()
+    }
+}
+
+#[test]
+fn a_door_with_close_after_s_closes_by_itself_to_the_tick() {
+    let mut world = flat_world(0.0);
+    let door = doorway(&mut world, self_closing(false, 2.0));
+    let hero = add_character(&mut world, [0.0, 0.0, 1.0]);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    // Closed: the door says after how long it closes, and counts nothing down.
+    let state = sim.door(door).unwrap();
+    assert_eq!(state.close_after_s, Some(2.0));
+    assert_eq!(state.closes_in_s, None);
+    assert_eq!(state.closes_by, None);
+    assert!(
+        !sim.take_events()
+            .iter()
+            .any(|e| e.kind.name() == "door_closed")
+    );
+    // Asked open at tick 1 (a character at it, not on its way: nothing waits for it): the
+    // panel arrives at tick 61.
+    sim.door_move(hero, door, gamecraft_world::DoorWant::Open)
+        .unwrap();
+    sim.step(60);
+    let events = sim.take_events();
+    assert_eq!(event_tick(&events, "door_opened"), Some(61));
+    let state = sim.door(door).unwrap();
+    assert!(near(state.angle_deg, 90.0) && !state.on_the_way);
+    // Open: the countdown runs from the arrival, two seconds to the tick.
+    assert_eq!(state.closes_in_s, Some(2.0));
+    assert_eq!(state.closes_by, None);
+    assert_eq!(state.held_by, None);
+    sim.step(119);
+    let state = sim.door(door).unwrap();
+    assert!(near(state.angle_deg, 90.0), "{state:?}");
+    assert_eq!(state.closes_in_s, Some(1.0 / 60.0));
+    // Tick 181 is the tick it is due: the panel still stands open, and from the next tick it
+    // closes: 61 + 2 s + 1 s of swing = tick 241, to the tick.
+    sim.step(1);
+    let state = sim.door(door).unwrap();
+    assert!(near(state.angle_deg, 90.0), "{state:?}");
+    assert_eq!(state.closes_in_s, Some(0.0));
+    assert!(
+        sim.take_events()
+            .iter()
+            .all(|e| e.kind.name() != "door_closed")
+    );
+    sim.step(1);
+    let state = sim.door(door).unwrap();
+    assert!(near(state.angle_deg, 88.5), "{state:?}");
+    assert!(state.on_the_way && !state.open);
+    assert_eq!(state.closes_in_s, None);
+    assert_eq!(state.asked_by, None);
+    sim.step(59);
+    let events = sim.take_events();
+    assert_eq!(door_event(&events, "door_closed"), Some((None, door)));
+    assert_eq!(event_tick(&events, "door_closed"), Some(241));
+    let state = sim.door(door).unwrap();
+    assert!(near(state.angle_deg, 0.0) && !state.open);
+    assert_eq!(state.close_after_s, Some(2.0));
+    assert_eq!(state.closes_in_s, None);
+    assert_eq!(state.closes_by, None);
+    // It stays closed: nothing opens it again.
+    sim.step(300);
+    assert!(near(sim.door(door).unwrap().angle_deg, 0.0));
+}
+
+#[test]
+fn a_self_closing_door_waits_for_a_character_in_its_sweep() {
+    let mut world = flat_world(0.0);
+    let door = doorway(&mut world, self_closing(true, 2.0));
+    let other = add_character(&mut world, [0.0, 0.0, -3.0]);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    // Open from the start: the countdown runs from the take-over, and is due at tick 120.
+    assert_eq!(sim.door(door).unwrap().closes_in_s, Some(2.0 - 1.0 / 60.0));
+    // `other` walks into the doorway and stands there: in the sweep of the closing panel.
+    sim.set_input(other, walk(180.0)).unwrap();
+    for _ in 0..100 {
+        sim.step(1);
+        if pos(&sim, other)[2] > -0.5 {
+            break;
+        }
+    }
+    sim.set_input(other, Input::default()).unwrap();
+    let p = pos(&sim, other);
+    assert!(p[2] > -0.5 && p[2] < 0.0, "{p:?}");
+    assert_eq!(sim.door_blocked_by(door), Some(other));
+    sim.step(200);
+    // Due, and waiting: it stands open, says who keeps it, and that its time is up.
+    let state = sim.door(door).unwrap();
+    assert!(
+        near(state.angle_deg, 90.0) && !state.on_the_way,
+        "{state:?}"
+    );
+    assert_eq!(state.closes_in_s, Some(0.0));
+    assert_eq!(state.held_by, Some(other));
+    assert!(
+        sim.take_events()
+            .iter()
+            .all(|e| e.kind.name() != "door_closed")
+    );
+    // The way free: it closes, by itself (nobody asked).
+    sim.set_input(other, walk(180.0)).unwrap();
+    let mut closed = None;
+    for _ in 0..240 {
+        sim.step(1);
+        if closed.is_none() {
+            closed = door_event(&sim.take_events(), "door_closed");
+        }
+    }
+    assert_eq!(closed, Some((None, door)));
+    assert!(near(sim.door(door).unwrap().angle_deg, 0.0));
+    assert_eq!(sim.door(door).unwrap().held_by, None);
+    assert_eq!(sim.door(door).unwrap().closes_in_s, None);
+}
+
+/// A patrol at `start` whose route leads through the door to the point `far` metres beyond
+/// it on the z axis, walking the mesh; with `close_behind` it closes the door behind it.
+fn patrol_through(
+    world: &mut gamecraft_world::World,
+    name: &str,
+    start: [f64; 3],
+    far: f64,
+    close_behind: bool,
+) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: start,
+            components: vec![
+                Component::Character(Default::default()),
+                Component::Behaviour(Behaviour {
+                    mode: BehaviourMode::Patrol,
+                    route: vec![[0.0, far]],
+                    path: WalkStyle::Nav,
+                    close_behind,
+                    ..Behaviour::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The walk through the door for a patrol coming from the side where z is `side` times the
+/// door's centre: the door's link starts at the corner a metre before the panel and lands at
+/// the one a metre behind it, then the point of the route two metres on.
+fn walk_through(door: EntityId, side: f64) -> Vec<Stretch> {
+    vec![Stretch::linked(
+        0,
+        vec![[0.0, side], [0.0, -side], [0.0, -2.0 * side]],
+        vec![
+            Some(LinkStart {
+                kind: gamecraft_world::LinkKind::Door,
+                landing: [0.0, 0.0, -side],
+                entity: Some(door),
+            }),
+            None,
+            None,
+        ],
+    )]
+}
+
+/// Whether the character `who` is past the door: its disc clear of the panel's plane, on the
+/// side the sign of `side` names.
+fn past(door_side: f64, z: f64) -> bool {
+    z * door_side < -0.32
+}
+
+#[test]
+fn a_behaviour_with_close_behind_closes_the_door_once_it_is_through_and_clear() {
+    let (hashes, hero_z_at_close, ticks) = close_behind_play();
+    let (opened_at, closed_at, said_closes_by) = ticks;
+    assert!(said_closes_by, "the door said who will close it");
+    let closed_at = closed_at.expect("the hero closed the door behind it");
+    let opened_at = opened_at.expect("the door opened for the hero");
+    assert!(closed_at > opened_at + 60);
+    // Through and clear of the sweep when it began to close.
+    assert!(hero_z_at_close < -1.0, "{}", hero_z_at_close);
+    // The same life: the same hashes, who will close and the countdown with them.
+    let (again, _, _) = close_behind_play();
+    assert_eq!(hashes, again);
+}
+
+/// A patrol with `close_behind` through the door: the hash of every tick until the door
+/// closed behind it, where the hero stood then, and when the door opened, when it closed and
+/// whether the door said who would close it.
+#[allow(clippy::type_complexity)]
+fn close_behind_play() -> (Vec<u64>, f64, (Option<u64>, Option<u64>, bool)) {
+    let mut world = flat_world(0.0);
+    let door = doorway(&mut world, Door::new());
+    let hero = patrol_through(&mut world, "hero", [0.0, 0.0, 1.5], -2.0, true);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    sim.set_walk(hero, walk_through(door, 1.0)).unwrap();
+    let mut hashes = Vec::new();
+    let mut opened_at = None;
+    let mut closed_at = None;
+    let mut said_closes_by = false;
+    let mut hero_z_at_close = 0.0;
+    for tick in 0..600 {
+        sim.step(1);
+        hashes.push(sim.state_hash());
+        let events = sim.take_events();
+        if opened_at.is_none() && door_event(&events, "door_opened") == Some((Some(hero), door)) {
+            opened_at = Some(tick);
+        }
+        let state = sim.door(door).unwrap();
+        // Never before the hero is through the doorway: while it stands before the panel the
+        // door is not closing.
+        if !past(1.0, pos(&sim, hero)[2]) {
+            assert!(
+                !(state.on_the_way && !state.open),
+                "closing before the hero passed: {state:?} at tick {tick}"
+            );
+        }
+        if state.closes_by == Some(hero) {
+            said_closes_by = true;
+            assert_eq!(
+                state.closes_in_s, None,
+                "no time is set for a door closed behind"
+            );
+        }
+        if closed_at.is_none() && door_event(&events, "door_closed") == Some((Some(hero), door)) {
+            closed_at = Some(tick);
+            // Through and clear of the sweep when it began to close.
+            hero_z_at_close = pos(&sim, hero)[2];
+            break;
+        }
+    }
+    if closed_at.is_none() {
+        return (
+            hashes,
+            hero_z_at_close,
+            (opened_at, closed_at, said_closes_by),
+        );
+    }
+    let state = sim.door(door).unwrap();
+    assert!(!state.open && near(state.angle_deg, 0.0), "{state:?}");
+    assert_eq!(state.closes_by, None);
+    assert_eq!(state.closes_in_s, None);
+    assert!(!sim.world().entity(door).unwrap().door().unwrap().open);
+    // The next patrol, without the habit, comes the other way: it opens the door again and
+    // leaves it open.
+    let mut world = sim.into_world();
+    let second = patrol_through(&mut world, "second", [0.0, 0.0, -3.0], 2.0, false);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    assert!(near(sim.door(door).unwrap().angle_deg, 0.0));
+    sim.set_walk(second, walk_through(door, -1.0)).unwrap();
+    let mut opened_at = None;
+    for tick in 0..600 {
+        sim.step(1);
+        let events = sim.take_events();
+        if opened_at.is_none() && door_event(&events, "door_opened") == Some((Some(second), door)) {
+            opened_at = Some(tick);
+        }
+        if past(-1.0, pos(&sim, second)[2]) && opened_at.is_some() {
+            break;
+        }
+    }
+    assert!(
+        opened_at.is_some(),
+        "the door opened again for the second patrol"
+    );
+    assert_eq!(sim.door(door).unwrap().closes_by, None);
+    sim.step(240);
+    let state = sim.door(door).unwrap();
+    assert!(
+        state.open && near(state.angle_deg, 90.0),
+        "left open: {state:?}"
+    );
+    assert!(
+        sim.take_events()
+            .iter()
+            .all(|e| e.kind.name() != "door_closed")
+    );
+    (
+        hashes,
+        hero_z_at_close,
+        (opened_at, closed_at, said_closes_by),
+    )
+}
+
+#[test]
+fn a_self_closing_door_never_closes_before_the_behaviour_that_opened_it_passed() {
+    // A door that closes half a second after it stood open: sooner than the patrol is through
+    // the doorway, so the door waits for it.
+    let mut world = flat_world(0.0);
+    let door = doorway(&mut world, self_closing(false, 0.5));
+    let hero = patrol_through(&mut world, "hero", [0.0, 0.0, 1.5], -2.0, false);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    sim.set_walk(hero, walk_through(door, 1.0)).unwrap();
+    let mut closed = None;
+    let mut due_while_waiting = false;
+    for tick in 0..600 {
+        sim.step(1);
+        let events = sim.take_events();
+        let state = sim.door(door).unwrap();
+        if closed.is_none() {
+            if !past(1.0, pos(&sim, hero)[2]) {
+                assert!(
+                    !(state.on_the_way && !state.open),
+                    "closing before the hero passed: {state:?} at tick {tick}"
+                );
+                due_while_waiting |= state.closes_in_s == Some(0.0);
+            }
+            if door_event(&events, "door_closed").is_some() {
+                closed = Some(tick);
+                assert!(
+                    past(1.0, pos(&sim, hero)[2]),
+                    "the door closed while the hero was at z = {}",
+                    pos(&sim, hero)[2]
+                );
+                assert!(pos(&sim, hero)[2] < -1.0);
+                break;
+            }
+        }
+    }
+    // The hero takes about a second to pass; the door's time was up before it was through.
+    assert!(
+        due_while_waiting,
+        "the time was up while the hero had not passed"
+    );
+    let closed = closed.expect("the door closed by itself once the hero had passed");
+    assert!(closed > 60 + 30, "{closed}");
+    assert_eq!(
+        sim.take_events()
+            .iter()
+            .filter(|e| e.kind.name() == "door_closed")
+            .count(),
+        0
+    );
+    let state = sim.door(door).unwrap();
+    assert!(near(state.angle_deg, 0.0) && !state.open, "{state:?}");
+    assert_eq!(state.closes_by, None);
+}
+
+#[test]
+fn a_key_holder_at_a_locked_door_on_its_way_unlocks_it_and_opens_it() {
+    let mut world = flat_world(0.0);
+    let key = world
+        .add_entity(EntityDraft {
+            name: "Key".into(),
+            components: vec![Component::Item(Item::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let door = doorway(
+        &mut world,
+        Door {
+            locked: true,
+            key: Some(key),
+            ..Door::new()
+        },
+    );
+    let hero = patrol_through(&mut world, "hero", [0.0, 0.0, 1.5], -2.0, false);
+    world
+        .entity_mut(hero)
+        .unwrap()
+        .set_component(Component::Container(Container {
+            slots: vec![Slot::named("pocket")],
+            ..Container::default()
+        }));
+    world.stow(key, hero, "pocket").unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    assert!(sim.door(door).unwrap().locked);
+    sim.set_walk(hero, walk_through(door, 1.0)).unwrap();
+    let mut unlocked_at = None;
+    let mut opened_at = None;
+    for tick in 0..600 {
+        sim.step(1);
+        let events = sim.take_events();
+        if unlocked_at.is_none() && door_event(&events, "door_unlocked") == Some((Some(hero), door))
+        {
+            unlocked_at = Some(tick);
+        }
+        if opened_at.is_none() && door_event(&events, "door_opened") == Some((Some(hero), door)) {
+            opened_at = Some(tick);
+        }
+        assert!(
+            door_event(&events, "door_locked_refused").is_none(),
+            "the hero holds the key"
+        );
+        if past(1.0, pos(&sim, hero)[2]) {
+            break;
+        }
+    }
+    let unlocked_at = unlocked_at.expect("the key holder unlocked the door");
+    let opened_at = opened_at.expect("and opened it");
+    assert_eq!(
+        opened_at,
+        unlocked_at + 60,
+        "the swing starts with the unlock"
+    );
+    assert!(!sim.door(door).unwrap().locked, "unlocked from then on");
+    assert!(!sim.world().entity(door).unwrap().door().unwrap().locked);
+    assert!(past(1.0, pos(&sim, hero)[2]), "the hero went through");
+    // The door stays unlocked and open behind it: a character without the key opens it now.
+    let mut world = sim.into_world();
+    world.entity_mut(door).unwrap().door_mut().unwrap().open = false;
+    let other = add_character(&mut world, [0.0, 0.0, 1.0]);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    sim.door_move(other, door, gamecraft_world::DoorWant::Open)
+        .unwrap();
+    assert!(door_event(&sim.take_events(), "door_locked_refused").is_none());
+}
+
+#[test]
+fn a_key_holder_unlocks_a_locked_door_with_interact_too() {
+    let mut world = flat_world(0.0);
+    let key = world
+        .add_entity(EntityDraft {
+            name: "Key".into(),
+            components: vec![Component::Item(Item::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let door = doorway(
+        &mut world,
+        Door {
+            locked: true,
+            key: Some(key),
+            ..Door::new()
+        },
+    );
+    let hero = world
+        .add_entity(EntityDraft {
+            name: "hero".into(),
+            position: [0.0, 0.0, 1.2],
+            components: vec![
+                Component::Character(Default::default()),
+                Component::Container(Container {
+                    slots: vec![Slot::named("pocket")],
+                    ..Container::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.stow(key, hero, "pocket").unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    assert_eq!(sim.reached_prompt(hero), Some("Locked"));
+    sim.set_input(
+        hero,
+        Input {
+            interact: true,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    let events = sim.take_events();
+    assert_eq!(
+        door_event(&events, "door_unlocked"),
+        Some((Some(hero), door))
+    );
+    assert!(sim.world().entity(door).unwrap().door().unwrap().open);
+    assert!(!sim.door(door).unwrap().locked);
+    // From now on it is a door like any other: the prompt offers to close it.
+    sim.set_input(hero, Input::default()).unwrap();
+    sim.step(1);
+    assert_eq!(sim.reached_prompt(hero), Some("Close door"));
+}
+
+#[test]
+fn the_countdown_is_in_the_state_hash() {
+    // Two doors open at the same angle with the same component, one standing open since the
+    // take-over and one swung open since: their countdowns differ, and the hash says so.
+    let open = || {
+        let mut world = flat_world(0.0);
+        doorway(&mut world, self_closing(true, 2.0));
+        world
+    };
+    let shut = || {
+        let mut world = flat_world(0.0);
+        doorway(&mut world, self_closing(false, 2.0));
+        world
+    };
+    let mut a = Sim::new(open()).unwrap();
+    let mut b = Sim::new(shut()).unwrap();
+    settle(&mut a);
+    settle(&mut b);
+    b.replace_world(open()).unwrap();
+    a.step(60);
+    b.step(60);
+    let door = a.doors().next().unwrap();
+    let (sa, sb) = (a.door(door).unwrap(), b.door(door).unwrap());
+    assert!(near(sa.angle_deg, 90.0) && near(sb.angle_deg, 90.0));
+    // Due at tick 120 for the one open from the start, at tick 181 for the other.
+    assert_eq!(sa.closes_in_s, Some(59.0 / 60.0));
+    assert_eq!(sb.closes_in_s, Some(2.0));
+    assert_eq!(
+        a.world().entity(door).unwrap().door(),
+        b.world().entity(door).unwrap().door()
+    );
+    assert_ne!(a.state_hash(), b.state_hash(), "the countdown is hashed");
+    // Two that live the same life hash the same, countdown and all, until the door closed.
+    let mut twin = Sim::new(open()).unwrap();
+    settle(&mut twin);
+    twin.step(60);
+    for _ in 0..200 {
+        a.step(1);
+        twin.step(1);
+        assert_eq!(a.state_hash(), twin.state_hash());
+    }
+    assert!(near(a.door(door).unwrap().angle_deg, 0.0), "closed by now");
 }

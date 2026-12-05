@@ -106,6 +106,15 @@ pub enum EventKind {
         /// The entity with the `door` component.
         target: EntityId,
     },
+    /// The locked door `target` was unlocked with its key by the character `who`, who opens
+    /// it: a behaviour at the door, an `interact` or a `door.open` with `who` by a character
+    /// that holds the key (`crate::doors`). The door is unlocked from then on.
+    DoorUnlocked {
+        /// The character that unlocked it.
+        who: Option<EntityId>,
+        /// The entity with the `door` component.
+        target: EntityId,
+    },
     /// Simulated time reached `at_s`, the moment of an enabled `time` trigger.
     Time {
         /// Seconds since the start.
@@ -728,6 +737,7 @@ impl EventKind {
             EventKind::DoorOpened { .. } => "door_opened",
             EventKind::DoorClosed { .. } => "door_closed",
             EventKind::DoorLockedRefused { .. } => "door_locked_refused",
+            EventKind::DoorUnlocked { .. } => "door_unlocked",
             EventKind::Time { .. } => "time",
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
@@ -798,6 +808,7 @@ impl EventKind {
             | EventKind::DoorOpened { who, .. }
             | EventKind::DoorClosed { who, .. }
             | EventKind::DoorLockedRefused { who, .. } => *who,
+            EventKind::DoorUnlocked { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. }
@@ -835,6 +846,7 @@ impl EventKind {
             EventKind::DoorOpened { target, .. }
             | EventKind::DoorClosed { target, .. }
             | EventKind::DoorLockedRefused { target, .. } => Some(*target),
+            EventKind::DoorUnlocked { target, .. } => Some(*target),
             EventKind::ItemMoved { item, .. }
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }

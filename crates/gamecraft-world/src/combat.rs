@@ -1539,6 +1539,11 @@ pub struct Behaviour {
     /// navigation mesh.
     #[serde(skip_serializing_if = "WalkStyle::is_straight")]
     pub path: WalkStyle,
+    /// Whether it closes a door it opened on its way behind it, once it is through and clear
+    /// of the panel's sweep (`docs/design/navigation.md`, *Doors*). Default false; written only
+    /// when true.
+    #[serde(skip_serializing_if = "is_off")]
+    pub close_behind: bool,
     /// Its side. Characters of another, non-empty team are enemies; at most 200 characters.
     /// A character without a behaviour takes its team from a tag `team:<name>`. Default empty
     /// (no side: it fights nobody and nobody fights it).
@@ -1655,6 +1660,11 @@ pub const OWN_BEHAVIOUR_GRAPH: &str = "behaviour";
 /// is named.
 pub const MAX_GRAPH_ID_CHARS: usize = 64;
 
+/// Whether a flag is off (`Behaviour::close_behind`): only an on flag is written.
+fn is_off(set: &bool) -> bool {
+    !*set
+}
+
 /// Bit equality: only the exact default is left out.
 fn is_default_calm(v: &f64) -> bool {
     v.to_bits() == DEFAULT_CALM_S.to_bits()
@@ -1752,6 +1762,7 @@ impl Default for Behaviour {
             mode: BehaviourMode::Idle,
             route: Vec::new(),
             path: WalkStyle::Straight,
+            close_behind: false,
             team: String::new(),
             view_range_m: 300.0,
             fov_deg: 120.0,

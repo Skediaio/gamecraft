@@ -39,6 +39,29 @@ pub(crate) struct DoorMind {
     pub(crate) asked_by: Option<EntityId>,
     /// The character a closing panel stopped for, in the last tick.
     pub(crate) held_by: Option<EntityId>,
+    /// The door's `close_after_s` in whole ticks, as the mind armed it; `None` for a door
+    /// that does not close by itself.
+    pub(crate) close_ticks: Option<u64>,
+    /// The tick at which the door is due to be asked closed by itself (`close_ticks` after it
+    /// stood open), while it stands open and counts down.
+    pub(crate) closes_at: Option<u64>,
+    /// The behaviour that opened the door on its way and has not passed it yet: the door
+    /// does not close before it is through and clear, or gone.
+    pub(crate) pass: Option<Pass>,
+    /// The opener with `close_behind`: it closes the door once it is through and clear of
+    /// the sweep.
+    pub(crate) closes_by: Option<EntityId>,
+}
+
+/// A behaviour that opened a door on its way, and the side of the doorway it is headed for:
+/// the sign of the panel-frame z of the place it goes to (+1: the entity's back, -1: its
+/// front). It has passed when its disc is wholly on that side of the closed panel's plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pass {
+    /// The character.
+    pub(crate) who: EntityId,
+    /// The side it is headed for, +1 or -1.
+    pub(crate) far_side: f64,
 }
 
 impl DoorMind {
@@ -53,7 +76,51 @@ impl DoorMind {
             target: angle,
             asked_by: None,
             held_by: None,
+            close_ticks: None,
+            closes_at: None,
+            pass: None,
+            closes_by: None,
         }
+    }
+
+    /// The mind of a door standing where the document puts it, as [`DoorMind::standing`],
+    /// with the door's `close_after_s` (in ticks at `tick_hz`) and, when it stands open, its
+    /// countdown from `tick`.
+    pub(crate) fn taken_over(
+        open: bool,
+        swing_deg: f64,
+        closed: DoorPose,
+        panel: Panel,
+        close_after_s: Option<f64>,
+        tick: u64,
+        tick_hz: u32,
+    ) -> DoorMind {
+        let mut mind = DoorMind::standing(open, swing_deg, closed, panel);
+        mind.arm(close_after_s, open, tick, tick_hz);
+        mind
+    }
+
+    /// Arms the door's countdown: with `close_after_s` the door takes that long, rounded up
+    /// to whole ticks at `tick_hz`, to close by itself once it stood open; standing open at
+    /// `from`, it is due then; otherwise nothing is due until it stands open. Without
+    /// `close_after_s` the door does not close by itself.
+    pub(crate) fn arm(&mut self, close_after_s: Option<f64>, open: bool, from: u64, tick_hz: u32) {
+        let Some(seconds) = close_after_s.filter(|s| s.is_finite() && *s > 0.0) else {
+            self.close_ticks = None;
+            self.closes_at = None;
+            return;
+        };
+        // As the world validates it: at least three ticks, at most an hour.
+        let ticks = (seconds * f64::from(tick_hz)).ceil();
+        self.close_ticks = Some(ticks as u64);
+        self.closes_at = open.then(|| from.saturating_add(ticks as u64));
+    }
+
+    /// How long before the door is due to close by itself, seconds, at `tick`: `None` when
+    /// no time is set; 0 once the time is up and the door waits for the way to be free.
+    pub(crate) fn closes_in_s(&self, tick: u64) -> Option<f64> {
+        let at = self.closes_at?;
+        Some(at.saturating_sub(tick) as f64 / f64::from(TICK_HZ))
     }
 }
 
@@ -80,10 +147,23 @@ pub struct DoorState {
     pub asked_by: Option<EntityId>,
     /// The character a closing panel stopped for, in the last tick.
     pub held_by: Option<EntityId>,
+    /// After how many seconds standing open the door closes by itself (the component's
+    /// `close_after_s`); `None` when it does not.
+    pub close_after_s: Option<f64>,
+    /// How long before the door starts closing by itself, seconds, while it stands open with
+    /// a time set (0: the time is up and it waits for the way to be free); `None` when
+    /// nothing will close it by time.
+    pub closes_in_s: Option<f64>,
+    /// The character that opened the door on its way and will close it behind itself once it
+    /// is through and clear of the sweep; `None` when no character will.
+    pub closes_by: Option<EntityId>,
 }
 
 /// Marks the doors in the state hash.
 const HASH_MARK_DOORS: u64 = 0xD005_D005_D005_D005;
+
+/// Marks what will close the doors in the state hash ([`Sim::hash_doors`]).
+const HASH_MARK_DOORS_CLOSING: u64 = 0xC105_E50E_D005_C105;
 
 impl Sim {
     /// The doors of the running world, in id order.
@@ -107,6 +187,9 @@ impl Sim {
             on_the_way: mind.angle != mind.target,
             asked_by: mind.asked_by,
             held_by: mind.held_by,
+            close_after_s: door.close_after_s,
+            closes_in_s: mind.closes_in_s(self.tick),
+            closes_by: mind.closes_by,
         })
     }
 
@@ -394,7 +477,15 @@ impl Sim {
                     mind.target = if door.open { door.swing_deg } else { 0.0 };
                 }
             } else {
-                let mind = DoorMind::standing(door.open, door.swing_deg, pose_now, panel);
+                let mind = DoorMind::taken_over(
+                    door.open,
+                    door.swing_deg,
+                    pose_now,
+                    panel,
+                    door.close_after_s,
+                    self.tick,
+                    TICK_HZ,
+                );
                 self.doors.insert(id, mind);
             }
             let Some(mind) = self.doors.get(&id) else {
@@ -450,6 +541,33 @@ impl Sim {
             hasher.write_f64(mind.target);
             hasher.write_u64(mind.asked_by.map_or(u64::MAX, |w| w.0));
             hasher.write_u64(mind.held_by.map_or(u64::MAX, |w| w.0));
+        }
+        // What will close a door, after the doors: only while some door has a countdown, an
+        // opener it waits for or one that closes it behind itself, so a world without keeps
+        // every hash. In id order: the door, the tick it is due, who closes it behind
+        // itself, and the opener it waits for with the side it is headed for.
+        let closing: Vec<(&EntityId, &DoorMind)> = self
+            .doors
+            .iter()
+            .filter(|(_, m)| m.closes_at.is_some() || m.closes_by.is_some() || m.pass.is_some())
+            .collect();
+        if closing.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_DOORS_CLOSING);
+        hasher.write_u64(closing.len() as u64);
+        for (id, mind) in closing {
+            let id = *id;
+            hasher.write_u64(id.0);
+            hasher.write_u64(mind.closes_at.unwrap_or(u64::MAX));
+            hasher.write_u64(mind.closes_by.map_or(u64::MAX, |w| w.0));
+            match mind.pass {
+                None => hasher.write_u64(u64::MAX),
+                Some(pass) => {
+                    hasher.write_u64(pass.who.0);
+                    hasher.write_f64(pass.far_side);
+                }
+            }
         }
     }
 }
