@@ -69,6 +69,8 @@ mod inventory;
 mod map;
 // A menu over the window (Escape opens the pause menu): the window's state and hooks.
 mod menu;
+// The window's per-world quick save (F5, F9).
+mod quick_save;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -513,6 +515,7 @@ pub struct Game {
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
+    quick_save: quick_save::QuickSave,
     /// The view every start begins with: the one asked for (`--view`), else the world's own
     /// starting view, read from the document at each start.
     asked_view: Option<ViewMode>,
@@ -908,6 +911,7 @@ impl Game {
             menu: menu::Menu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
+            quick_save: quick_save::QuickSave::default(),
             asked_view: asked,
             fov: start.fov,
             follow,
@@ -1609,6 +1613,8 @@ impl Game {
         match action {
             Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::Restart) => self.restart(),
+            Some(Action::QuickSave) => self.quick_save(),
+            Some(Action::QuickLoad) => self.quick_load(),
             Some(Action::Pause) => {
                 self.paused = !self.paused;
                 self.step.reset();
@@ -2414,10 +2420,9 @@ impl Game {
             self.listener().map(|l| l.position)
         };
         let moved = match (wanted, self.ear) {
-            (None, None) => false,
-            (Some(_), None) | (None, Some(_)) => true,
+            (None, None | Some(None)) => false,
+            (Some(_), None | Some(None)) | (None, Some(Some(_))) => true,
             (Some(a), Some(Some(b))) => a.iter().zip(b.iter()).any(|(x, y)| (x - y).abs() > 0.01),
-            (Some(_), Some(None)) => true,
         };
         if moved
             && self.session().is_playing()
@@ -2582,16 +2587,19 @@ impl Game {
     pub fn control(&mut self, line: &str) -> Option<String> {
         // The view's revision moves with every command that changes the world shown, and with
         // no query: so only a line that changed something searches for the player again.
-        let before = self.host.session().view_revision();
+        let before = self.session().view_revision();
+        let resume = self.session().resume_revision();
         let reply = rpc::handle_line(&mut self.host, line);
-        if self.host.session().view_revision() != before {
+        if self.session().resume_revision() != resume {
+            self.present_loaded_game();
+        } else if self.session().view_revision() != before {
             self.player_stale = true;
             self.refresh_player();
         }
         reply
     }
 
-    /// Stops the simulation if it runs and starts it again from the document (F5).
+    /// Stops the simulation if it runs and starts it again from the document (F6).
     pub fn restart(&mut self) {
         if self.session().is_playing()
             && let Err(e) = self.session_mut().run("sim.stop", &json!({}))
@@ -2950,7 +2958,7 @@ impl Game {
             .clone()
             .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
         if !self.session().is_playing() {
-            title.push_str(" (stopped; F5 starts)");
+            title.push_str(" (stopped; F6 starts)");
         } else if self.paused {
             title.push_str(" (paused)");
         }
@@ -3094,10 +3102,17 @@ impl Game {
             self.error(e.to_string());
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        self.reset_presentation();
+    }
+
+    /// Rebuilds the window's transient presentation after a start, restart or quick load.
+    fn reset_presentation(&mut self) {
         // Every start begins in the starting view: the one asked for, else the document's.
         self.view = self
             .asked_view
             .unwrap_or(self.host.session().current_world().view.start);
+        // The game master's mode plays again, and the rule is honoured as it stands.
+        self.gm_restart();
         self.camera_mode = None;
         if self.session().current_world().view.camera.is_some() {
             self.honour_the_view_rule();
@@ -3122,8 +3137,6 @@ impl Game {
         self.lowering_asked = None;
         self.raise_asked = None;
         self.raised.reset();
-        // The game master's mode plays again, and the rule is honoured as it stands.
-        self.gm_restart();
         let ids = self.character_ids();
         let postures = postures(self.host.session().live());
         self.poses = Poses::new(self.host.session().current_world(), ids, &postures);
@@ -3132,6 +3145,7 @@ impl Game {
         self.noticed = false;
         self.hits.clear();
         self.hit_materials.clear();
+        self.shots.clear();
         self.own_shots.clear();
         self.audio.hdr_mut().reset();
         // A character's first input starts from standing still facing its rotation: that is

@@ -133,3 +133,89 @@ fn a_journal_without_hashes_says_the_replay_checked_ticks_only() {
     let ran = run(&["replay", &text(&journal), "--check"]);
     assert_eq!(one_json(&ran)["caveat"], Value::Null);
 }
+
+#[test]
+fn replay_from_a_save_checks_the_remaining_journal() {
+    use serde_json::json;
+
+    let temp = Temp::new("journal-resume");
+    let mut session = gamecraft_engine::Session::new(gamecraft_engine::example_world());
+    session.run("sim.start", &json!({})).unwrap();
+    session.run("sim.step", &json!({"ticks": 4})).unwrap();
+    let save = session.run("sim.save", &json!({})).unwrap();
+    let save_path = temp.write("checkpoint.json", &save.to_string());
+
+    session.run("sim.step", &json!({"ticks": 3})).unwrap();
+    let expected = session.run("sim.state", &json!({})).unwrap();
+    let journal = session.journal().unwrap().to_json().unwrap();
+    let path = temp.write("full.journal.json", &journal);
+    let args = [
+        "replay",
+        &text(&path),
+        "--from",
+        &text(&save_path),
+        "--check",
+    ];
+    let ran = run(&args);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let replay = one_json(&ran);
+    assert_eq!(replay["entries_run"], 1);
+    assert_eq!(replay["hash"], expected["hash"]);
+
+    let mut edited: Value = serde_json::from_str(&journal).unwrap();
+    edited["entries"][1]["hash"] = json!("0000000000000000");
+    std::fs::write(&path, edited.to_string()).unwrap();
+    let ran = run(&args);
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    assert!(ran.err.contains("tick 7"), "{}", ran.err);
+}
+
+#[test]
+fn replay_from_a_save_can_open_the_worlds_heightmap() {
+    use serde_json::json;
+
+    let temp = Temp::new("journal-heightmap");
+    // A flat heightmap with one tile. Its samples are kept in the project, outside the save.
+    let mut pgm = b"P5\n129 129\n255\n".to_vec();
+    pgm.extend(vec![10; 129 * 129]);
+    std::fs::write(temp.path("ground.pgm"), pgm).unwrap();
+    let mut server = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &text(&temp.0),
+            "--automation-write-root",
+            &text(&temp.0),
+        ],
+        &temp.0,
+    );
+    server.ok(
+        "terrain.import",
+        json!({"path": "ground.pgm", "size_m": 256}),
+    );
+    server.ok(
+        "project.new",
+        json!({"path": "map", "id": "map", "name": "Map", "world": "main"}),
+    );
+    server.ok("sim.start", json!({}));
+    server.ok("sim.step", json!({"ticks": 2}));
+    server.ok("sim.save", json!({"path": "save.json"}));
+    server.ok("sim.step", json!({"ticks": 3}));
+    let expected = server.ok("sim.state", json!({}));
+    server.ok("journal.save", json!({"path": "run.json"}));
+    assert!(server.finish());
+
+    let ran = run(&[
+        "replay",
+        &text(&temp.path("run.json")),
+        "--from",
+        &text(&temp.path("save.json")),
+        "--file",
+        &text(&temp.path("map")),
+        "--check",
+    ]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let replay = one_json(&ran);
+    assert_eq!(replay["entries_run"], 1);
+    assert_eq!(replay["hash"], expected["hash"]);
+}

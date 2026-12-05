@@ -321,6 +321,37 @@ fn the_actions_are_named_by_their_key_in_the_language_in_use() {
 }
 
 #[test]
+fn the_quick_save_actions_have_their_words_in_both_languages() {
+    // The two actions the quick save added are keyed like every engine action: a Dutch
+    // menu says their Dutch words, not the English label of the controls.
+    let mut s = common::example();
+    let row = |s: &Session, id: &str| {
+        s.menu_rows(&ActionMap::defaults())
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("no action {id}"))
+    };
+    let save = row(&s, "quick_save");
+    assert_eq!(save.label_key.as_deref(), Some("action.quick_save"));
+    assert!(save.label.starts_with("Quick save: "), "{}", save.label);
+    let load = row(&s, "quick_load");
+    assert_eq!(load.label_key.as_deref(), Some("action.quick_load"));
+    assert!(load.label.starts_with("Quick load: "), "{}", load.label);
+    run(
+        &mut s,
+        "ui.setting",
+        json!({"lang": "nl-BE", "ui_scale": 1.0, "palette": "default", "reduce_motion": false}),
+    );
+    let save = row(&s, "quick_save");
+    assert!(save.label.starts_with("Snel opslaan: "), "{}", save.label);
+    let load = row(&s, "quick_load");
+    assert!(load.label.starts_with("Snel laden: "), "{}", load.label);
+    // Both words are in both language files: nothing is missing, nothing is unused.
+    let check = run(&mut s, "locale.check", json!({}));
+    assert_eq!(check["ok"], json!(true), "{check}");
+}
+
+#[test]
 fn every_row_of_the_settings_carries_the_act_a_click_sends() {
     let mut s = common::example();
     let state = run(&mut s, "ui.open", json!({"menu": "settings"}));

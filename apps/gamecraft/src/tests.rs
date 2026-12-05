@@ -6196,3 +6196,151 @@ fn the_window_finds_the_ground_under_a_foot() {
     );
     assert!(both.feet[1].unwrap().height_m.abs() < 1e-6, "{both:?}");
 }
+
+#[test]
+fn the_quick_save_keys_restore_the_saved_tick_and_hash() {
+    let mut game = Game::new(example_world());
+    let player = game.player().unwrap();
+    game.input(Input::KeyW, true);
+    for _ in 0..4 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    let saved = game.session().live().unwrap().state_hash();
+    game.input(Input::F5, true);
+    game.input(Input::F5, false);
+
+    game.input(Input::KeyW, false);
+    for _ in 0..3 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    assert_eq!(game.session().live().unwrap().tick(), 7);
+
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), 4);
+    assert_eq!(sim.state_hash(), saved);
+    assert_eq!(sim.input(player).unwrap().forward, 1.0);
+
+    assert_eq!(game.frame(DT), 1);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), 5);
+    assert_eq!(sim.input(player).unwrap().forward, 0.0);
+
+    // A slow load can leave a gap longer than the notice's duration before the first redraw.
+    let loaded_notice = |game: &mut Game| {
+        game.hud_frame().is_some_and(|frame| {
+            frame
+                .shown
+                .iter()
+                .any(|widget| widget.drawn && widget.text.as_deref() == Some("Loaded at tick 4"))
+        })
+    };
+    game.frame(4.0);
+    assert!(
+        loaded_notice(&mut game),
+        "the first redraw shows the notice"
+    );
+    game.frame(4.0);
+    assert!(
+        !loaded_notice(&mut game),
+        "the notice expires after display"
+    );
+}
+
+#[test]
+fn a_control_load_rebuilds_the_windows_presentation() {
+    let mut game = Game::new(example_world());
+    let initial_view = game.view();
+    let save = game.session_mut().run("sim.save", &json!({})).unwrap();
+    game.input(Input::F1, true);
+    game.input(Input::F1, false);
+    assert_ne!(game.view(), initial_view);
+    assert_eq!(game.frame(DT), 1);
+
+    let load = json!({
+        "id": 1,
+        "method": "engine.execute",
+        "params": {"command": "sim.load", "params": {"save": save}},
+    });
+    let answer: Value = serde_json::from_str(&game.control(&load.to_string()).unwrap()).unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(game.view(), initial_view);
+    assert_eq!(game.time_s(), 0.0);
+}
+
+/// F9 under the pause menu loads the quick save: the menu stays (the world runs on under it,
+/// the character stands still as under any menu), and Resume closes it as always. While the
+/// menu waits for the key of a rebind, F9 is the rebind's: refused there, as it is
+/// `quick_load`'s key, and no quick load.
+#[test]
+fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
+    let mut game = Game::new(example_world());
+    game.input(Input::KeyW, true);
+    for _ in 0..4 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    game.input(Input::F5, true);
+    game.input(Input::F5, false);
+    let saved = game.session().live().unwrap().state_hash();
+    game.input(Input::KeyW, false);
+    for _ in 0..3 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    assert_eq!(game.session().live().unwrap().tick(), 7);
+    // The pause menu: F9 under it loads, and the menu is still the pause menu.
+    escape(&mut game);
+    assert!(game.menu_open());
+    assert_eq!(game.session().open_menu(), Some(("pause", "pause")));
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), 4);
+    assert_eq!(sim.state_hash(), saved);
+    assert!(game.menu_open(), "the menu stays over the loaded world");
+    assert_eq!(game.session().open_menu(), Some(("pause", "pause")));
+    assert!(!game.is_paused(), "a load plays, as a start does");
+    // The world runs on under the menu, and the character stands still: the loaded input
+    // (W held at the save) gives way to the menu's stillness on the next frame.
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(0.0));
+    assert_eq!(game.session().live().unwrap().tick(), 5);
+    // The menu still works: Resume closes it, and W walks again.
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let resume = placed.row("resume").unwrap().area;
+    let answer = answered(game.menu_click(at(resume.centre())));
+    assert!(!game.menu_open(), "{answer}");
+    game.frame(DT);
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(1.0));
+    game.input(Input::KeyW, false);
+    game.frame(DT);
+    // While a rebind waits for its key, F9 is the rebind's: it is `quick_load`'s key, so the
+    // menu refuses it, says why and goes on waiting, and nothing is loaded.
+    escape(&mut game);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let run = placed
+        .rows_of("controls")
+        .iter()
+        .find(|row| row.id == "run")
+        .unwrap()
+        .area;
+    let _ = game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
+    let tick = game.session().live().unwrap().tick();
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    assert_eq!(
+        game.menu_rebinding().as_deref(),
+        Some("run"),
+        "F9 was the rebind's, and was refused"
+    );
+    assert_eq!(game.session().live().unwrap().tick(), tick, "no quick load");
+    let state = game.menu_state();
+    let refusal = state["refusal"].as_str().unwrap_or_default();
+    assert!(refusal.contains("`quick_load`"), "{state}");
+    assert!(game.menu_open());
+}

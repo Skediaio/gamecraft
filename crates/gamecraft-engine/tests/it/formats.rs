@@ -1,8 +1,8 @@
-//! The versions of the files the engine reads itself (`docs/design/formats.md`): the journal
-//! and a controls file. Both are on the one framework (`gamecraft_world::format`): a file
-//! without the key that says its version is version 1, a file of a newer version is refused
-//! naming both versions and the engine, before anything else of it is read, and a file the
-//! engine writes says its version.
+//! The versions of the files the engine reads itself (`docs/design/formats.md`): the journal,
+//! a controls file and a save. All are on the one framework (`gamecraft_world::format`): a
+//! file without the key that says its version is version 1, a file of a newer version is
+//! refused naming both versions and the engine, before anything else of it is read, and a
+//! file the engine writes says its version.
 
 // Test code: clippy.toml allows these inside `#[test]` functions only, not in the helpers of
 // an integration test crate.
@@ -78,4 +78,69 @@ fn a_controls_file_of_a_newer_version_is_refused_naming_both_versions_and_the_en
     assert_refused_newer(&e, "gamecraft_controls", "a controls file", 3, 1);
     let e = Layer::parse_knowing(r#"{"gamecraft_controls": 2}"#, &|_| None).unwrap_err();
     assert_refused_newer(&e, "gamecraft_controls", "a controls file", 2, 1);
+}
+
+#[test]
+fn a_save_without_its_version_is_version_1_and_says_it_once_written() {
+    let mut session = crate::common::playing();
+    session
+        .run("sim.step", &serde_json::json!({"ticks": 3}))
+        .unwrap();
+    let save = session.run("sim.save", &serde_json::json!({})).unwrap();
+    // Written, the save says its version, first.
+    let text = serde_json::to_string(&save).unwrap();
+    assert!(text.starts_with("{\"gamecraft_save\":1,"), "{text}");
+    // A save without the key is version 1: it reads, and the session it gives is the same.
+    let mut bare = save.clone();
+    assert_eq!(
+        bare.as_object_mut().unwrap().remove("gamecraft_save"),
+        Some(serde_json::json!(1))
+    );
+    let mut resumed = crate::common::example();
+    resumed
+        .run("sim.load", &serde_json::json!({"save": bare}))
+        .unwrap();
+    assert_eq!(
+        resumed.run("sim.save", &serde_json::json!({})).unwrap(),
+        save
+    );
+}
+
+#[test]
+fn a_save_of_a_newer_version_is_refused_naming_both_versions_and_the_engine() {
+    let mut session = crate::common::playing();
+    let mut save = session.run("sim.save", &serde_json::json!({})).unwrap();
+    save["gamecraft_save"] = serde_json::json!(2);
+    save["later"] = serde_json::json!(1);
+    save["world"]["seed"] = serde_json::json!("changed");
+    // The version is read first: nothing else of the file is read, so its unknown key is not
+    // what is reported, and its world is not looked at.
+    let e = session
+        .run("sim.load", &serde_json::json!({"save": save}))
+        .unwrap_err()
+        .to_string();
+    assert_refused_newer(&e, "gamecraft_save", "a save", 2, 1);
+    assert!(!e.contains("later") && !e.contains("unknown field"), "{e}");
+    assert!(!e.contains("seed"), "{e}");
+    // A value that is not a version: the framework's sentence too.
+    let mut save = session.run("sim.save", &serde_json::json!({})).unwrap();
+    save["gamecraft_save"] = serde_json::json!("soon");
+    let e = session
+        .run("sim.load", &serde_json::json!({"save": save}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(
+            "gamecraft_save (the format version of a save) is \"soon\"; it must be a whole \
+             number, 1 to 1, and this engine reads version 1 only"
+        ),
+        "{e}"
+    );
+    // Both leave the session as it was.
+    assert!(
+        session
+            .run("sim.step", &serde_json::json!({"ticks": 1}))
+            .is_ok()
+    );
+    assert_eq!(session.live().unwrap().tick(), 1);
 }

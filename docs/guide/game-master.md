@@ -219,9 +219,9 @@ between playing and directing:
 | F | the next formation of the next move or patrol (none, line, wedge, column) |
 | G | play the first selected character; G again gives it back to its behaviour (`sim.release`); your own character keeps the facing it had, and one without a behaviour of its own is asked to stand still, as nothing else would stop its last input |
 | Delete | remove the selected entities (`entity.remove_many`) |
-| Tab | the list of the world's prefabs: type to search (while it is open the keys are the search's: P, F1 and F5 wait, Esc closes it), the arrows or the wheel choose, Enter takes one, and its ghost follows the cursor |
+| Tab | the list of the world's prefabs: type to search (while it is open the keys are the search's: P and the function keys wait, Esc closes it), the arrows or the wheel choose, Enter takes one, and its ghost follows the cursor |
 | a click (with a ghost) | place it there, under the cursor where the camera is at the click (`prefab.spawn`); again and again; R turns it by 90 degrees; Tab or Esc stops |
-| P, F5, F1, Esc | pause, restart, the view, release: as always |
+| P, F1, F5, F6, F9, Esc | pause, switch view, quick save, restart, quick load, release |
 
 A selected character's name, side, tags, health and order come from `gm.overview` (read again
 once a second) and stand in the panel: the window's title names the mode, the console (the

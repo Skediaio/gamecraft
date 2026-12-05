@@ -64,6 +64,7 @@
 //! time, so the WebAssembly module needs no file system.
 
 mod physics_scene;
+mod save_resume;
 mod scenarios;
 
 pub use scenarios::Hashes;
@@ -248,6 +249,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "behaviour-graph",
         run: scenarios::behaviour_graph,
+    },
+    Scenario {
+        name: "save-resume",
+        run: save_resume::scenario,
     },
 ];
 

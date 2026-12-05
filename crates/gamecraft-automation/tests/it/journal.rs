@@ -55,3 +55,41 @@ fn a_saved_journal_replays_to_the_same_hash() {
     let e = err(&mut h, "journal.save", json!({"path": "../out.json"}));
     assert!(e.contains(".."), "{e}");
 }
+
+#[test]
+fn a_running_save_can_be_kept_in_the_write_root_and_loaded_from_the_read_root() {
+    let dir = TempDir::new("sim-save");
+    let mut h = host_in(&dir);
+
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.step", json!({"ticks": 3}));
+    let saved = ok(&mut h, "sim.save", json!({"path": "quick.json"}));
+    assert_eq!(saved["tick"], 3);
+    let bytes = std::fs::read(dir.join("quick.json")).unwrap();
+    assert_eq!(saved["bytes"], bytes.len());
+    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(file["tick"], saved["tick"]);
+    assert_eq!(file["hash"], saved["hash"]);
+
+    let e = err(&mut h, "sim.save", json!({"path": "quick.json"}));
+    assert!(e.contains("overwrite"), "{e}");
+    let e = err(
+        &mut h,
+        "sim.load",
+        json!({"path": "quick.json", "save": saved}),
+    );
+    assert!(e.contains("path") && e.contains("save"), "{e}");
+    let e = err(&mut h, "sim.load", json!({"path": "../quick.json"}));
+    assert!(e.contains(".."), "{e}");
+
+    ok(&mut h, "sim.step", json!({"ticks": 5}));
+    std::fs::write(dir.join("cut.json"), &bytes[..bytes.len() / 2]).unwrap();
+    let e = err(&mut h, "sim.load", json!({"path": "cut.json"}));
+    assert!(e.starts_with("sim.load:") && e.contains("cut.json"), "{e}");
+    assert_eq!(ok(&mut h, "sim.state", json!({}))["tick"], 8);
+
+    ok(&mut h, "sim.load", json!({"path": "quick.json"}));
+    let state = ok(&mut h, "sim.state", json!({}));
+    assert_eq!(state["tick"], saved["tick"]);
+    assert_eq!(state["hash"], saved["hash"]);
+}

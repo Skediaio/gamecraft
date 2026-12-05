@@ -4008,6 +4008,11 @@ impl Sim {
         self.inputs.get(&id)
     }
 
+    /// Every stored input, by character: what the next tick reads, as a save keeps them.
+    pub fn inputs(&self) -> &BTreeMap<EntityId, Input> {
+        &self.inputs
+    }
+
     /// The body of a character, `None` when the entity is not one.
     pub fn body(&self, id: EntityId) -> Option<&Body> {
         self.bodies.get(&id)

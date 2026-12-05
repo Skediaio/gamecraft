@@ -136,7 +136,7 @@ The ground of a world file's heightmap is the terrain/heightmap/ beside it (`pro
 missing tile.";
 
 pub const REPLAY: &str = "\
-Usage: gamecraft-cli replay JOURNAL [--to-tick N] [--check]
+Usage: gamecraft-cli replay JOURNAL [--from SAVE] [--to-tick N] [--check]
 
 Runs a journal (written by `play --journal` or the command journal.save) again from the world it
 embeds: sim.start, then every recorded command at its tick, comparing the state hash after each
@@ -146,6 +146,10 @@ the journal has no hash), divergence: null | {entry, tick, message}}. The first 
 the tick where the hash first differs.
 
 Options:
+  --from SAVE   Resume from a sim.save checkpoint in the journal and check the remaining entries
+  --file WORLD  With --from: supply heightmap tiles and model assets from a .gamecraft
+                file or project directory
+  --pack DIR    With --file: model pack for a .gamecraft file
   --to-tick N   Stop when the simulation reaches tick N, before the commands recorded at it (a
                 step that crosses it is cut short), and print sim.state there instead, with a
                 \"replay\" key ({tick, entries_run, hashes_checked, divergence}); halve N to

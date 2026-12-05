@@ -598,7 +598,11 @@ const TICKS_ONLY: &str = "ticks only, no state hashes checked: the journal has n
 
 /// `replay`: runs a journal again and compares its hashes.
 pub fn replay(raw: &[String]) -> Res {
-    let a = Args::parse(raw, &["--to-tick"], &["--check"])?;
+    let a = Args::parse(
+        raw,
+        &["--to-tick", "--from", "--file", "--pack"],
+        &["--check"],
+    )?;
     if a.help() {
         return print(help::REPLAY);
     }
@@ -611,10 +615,34 @@ pub fn replay(raw: &[String]) -> Res {
             ))
         })?),
     };
+    let from = a.value("--from")?;
+    let asset_world = a.value("--file")?;
+    let pack = pack_flag(&a, asset_world)?;
+    if asset_world.is_some() && from.is_none() {
+        return Err(CliError::Usage(
+            "`--file` supplies the saved world's assets for `--from`; give --from SAVE".into(),
+        ));
+    }
+    if pack.is_some() && asset_world.is_none() {
+        return Err(CliError::Usage(
+            "`--pack` is the asset pack for `--file`; give --file WORLD".into(),
+        ));
+    }
     let journal = read_journal(file)?;
-    let replay = journal
-        .replay(to_tick)
-        .map_err(|e| CliError::Failed(format!("the journal cannot start: {e}")))?;
+    let replay = if let Some(path) = from {
+        let cap = max_world_bytes()?.unwrap_or(gamecraft_automation::DEFAULT_MAX_WORLD_BYTES);
+        let save =
+            gamecraft_automation::read_save_json(Path::new(path), cap).map_err(CliError::Failed)?;
+        if let Some(world) = asset_world {
+            let session = opened(world, None, pack)?.into_session();
+            journal.replay_from_in(session, &save, to_tick)
+        } else {
+            journal.replay_from(&save, to_tick)
+        }
+    } else {
+        journal.replay(to_tick)
+    }
+    .map_err(|e| CliError::Failed(format!("the journal cannot start: {e}")))?;
     let divergence = replay
         .divergence
         .as_ref()

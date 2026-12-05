@@ -45,6 +45,8 @@
     "action.pace_adjust": "Adjust the walking pace by a step (-1 slower, 1 faster)",
     "action.pause": "Pause or resume",
     "action.prone": "Go prone",
+    "action.quick_load": "Quick load: load the running game from the quick save of this world",
+    "action.quick_save": "Quick save: save the running game for this world",
     "action.raise_held": "Raise the held item's view (binoculars, a compass)",
     "action.release": "Release the pointer",
     "action.reload": "Reload",

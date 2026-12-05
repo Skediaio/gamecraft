@@ -78,6 +78,7 @@ as an unknown field.
 | Terrain edits | `worlds/<world>/terrain/edits.json` | `"gamecraft_terrain_edits": 1` (`TERRAIN_EDITS_FORMAT`), on `TERRAIN_EDITS_FILE_FORMAT`; may be absent | The same sentence, naming the file (before: `` `gamecraft_terrain_edits` must be 1 ``) | The same | Refused |
 | Bake record | `worlds/<world>/bake.json` | `"gamecraft_bake": 2` (`BAKE_FORMAT`), on `BAKE_RECORD_FORMAT`; may be absent, and is then 1 | An engine of before: `` `gamecraft_bake` is not 1 or 2 `` | One step, 1 to 2, that changes no key (below); a record of the first format is written as one again | Extra keys are ignored: derived data, written again by the next bake |
 | Journal | `*.journal.json` | `"gamecraft_journal": 1` (`JOURNAL_FORMAT`), on `JOURNAL_FILE_FORMAT`; may be absent | The same sentence (before: `` gamecraft_journal (the format version) is 2; this engine reads version 1 only ``, or `unknown field …`) | The same; the embedded world is read by `World::from_json` | Refused: `unknown field …` |
+| A save | the file `sim.save` writes with `path`, the window's quick save | `"gamecraft_save": 1` (`SAVE_FORMAT`), on `SAVE_FILE_FORMAT`; may be absent | The same sentence (no engine before 2026-12-05 read a save) | The same; the journal inside is read by `Journal::from_json`, with its own version | Refused: `unknown field …` |
 | Controls | a pack's `controls.json`, the user's own file | `"gamecraft_controls": 1` (`FILE_VERSION`), on `FILE_FORMAT`; may be absent | The same sentence (before: `` `gamecraft_controls` must be 1 ``, or `unknown key …`) | The same | Refused, with the nearest key |
 | Language file | a pack's `lang/<bcp47>.json` | `"gamecraft_lang": 1` (`LANG_VERSION`), on `LANG_FORMAT`; may be absent | The same sentence, naming the file | The same; every message is checked to read in its language | Refused, naming the field |
 | The player's settings | the user's `gamecraft/settings.json` in the config folder | `"gamecraft_settings": 1` (`SETTINGS_VERSION`), on `SETTINGS_FORMAT`; may be absent, and an empty file is every default | The same sentence, with the hint; the defaults are taken | The same | Refused, naming the field, with the hint; the defaults are taken |
@@ -99,8 +100,8 @@ as an unknown field.
 
 GameCraft reads no game manifest of its own: a game is a pack, with a `pack.json`.
 
-**A typed reader refuses by its version first** (2026-12-05). A layer file, the journal and the
-ammunition catalog are read typed and in one pass, which each needs: a layer file's two readers
+**A typed reader refuses by its version first** (2026-12-05). A layer file, the journal, a save
+and the ammunition catalog are read typed and in one pass, which each needs: a layer file's two readers
 refuse with the same sentence, serde's line and column included; a round of a catalog keeps its
 `meta` as its own text; a journal holds up to a million entries. So such a reader does not parse
 the file as a value first. A file it cannot read is looked at for its version before anything
@@ -108,7 +109,9 @@ else: when that is what is wrong with it (newer, or not a version), the framewor
 the error and nothing else of the file is reported; when it is older, it goes through the value
 path and the steps; else the reader's own sentence, as it always was. A well-formed file pays
 nothing. The probe of a typed reader reads an explicit `null` as a value, which is not a version
-(`gamecraft_world::format::present`), never as an absent key.
+(`gamecraft_world::format::present`), never as an absent key. A save comes as the value
+`sim.load` was given, so its reader checks that value's key first, then reads the rest typed
+(`gamecraft_engine::save::Save::read`).
 
 **The bake record** is the one file with a step, and the one whose writer does not always write
 the current version. Format 1 held the layers and the terrain edits; format 2 adds the `prefabs`

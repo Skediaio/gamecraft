@@ -97,6 +97,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "ai-teams",
             "revive-downed",
             "behaviour-graph",
+            "save-resume",
         ]
     );
 }
@@ -1129,4 +1130,12 @@ fn the_behaviour_graph_scenario_hashes_the_start_the_ticks_and_the_graphs() {
         ],
     );
     assert_eq!(labels(&outcome("behaviour-graph")), expected);
+}
+
+#[test]
+fn the_save_resume_scenario_compares_each_tick() {
+    let save_resume = outcome("save-resume");
+    assert_eq!(save_resume.hashes.len(), 121);
+    assert_eq!(save_resume.hashes.first().unwrap().0, "saved at tick 15");
+    assert_eq!(save_resume.hashes.last().unwrap().0, "tick 135");
 }

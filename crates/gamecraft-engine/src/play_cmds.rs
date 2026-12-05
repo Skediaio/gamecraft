@@ -674,7 +674,7 @@ fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: 
     session.play_mut().marks = marks;
 }
 
-fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+pub(crate) fn step_ticks(p: Params<'_>) -> Result<u32, CommandError> {
     let max = u64::from(MAX_STEP_TICKS);
     let max_s = max / u64::from(TICK_HZ);
     let ticks = match (p.u64("ticks")?, p.f64("seconds")?) {
@@ -702,7 +702,11 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         (None, None) => 1,
     };
-    let ticks = u32::try_from(ticks).unwrap_or(MAX_STEP_TICKS);
+    Ok(u32::try_from(ticks).unwrap_or(MAX_STEP_TICKS))
+}
+
+fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let ticks = step_ticks(p)?;
     let sim = running(session)?;
     needs_ground(sim.world(), "the simulation can step")?;
     let start = sim.tick();
@@ -1558,7 +1562,7 @@ fn listen_spec() -> CommandSpec {
          (`arrive_tick`, `arrive_offset_s`), from how far and from where. A window plays \
          what the ear hears while it follows nobody (design/sound.md). `at: null` takes the \
          ear away. The ear is nobody's: nothing sounds from it, no behaviour acts on what it \
-         hears and no trigger fires for it; it is in no state hash and no journal. In a world \
+         hears and no trigger fires for it; the journal records its position, which is outside the state hash. In a world \
          without `sound` settings it is kept and hears nothing, as everybody does.",
         vec![
             param(

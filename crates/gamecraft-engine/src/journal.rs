@@ -57,10 +57,11 @@ pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
 pub const CHECKPOINT_TICKS: u64 = 600;
 
 /// The play commands a journal records, besides every world command.
-pub const RECORDED_PLAY_COMMANDS: [&str; 15] = [
+pub const RECORDED_PLAY_COMMANDS: [&str; 16] = [
     "sim.input",
     "sim.fire",
     "sim.release",
+    "sim.listen",
     "launcher.part",
     "launcher.charge",
     "message.show",
@@ -112,6 +113,8 @@ pub struct JournalEnd {
 /// A directed play session: the world it started from and the commands sent to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Journal {
+    /// Checkpoint from which recording was resumed, when there is one.
+    pub started_from: Option<JournalStart>,
     /// The document the simulation started from.
     pub world: World,
     /// The ammunition catalog the host handed the simulation ([`World::set_ammo_catalog`]), by
@@ -125,12 +128,24 @@ pub struct Journal {
     pub truncated: bool,
 }
 
+/// The exact command boundary of the save from which recording resumed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalStart {
+    /// Number of entries covered by the save, including commands at its tick.
+    pub entries: usize,
+    /// Simulation state at the boundary.
+    pub state: JournalEnd,
+}
+
 /// The file layout.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JournalFile {
     #[serde(default, deserialize_with = "gamecraft_world::format::present")]
     gamecraft_journal: Option<Value>,
+    #[serde(default)]
+    started_from: Option<JournalStart>,
     world: Value,
     /// The ammunition catalog the host handed the simulation; absent in a journal written
     /// before it was embedded, and in one of a host that handed no catalog.
@@ -199,6 +214,7 @@ impl Journal {
     pub fn new(world: World) -> Journal {
         let ammo = world.ammo_catalog().values().cloned().collect();
         Journal {
+            started_from: None,
             world,
             ammo,
             entries: Vec::new(),
@@ -243,6 +259,10 @@ impl Journal {
         out.push_str("\n],\n");
         let end = serde_json::to_value(end).map_err(|e| e.to_string())?;
         out.push_str(&format!("\"final\": {}", line(&end)?));
+        if let Some(start) = &self.started_from {
+            let start = serde_json::to_string(start).map_err(|e| e.to_string())?;
+            out.push_str(&format!(",\n\"started_from\": {start}"));
+        }
         if self.truncated {
             out.push_str(",\n\"truncated\": true");
         }
@@ -282,7 +302,15 @@ impl Journal {
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
         let world = World::from_json(&world_text)
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
+        if file
+            .started_from
+            .as_ref()
+            .is_some_and(|start| start.entries > file.entries.len())
+        {
+            return Err("the journal's started_from is beyond its last entry".into());
+        }
         Ok(Journal {
+            started_from: file.started_from,
             world,
             ammo: file.ammo,
             entries: file.entries,
@@ -373,9 +401,18 @@ impl Journal {
         to_tick: Option<u64>,
     ) -> Result<Replay, CommandError> {
         session.run("sim.start", &json!({}))?;
+        Ok(self.replay_entries(session, 0, to_tick))
+    }
+
+    pub(crate) fn replay_entries(
+        &self,
+        mut session: Session,
+        skip: usize,
+        to_tick: Option<u64>,
+    ) -> Replay {
         let mut divergence: Option<Divergence> = None;
         let (mut entries_run, mut hashes_checked) = (0usize, 0usize);
-        for (index, entry) in self.entries.iter().enumerate() {
+        for (index, entry) in self.entries.iter().enumerate().skip(skip) {
             let tick = current_tick(&session);
             if let Some(limit) = to_tick
                 && (tick >= limit || entry.tick >= limit)
@@ -407,7 +444,12 @@ impl Journal {
                 cut = true;
             }
             entries_run += 1;
-            if let Err(e) = session.run(&entry.command, &params) {
+            let result = if entry.command == "sim.load" {
+                Err(crate::error::bad("sim.load cannot be a journal entry"))
+            } else {
+                session.run(&entry.command, &params)
+            };
+            if let Err(e) = result {
                 note(
                     &mut divergence,
                     Divergence {
@@ -492,14 +534,14 @@ impl Journal {
                 hashes_checked += 1;
             }
         }
-        Ok(Replay {
+        Replay {
             session,
             tick,
             hash,
             entries_run,
             hashes_checked,
             divergence,
-        })
+        }
     }
 
     /// The journal as the answer of `journal.get`: a page of entries and the summary.
@@ -521,6 +563,7 @@ impl Journal {
             serde_json::to_value(end).unwrap_or(Value::Null),
         );
         out.insert("truncated".into(), json!(self.truncated));
+        out.insert("started_from".into(), json!(self.started_from));
         Value::Object(out)
     }
 }

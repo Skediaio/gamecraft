@@ -1530,7 +1530,25 @@ pub const ACTIONS: &[Action] = &[
         Kind::Button,
         Output::Window,
         false,
+        &[Binding::press(Input::F6)],
+    ),
+    action(
+        "quick_save",
+        "Save the running game",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
         &[Binding::press(Input::F5)],
+    ),
+    action(
+        "quick_load",
+        "Load the quick save for this world",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::F9)],
     ),
     action(
         "release",
@@ -3797,15 +3815,15 @@ mod tests {
     #[test]
     fn a_release_binding_fires_when_let_go() {
         let map = user(
-            r#"{"gamecraft_controls": 1, "bindings": {"restart": [{"input": "F5", "trigger": "release"}]}}"#,
+            r#"{"gamecraft_controls": 1, "bindings": {"restart": [{"input": "F6", "trigger": "release"}]}}"#,
         );
         let mut r = Resolver::new(&map);
-        r.button(Input::F5, true, 0.0);
+        r.button(Input::F6, true, 0.0);
         assert!(r.take_fired().is_empty());
-        r.button(Input::F5, false, 900.0);
+        r.button(Input::F6, false, 900.0);
         assert_eq!(r.take_fired(), ["restart"]);
         // A window action fires on its edge only: held, it does not repeat.
-        r.button(Input::F5, true, 1000.0);
+        r.button(Input::F6, true, 1000.0);
         assert!(r.take_fired().is_empty());
     }
 
@@ -4017,6 +4035,30 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_keys_are_each_one_action_s_and_nobody_else_s() {
+        // F5 saves, F9 loads and F6 restarts. The menus bind no key of their own (a row is
+        // clicked, or sent as `ui.act`), so on the defaults each of the three keys is one
+        // action's, and the map has no conflict.
+        let map = ActionMap::defaults();
+        for (id, input) in [
+            ("quick_save", Input::F5),
+            ("quick_load", Input::F9),
+            ("restart", Input::F6),
+        ] {
+            let (bindings, _) = map.bindings(id).unwrap_or_else(|| panic!("no action {id}"));
+            assert_eq!(bindings, &[Binding::press(input)], "{id}");
+            let others: Vec<String> = map
+                .listed()
+                .iter()
+                .filter(|l| l.action.id != id && l.bindings.iter().any(|(b, _)| b.input == input))
+                .map(|l| l.action.id.to_string())
+                .collect();
+            assert!(others.is_empty(), "{input:?} is also {:?}'", others);
+        }
+        assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
+    }
+
+    #[test]
     fn the_default_map_is_todays_keys() {
         let defaults = ActionMap::defaults();
         for (id, input) in [
@@ -4031,7 +4073,9 @@ mod tests {
             ("interact", Input::KeyE),
             ("fire", Input::MouseLeft),
             ("toggle_view", Input::F1),
-            ("restart", Input::F5),
+            ("quick_save", Input::F5),
+            ("quick_load", Input::F9),
+            ("restart", Input::F6),
             ("pause", Input::KeyP),
             ("release", Input::Escape),
             ("run", Input::PadLeftThumb),

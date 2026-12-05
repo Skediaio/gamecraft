@@ -45,6 +45,8 @@
     "action.pace_adjust": "Wandelingstempo met een stap aanpassen (-1 trager, 1 sneller)",
     "action.pause": "Pauzeren of verder spelen",
     "action.prone": "Ga liggen",
+    "action.quick_load": "Snel laden: het lopende spel van deze wereld uit het snel opgeslagen bestand laden",
+    "action.quick_save": "Snel opslaan: het lopende spel van deze wereld opslaan",
     "action.raise_held": "Het aanzicht van het vastgehouden item omhoog brengen (verrekijker, een kompas)",
     "action.release": "De aanwijzer loslaten",
     "action.reload": "Herladen",

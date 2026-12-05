@@ -1,0 +1,255 @@
+//! Save and resume a simulation at a journal boundary.
+
+use crate::error::{CommandError, bad, failed};
+use crate::journal::{Journal, JournalEnd, JournalStart, Replay, hash_text, records};
+use crate::params::Params;
+use crate::save::{SAVE_FORMAT, Save};
+use crate::session::{Handler, Registration, Session};
+use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use gamecraft_world::World;
+use serde_json::{Value, json};
+
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: save_spec,
+        handler: Handler::Play(save),
+    },
+    Registration {
+        spec: load_spec,
+        handler: Handler::Play(load),
+    },
+];
+
+/// Upper bound on the work claimed by a checkpoint's command history (ten hours at 60 Hz).
+const MAX_RESTORE_TICKS: u64 = 10 * 60 * 60 * gamecraft_sim::TICK_HZ as u64;
+
+fn save_spec() -> CommandSpec {
+    spec(
+        "sim.save",
+        "Save play",
+        "Returns a checkpoint of the running simulation at the current tick, including the \
+         world, inputs and journal. The host can write it to a file.",
+        vec![],
+        "{gamecraft_save, world, tick, time_s, inputs, hash, journal}",
+        json!({}),
+    )
+    .play()
+}
+
+fn load_spec() -> CommandSpec {
+    let world = json!({
+        "gamecraft": 1, "name": "Example", "seed": 0, "terrain": null,
+        "next_entity_id": 1, "entities": [],
+        "environment": {
+            "cloud_cover": 0.3, "day_of_year": 172, "latitude_deg": 50.85,
+            "mist": 0.0, "rain": 0.0, "time_of_day_h": 14.0,
+            "wind_direction_deg": 250.0, "wind_speed_mps": 3.0
+        }
+    });
+    let hash = "c814bfcf6a67a838";
+    spec(
+        "sim.load",
+        "Resume play",
+        "Loads the JSON object returned by sim.save and resumes play at its tick. \
+         The host can read it from a path. A rejected checkpoint leaves the session unchanged.",
+        vec![
+            param(
+                "save",
+                T::Object,
+                "The complete checkpoint returned by sim.save.",
+            )
+            .required(),
+        ],
+        "{tick, hash}",
+        json!({"save": {
+            "gamecraft_save": SAVE_FORMAT, "world": world, "tick": 0,
+            "time_s": 0.0, "inputs": {}, "hash": hash,
+            "journal": {"gamecraft_journal": 1, "world": world, "entries": [],
+                        "final": {"tick": 0, "hash": hash}},
+        }}),
+    )
+    .play()
+}
+
+fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = session
+        .live()
+        .ok_or_else(|| failed("start playing before saving"))?;
+    let journal = session
+        .journal()
+        .ok_or_else(|| failed("the simulation has no journal"))?;
+    if journal.truncated {
+        return Err(failed(
+            "the journal was truncated; this run cannot be saved",
+        ));
+    }
+    if !sim.world().ammo_catalog().values().eq(&journal.ammo) {
+        return Err(failed(
+            "the host changed the ammunition catalog after play started",
+        ));
+    }
+    if sim.tick() > MAX_RESTORE_TICKS {
+        return Err(failed(format!(
+            "a checkpoint can cover up to {MAX_RESTORE_TICKS} ticks"
+        )));
+    }
+    let end = JournalEnd {
+        tick: sim.tick(),
+        hash: hash_text(sim.state_hash()),
+    };
+    let mut prefix = journal.clone();
+    prefix.started_from = None;
+    let text = prefix.to_json_with_end(Some(&end)).map_err(failed)?;
+    let history = serde_json::from_str(&text).map_err(failed)?;
+    serde_json::to_value(Save::of(sim, history).map_err(failed)?).map_err(failed)
+}
+
+fn load(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let value = p.value("save").ok_or_else(|| bad("missing `save`"))?;
+    let (checkpoint, mut journal, restored) = reconstruct(session.document(), value)?;
+    journal.started_from = Some(boundary(&checkpoint, &journal));
+    session.resume_live(restored, journal);
+    Ok(json!({"tick": checkpoint.tick, "hash": checkpoint.hash}))
+}
+
+fn invalid(why: impl std::fmt::Display) -> CommandError {
+    bad(format!("invalid `save`: {why}"))
+}
+
+fn boundary(checkpoint: &Save, prefix: &Journal) -> JournalStart {
+    JournalStart {
+        entries: prefix.entries.len(),
+        state: JournalEnd {
+            tick: checkpoint.tick,
+            hash: checkpoint.hash.clone(),
+        },
+    }
+}
+
+fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), CommandError> {
+    // The format version first ([`crate::save::SAVE_FILE_FORMAT`]): a save of a newer engine
+    // is refused by the framework's sentence, before anything else of it is read.
+    let checkpoint = Save::read(value).map_err(invalid)?;
+    let prefix = Journal::from_json(&checkpoint.journal.to_string()).map_err(invalid)?;
+    if checkpoint.tick > MAX_RESTORE_TICKS || prefix.truncated || prefix.started_from.is_some() {
+        return Err(invalid(
+            "the journal must contain the complete history within the tick limit",
+        ));
+    }
+    if prefix.end.as_ref() != Some(&boundary(&checkpoint, &prefix).state) {
+        return Err(invalid(
+            "tick or hash does not match the journal's final state",
+        ));
+    }
+
+    let mut world = prefix.world.clone();
+    world.set_model_bounds(host.all_model_bounds().clone());
+    world.set_model_parts(
+        host.all_model_parts().clone(),
+        host.all_model_part_materials().clone(),
+    );
+    world.set_model_sockets(host.all_model_sockets().clone());
+    world.set_model_holds(host.all_model_held().clone());
+    world.set_model_nodes(host.all_model_nodes().clone());
+    world.set_ammo_catalog(prefix.ammo.clone());
+    if let Some(tiles) = host.heightmap()
+        && world
+            .terrain
+            .as_ref()
+            .is_some_and(|terrain| terrain.source.kind() == "heightmap")
+    {
+        world.set_heightmap(tiles.clone()).map_err(invalid)?;
+    }
+
+    let mut session = Session::new(world);
+    validate_history(&session, &prefix, checkpoint.tick)?;
+    session.set_journal_hashes(false);
+    let replay = prefix.replay_in(session, None).map_err(invalid)?;
+    if let Some(divergence) = replay.divergence {
+        return Err(invalid(divergence.message));
+    }
+    let sim = replay
+        .session
+        .live()
+        .ok_or_else(|| invalid("replay did not start playing"))?;
+    let actual = Save::of(sim, Value::Null).map_err(invalid)?;
+    if actual.world != checkpoint.world {
+        return Err(invalid("world does not match the replayed state"));
+    }
+    if actual.time_s.to_bits() != checkpoint.time_s.to_bits() || actual.inputs != checkpoint.inputs
+    {
+        return Err(invalid("clock or inputs do not match the replayed state"));
+    }
+    Ok((checkpoint, prefix, replay.session))
+}
+
+fn validate_history(
+    session: &Session,
+    prefix: &Journal,
+    end_tick: u64,
+) -> Result<(), CommandError> {
+    let mut tick = 0;
+    for (index, entry) in prefix.entries.iter().enumerate() {
+        let Some(spec) = session.spec(&entry.command) else {
+            return Err(invalid(format!(
+                "journal entry {index} has an unknown command"
+            )));
+        };
+        if !records(&entry.command, spec.scope) {
+            return Err(invalid(format!(
+                "journal entry {index} cannot run `{}`",
+                entry.command
+            )));
+        }
+        let params = spec.check(&entry.params).map_err(invalid)?;
+        if entry.tick != tick {
+            return Err(invalid(format!(
+                "journal entry {index} has the wrong starting tick"
+            )));
+        }
+        if entry.command == "sim.step" {
+            tick += u64::from(crate::play_cmds::step_ticks(Params::new(params)).map_err(invalid)?);
+            if tick > end_tick || entry.end_tick != Some(tick) {
+                return Err(invalid(format!(
+                    "journal entry {index} has the wrong ending tick"
+                )));
+            }
+        }
+    }
+    if tick != end_tick {
+        return Err(invalid("journal does not reach the checkpoint tick"));
+    }
+    Ok(())
+}
+
+impl Journal {
+    /// Reconstructs a checkpoint and checks only the journal entries after its boundary.
+    pub fn replay_from(&self, save: &Value, to_tick: Option<u64>) -> Result<Replay, CommandError> {
+        self.replay_from_in(Session::new(self.world.clone()), save, to_tick)
+    }
+
+    /// Like [Self::replay_from], using the host session's measured assets and heightmap samples.
+    pub fn replay_from_in(
+        &self,
+        host: Session,
+        save: &Value,
+        to_tick: Option<u64>,
+    ) -> Result<Replay, CommandError> {
+        let (checkpoint, prefix, mut session) = reconstruct(host.document(), save)?;
+        let mark = boundary(&checkpoint, &prefix);
+        if to_tick.is_some_and(|tick| tick < checkpoint.tick) {
+            return Err(invalid("requested replay tick precedes the checkpoint"));
+        }
+        if self.world.to_json().map_err(invalid)? != prefix.world.to_json().map_err(invalid)?
+            || self.ammo != prefix.ammo
+            || self.entries.get(..mark.entries) != Some(prefix.entries.as_slice())
+        {
+            return Err(invalid("its journal is not a prefix of the replay journal"));
+        }
+        session.set_journal_hashes(host.journal_hashes());
+        let mut history = prefix;
+        history.started_from = Some(mark.clone());
+        session.set_resumed_journal(history);
+        Ok(self.replay_entries(session, mark.entries, to_tick))
+    }
+}

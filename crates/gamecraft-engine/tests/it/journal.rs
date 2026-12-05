@@ -532,3 +532,80 @@ fn a_journal_without_a_catalog_is_written_as_before() {
     assert!(saved.ammo.is_empty());
     assert_eq!(saved.replay(None).unwrap().divergence, None);
 }
+
+#[test]
+fn save_resume_round_trip_and_continuation() {
+    let mut original = crate::common::playing();
+    original
+        .run("sim.input", &json!({"entity": "Scout", "forward": 1}))
+        .unwrap();
+    original.run("sim.step", &json!({"ticks": 61})).unwrap();
+    let save = original.run("sim.save", &json!({})).unwrap();
+    let bytes = serde_json::to_string(&save).unwrap();
+    let mut resumed = crate::common::example();
+    resumed
+        .run(
+            "sim.load",
+            &json!({"save": serde_json::from_str::<Value>(&bytes).unwrap()}),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_string(&resumed.run("sim.save", &json!({})).unwrap()).unwrap(),
+        bytes
+    );
+    for _ in 0..65 {
+        let expected = original.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let actual = resumed.run("sim.step", &json!({"ticks": 1})).unwrap();
+        assert_eq!(expected["hash"], actual["hash"]);
+    }
+    let journal = original.journal().unwrap();
+    let replay = journal.replay_from(&save, None).unwrap();
+    assert!(replay.divergence.is_none());
+    assert_eq!(replay.entries_run, 65);
+    assert_eq!(replay.tick, 126);
+}
+
+#[test]
+fn save_resume_rejects_mutations_without_replacing_live_state() {
+    let mut session = crate::common::playing();
+    session.run("sim.step", &json!({"ticks": 2})).unwrap();
+    let save = session.run("sim.save", &json!({})).unwrap();
+    let mut version = save.clone();
+    version["gamecraft_save"] = json!(9123);
+    let mut world = save.clone();
+    world["world"]["seed"] = json!(999);
+    let mut hash = save.clone();
+    hash["hash"] = json!("0000000000000000");
+    let mut recursive = save.clone();
+    recursive["journal"]["entries"][0]["command"] = json!("sim.load");
+    for (corrupt, message) in [
+        (version, "9123"),
+        (world, "world"),
+        (hash, "hash"),
+        (recursive, "sim.load"),
+    ] {
+        let err = session
+            .run("sim.load", &json!({"save": corrupt}))
+            .unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
+        assert_eq!(session.run("sim.save", &json!({})).unwrap(), save);
+    }
+    let bytes = serde_json::to_vec(&save).unwrap();
+    for length in (0..bytes.len()).step_by(17) {
+        assert!(serde_json::from_slice::<Value>(&bytes[..length]).is_err());
+    }
+}
+
+#[test]
+fn save_resume_transaction_rollback_restores_the_original_journal_boundary() {
+    let mut session = common::playing();
+    let save = run(&mut session, "sim.save", json!({}));
+    let result: Result<(), _> = session.transaction(|session| {
+        session.run("sim.step", &json!({"ticks": 2}))?;
+        session.run("sim.load", &json!({"save": save}))?;
+        session.run("sim.step", &json!({"ticks": 36001}))?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(run(&mut session, "sim.save", json!({})), save);
+}

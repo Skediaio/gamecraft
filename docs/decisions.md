@@ -43,6 +43,23 @@ ray-cast controller behind the physics adapter, and `vehicle.add`, `vehicle.set`
   own, only while a vehicle has one; every pinned hash stayed, and
   `vehicles-straight-turn-stop` is the wasmcheck oracle for the vehicle itself.
 
+### 2026-12-05: A save file has its own format version, on the framework of every file the engine reads
+
+Found when the save-and-resume branch was merged into the integration line, where every
+reader of a file had been put on `gamecraft_world::format` (`design/formats.md`): the
+branch's `sim.load` checked `gamecraft_save` by hand. Decisions:
+
+- **The save file is a format of the framework**, `SAVE_FILE_FORMAT` in
+  `gamecraft-engine/src/save.rs`: key `gamecraft_save`, version 1, no steps. A file without
+  the key is version 1; a newer one is refused whole, before anything else of it is read, by
+  the framework's sentence naming both versions and the engine. Chosen over the branch's own
+  sentence so every file the engine reads refuses the same way.
+- **The checkpoint envelope lives in the engine, not in `gamecraft-sim`.** It embeds a
+  journal, which the engine owns, and the simulation exposes what is its own (`tick`,
+  `time_s`, `inputs`, `state_hash`, `world`); so `gamecraft-sim` keeps JSON as a dependency
+  of its tests only. The brief had said "the crate that owns the state"; with a save that is
+  the world, a boundary and a journal, that is the engine.
+
 ### 2026-12-05: A character that goes down is down and alive on a clock when its `health` says so, and a revive stands it up
 
 Roadmap M5, *Reviving a character that is down* (`design/ballistics.md`, *Down, revive and
@@ -285,6 +302,14 @@ then 70 degrees. A player's `--fov` or `?fov=` takes precedence for perspective
 `first_person` and `third_person` cameras. Fixed, follow, top-down and orthographic
 views keep the authored projection so a player's preference preserves the game's framing.
 `view.render` uses the field of view supplied for the picture.
+
+### 2026-12-04: A running checkpoint reconstructs simulation state from its journal
+
+Save schema 1 stores the current world, the boundary tick and hash, the held inputs,
+and the complete journal. Loading reconstructs the session and compares the boundary
+before publishing it. Replaying restores solver contacts and generated state through
+the same code as uninterrupted play and avoids making the solver's internal layout
+part of the file format. Load cost grows with play time. See [Saving a running game](design/save.md).
 
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
