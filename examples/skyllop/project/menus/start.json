@@ -47,6 +47,13 @@
             },
             {
               "kind": "text",
+              "id": "rules5",
+              "text": {
+                "key": "skyllop.rules5"
+              }
+            },
+            {
+              "kind": "text",
               "id": "keys1",
               "text": {
                 "key": "skyllop.keys1"
