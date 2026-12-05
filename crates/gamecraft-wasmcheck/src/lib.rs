@@ -163,6 +163,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::bodies,
     },
     Scenario {
+        name: "joints-hinge-rope-chain",
+        run: scenarios::joints,
+    },
+    Scenario {
         name: "character-body-lanes",
         run: scenarios::character_bodies,
     },
