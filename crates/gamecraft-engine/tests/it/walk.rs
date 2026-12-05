@@ -517,6 +517,40 @@ fn the_journal_replays_a_walk_to_the_same_hash() {
     );
 }
 
+/// A patrol resumed from a save plans its walk again at the next edit, as the uninterrupted
+/// play does: the replay's navigation slot comes along with its simulation.
+#[test]
+fn a_patrol_resumed_from_a_save_replans_its_walk_at_the_next_edit() {
+    let mut s = flat(128.0);
+    soldier(&mut s, "Scout", [-10.0, 0.0]);
+    wall(&mut s, "Crate", 0.0, 20.0, [1.0, 1.0, 1.0]);
+    s.run("sim.start", &json!({})).unwrap();
+    s.run(
+        "gm.order",
+        &json!({"entity": "Scout", "order": "patrol", "route": [[-10, 0], [10, 0]], "path": "nav"}),
+    )
+    .unwrap();
+    step(&mut s, 30);
+    let planned = walk_of(&s, "Scout");
+    let save = s.run("sim.save", &json!({})).unwrap();
+    let mut resumed = Session::new(World::new("resumed", 0));
+    resumed.run("sim.load", &json!({"save": save})).unwrap();
+    assert_eq!(walk_of(&resumed, "Scout"), planned);
+    s.run("entity.remove", &json!({"id": "Crate"})).unwrap();
+    resumed
+        .run("entity.remove", &json!({"id": "Crate"}))
+        .unwrap();
+    // An entity gone marks every tile stale, and a walk over stale tiles is planned again
+    // from where the character stands.
+    assert_ne!(walk_of(&s, "Scout"), planned);
+    assert_eq!(walk_of(&resumed, "Scout"), walk_of(&s, "Scout"));
+    for _ in 0..120 {
+        let expected = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let actual = resumed.run("sim.step", &json!({"ticks": 1})).unwrap();
+        assert_eq!(expected["hash"], actual["hash"]);
+    }
+}
+
 #[test]
 fn an_order_given_before_the_start_is_walked_when_the_simulation_starts() {
     let mut s = flat(128.0);
