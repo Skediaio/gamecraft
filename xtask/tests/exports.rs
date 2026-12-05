@@ -207,7 +207,8 @@ fn the_list_prints_the_games_of_the_repository_one_line_each() {
             "skirmish-night-mod",
             "assets-demo",
             "hud-demo",
-            "inventory-demo"
+            "inventory-demo",
+            "tumble"
         ]
     );
     let mut sorted = ids.clone();

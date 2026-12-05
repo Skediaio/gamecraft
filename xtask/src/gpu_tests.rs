@@ -218,6 +218,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-cli", "projects"),
     ("gamecraft-cli", "prototypes"),
     ("gamecraft-cli", "terrain"),
+    ("gamecraft-cli", "tumble"),
     ("gamecraft-cli", "world_file_heightmap"),
 ];
 
