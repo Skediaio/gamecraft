@@ -194,9 +194,10 @@ fn protects(c: &CoverPoint) -> bool {
 }
 
 /// Whether a candidate conceals enough to be taken without any cover
-/// ([`crate::cover::MIN_CONCEALMENT`]).
-fn conceals(c: &CoverPoint) -> bool {
-    c.concealment >= crate::cover::MIN_CONCEALMENT
+/// ([`crate::cover::MIN_CONCEALMENT`]), for a behaviour that gives the leaves `weight`: one
+/// that gives them nothing never hides in vegetation.
+fn conceals(c: &CoverPoint, weight: f64) -> bool {
+    weight > 0.0 && c.concealment >= crate::cover::MIN_CONCEALMENT
 }
 
 /// The cover a behaviour takes on from a fresh query ([`crate::cover::evaluate`]): the best
@@ -209,13 +210,22 @@ fn conceals(c: &CoverPoint) -> bool {
 /// from any threat, and one behind a wall does not leave it for a bush. A cover that is no
 /// longer among the candidates (the list is capped) keeps the protection, the concealment and
 /// the score it was chosen with.
-pub(crate) fn keep_or_switch(current: Option<InCover>, found: &[CoverPoint]) -> Option<InCover> {
+pub(crate) fn keep_or_switch(
+    current: Option<InCover>,
+    found: &[CoverPoint],
+    concealment_weight: f64,
+) -> Option<InCover> {
     let reachable = |c: &&CoverPoint| c.reachable == Some(true);
     let best = found
         .iter()
         .filter(reachable)
         .find(|c| protects(c))
-        .or_else(|| found.iter().filter(reachable).find(|c| conceals(c)))
+        .or_else(|| {
+            found
+                .iter()
+                .filter(reachable)
+                .find(|c| conceals(c, concealment_weight))
+        })
         .copied()?;
     let moving_to = |at: CoverPoint| InCover {
         at,
@@ -245,7 +255,8 @@ pub(crate) fn keep_or_switch(current: Option<InCover>, found: &[CoverPoint]) -> 
             ),
             |f| (f.protection, f.concealment, f.score),
         );
-    let gives = protection > 0.0 || concealment >= crate::cover::MIN_CONCEALMENT;
+    let gives = protection > 0.0
+        || (concealment_weight > 0.0 && concealment >= crate::cover::MIN_CONCEALMENT);
     let best_hard = best.protection > 0.0;
     let current_hard = protection > 0.0;
     if !gives || (best_hard && !current_hard) {
@@ -485,7 +496,7 @@ impl InCover {
     /// ([`crate::cover::MIN_CONCEALMENT`] at least, protection from no threat), so a shot
     /// would show it.
     pub fn concealed(&self) -> bool {
-        self.at.protection <= 0.0 && conceals(&self.at)
+        self.at.protection <= 0.0 && self.at.concealment >= crate::cover::MIN_CONCEALMENT
     }
 }
 
@@ -516,6 +527,24 @@ impl Ai {
     /// How well it knows `id`, 0 to 1.
     pub fn knows(&self, id: EntityId) -> f64 {
         self.knowledge.get(&id).map_or(0.0, |k| k.knowledge)
+    }
+
+    /// The enemy it keeps reacting to without seeing it (the lowest id on a tie): one it knows
+    /// at least as one to react to, out of sight this tick.
+    pub fn unseen_react(&self) -> Option<EntityId> {
+        self.knowledge
+            .iter()
+            .filter(|(_, k)| !k.seen && k.knowledge >= REACT_KNOWLEDGE)
+            .map(|(id, _)| *id)
+            .min()
+    }
+
+    /// Whether it still knows an enemy it does not see (however little: what it knows fades
+    /// over `calm_s`).
+    pub fn knows_unseen(&self) -> bool {
+        self.knowledge
+            .values()
+            .any(|k| !k.seen && k.knowledge > 0.0)
     }
 
     /// The best it knows any enemy, 0 to 1.
@@ -588,6 +617,7 @@ impl Ai {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cover::DEFAULT_CONCEALMENT_WEIGHT;
 
     #[test]
     fn skill_scales_the_times_between_one_and_two() {
@@ -843,7 +873,7 @@ mod tests {
             candidate(3.0, 1.0, Some(true), 1.0),
             candidate(4.0, 1.0, None, 1.0),
         ];
-        let taken = keep_or_switch(None, &found).expect("a cover");
+        let taken = keep_or_switch(None, &found, DEFAULT_CONCEALMENT_WEIGHT).expect("a cover");
         assert_eq!(taken.at.point[0], 3.0, "{taken:?}");
         assert_eq!(taken.via_passed, 0);
         assert!(matches!(
@@ -853,10 +883,15 @@ mod tests {
             } if left_s == COVER_MOVE_MAX_S
         ));
         assert!(
-            keep_or_switch(None, &[candidate(1.0, 0.0, Some(true), 1.0)]).is_none(),
+            keep_or_switch(
+                None,
+                &[candidate(1.0, 0.0, Some(true), 1.0)],
+                DEFAULT_CONCEALMENT_WEIGHT
+            )
+            .is_none(),
             "nothing protects"
         );
-        assert!(keep_or_switch(Some(taken), &[]).is_none());
+        assert!(keep_or_switch(Some(taken), &[], DEFAULT_CONCEALMENT_WEIGHT).is_none());
     }
 
     #[test]
@@ -874,27 +909,38 @@ mod tests {
             ..at
         };
         let found = [candidate(5.0, 1.0, Some(true), 0.0), here];
-        assert_eq!(keep_or_switch(Some(current), &found), Some(current));
+        assert_eq!(
+            keep_or_switch(Some(current), &found, DEFAULT_CONCEALMENT_WEIGHT),
+            Some(current)
+        );
         // Fresh, its own point scores 1.9: another at 2.25 is not the margin better.
         let found = [candidate(1.0, 1.0, Some(true), 0.3), at];
-        assert_eq!(keep_or_switch(Some(current), &found), Some(current));
+        assert_eq!(
+            keep_or_switch(Some(current), &found, DEFAULT_CONCEALMENT_WEIGHT),
+            Some(current)
+        );
         // At 2.55 it is: a move to that one, with the corners to pass counted from the start.
         let found = [candidate(1.0, 1.0, Some(true), 0.6), at];
-        let moved = keep_or_switch(Some(current), &found).expect("a cover");
+        let moved =
+            keep_or_switch(Some(current), &found, DEFAULT_CONCEALMENT_WEIGHT).expect("a cover");
         assert_eq!(moved.at.point[0], 1.0, "{moved:?}");
         assert_eq!(moved.via_passed, 0);
         assert!(matches!(moved.phase, CoverPhase::Move { .. }), "{moved:?}");
         // Its point seen into by a threat it came to know: a move, to one that scores less.
         let seen = candidate(2.0, 0.0, Some(true), 0.0);
         let found = [seen, candidate(0.5, 1.0, Some(true), -0.2)];
-        let moved = keep_or_switch(Some(current), &found).expect("a cover");
+        let moved =
+            keep_or_switch(Some(current), &found, DEFAULT_CONCEALMENT_WEIGHT).expect("a cover");
         assert_eq!(moved.at.point[0], 0.5, "{moved:?}");
         // Its point no longer among the candidates: judged by what it was chosen with (1.9).
         let found = [candidate(0.5, 1.0, Some(true), 0.2)];
-        assert_eq!(keep_or_switch(Some(current), &found), Some(current));
+        assert_eq!(
+            keep_or_switch(Some(current), &found, DEFAULT_CONCEALMENT_WEIGHT),
+            Some(current)
+        );
         let found = [candidate(0.5, 1.0, Some(true), 0.7)];
         assert!(matches!(
-            keep_or_switch(Some(current), &found),
+            keep_or_switch(Some(current), &found, DEFAULT_CONCEALMENT_WEIGHT),
             Some(InCover {
                 phase: CoverPhase::Move { .. },
                 ..
@@ -917,15 +963,25 @@ mod tests {
         use crate::cover::MIN_CONCEALMENT;
         // Nothing protects: a bush that hides enough is taken, one that hides too little not.
         let found = [bush(1.0, 0.3, Some(true)), bush(3.0, 0.9, Some(true))];
-        let taken = keep_or_switch(None, &found).expect("the bush");
+        let taken = keep_or_switch(None, &found, DEFAULT_CONCEALMENT_WEIGHT).expect("the bush");
         assert_eq!(taken.at.point[0], 3.0, "{taken:?}");
         assert!(taken.concealed());
         assert!(
-            keep_or_switch(None, &[bush(1.0, MIN_CONCEALMENT - 0.01, Some(true))]).is_none(),
+            keep_or_switch(
+                None,
+                &[bush(1.0, MIN_CONCEALMENT - 0.01, Some(true))],
+                DEFAULT_CONCEALMENT_WEIGHT
+            )
+            .is_none(),
             "too little concealment is the open"
         );
         assert!(
-            keep_or_switch(None, &[bush(1.0, 0.9, Some(false))]).is_none(),
+            keep_or_switch(
+                None,
+                &[bush(1.0, 0.9, Some(false))],
+                DEFAULT_CONCEALMENT_WEIGHT
+            )
+            .is_none(),
             "a bush it cannot reach is no cover"
         );
         // A wall that protects from any threat comes first, however well the bush hides and
@@ -933,11 +989,16 @@ mod tests {
         let wall = candidate(5.0, 1.0, Some(true), 0.0);
         let quarter = candidate(9.0, 0.25, Some(true), 0.0);
         let found = [wall, bush(1.0, 1.0, Some(true)), quarter];
-        let taken = keep_or_switch(None, &found).expect("a cover");
+        let taken = keep_or_switch(None, &found, DEFAULT_CONCEALMENT_WEIGHT).expect("a cover");
         assert_eq!(taken.at.point[0], 5.0, "{taken:?}");
         assert!(!taken.concealed());
         // Only a quarter of a wall within reach is still cover, before the bush.
-        let taken = keep_or_switch(None, &[bush(1.0, 1.0, Some(true)), quarter]).expect("a cover");
+        let taken = keep_or_switch(
+            None,
+            &[bush(1.0, 1.0, Some(true)), quarter],
+            DEFAULT_CONCEALMENT_WEIGHT,
+        )
+        .expect("a cover");
         assert_eq!(taken.at.point[0], 9.0, "{taken:?}");
         let in_bush = InCover {
             at: bush(1.0, 0.95, Some(true)),
@@ -948,7 +1009,8 @@ mod tests {
         assert_eq!(
             keep_or_switch(
                 Some(in_bush),
-                &[bush(1.0, 0.95, Some(true)), bush(2.0, 0.96, Some(true))]
+                &[bush(1.0, 0.95, Some(true)), bush(2.0, 0.96, Some(true))],
+                DEFAULT_CONCEALMENT_WEIGHT
             ),
             Some(in_bush)
         );
@@ -960,6 +1022,7 @@ mod tests {
         let moved = keep_or_switch(
             Some(far_bush),
             &[bush(0.0, 1.0, Some(true)), bush(6.0, 0.6, Some(true))],
+            DEFAULT_CONCEALMENT_WEIGHT,
         )
         .expect("a cover");
         assert_eq!(moved.at.point[0], 0.0, "{moved:?}");
@@ -971,11 +1034,19 @@ mod tests {
             phase: CoverPhase::Hide { left_s: 1.0 },
         };
         assert_eq!(
-            keep_or_switch(Some(behind), &[wall, bush(0.0, 1.0, Some(true))]),
+            keep_or_switch(
+                Some(behind),
+                &[wall, bush(0.0, 1.0, Some(true))],
+                DEFAULT_CONCEALMENT_WEIGHT
+            ),
             Some(behind)
         );
         assert_eq!(
-            keep_or_switch(Some(behind), &[bush(0.0, 1.0, Some(true))]),
+            keep_or_switch(
+                Some(behind),
+                &[bush(0.0, 1.0, Some(true))],
+                DEFAULT_CONCEALMENT_WEIGHT
+            ),
             Some(behind)
         );
         // A bush the threats now see through (a threat came nearer): left for any cover.
@@ -988,16 +1059,25 @@ mod tests {
             bush(2.0, 0.1, Some(true)),
             candidate(6.0, 0.25, Some(true), -1.0),
         ];
-        let moved = keep_or_switch(Some(seen_through), &found).expect("a cover");
+        let moved = keep_or_switch(Some(seen_through), &found, DEFAULT_CONCEALMENT_WEIGHT)
+            .expect("a cover");
         assert_eq!(moved.at.point[0], 6.0, "{moved:?}");
         // In the bush, a wall appears that protects from a quarter, however it scores: cover
         // before concealment.
-        let moved = keep_or_switch(Some(in_bush), &[candidate(0.5, 0.25, Some(true), -1.0)])
-            .expect("a cover");
+        let moved = keep_or_switch(
+            Some(in_bush),
+            &[candidate(0.5, 0.25, Some(true), -1.0)],
+            DEFAULT_CONCEALMENT_WEIGHT,
+        )
+        .expect("a cover");
         assert_eq!(moved.at.point[0], 0.5, "{moved:?}");
         // Its bush no longer among the candidates and no wall either: kept as it was chosen.
         assert_eq!(
-            keep_or_switch(Some(in_bush), &[bush(0.0, 0.6, Some(true))]),
+            keep_or_switch(
+                Some(in_bush),
+                &[bush(0.0, 0.6, Some(true))],
+                DEFAULT_CONCEALMENT_WEIGHT
+            ),
             Some(in_bush)
         );
     }

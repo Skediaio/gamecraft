@@ -29,7 +29,7 @@ use gamecraft_math::StateHasher;
 use gamecraft_world::{Alertness, Behaviour, EntityId};
 use serde::Serialize;
 
-use crate::ai::{Ai, REACT_KNOWLEDGE};
+use crate::ai::Ai;
 use crate::behaviour::BrainState;
 use crate::{DT, Input};
 
@@ -116,14 +116,10 @@ impl Patrol {
     /// feels (`ai`). Its state is not looked at: the mode is that of a patrol on its route.
     pub fn mode(&self, ai: &Ai, b: &Behaviour) -> PatrolMode {
         let mut unseen = false;
-        let mut reacts_unseen = false;
         for k in ai.knowledge.values() {
-            if k.seen {
-                continue;
-            }
-            unseen |= k.knowledge > 0.0;
-            reacts_unseen |= k.knowledge >= REACT_KNOWLEDGE;
+            unseen |= !k.seen && k.knowledge > 0.0;
         }
+        let reacts_unseen = ai.unseen_react().is_some();
         // An enemy it is only just getting to know in plain sight is no reason to be wary:
         // the alertness it derives from it does not count, the rest does.
         let noticed = unseen || ai.stress > 0.0 || self.noise.is_some();
@@ -343,7 +339,7 @@ mod tests {
         ai.knowledge.get_mut(&EntityId(3)).unwrap().seen = false;
         assert_eq!(p.mode(&ai, &b), PatrolMode::Wary);
         // Known well enough to react to, unseen: it leaves the route.
-        ai.knowledge.get_mut(&EntityId(3)).unwrap().knowledge = REACT_KNOWLEDGE;
+        ai.knowledge.get_mut(&EntityId(3)).unwrap().knowledge = crate::ai::REACT_KNOWLEDGE;
         assert_eq!(p.mode(&ai, &b), PatrolMode::Alert);
         // A shot heard: wary (the knowledge gone).
         ai.knowledge.clear();

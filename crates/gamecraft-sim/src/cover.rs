@@ -318,38 +318,40 @@ impl Picker<'_> {
             }
         }
         // In and behind the plants whose crown covers a chest: concealment (the module docs).
+        // A weight of 0 leaves the leaves out of it altogether: the list is the one without a
+        // table of species.
         if !self.plants.is_empty()
+            && self.concealment_weight() > 0.0
             && let Some(index) = self.index
         {
-            {
-                let mut plants = 0;
-                for id in index.near([fx, fz], search) {
-                    if plants >= MAX_PLANT_CANDIDATES || out.len() >= MAX_COVER_CANDIDATES {
-                        break;
+            let mut plants = 0;
+            for id in index.near([fx, fz], search) {
+                if plants >= MAX_PLANT_CANDIDATES || out.len() >= MAX_COVER_CANDIDATES {
+                    break;
+                }
+                let Some(e) = self.world.entity(id) else {
+                    continue;
+                };
+                let Some((centre, axes)) = self.bush(e) else {
+                    continue;
+                };
+                plants += 1;
+                let mut points = vec![[e.position[0], e.position[2]]];
+                if let Some(t) = self.threats.first() {
+                    // Behind the crown, as the first threat sees it: just clear of the leaves.
+                    let (dx, dz) = (centre[0] - t.point[0], centre[2] - t.point[2]);
+                    let d = (dx * dx + dz * dz).sqrt();
+                    if d.is_finite() && d > 0.0 {
+                        let clear = axes[0] + self.ask.radius_m + COVER_CLEARANCE_M;
+                        points.push([centre[0] + dx / d * clear, centre[2] + dz / d * clear]);
                     }
-                    let Some(e) = self.world.entity(id) else {
-                        continue;
-                    };
-                    let Some((centre, axes)) = self.bush(e) else {
-                        continue;
-                    };
-                    plants += 1;
-                    let mut points = vec![[e.position[0], e.position[2]]];
-                    if let Some(t) = self.threats.first() {
-                        let (dx, dz) = (centre[0] - t.point[0], centre[2] - t.point[2]);
-                        let d = (dx * dx + dz * dz).sqrt();
-                        if d.is_finite() && d > 0.0 {
-                            let clear = axes[0] + self.ask.radius_m + COVER_CLEARANCE_M;
-                            points.push([centre[0] + dx / d * clear, centre[2] + dz / d * clear]);
-                        }
+                }
+                for p in points {
+                    if out.len() >= MAX_COVER_CANDIDATES {
+                        return out;
                     }
-                    for p in points {
-                        if out.len() >= MAX_COVER_CANDIDATES {
-                            return out;
-                        }
-                        if within(p) {
-                            out.push((p, CoverSource::Plant));
-                        }
+                    if within(p) {
+                        out.push((p, CoverSource::Plant));
                     }
                 }
             }

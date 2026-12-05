@@ -16,6 +16,7 @@ mod combat;
 mod common;
 mod concealment;
 mod cover;
+mod cover_plants;
 mod determinism;
 mod down_after;
 mod events;

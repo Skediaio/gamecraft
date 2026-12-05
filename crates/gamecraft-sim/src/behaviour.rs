@@ -57,7 +57,11 @@
 //! the solid in the way, stays down [`ai::HIDE_S`], steps to its peek point and fires for
 //! [`ai::PEEK_S`], and goes back down; from a stress of [`ai::SUPPRESSED_AT`] it stays down.
 //! It fights from where it stands whenever it sees its enemy from the cover or the peek
-//! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`].
+//! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`]. Hidden in
+//! vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
+//! enemy is within `concealed_fire_range_m` or engages it, and is not drawn out by a shot it
+//! hears or by an enemy it still knows but cannot see; once what it knew of it has faded it
+//! searches as anyone does.
 //!
 //! A member of a team, a `team` component that lists it ([`crate::teams`], `docs/design/ai.md`,
 //! *Teams*), is one of a squad before it is on its own. Out of contact a follower keeps its
@@ -686,7 +690,8 @@ impl Mind<'_> {
                 let left = left_s - DT;
                 let phase = if left > 0.0 {
                     CoverPhase::Hide { left_s: left }
-                } else if stress < ai::SUPPRESSED_AT && c.at.peek.is_some() {
+                } else if stress < ai::SUPPRESSED_AT && c.at.peek.is_some() && !concealed {
+                    // Concealed, it does not step out of the leaves to peek: it waits.
                     CoverPhase::Peek { left_s: ai::PEEK_S }
                 } else {
                     CoverPhase::Hide { left_s: hide_s }
@@ -718,7 +723,7 @@ impl Mind<'_> {
     /// behaviour's cover ([`ai::keep_or_switch`]).
     fn choose_cover(&self, ai: &mut Ai, threats: &[Threat]) {
         let found = self.cover_candidates(threats, ai.cover);
-        ai.cover = ai::keep_or_switch(ai.cover, &found);
+        ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
     }
 
     /// The cover query ([`crate::cover::evaluate`]) for this character against `threats`,
@@ -782,7 +787,7 @@ impl Mind<'_> {
             }) {
                 ai.cover = Some(moving_to(*c));
             } else {
-                ai.cover = ai::keep_or_switch(ai.cover, &found);
+                ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
             }
             return;
         }
@@ -810,7 +815,7 @@ impl Mind<'_> {
                 .find(|c| reachable(c) && horizontal(here, c.point) > ai::COVER_ARRIVE_M)
             {
                 Some(c) => Some(moving_to(*c)),
-                None => ai::keep_or_switch(ai.cover, &found),
+                None => ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight),
             },
         };
         // A cover kept from before the bound is walked to again from the start.
@@ -1374,7 +1379,23 @@ impl Mind<'_> {
                 self.heard
             };
             if let Some(at @ [x, _, z]) = point {
-                if patrol::on_the_route(brain.ai.is_some(), b.mode, brain.state) {
+                // Hidden in vegetation, it stays hidden: a shot it hears, or an enemy it still
+                // knows without seeing it, does not draw it out of the leaves. What it knew
+                // fades over `calm_s`; once it knows no enemy out of sight, it searches as
+                // anyone does.
+                let hidden = brain.ai.as_ref().is_some_and(|ai| {
+                    ai.cover.is_some_and(|c| c.concealed()) && (!lost || ai.knows_unseen())
+                });
+                if hidden {
+                    // Its reaction time over, it has reacted: from here on it is engaging
+                    // what it knows, from the leaves.
+                    if let BrainState::Alert { target, wait_s } = brain.state
+                        && wait_s <= 0.0
+                        && brain.ai.as_ref().is_some_and(|ai| ai.knows(target) > 0.0)
+                    {
+                        brain.state = BrainState::Engage { target };
+                    }
+                } else if patrol::on_the_route(brain.ai.is_some(), b.mode, brain.state) {
                     // A patrol with the numbers hears a shot as a wary patrol, not as a
                     // search: it remembers where, and stands to look ([`crate::patrol`]).
                     if let Some(ai) = brain.ai.as_mut() {
