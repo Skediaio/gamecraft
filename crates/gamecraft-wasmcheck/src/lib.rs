@@ -37,6 +37,12 @@
 //! reads it at each end; then a patrol ordered through the gate, round through the door while
 //! it is locked and through it, opened by the patrol, once it is not.
 //!
+//! The doors that close (`door-close`): a door with `close_after_s` closes by itself two
+//! seconds after it stood open (never on a character in its sweep: it waits, held by it), a
+//! patrol with `close_behind` closes a door behind itself, and a key holder is ordered
+//! through a locked gate, which it unlocks and opens; every ten ticks, the events and the
+//! doors as `door.inspect` reads them.
+//!
 //! The actions (`actions-pressed`) step a launcher's fire modes and zeroes by presses, hold a
 //! breath past its limit, switch a flashlight twice and turn a pack's action on and off
 //! (a trigger and an expression read it), hashing after each.
@@ -211,6 +217,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "door-patrol",
         run: scenarios::door_patrol,
+    },
+    Scenario {
+        name: "door-close",
+        run: scenarios::door_close,
     },
     Scenario {
         name: "hurting-fall",
