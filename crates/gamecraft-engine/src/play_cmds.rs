@@ -15,7 +15,7 @@ use gamecraft_sim::pace::{self, SLOWEST};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
 use gamecraft_sim::{
     EventKind, Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim,
-    Stance, TICK_HZ, Treat, TreatKind,
+    Stance, TICK_HZ, Treat, TreatKind, Treating,
 };
 use gamecraft_world::{EntityId, Terrain, World};
 use serde_json::{Map, Value, json};
@@ -60,13 +60,20 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
     them), stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
     head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
-     limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...]}, \
+     limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...], splinted?: \
+     [limb, ...]} (only while any is below 1), \
      down_at_tick?: number (the tick a wound's clock will down the character in; only while \
      one runs: `design/ballistics.md`, *Bodies*), blood_lost_ml?: number, bleed_ml_per_min?: \
      number (what its bleeding wounds cost so far and how fast it bleeds; from its first \
      bleeding wound or tourniquet until it is down: `design/ballistics.md`, *Bleeding*), \
-     tourniquets?: [zone, ...] (only while it has one), treating?: {treater, zone, kind, \
-     done_at_tick} (the treatment on it that will be done first; only while one is applied), \
+     wounds?: [{zone, ml_per_min, lost_ml, tourniquet, dressed}] (its bleeding wounds, each \
+     with how fast it bleeds now and whether a tourniquet or a dressing is on it), \
+     tourniquets?: [zone, ...], dressings?: [zone, ...] (only while it has one), treating?: \
+     {treater, zone, kind, started_tick, done_at_tick, progress, remove?} (the treatment on it \
+     that will be done first; only while one is applied), applying?: {target, zone, kind, \
+     started_tick, done_at_tick, progress, remove?} (the treatment it applies itself; only \
+     while it applies one; `progress` is how far, 0 to 1, by the end of the last tick: \
+     `design/ballistics.md`, *Treatment and healing*), \
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
      it holds its breath or gets it back), lamp_on?: boolean (only while it carries a light), \
@@ -92,26 +99,39 @@ const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump,
     | <index>, actions?: {name: value}}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
-const TREAT_DOC: &str = "{target, zone, kind, duration_s}: a treatment the character applies to \
-    the zone `zone` of `target`'s body, itself allowed (self-aid). `kind` is \"tourniquet\": from \
-    the tick it is on, no blood leaves that zone any more and a later wound there opens no \
-    bleeding wound (the tourniquet sits above the wound; other zones are not covered). \
-    `duration_s` (0 to 600) is how long the application takes: the game's number, from its own \
-    item data. The application is done at the start of the tick ceil(duration_s * 60) ticks on: \
-    a `treating` event says when it started, a `treated` event when it is done, with the tick \
-    the character will still go down at (null when nothing will down it any more); the zone \
-    keeps bleeding until then. One application per character at a time: a new `treat` of the \
-    same character replaces it (a `treatment_dropped` event, reason \"replaced\"). If the treater \
-    or the target goes down, or one of them leaves, it is dropped (\"down\", \"removed\") and \
-    nothing is applied. Refused, naming the field: a kind there is not, a zone the target does \
-    not have, a zone without a limb (truncal: a tourniquet does not reach it), a target that \
-    is down, a character that is down, and a zone that has a tourniquet on already or is being \
-    tied one by another character. `treat` is not kept in the stored input; `sim.state` lists \
-    a character's `tourniquets` and, under the one treated, the application as `treating` \
-    (design/ballistics.md, Bleeding).";
+const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \
+    character applies, itself allowed (self-aid), to the zone `zone` of `target`'s body (a heal \
+    takes no zone: it is for the whole body). One of two forms. `item` names a treatment item the \
+    character carries (its prefab's id or its name, in a slot of a container it carries): its \
+    `treatment` component says the kind (`tourniquet`, `dressing`, `splint`, `heal`), the zones it \
+    goes on, how long the application takes and its effect, and one unit of it is used up when it \
+    is done. Or `kind` is \"tourniquet\" with `duration_s` (0 to 600), the game's seconds: a \
+    tourniquet has no numbers but the time (as built on 2026-12-01); any other kind by name is \
+    refused, its numbers are an item's. `remove: true` with a tourniquet takes it off the zone \
+    instead. What is done when the application is done, at the start of the tick ceil(seconds * \
+    60) on: a tourniquet stops its zone's bleeding whole and a later wound there opens none, and \
+    taken off lets its wounds bleed again, less what a dressing stops; a dressing stops a share of \
+    what the zone bleeds then (junctional and truncal zones too); a splint raises the limb's \
+    function to a share, a broken bone included; a heal restores health and blood from the next \
+    tick on, up to its cap. The treater stands still within reach of the target the whole time: \
+    an input that moves, jumps, vaults or fires, a hit or a fall on it, or a target out of reach \
+    interrupts it (a `treatment_interrupted` event with the reason; the progress is lost). One \
+    application per character at a time: a new `treat` of the same character replaces it (a \
+    `treatment_dropped` event, reason \"replaced\"); if the treater or the target goes down or \
+    leaves, it is dropped (\"down\", \"removed\"). A `treating` event says when it started and a \
+    `treated` event when it is done, with the tick the character will still go down at (null when \
+    nothing will). Refused, naming the field: both forms at once, neither, a kind that is not, a \
+    kind but a tourniquet without an item, an item the character does not carry or that is no \
+    treatment, a zone the target does not have or that the treatment does not go on, a zone with \
+    nothing to dress or to splint, a tourniquet to take off where none is, a zone being treated by \
+    another, a target out of reach, and a treater that is moving, in the air or firing. `treat` is \
+    not kept in the stored input; `sim.state` lists a character's wounds (what each zone bleeds, \
+    whether a tourniquet or a dressing is on it), the splints on its limbs, the application on it \
+    as `treating` and the one it applies as `applying`, each with its progress \
+    (design/ballistics.md, Treatment and healing).";
 
 /// The fields `treat` takes, as its errors name them.
-const TREAT_FIELDS: [&str; 4] = ["target", "zone", "kind", "duration_s"];
+const TREAT_FIELDS: [&str; 6] = ["target", "zone", "item", "kind", "duration_s", "remove"];
 
 /// The stances `sim.input` and `gm.order` take by name.
 pub(crate) const STANCES: [&str; 3] = ["stand", "crouch", "prone"];
@@ -294,21 +314,43 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 fields.insert("blood_lost_ml".to_owned(), json!(blood.lost_ml));
                 fields.insert("bleed_ml_per_min".to_owned(), json!(blood.ml_per_min));
             }
-            // Only while it has one, and only while one is being applied to it.
+            // Only while it has one, and only while one is being applied to it. Each wound
+            // with what it bleeds now and what is on it; the application with its progress.
             let tourniquets: Vec<&str> = sim.tourniquets(id).collect();
+            let dressings: Vec<&str> = sim.dressings(id).collect();
+            let wounds: Vec<Value> = sim
+                .wounds(id)
+                .map(|w| {
+                    json!({
+                        "zone": w.zone,
+                        "ml_per_min": w.ml_per_min,
+                        "lost_ml": w.lost_ml,
+                        "tourniquet": w.tourniquet,
+                        "dressed": w.dressed,
+                    })
+                })
+                .collect();
             if let Value::Object(fields) = &mut listed {
                 if !tourniquets.is_empty() {
                     fields.insert("tourniquets".to_owned(), json!(tourniquets));
                 }
+                if !dressings.is_empty() {
+                    fields.insert("dressings".to_owned(), json!(dressings));
+                }
+                if !wounds.is_empty() {
+                    fields.insert("wounds".to_owned(), Value::Array(wounds));
+                }
                 if let Some(treating) = sim.treating(id) {
                     fields.insert(
                         "treating".to_owned(),
-                        json!({
-                            "treater": treating.treater.0,
-                            "zone": treating.zone,
-                            "kind": treating.kind.name(),
-                            "done_at_tick": treating.done_at_tick,
-                        }),
+                        treating_json(&treating, sim.tick(), false),
+                    );
+                }
+                // What the character applies itself, to another or to itself.
+                if let Some(applying) = sim.applying(id) {
+                    fields.insert(
+                        "applying".to_owned(),
+                        treating_json(&applying, sim.tick(), true),
                     );
                 }
                 // Only while a plate that wears took something: a fresh one lists none.
@@ -334,6 +376,41 @@ fn limbs_json(limbs: Limbs) -> Value {
     {
         let broken: Vec<&str> = limbs.broken().iter().map(|l| l.name()).collect();
         fields.insert("broken".to_owned(), json!(broken));
+    }
+    // Only while a splint is on a limb: the limb's function is its splint's share.
+    if let Value::Object(fields) = &mut json
+        && !limbs.splinted().is_empty()
+    {
+        let splinted: Vec<&str> = limbs.splinted().iter().map(|l| l.name()).collect();
+        fields.insert("splinted".to_owned(), json!(splinted));
+    }
+    json
+}
+
+/// An application in progress as `sim.state` shows it: the one on a character (`treating`,
+/// with who applies it) or the one a character applies (`applying`, with who is treated),
+/// each with how far it is, 0 to 1, by the end of the last tick.
+fn treating_json(treating: &Treating, tick: u64, by_treater: bool) -> Value {
+    let mut json = json!({
+        "zone": treating.zone,
+        "kind": treating.kind.name(),
+        "started_tick": treating.started_tick,
+        "done_at_tick": treating.done_at_tick,
+        "progress": treating.progress(tick),
+    });
+    if let Value::Object(fields) = &mut json {
+        let other = if by_treater {
+            treating.target.0
+        } else {
+            treating.treater.0
+        };
+        fields.insert(
+            if by_treater { "target" } else { "treater" }.to_owned(),
+            json!(other),
+        );
+        if treating.remove {
+            fields.insert("remove".to_owned(), json!(true));
+        }
     }
     json
 }
@@ -691,10 +768,10 @@ fn input_spec() -> CommandSpec {
          straightens up, and that press does not jump. `vault` is a press: the character \
          vaults over or climbs onto the obstacle along its facing, in 0.6 to 1.2 s by its \
          height (design/vault.md). `treat` makes the character apply a treatment to a zone of \
-         a body over a number of ticks (a tourniquet stops that zone's bleeding: \
-         design/ballistics.md, Bleeding); it is not kept in the stored input: it starts the \
-         application at once, with a `treating` event, and `sim.state` lists it under the one \
-         treated.",
+        a body, or to a whole body, over a number of ticks (a tourniquet, a dressing, a splint or \
+        a heal: an item's data or a tourniquet's seconds; design/ballistics.md, Treatment and \
+        healing); it is not kept in the stored input: it starts the application at once, with a \
+        `treating` event, and `sim.state` lists it under the one treated and under the treater.",
         vec![
             param("entity", T::Entity, "The character: its id or name.").required(),
             param(
@@ -1021,14 +1098,16 @@ fn of_treat<T>(read: Result<T, CommandError>) -> Result<T, CommandError> {
 }
 
 /// The `treat` parameter of `sim.input`, when given, read against the running world: every
-/// field is checked, and named as `treat.<field>` when it is wrong.
+/// field is checked, and named as `treat.<field>` when it is wrong. Which form it is, and
+/// what the running world says of it, the simulation checks when it starts the treatment,
+/// naming the field the same way.
 fn treat_param(p: &Params<'_>, sim: &Sim) -> Result<Option<Treat>, CommandError> {
     let Some(v) = p.value("treat") else {
         return Ok(None);
     };
     let Some(object) = v.as_object() else {
         return Err(bad(format!(
-            "`treat` must be an object {{target, zone, kind, duration_s}}, got {}",
+            "`treat` must be an object {{target, zone?, item | kind, duration_s, remove?}}, got {}",
             crate::spec::kind_of(v)
         )));
     };
@@ -1041,35 +1120,42 @@ fn treat_param(p: &Params<'_>, sim: &Sim) -> Result<Option<Treat>, CommandError>
     let inner = Params::new(Some(object));
     let target = of_treat(inner.entity_named("target", sim.world()))?
         .ok_or_else(|| bad("missing `treat.target` (the character treated: its id or name)"))?;
-    let zone = of_treat(inner.str("zone"))?
-        .ok_or_else(|| bad("missing `treat.zone` (a zone of the target's body)"))?;
-    let name = of_treat(inner.str("kind"))?
-        .ok_or_else(|| bad("missing `treat.kind` (the treatment: tourniquet)"))?;
-    let kinds = TreatKind::ALL.iter().map(|k| k.name());
-    let names: Vec<&str> = kinds.clone().collect();
-    let kind = TreatKind::parse(name).ok_or_else(|| {
-        let hint = crate::spec::nearest(name, kinds)
-            .map(|n| format!("; did you mean `{n}`?"))
-            .unwrap_or_default();
-        bad(format!(
-            "`treat.kind` is {}, which is not a treatment; the kinds are {}{hint}",
-            crate::spec::excerpt(name),
-            names.join(", ")
-        ))
-    })?;
-    let duration_s = of_treat(inner.f64("duration_s"))?
-        .ok_or_else(|| bad("missing `treat.duration_s` (how long the application takes)"))?;
-    if !(0.0..=MAX_TREAT_S).contains(&duration_s) {
+    let zone = of_treat(inner.str("zone"))?.map(str::to_owned);
+    let item = of_treat(inner.str("item"))?.map(str::to_owned);
+    let remove = of_treat(inner.bool("remove"))?.unwrap_or(false);
+    let kind = match of_treat(inner.str("kind"))? {
+        Some(name) => {
+            let kinds = TreatKind::ALL.iter().map(|k| k.name());
+            let names: Vec<&str> = kinds.clone().collect();
+            Some(TreatKind::parse(name).ok_or_else(|| {
+                let hint = crate::spec::nearest(name, kinds)
+                    .map(|n| format!("; did you mean `{n}`?"))
+                    .unwrap_or_default();
+                bad(format!(
+                    "`treat.kind` is {}, which is not a treatment; the kinds are {}{hint}",
+                    crate::spec::excerpt(name),
+                    names.join(", ")
+                ))
+            })?)
+        }
+        None => None,
+    };
+    let duration_s = of_treat(inner.f64("duration_s"))?;
+    if let Some(seconds) = duration_s
+        && !(0.0..=MAX_TREAT_S).contains(&seconds)
+    {
         return Err(bad(format!(
-            "`treat.duration_s` is {duration_s}; it must be from 0 to {MAX_TREAT_S} seconds, how \
+            "`treat.duration_s` is {seconds}; it must be from 0 to {MAX_TREAT_S} seconds, how \
              long the application takes"
         )));
     }
     Ok(Some(Treat {
         target,
-        zone: zone.to_owned(),
+        zone,
+        item,
         kind,
         duration_s,
+        remove,
     }))
 }
 

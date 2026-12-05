@@ -1,88 +1,150 @@
-//! Treatment (`docs/design/ballistics.md`, *Bleeding*): a character applies a treatment to a
-//! zone of a body as an input ([`crate::Sim::treat`]), and a tourniquet on a limb's zone stops
-//! that zone's bleeding.
+//! Treatment (`docs/design/ballistics.md`, *Treatment and healing*): a character applies a
+//! treatment to a zone of a body, or to a whole body, as an input ([`crate::Sim::treat`]).
 //!
-//! - **An input with a duration the game supplies.** `sim.input {entity, treat: {target, zone,
-//!   kind, duration_s}}`: whoever writes a character's input makes it treat, as it makes it
-//!   walk or crouch, and `entity` may be the target itself (self-aid). The engine has no item
-//!   data: how long tying one takes is the game's, and it comes in as `duration_s` (0 to
-//!   [`MAX_TREAT_S`]), in whole ticks, rounded up.
-//! - **While it is applied nothing changes**: the zone keeps bleeding. One application per
-//!   treater at a time; a new `treat` of the same treater replaces it (`treatment_dropped`,
-//!   `replaced`). When the treater or the target goes down, or either leaves the running
-//!   world, the application is dropped (`down`, `removed`) and nothing is applied.
-//! - **When it is done**, at the start of the tick `start + ticks`: a tourniquet takes its
-//!   zone's rate away from the character's ([`crate::bleed::Bleeding::tourniquet`]); the blood
-//!   already lost stays lost; the zone is marked, so a later wound there opens no bleeding
-//!   wound, while wounds on other zones still do. The tick the remaining bleeding downs the
-//!   character at is computed again, as a wound computes it, and replaces the pending slot
-//!   that counted the bleed; when nothing bleeds any more that slot goes. A slot a zone's
-//!   clock (`down_after_s`) holds is not touched. A down due in the same tick comes first.
+//! - **An input.** `sim.input {entity, treat}`: whoever writes a character's input makes it
+//!   treat, as it makes it walk, and `entity` may be the target itself (self-aid). The
+//!   `treat` says what is applied in one of two ways. An **item the character carries**
+//!   (`{target, zone?, item}`): an entity with a `treatment` component
+//!   ([`gamecraft_world::Treatment`]) whose data says the kind, the zones it goes on
+//!   (`limb`, `junctional`, `truncal`), how long the application takes and its effect; of the
+//!   item one unit is used up when the application is done. Or a **tourniquet by its kind** in
+//!   seconds the game gives (`{target, zone, kind: "tourniquet", duration_s}`), as built on
+//!   2026-12-01: a tourniquet has no numbers but the time, so it needs no item. Every other
+//!   kind has numbers that are a pack's, so it comes from an item.
+//! - **What they do when they are done**, at the start of the tick `start + ticks` (whole
+//!   ticks, `ceil(seconds * TICK_HZ)`, rounded up; 0 to [`MAX_TREAT_S`]). A **tourniquet**
+//!   takes its zone's bleeding away whole and marks the zone, so a later wound there opens
+//!   none ([`crate::bleed`] docs); asked with `remove: true` it is **taken off** instead: the
+//!   zone's wounds bleed again, less what a dressing on them stops. A **dressing** stops a
+//!   share of what the zone's wounds bleed at that moment, a truncal or junctional zone
+//!   included, where no tourniquet reaches; a wound opened later in the zone bleeds in full,
+//!   and a dressing goes under a tourniquet, so one comes off again over a dressed wound. A
+//!   **splint** raises its limb's function to a share, a broken bone included: the bone is
+//!   not mended, and a splinted broken leg carries weight again at that share
+//!   ([`crate::zones::Limbs::splint`]). A **heal** needs no zone: from the tick after it was
+//!   asked for to its last it restores health and blood a tick at a time, up to its `up_to`
+//!   share of the character's `max` health and never beyond its own blood, and it is done
+//!   early when there is nothing left to restore. The down tick of a bleeding is computed
+//!   again wherever a treatment changes what is lost or at what rate, as a wound computes
+//!   it; a slot a zone's clock holds is not touched.
+//! - **It takes time, and it can be interrupted.** The treater stands still with its hands
+//!   free: an input that asks to move, jump, vault or fire while it applies one, a round that
+//!   hits it, a fall that hurts it, or a target that gets out of its reach ends the
+//!   application in that tick with a `treatment_interrupted` event and the reason, and
+//!   nothing is applied: the progress is lost, and the next `treat` starts from the beginning.
+//!   A treater that is moving, in the air or firing when it asks is refused, naming what it
+//!   asks. Another character is treated within the treater's `reach_m` of its eye, as it
+//!   reaches for things it takes; self-aid needs no reach.
+//! - **Dropped** when the treater or the target goes down, or either leaves the running
+//!   world (`treatment_dropped`, `down` / `removed`), and one application per treater at a
+//!   time: a new `treat` of the same treater replaces it (`replaced`).
+//! - **Nothing is hidden**: `sim.state` lists a character's wounds (what each zone bleeds,
+//!   what it lost, whether a tourniquet or a dressing is on it), the splints on its limbs,
+//!   and the application in progress on it and the one it applies itself, each with its
+//!   progress ([`crate::Sim::treating`], [`crate::Sim::applying`], [`crate::Sim::wounds`]).
 
-use gamecraft_world::{Entity, EntityId};
+use gamecraft_world::limits::MAX_ZONES;
+use gamecraft_world::treatment::TREATMENT_MAX_S;
+use gamecraft_world::{Entity, EntityId, Treatment as TreatmentData, World};
 use serde::{Deserialize, Serialize};
 
-use crate::bleed::Bleeding;
+use crate::bleed::{Bleeding, WoundState, rate_ul_per_min};
 use crate::events::EventKind;
-use crate::{Cause, PendingDown, Sim, SimError, TICK_HZ};
+use crate::{Cause, Input, PendingDown, Sim, SimError, TICK_HZ};
 
 /// Most seconds an application may take (`duration_s`): ten minutes, the longest step.
-pub const MAX_TREAT_S: f64 = 600.0;
+pub const MAX_TREAT_S: f64 = TREATMENT_MAX_S;
 
-/// What a character applies to a zone of a body (`sim.input` `treat.kind`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TreatKind {
-    /// A band round a limb, above the wound: from the tick it is on, no more blood leaves
-    /// that zone, and a later wound there opens no bleeding wound. Zones without a limb
-    /// (truncal) cannot have one. Nothing takes one off again yet (*Open*).
-    Tourniquet,
-}
+pub use gamecraft_world::treatment::TreatSite;
+/// What a character applies: the kinds there are, as `sim.input` takes them and the events
+/// write them (`gamecraft_world::treatment::TreatmentKind`).
+pub use gamecraft_world::treatment::TreatmentKind as TreatKind;
 
-impl TreatKind {
-    /// Every kind there is, in the order the docs name them.
-    pub const ALL: [TreatKind; 1] = [TreatKind::Tourniquet];
-
-    /// The kind's name, as `sim.input` takes it and the events write it.
-    pub fn name(self) -> &'static str {
-        match self {
-            TreatKind::Tourniquet => "tourniquet",
-        }
-    }
-
-    /// The kind of that name; `None` for any other text.
-    pub fn parse(name: &str) -> Option<TreatKind> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
-}
-
-/// What a treatment asks for: the `treat` of an input ([`crate::Sim::treat`]).
+/// What a treatment asks for: the `treat` of an input ([`crate::Sim::treat`]). One of two
+/// forms, each checked and named when it is wrong: `item`, an item the treater carries whose
+/// `treatment` says everything; or `kind` with `duration_s`, a tourniquet in the game's
+/// seconds. With `remove` a tourniquet is taken off, not put on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Treat {
     /// The character treated: another one, or the treater itself (self-aid).
     pub target: EntityId,
-    /// The zone of its body, as the body names it (`leg_right`). A zone without a `limb`
-    /// cannot be treated: no tourniquet reaches it.
-    pub zone: String,
-    /// What is applied.
-    pub kind: TreatKind,
-    /// How long the application takes, seconds, 0 to [`MAX_TREAT_S`]: the game's number, from
-    /// its own item data.
-    pub duration_s: f64,
+    /// The zone of its body, as the body names it (`leg_right`): where a tourniquet, a
+    /// dressing or a splint goes. Left out for a heal, which is for the whole body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// An item the treater carries, by its prefab's id or its name: its `treatment` says the
+    /// kind, the zones it goes on, the seconds and the effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// What is applied, when no item is named: a tourniquet only, the one treatment without
+    /// numbers. Refused for any other kind, which comes from an item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TreatKind>,
+    /// How long the application takes, seconds, 0 to [`MAX_TREAT_S`]: with `kind`, the
+    /// game's number. Left out with an item, whose `duration_s` it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
+    /// Take the tourniquet off the zone instead of putting one on. Default false.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub remove: bool,
+}
+
+/// Whether a flag is off: only an on flag is written.
+fn is_off(set: &bool) -> bool {
+    !*set
 }
 
 impl Treat {
-    /// How many ticks the application takes: `ceil(duration_s * TICK_HZ)`; 0 for seconds
+    /// A tourniquet by its kind in the game's `duration_s` seconds, on `zone` of `target`.
+    pub fn tourniquet(target: EntityId, zone: &str, duration_s: f64) -> Treat {
+        Treat {
+            target,
+            zone: Some(zone.to_owned()),
+            item: None,
+            kind: Some(TreatKind::Tourniquet),
+            duration_s: Some(duration_s),
+            remove: false,
+        }
+    }
+
+    /// Taking the tourniquet off `zone` of `target`, in the game's `duration_s` seconds.
+    pub fn tourniquet_off(target: EntityId, zone: &str, duration_s: f64) -> Treat {
+        Treat {
+            remove: true,
+            ..Treat::tourniquet(target, zone, duration_s)
+        }
+    }
+
+    /// The item the treater carries, called `item` (its prefab's id or its name), on `zone`
+    /// of `target` (`None` for a heal).
+    pub fn with_item(target: EntityId, zone: Option<&str>, item: &str) -> Treat {
+        Treat {
+            target,
+            zone: zone.map(str::to_owned),
+            item: Some(item.to_owned()),
+            kind: None,
+            duration_s: None,
+            remove: false,
+        }
+    }
+
+    /// How many ticks `seconds` of application take: `ceil(seconds * TICK_HZ)`; 0 for seconds
     /// that are not a number, which [`Sim::treat`] refuses anyway.
-    pub fn ticks(&self) -> u64 {
-        let ticks = (self.duration_s * f64::from(TICK_HZ)).ceil();
+    pub fn ticks_of(seconds: f64) -> u64 {
+        let ticks = (seconds * f64::from(TICK_HZ)).ceil();
         // A cast saturates and makes a NaN 0; the seconds are checked before this is used.
         if ticks.is_finite() && ticks >= 0.0 {
             ticks as u64
         } else {
             0
         }
+    }
+
+    /// How many ticks the application takes with `kind` ([`Self::ticks_of`] of its
+    /// `duration_s`); 0 with an item, whose seconds it does not know here.
+    pub fn ticks(&self) -> u64 {
+        self.duration_s.map_or(0, Self::ticks_of)
     }
 }
 
@@ -98,214 +160,246 @@ pub enum DropReason {
     Replaced,
 }
 
-/// An application in progress on a character, as `sim.state` lists it
-/// ([`Sim::treating`]).
+/// Why an application was interrupted before it was done
+/// ([`EventKind::TreatmentInterrupted`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptReason {
+    /// The treater's input asked it to move, jump or vault, or it is in the air.
+    Moved,
+    /// The treater's input asked it to fire.
+    Fired,
+    /// A round hit the treater, or a fall hurt it.
+    Hit,
+    /// The treated character got out of the treater's reach.
+    Reach,
+}
+
+impl InterruptReason {
+    /// Every reason, in the order the docs name them.
+    pub const ALL: [InterruptReason; 4] = [
+        InterruptReason::Moved,
+        InterruptReason::Fired,
+        InterruptReason::Hit,
+        InterruptReason::Reach,
+    ];
+
+    /// The reason's name, as the events write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            InterruptReason::Moved => "moved",
+            InterruptReason::Fired => "fired",
+            InterruptReason::Hit => "hit",
+            InterruptReason::Reach => "reach",
+        }
+    }
+}
+
+/// An application in progress, as [`Sim::treating`] and [`Sim::applying`] show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Treating {
     /// The character that applies it: the character itself for self-aid.
     pub treater: EntityId,
+    /// The character treated.
+    pub target: EntityId,
     /// What is applied.
     pub kind: TreatKind,
-    /// The zone of the character's body.
+    /// The zone of the treated body; empty for a heal.
     pub zone: String,
+    /// The tick the application was asked for in.
+    pub started_tick: u64,
     /// The tick the application is done at the start of.
     pub done_at_tick: u64,
+    /// A tourniquet is being taken off, not put on.
+    pub remove: bool,
 }
 
-/// An application in progress, by treater ([`Sim::treatments`]): state of the simulation, not
-/// of the document.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Treating {
+    /// How far the application is by the end of tick `tick`: 0 when it was asked for, rising
+    /// to 1 at its last tick; 1 at once for one that takes no time.
+    pub fn progress(&self, tick: u64) -> f64 {
+        let total = self.done_at_tick.saturating_sub(self.started_tick);
+        if total == 0 {
+            return 1.0;
+        }
+        let gone = tick.saturating_sub(self.started_tick).min(total);
+        gone as f64 / total as f64
+    }
+}
+
+/// An application in progress, by treater ([`Sim::treatments`]): state of the simulation,
+/// not of the document.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Treatment {
     /// The character treated.
     pub(crate) target: EntityId,
-    /// The zone of its body.
+    /// The zone of its body; empty for a heal.
     pub(crate) zone: String,
-    /// What is applied.
-    pub(crate) kind: TreatKind,
+    /// What is applied and what it does: the item's `treatment`, or the tourniquet's.
+    pub(crate) data: TreatmentData,
     /// The tick the treatment was asked for in: the simulation's tick then.
     pub(crate) started_tick: u64,
     /// The tick the application is done at the start of: `started_tick` plus its ticks.
     pub(crate) done_at_tick: u64,
+    /// The item a unit of which is used up when it is done; `None` for a tourniquet by kind.
+    pub(crate) item: Option<EntityId>,
+    /// A tourniquet is being taken off.
+    pub(crate) remove: bool,
+}
+
+impl Treatment {
+    /// As the getters show it.
+    fn view(&self, treater: EntityId) -> Treating {
+        Treating {
+            treater,
+            target: self.target,
+            kind: self.data.kind,
+            zone: self.zone.clone(),
+            started_tick: self.started_tick,
+            done_at_tick: self.done_at_tick,
+            remove: self.remove,
+        }
+    }
+}
+
+/// What a heal gives back, in the unit of a bleeding's rate (whole microlitres per minute);
+/// 0 for one that gives nothing back.
+fn heal_ul_per_min(data: &TreatmentData) -> u64 {
+    data.blood_ml_per_s
+        .map_or(0, |ml_per_s| rate_ul_per_min(ml_per_s * 60.0))
+}
+
+/// What keeps a character from treating: what its input asks, or the air.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Busy {
+    Move,
+    Jump,
+    Vault,
+    Air,
+    Fire,
+}
+
+impl Busy {
+    /// Whether the body is asked to go somewhere (it is not: firing stays put).
+    fn goes(self) -> bool {
+        self != Busy::Fire
+    }
+
+    /// What a refusal names.
+    fn name(self) -> &'static str {
+        match self {
+            Busy::Move => "move",
+            Busy::Jump => "jump",
+            Busy::Vault => "vault",
+            Busy::Air => "be in the air",
+            Busy::Fire => "fire",
+        }
+    }
+}
+
+/// The site of a zone of a body, as a refusal names it.
+fn site_of(zone: &gamecraft_world::HitZone) -> TreatSite {
+    if zone.limb.is_some() {
+        TreatSite::Limb
+    } else if zone.junctional {
+        TreatSite::Junctional
+    } else {
+        TreatSite::Truncal
+    }
 }
 
 impl Sim {
-    /// Why `treater` cannot start `treat` now, if it cannot: the treater is down or is no
-    /// character, the seconds are out of range, the target is down or is no body that can
-    /// bleed, or the zone is not one of its zones, has no limb, has a tourniquet on already
-    /// or is being tied one by another character. Every sentence names the field.
-    fn treat_refusal(&self, treater: EntityId, treat: &Treat) -> Option<SimError> {
-        match self.world.entity(treater) {
-            None => return Some(SimError::NoEntity(treater)),
-            Some(e) if e.character().is_none() => return Some(SimError::NotACharacter(treater)),
-            Some(e) if e.is_down() => {
-                return Some(SimError::BadInput(format!(
-                    "`entity` names {treater}, which is down (its health is 0) and does \
-                     nothing; a character that is down applies no treatment"
-                )));
-            }
-            _ => {}
-        }
-        if !treat.duration_s.is_finite() || !(0.0..=MAX_TREAT_S).contains(&treat.duration_s) {
-            return Some(SimError::BadInput(format!(
-                "`treat.duration_s` is {}; it must be from 0 to {MAX_TREAT_S} seconds, how long \
-                 the application takes",
-                treat.duration_s
-            )));
-        }
-        let Some(target) = self.world.entity(treat.target) else {
-            return Some(SimError::NoEntity(treat.target));
-        };
-        if target.character().is_none() {
-            return Some(SimError::BadInput(format!(
-                "`treat.target` names entity {}, which has no `character` component, so it is \
-                 no body to treat",
-                treat.target
-            )));
-        }
-        if target.is_down() {
-            return Some(SimError::BadInput(format!(
-                "`treat.target` names entity {}, which is down (its health is 0): nothing can \
-                 be applied to it any more",
-                treat.target
-            )));
-        }
-        if target.health().is_none() {
-            return Some(SimError::BadInput(format!(
-                "`treat.target` names entity {}, which has no `health` component: it has no \
-                 blood to lose, so there is nothing a treatment can stop",
-                treat.target
-            )));
-        }
-        let zones = target.zones();
-        let Some(zone) = zones.iter().find(|z| z.name == treat.zone) else {
-            let names: Vec<&str> = zones.iter().map(|z| z.name.as_str()).collect();
-            return Some(SimError::BadInput(format!(
-                "`treat.zone` is {:?}: entity {} has no hit zone of that name; its zones are {}",
-                treat.zone,
-                treat.target,
-                names.join(", ")
-            )));
-        };
-        if zone.limb.is_none() {
-            let limbs: Vec<&str> = zones
-                .iter()
-                .filter(|z| z.limb.is_some())
-                .map(|z| z.name.as_str())
-                .collect();
-            let which = if limbs.is_empty() {
-                "none of its zones has one".to_owned()
-            } else {
-                format!("its zones with a limb are {}", limbs.join(", "))
-            };
-            return Some(SimError::BadInput(format!(
-                "`treat.zone` is {:?}: the {} is truncal (it has no `limb`), and a {} does not \
-                 reach it; {}",
-                treat.zone,
-                treat.zone,
-                treat.kind.name(),
-                which
-            )));
-        }
-        if self
-            .bleeds
-            .get(&treat.target)
-            .is_some_and(|b| b.is_tourniqueted(&treat.zone))
-        {
-            return Some(SimError::BadInput(format!(
-                "`treat.zone` is {:?}: hit zone {} of entity {} has a tourniquet on already",
-                treat.zone, treat.zone, treat.target
-            )));
-        }
-        if let Some((other, done_at_tick)) = self
-            .treatments
-            .iter()
-            .find(|(who, t)| **who != treater && t.target == treat.target && t.zone == treat.zone)
-            .map(|(who, t)| (*who, t.done_at_tick))
-        {
-            return Some(SimError::BadInput(format!(
-                "`treat.zone` is {:?}: entity {other} is applying a {} to hit zone {} of \
-                 entity {} already, done at tick {done_at_tick}; wait for its `treated` or \
-                 `treatment_dropped` event",
-                treat.zone,
-                treat.kind.name(),
-                treat.zone,
-                treat.target
-            )));
-        }
-        if !self
-            .bleeds
-            .get(&treat.target)
-            .is_none_or(|b| b.has_room_for(&treat.zone))
-        {
-            return Some(SimError::BadInput(format!(
-                "`treat.zone` is {:?}: the record of what entity {} bled keeps at most {} \
-                 zones and has them all, so hit zone {} cannot be marked",
-                treat.zone,
-                treat.target,
-                gamecraft_world::limits::MAX_ZONES,
-                treat.zone
-            )));
-        }
-        None
-    }
-
-    /// Whether `treater` may start `treat` now, with every refusal [`Sim::treat`] gives,
-    /// changing nothing: for a host that applies other changes of the same command only when
-    /// the whole of it will run.
+    /// Why `treater` cannot start `treat` now, if it cannot, changing nothing: every refusal
+    /// [`Sim::treat`] gives, for a host that applies other changes of the same command only
+    /// when the whole of it will run.
     pub fn check_treat(&self, treater: EntityId, treat: &Treat) -> Result<(), SimError> {
-        match self.treat_refusal(treater, treat) {
-            Some(refused) => Err(refused),
-            None => Ok(()),
-        }
+        self.resolve_treat(treater, treat).map(|_| ())
     }
 
     /// Makes the character `treater` start applying `treat` to `treat.target`: a `treating`
-    /// event says when it will be done, at the start of tick `tick + ceil(duration_s *
-    /// TICK_HZ)`. The zone keeps bleeding meanwhile. One application per character at a time:
+    /// event says when it will be done, at the start of tick `tick + ceil(seconds * TICK_HZ)`
+    /// (the item's seconds, or the `duration_s` given). Nothing changes meanwhile, but a
+    /// heal, which restores from the next tick on. One application per character at a time:
     /// the treater's earlier one, if any, is replaced (a `treatment_dropped` event, reason
-    /// `replaced`) and this one takes its place. Refused, naming the field, when the treater
-    /// or the target is down, the seconds are out of range, the target is no character that
-    /// can bleed, or the zone is not one of its zones, has no limb (truncal), has a
-    /// tourniquet on already or is being tied one by another character; nothing changes then.
+    /// `replaced`) and this one takes its place. Refused, naming the field or the character:
+    /// a `treat` that names an item and a kind both, a kind but a tourniquet without an item,
+    /// an item the treater does not carry or that is no treatment, a treater or a target that
+    /// is down or is no character, a target without health, a zone the target does not have
+    /// or that the treatment does not go on, a zone with nothing to dress or to splint, a
+    /// tourniquet to take off where none is on or to put on where one is on already, a zone
+    /// being treated by another character, a target out of the treater's reach, and a treater
+    /// whose input asks it to move, jump, vault or fire, or that is in the air.
     pub fn treat(&mut self, treater: EntityId, treat: Treat) -> Result<(), SimError> {
-        if let Some(refused) = self.treat_refusal(treater, &treat) {
-            return Err(refused);
-        }
+        let treatment = self.resolve_treat(treater, &treat)?;
         let tick = self.tick;
-        let ticks = treat.ticks();
-        let treatment = Treatment {
-            target: treat.target,
-            zone: treat.zone,
-            kind: treat.kind,
-            started_tick: tick,
-            done_at_tick: tick.saturating_add(ticks),
-        };
         let event = EventKind::Treating {
             who: treater,
             target: treatment.target,
             zone: treatment.zone.clone(),
-            kind: treatment.kind,
+            kind: treatment.data.kind,
             done_at_tick: treatment.done_at_tick,
+            remove: treatment.remove,
         };
-        if let Some(old) = self.treatments.insert(treater, treatment) {
+        if let Some(old) = self.treatments.insert(treater, treatment.clone()) {
+            // What a heal in progress gave back ends with it; the next tick bleeds in full.
+            self.end_heal(&old, tick.saturating_add(1));
             self.push_event(
                 tick,
                 EventKind::TreatmentDropped {
                     who: treater,
                     target: old.target,
                     zone: old.zone,
-                    kind: old.kind,
+                    kind: old.data.kind,
+                    remove: old.remove,
                     reason: DropReason::Replaced,
                 },
             );
         }
+        self.begin_heal(&treatment, tick.saturating_add(1));
         self.push_event(tick, event);
         Ok(())
     }
 
+    /// The application in progress on the character `id` that will be done first (the lowest
+    /// treater on a tie): `None` while none is.
+    pub fn treating(&self, id: EntityId) -> Option<Treating> {
+        self.treatments
+            .iter()
+            .filter(|(_, t)| t.target == id)
+            .min_by_key(|(_, t)| (t.done_at_tick, t.started_tick))
+            .map(|(treater, t)| t.view(*treater))
+    }
+
+    /// The application the character `id` applies itself, to another or to itself: `None`
+    /// while it applies none.
+    pub fn applying(&self, id: EntityId) -> Option<Treating> {
+        self.treatments.get(&id).map(|t| t.view(id))
+    }
+
+    /// The bleeding wounds of the character `id`, in the order they were first opened, with
+    /// what each zone bleeds now, what it lost and whether a tourniquet or a dressing is on
+    /// it: empty while it keeps no record (no wound that bleeds and no tourniquet, or down).
+    pub fn wounds(&self, id: EntityId) -> impl Iterator<Item = WoundState<'_>> {
+        self.bleeds
+            .get(&id)
+            .map(Bleeding::wounds)
+            .into_iter()
+            .flatten()
+    }
+
+    /// The zones of the character `id` a dressing is on, in the order they went on; empty
+    /// while it has none.
+    pub fn dressings(&self, id: EntityId) -> impl Iterator<Item = &str> {
+        self.bleeds
+            .get(&id)
+            .map(Bleeding::dressed_zones)
+            .into_iter()
+            .flatten()
+    }
+
     /// The zones of the character `id` a tourniquet is on, in the order they went on; empty
     /// while it has none. A zone with one bleeds no more, and a wound there opens no bleeding
-    /// wound, until the character goes down.
+    /// wound, until it is taken off or the character goes down.
     pub fn tourniquets(&self, id: EntityId) -> impl Iterator<Item = &str> {
         self.bleeds
             .get(&id)
@@ -314,19 +408,475 @@ impl Sim {
             .flatten()
     }
 
-    /// The treatment being applied to the character `id` that will be done first (the lowest
-    /// treater on a tie): `None` while none is.
-    pub fn treating(&self, id: EntityId) -> Option<Treating> {
-        self.treatments
+    /// Everything `treat` needs to be, checked against the running world: the application
+    /// as it will be kept, done at the start of its tick. Every refusal names the field, the
+    /// character or the zone.
+    fn resolve_treat(&self, treater: EntityId, treat: &Treat) -> Result<Treatment, SimError> {
+        let bad = |why: String| SimError::BadInput(why);
+        match self.world.entity(treater) {
+            None => return Err(SimError::NoEntity(treater)),
+            Some(e) if e.character().is_none() => return Err(SimError::NotACharacter(treater)),
+            Some(e) if e.is_down() => {
+                return Err(bad(format!(
+                    "`entity` names {treater}, which is down (its health is 0) and does \
+                     nothing; a character that is down applies no treatment"
+                )));
+            }
+            _ => {}
+        }
+        let (data, item) = match (&treat.item, &treat.kind, &treat.duration_s, treat.remove) {
+            (Some(_), _, _, true) => {
+                return Err(bad(
+                    "`treat.remove` takes a tourniquet off and needs no item: leave \
+                     `treat.item` out"
+                        .to_owned(),
+                ));
+            }
+            (Some(_), Some(_), _, _) | (Some(_), _, Some(_), _) => {
+                return Err(bad(
+                    "`treat` names an item (`treat.item`) and a kind with its seconds \
+                     (`treat.kind`, `treat.duration_s`): give one of them, the item or the kind"
+                        .to_owned(),
+                ));
+            }
+            (Some(item), None, None, _) => self.carried_treatment(treater, item)?,
+            (None, Some(kind), Some(seconds), remove) => {
+                let data = self.by_kind(*kind, *seconds)?;
+                let _ = remove;
+                (data, None)
+            }
+            (None, Some(_), None, _) => {
+                return Err(bad(
+                    "`treat.kind` is given without `treat.duration_s`, how long the \
+                     application takes"
+                        .to_owned(),
+                ));
+            }
+            (None, None, Some(_), _) => {
+                return Err(bad(
+                    "`treat.duration_s` is given without `treat.kind`: say what is applied"
+                        .to_owned(),
+                ));
+            }
+            (None, None, None, true) => {
+                return Err(bad(
+                    "`treat.remove` takes a tourniquet off: give `treat.kind: \"tourniquet\"` \
+                     with `treat.duration_s`"
+                        .to_owned(),
+                ));
+            }
+            (None, None, None, false) => {
+                return Err(bad(
+                    "`treat` says neither an item (`treat.item`) nor a kind with its seconds \
+                     (`treat.kind`, `treat.duration_s`)"
+                        .to_owned(),
+                ));
+            }
+        };
+        self.check_treatment(treater, treat, data, item)
+    }
+
+    /// The data of a tourniquet by its kind in the game's `seconds`: the only kind without
+    /// numbers, so the only one that needs no item. Any other kind is refused, naming the
+    /// item.
+    fn by_kind(&self, kind: TreatKind, seconds: f64) -> Result<TreatmentData, SimError> {
+        let bad = |why: String| SimError::BadInput(why);
+        if kind != TreatKind::Tourniquet {
+            return Err(bad(format!(
+                "`treat.kind` is {}: its numbers (how much it stops or raises, how fast it \
+                 heals) are its item's; name the item the character carries with `treat.item`",
+                kind.name()
+            )));
+        }
+        if !seconds.is_finite() || !(0.0..=MAX_TREAT_S).contains(&seconds) {
+            return Err(bad(format!(
+                "`treat.duration_s` is {seconds}; it must be from 0 to {MAX_TREAT_S} seconds, how \
+                 long the application takes"
+            )));
+        }
+        Ok(TreatmentData {
+            kind: TreatKind::Tourniquet,
+            applies_to: Some(vec![TreatSite::Limb]),
+            duration_s: seconds,
+            stop_share: None,
+            function_share: None,
+            health_per_s: None,
+            blood_ml_per_s: None,
+            up_to: None,
+        })
+    }
+
+    /// The item called `name` (its prefab's id or its name) among what `treater` carries:
+    /// its `treatment`, and the entity, with the item's id. Refused, naming `treat.item`,
+    /// when the character carries no treatment item of that name (what it does carry is
+    /// listed) or the entity of that name is no treatment.
+    fn carried_treatment(
+        &self,
+        treater: EntityId,
+        name: &str,
+    ) -> Result<(TreatmentData, Option<EntityId>), SimError> {
+        let bad = |why: String| SimError::BadInput(why);
+        if self.world.entity(treater).is_none() {
+            return Err(SimError::NoEntity(treater));
+        }
+        let carried = self.world.contents(treater);
+        let mut treatments: Vec<String> = Vec::new();
+        let mut found: Option<(EntityId, &TreatmentData)> = None;
+        let mut same_name: Option<EntityId> = None;
+        for id in &carried {
+            let Some(entity) = self.world.entity(*id) else {
+                continue;
+            };
+            let called = entity.prefab.as_deref().unwrap_or(entity.name.as_str());
+            let Some(data) = entity.treatment() else {
+                if called == name && same_name.is_none() {
+                    same_name = Some(*id);
+                }
+                continue;
+            };
+            if !treatments.iter().any(|t| t == called) {
+                treatments.push(called.to_owned());
+            }
+            if called == name && found.is_none() {
+                found = Some((*id, data));
+            }
+        }
+        let label = |e: &Entity| {
+            e.prefab
+                .as_deref()
+                .unwrap_or(if e.name.is_empty() {
+                    "unnamed"
+                } else {
+                    e.name.as_str()
+                })
+                .to_owned()
+        };
+        match found {
+            Some((id, data)) => Ok((data.clone(), Some(id))),
+            None => match same_name.and_then(|id| self.world.entity(id)) {
+                Some(entity) => Err(bad(format!(
+                    "`treat.item` is {name:?}: entity {} ({}) that entity {treater} carries is \
+                     no treatment item: it has no `treatment` component",
+                    entity.id,
+                    label(entity)
+                ))),
+                None if treatments.is_empty() => Err(bad(format!(
+                    "`treat.item` is {name:?}: entity {treater} carries no treatment item at \
+                     all; put one in a slot of a container it carries"
+                ))),
+                None => Err(bad(format!(
+                    "`treat.item` is {name:?}: entity {treater} carries no treatment item \
+                     called that; it carries {}",
+                    treatments.join(", ")
+                ))),
+            },
+        }
+    }
+
+    /// Whether the treatment may go on the target as asked, and the record of it: the target
+    /// is a character that is up and has health, the zone is one of its zones and one the
+    /// treatment goes on, with something for it to do there and nobody else treating it; the
+    /// target is within the treater's reach; and the treater stands still with its hands free.
+    fn check_treatment(
+        &self,
+        treater: EntityId,
+        treat: &Treat,
+        data: TreatmentData,
+        item: Option<EntityId>,
+    ) -> Result<Treatment, SimError> {
+        let bad = |why: String| SimError::BadInput(why);
+        let kind = data.kind;
+        let remove = treat.remove;
+        let Some(target) = self.world.entity(treat.target) else {
+            return Err(SimError::NoEntity(treat.target));
+        };
+        if target.character().is_none() {
+            return Err(bad(format!(
+                "`treat.target` names entity {}, which has no `character` component, so it is \
+                 no body to treat",
+                treat.target
+            )));
+        }
+        if target.is_down() {
+            return Err(bad(format!(
+                "`treat.target` names entity {}, which is down (its health is 0): nothing can \
+                 be applied to it any more",
+                treat.target
+            )));
+        }
+        if target.health().is_none() {
+            return Err(bad(format!(
+                "`treat.target` names entity {}, which has no `health` component, so there is \
+                 nothing a treatment can do for it",
+                treat.target
+            )));
+        }
+        let zones = target.zones();
+        let zone = match (&treat.zone, kind.is_zonal()) {
+            (None, true) => {
+                let names: Vec<&str> = zones.iter().map(|z| z.name.as_str()).collect();
+                return Err(bad(format!(
+                    "`treat.zone` is left out: a {kind} goes on one zone of the body; the zones \
+                     of entity {} are {}",
+                    treat.target,
+                    names.join(", ")
+                )));
+            }
+            (Some(zone), false) => {
+                return Err(bad(format!(
+                    "`treat.zone` is {zone:?}: a {kind} is for the whole body and takes no zone; \
+                     leave it out"
+                )));
+            }
+            (None, false) => None,
+            (Some(zone), true) => Some((zone.as_str(), zones.iter().find(|z| z.name == *zone))),
+        };
+        if let Some((name, Some(zone))) = zone {
+            self.check_zone(treater, treat, &data, name, zone)?;
+        } else if let Some((name, None)) = zone {
+            let names: Vec<&str> = zones.iter().map(|z| z.name.as_str()).collect();
+            return Err(bad(format!(
+                "`treat.zone` is {name:?}: entity {} has no hit zone of that name; its zones are {}",
+                treat.target,
+                names.join(", ")
+            )));
+        } else if self
+            .treatments
             .iter()
-            .filter(|(_, t)| t.target == id)
-            .min_by_key(|(_, t)| t.done_at_tick)
-            .map(|(treater, t)| Treating {
-                treater: *treater,
-                kind: t.kind,
-                zone: t.zone.clone(),
-                done_at_tick: t.done_at_tick,
-            })
+            .any(|(who, t)| *who != treater && t.target == treat.target && t.data.kind == kind)
+        {
+            let other = self
+                .treatments
+                .iter()
+                .find(|(who, t)| {
+                    **who != treater && t.target == treat.target && t.data.kind == kind
+                })
+                .map_or(treat.target, |(who, _)| *who);
+            return Err(bad(format!(
+                "`treat.target` names entity {}: entity {other} is applying a {kind} to it \
+                 already; wait for its `treated` or `treatment_dropped` event",
+                treat.target
+            )));
+        }
+        // Within reach: as the treater reaches for what it takes, from its eye to the body.
+        if treater != treat.target
+            && let (Some(from), Some(to)) =
+                (self.world.entity(treater), self.world.entity(treat.target))
+            && let Some((distance, reach)) = Self::out_of_reach(from, to)
+        {
+            return Err(bad(format!(
+                "`treat.target` names entity {}, {distance:.2} m from the eye of entity {treater}, \
+                 which reaches {reach} m: come within reach to treat it",
+                treat.target
+            )));
+        }
+        // Standing still, hands free.
+        if let Some(busy) = self.busy_with(treater) {
+            return Err(bad(format!(
+                "`entity` names {treater}, whose input asks it to {}: a character stands \
+                 still, with its hands free, to treat; stop that first",
+                busy.name()
+            )));
+        }
+        let ticks = Treat::ticks_of(data.duration_s);
+        Ok(Treatment {
+            target: treat.target,
+            zone: treat.zone.clone().unwrap_or_default(),
+            data,
+            started_tick: self.tick,
+            done_at_tick: self.tick.saturating_add(ticks),
+            item,
+            remove,
+        })
+    }
+
+    /// Whether the treatment `data` may go on the zone `name` of the target of `treat`, as
+    /// its sites, its kind and what is there say: the zone is one the treatment goes on; a
+    /// tourniquet is not on it already (or is, to take off); a dressing has bleeding left to
+    /// stop; a splint a limb below its share; and nobody else is treating that zone.
+    fn check_zone(
+        &self,
+        treater: EntityId,
+        treat: &Treat,
+        data: &TreatmentData,
+        name: &str,
+        zone: &gamecraft_world::HitZone,
+    ) -> Result<(), SimError> {
+        let bad = |why: String| SimError::BadInput(why);
+        let target = treat.target;
+        let kind = data.kind;
+        let sites = data.sites();
+        if !sites.iter().any(|s| zone.takes(*s)) {
+            let site = site_of(zone);
+            let all: Vec<String> = self
+                .world
+                .entity(target)
+                .map(|t| t.zones())
+                .unwrap_or_default()
+                .iter()
+                .filter(|z| sites.iter().any(|s| z.takes(*s)))
+                .map(|z| z.name.clone())
+                .collect();
+            let which = if all.is_empty() {
+                "none of its zones is one".to_owned()
+            } else {
+                format!("its zones it goes on are {}", all.join(", "))
+            };
+            let how = match site {
+                TreatSite::Limb => {
+                    format!(
+                        "a limb's zone (`limb: {:?}`)",
+                        zone.limb.map_or("", |l| l.name())
+                    )
+                }
+                TreatSite::Junctional => "a junction's (it has no `limb`)".to_owned(),
+                TreatSite::Truncal => "truncal (it has no `limb`)".to_owned(),
+            };
+            return Err(bad(format!(
+                "`treat.zone` is {name:?}: the {name} is {how}, and a {kind} goes on {} zones \
+                 only; {which}",
+                sites
+                    .iter()
+                    .map(|s| s.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )));
+        }
+        let record = self.bleeds.get(&target);
+        let remove = treat.remove;
+        let on_it = record.is_some_and(|b| b.is_tourniqueted(name));
+        match kind {
+            TreatKind::Tourniquet if remove => {
+                if !on_it {
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: hit zone {name} of entity {target} has no \
+                         tourniquet on; there is nothing to take off"
+                    )));
+                }
+            }
+            TreatKind::Tourniquet => {
+                if on_it {
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: hit zone {name} of entity {target} has a \
+                         tourniquet on already"
+                    )));
+                }
+                if !record.is_none_or(|b| b.has_room_for(name)) {
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: the record of what entity {target} bled keeps \
+                         at most {} zones and has them all, so hit zone {name} cannot be marked",
+                        MAX_ZONES
+                    )));
+                }
+            }
+            TreatKind::Dressing => {
+                let open = record
+                    .and_then(|b| b.zone(name))
+                    .map_or(0, |z| z.open_ul_per_min());
+                if open == 0 {
+                    let why = if record.and_then(|b| b.zone(name)).is_none() {
+                        "no wound of it bleeds"
+                    } else {
+                        "its wounds bleed nothing a dressing can stop: all they bleed is \
+                         stopped already"
+                    };
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: there is nothing to dress on hit zone {name} \
+                         of entity {target}: {why}"
+                    )));
+                }
+            }
+            TreatKind::Splint => {
+                let Some(limb) = zone.limb else {
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: the {name} has no `limb` to splint"
+                    )));
+                };
+                let now = self.limbs_of(target).of(limb);
+                let share = data.function_share.unwrap_or(0.0);
+                if now >= share {
+                    return Err(bad(format!(
+                        "`treat.zone` is {name:?}: the {} of entity {target} works at {now:.2}, \
+                         at or above the {share:.2} this splint raises it to; there is nothing \
+                         to splint",
+                        limb.name()
+                    )));
+                }
+            }
+            TreatKind::Heal => {}
+        }
+        if let Some((other, done_at_tick)) = self
+            .treatments
+            .iter()
+            .filter(|(who, _)| **who != treater)
+            .find(|(_, t)| t.target == target && t.zone == name)
+            .map(|(who, t)| (*who, t.done_at_tick))
+        {
+            return Err(bad(format!(
+                "`treat.zone` is {name:?}: entity {other} is applying a {} to hit zone {name} of \
+                 entity {target} already, done at tick {done_at_tick}; wait for its `treated` or \
+                 `treatment_interrupted` or `treatment_dropped` event",
+                self.treatments
+                    .get(&other)
+                    .map_or(kind, |t| t.data.kind)
+                    .name()
+            )));
+        }
+        Ok(())
+    }
+
+    /// How far the eye of `from` is from the nearest point of `to`'s body, with how far `from`
+    /// reaches: `Some` when that is out of reach (a distance that is not a number too).
+    fn out_of_reach(from: &Entity, to: &Entity) -> Option<(f64, f64)> {
+        let distance = World::reach_distance_m(from, to);
+        let reach = World::reach_m_of(from);
+        (distance.is_nan() || distance > reach).then_some((distance, reach))
+    }
+
+    /// What the character `id`'s stored input asks that keeps it from treating, if it does:
+    /// it moves, jumps or vaults, is in the air, or fires.
+    fn busy_with(&self, id: EntityId) -> Option<Busy> {
+        let input: &Input = self.inputs.get(&id)?;
+        if input.forward != 0.0 || input.right != 0.0 {
+            Some(Busy::Move)
+        } else if input.jump {
+            Some(Busy::Jump)
+        } else if input.vault {
+            Some(Busy::Vault)
+        } else if self.bodies.get(&id).is_some_and(|b| !b.grounded) {
+            Some(Busy::Air)
+        } else if input.fire {
+            Some(Busy::Fire)
+        } else {
+            None
+        }
+    }
+
+    /// A heal that gives blood back starts from the tick `first`: the down tick of what it
+    /// bleeds counts at the rate that remains after it, and the slot follows. What it gives
+    /// back ends with [`Sim::end_heal`].
+    fn begin_heal(&mut self, treatment: &Treatment, first: u64) {
+        let heal = heal_ul_per_min(&treatment.data);
+        if heal == 0 {
+            return;
+        }
+        if let Some(record) = self.bleeds.get_mut(&treatment.target) {
+            record.set_heal(heal, first);
+        }
+        self.recheck_bleed_slot(treatment.target);
+    }
+
+    /// What the heal `treatment` gave back stops before the tick `first`: the down tick
+    /// counts at the whole rate from what is lost by then, and the slot follows. Nothing for
+    /// a treatment that is no heal or gives no blood back.
+    fn end_heal(&mut self, treatment: &Treatment, first: u64) {
+        if treatment.data.kind != TreatKind::Heal || heal_ul_per_min(&treatment.data) == 0 {
+            return;
+        }
+        if let Some(record) = self.bleeds.get_mut(&treatment.target) {
+            record.set_heal(0, first);
+        }
+        self.recheck_bleed_slot(treatment.target);
     }
 
     /// The applications that cannot be finished any more, dropped with a `treatment_dropped`
@@ -334,7 +884,7 @@ impl Sim {
     /// or left the running world (`removed`; a target that lost its health too). Run at the
     /// end of a take-over and of every tick, and before a tick's applications are finished,
     /// so nothing is applied by or to a character that is down. Nothing while nobody treats.
-    pub(crate) fn drop_broken_treatments(&mut self) -> Vec<EventKind> {
+    pub(crate) fn drop_broken_treatments(&mut self, next_tick: u64) -> Vec<EventKind> {
         let mut events = Vec::new();
         if self.treatments.is_empty() {
             return events;
@@ -350,11 +900,13 @@ impl Sim {
             .collect();
         for (treater, reason) in ended {
             if let Some(t) = self.treatments.remove(&treater) {
+                self.end_heal(&t, next_tick);
                 events.push(EventKind::TreatmentDropped {
                     who: treater,
                     target: t.target,
                     zone: t.zone,
-                    kind: t.kind,
+                    kind: t.data.kind,
+                    remove: t.remove,
                     reason,
                 });
             }
@@ -384,39 +936,112 @@ impl Sim {
 
     /// The applications done at the start of tick `tick`, applied in id order of the treater
     /// with a `treated` event each: their treater and target are up, as
-    /// [`Sim::drop_broken_treatments`] ran first.
+    /// [`Sim::drop_broken_treatments`] ran first. A heal acts first, at the start of every
+    /// tick from the one after it was asked for to its last, and is done early when there is
+    /// nothing left to restore.
     pub(crate) fn finish_treatments(&mut self, tick: u64) -> Vec<EventKind> {
+        let mut events = Vec::new();
+        if self.treatments.is_empty() {
+            return events;
+        }
+        let acting: Vec<(EntityId, Treatment)> = self
+            .treatments
+            .iter()
+            .filter(|(_, t)| t.data.kind == TreatKind::Heal && t.started_tick < tick)
+            .map(|(treater, t)| (*treater, t.clone()))
+            .collect();
+        for (_, treatment) in acting {
+            self.heal_a_tick(&treatment);
+        }
         let due: Vec<EntityId> = self
             .treatments
             .iter()
-            .filter(|(_, t)| t.done_at_tick <= tick)
+            .filter(|(_, t)| t.done_at_tick <= tick || self.heal_is_spent(t))
             .map(|(treater, _)| *treater)
             .collect();
-        let mut events = Vec::new();
         for treater in due {
             let Some(treatment) = self.treatments.remove(&treater) else {
                 continue;
             };
-            let down_at_tick = match treatment.kind {
-                TreatKind::Tourniquet => self.tourniquet(treatment.target, &treatment.zone, tick),
+            let target = treatment.target;
+            let down_at_tick = match treatment.data.kind {
+                TreatKind::Tourniquet if treatment.remove => {
+                    self.untourniquet(target, &treatment.zone, tick)
+                }
+                TreatKind::Tourniquet => self.tourniquet(target, &treatment.zone, tick),
+                TreatKind::Dressing => {
+                    self.dressing(target, &treatment.zone, &treatment.data, tick)
+                }
+                TreatKind::Splint => self.splint(target, &treatment.zone, &treatment.data),
+                TreatKind::Heal => {
+                    self.end_heal(&treatment, tick);
+                    self.recheck_bleed_slot(target)
+                }
             };
+            if let Some(item) = treatment.item {
+                self.use_up(item);
+            }
             events.push(EventKind::Treated {
                 who: treater,
-                target: treatment.target,
+                target,
                 zone: treatment.zone,
-                kind: treatment.kind,
+                kind: treatment.data.kind,
                 down_at_tick,
+                remove: treatment.remove,
             });
         }
         events
     }
 
+    /// One tick of a heal at the start of tick `tick`: a tick's worth of health, up to the
+    /// share of its `max` the heal names and never beyond it, and a tick's worth of the
+    /// blood it bled, never beyond what it lost.
+    fn heal_a_tick(&mut self, treatment: &Treatment) {
+        let Some(target) = self.world.entity_mut(treatment.target) else {
+            return;
+        };
+        let Some(health) = target.health_mut() else {
+            return;
+        };
+        if let Some(per_s) = treatment.data.health_per_s
+            && per_s > 0.0
+            && health.max.is_finite()
+            && health.max > 0.0
+        {
+            let cap = (treatment.data.up_to() * health.max).min(health.max);
+            if health.current < cap {
+                health.current = (health.current + per_s * crate::DT).min(cap);
+            }
+        }
+        let Some(record) = self.bleeds.get_mut(&treatment.target) else {
+            return;
+        };
+        record.restore(heal_ul_per_min(&treatment.data));
+    }
+
+    /// Whether a heal in progress has nothing left to restore: the health is at its cap (or
+    /// the heal restores no health), and no blood is left to give back (or it gives none).
+    fn heal_is_spent(&self, treatment: &Treatment) -> bool {
+        if treatment.data.kind != TreatKind::Heal {
+            return false;
+        }
+        let health_done = treatment.data.health_per_s.is_none_or(|per_s| per_s <= 0.0)
+            || self
+                .world
+                .entity(treatment.target)
+                .and_then(Entity::health)
+                .is_none_or(|h| h.current >= treatment.data.up_to() * h.max);
+        let blood_done = heal_ul_per_min(&treatment.data) == 0
+            || self
+                .bleeds
+                .get(&treatment.target)
+                .is_none_or(|b| b.credit() == 0);
+        health_done && blood_done
+    }
+
     /// A tourniquet goes on `zone` of `target` in the tick `tick` ([`bleed`],
     /// [`Bleeding::tourniquet`]): the zone's rate leaves the character's, its loss stays and
-    /// it is marked. The slot that counted the bleeding is computed again at the rate that
-    /// remains, as a new wound computes it, and goes when nothing bleeds any more; a slot a
-    /// zone's clock holds is not touched (it was the earlier, and the bleeding only comes
-    /// later now). What the slot says after: the tick the character will go down in, `None`
+    /// it is marked. What the slot says after: the tick the character will go down in, `None`
     /// when no clock counts any more.
     fn tourniquet(&mut self, target: EntityId, zone: &str, tick: u64) -> Option<u64> {
         let Some(health) = self.world.entity(target).and_then(Entity::health).cloned() else {
@@ -427,6 +1052,71 @@ impl Sim {
             .entry(target)
             .or_insert_with(|| Bleeding::of(&health));
         bleeding.tourniquet(zone, tick);
+        self.recheck_bleed_slot(target)
+    }
+
+    /// A tourniquet comes off `zone` of `target` in the tick `tick`
+    /// ([`Bleeding::untourniquet`]): the zone's wounds bleed again, less what a dressing on
+    /// them stops, and the mark goes. The slot follows.
+    fn untourniquet(&mut self, target: EntityId, zone: &str, tick: u64) -> Option<u64> {
+        if let Some(bleeding) = self.bleeds.get_mut(&target) {
+            bleeding.untourniquet(zone, tick);
+        }
+        self.recheck_bleed_slot(target)
+    }
+
+    /// A dressing goes on `zone` of `target` in the tick `tick` ([`Bleeding::dress`]): it
+    /// stops its share of what the zone's wounds bleed. The slot follows.
+    fn dressing(
+        &mut self,
+        target: EntityId,
+        zone: &str,
+        data: &TreatmentData,
+        tick: u64,
+    ) -> Option<u64> {
+        if let Some(bleeding) = self.bleeds.get_mut(&target) {
+            bleeding.dress(zone, data.stop_share.unwrap_or(0.0), tick);
+        }
+        self.recheck_bleed_slot(target)
+    }
+
+    /// A splint goes on the limb of `zone` of `target` ([`crate::zones::Limbs::splint`]): its
+    /// function is raised to the share.
+    fn splint(&mut self, target: EntityId, zone: &str, data: &TreatmentData) -> Option<u64> {
+        let limb = self
+            .world
+            .entity(target)
+            .and_then(|e| e.zones().into_iter().find(|z| z.name == zone))
+            .and_then(|z| z.limb);
+        if let Some(limb) = limb
+            && let Some(body) = self.bodies.get_mut(&target)
+        {
+            body.limbs.splint(limb, data.function_share.unwrap_or(0.0));
+        }
+        self.pending_downs.get(&target).map(|p| p.at_tick)
+    }
+
+    /// One unit of the item `item` is used up: its count goes down by one, and an item that
+    /// was the last unit leaves the world (and the slot it was in).
+    fn use_up(&mut self, item: EntityId) {
+        let last = self
+            .world
+            .entity_mut(item)
+            .and_then(Entity::item_mut)
+            .is_some_and(|i| i.count <= 1);
+        if last {
+            self.world.remove_entity(item);
+        } else if let Some(i) = self.world.entity_mut(item).and_then(Entity::item_mut) {
+            i.count -= 1;
+        }
+    }
+
+    /// The slot of a bleeding is computed again at the rate the loss grows at now, as a new
+    /// wound computes it: it replaces the pending slot that counted the bleeding, and goes
+    /// when nothing grows any more; a slot a zone's clock holds is not touched. What the
+    /// slot says after: the tick the character will go down in, `None` when no clock counts
+    /// any more.
+    fn recheck_bleed_slot(&mut self, target: EntityId) -> Option<u64> {
         let slot = self.pending_downs.get(&target)?;
         if slot.cause != Cause::Bleed {
             return Some(slot.at_tick);
@@ -435,7 +1125,7 @@ impl Sim {
             self.pending_downs.remove(&target);
             return None;
         };
-        if bleeding.rate_ul_per_min == 0 {
+        if bleeding.net_ul_per_min() == 0 {
             self.pending_downs.remove(&target);
         } else {
             let top = bleeding.top();
@@ -450,5 +1140,66 @@ impl Sim {
             );
         }
         self.pending_downs.get(&target).map(|p| p.at_tick)
+    }
+
+    /// The applications interrupted in the tick `tick` by what the treater did or what was
+    /// done to it: it asked to move, jump or vault, or is in the air (`moved`); it fired
+    /// (`fired`); a round hit it or a fall hurt it, among `hurt` (`hit`); or the treated
+    /// character got out of its reach (`reach`). Each ends with a `treatment_interrupted`
+    /// event and nothing is applied; the progress is lost. Run at the end of the tick, after
+    /// the drops. Nothing while nobody treats.
+    pub(crate) fn interrupt_treatments(&mut self, tick: u64, hurt: &[EntityId]) -> Vec<EventKind> {
+        let mut events = Vec::new();
+        if self.treatments.is_empty() {
+            return events;
+        }
+        let broken: Vec<(EntityId, InterruptReason)> = self
+            .treatments
+            .iter()
+            .filter_map(|(treater, t)| {
+                self.interrupt_reason(*treater, t, hurt)
+                    .map(|reason| (*treater, reason))
+            })
+            .collect();
+        for (treater, reason) in broken {
+            if let Some(t) = self.treatments.remove(&treater) {
+                self.end_heal(&t, tick);
+                events.push(EventKind::TreatmentInterrupted {
+                    who: treater,
+                    target: t.target,
+                    zone: t.zone,
+                    kind: t.data.kind,
+                    remove: t.remove,
+                    reason,
+                });
+            }
+        }
+        events
+    }
+
+    /// Why the application of `treater` ends in this tick, if it does.
+    fn interrupt_reason(
+        &self,
+        treater: EntityId,
+        treatment: &Treatment,
+        hurt: &[EntityId],
+    ) -> Option<InterruptReason> {
+        if hurt.contains(&treater) {
+            return Some(InterruptReason::Hit);
+        }
+        if treater != treatment.target
+            && let (Some(from), Some(to)) = (
+                self.world.entity(treater),
+                self.world.entity(treatment.target),
+            )
+            && Self::out_of_reach(from, to).is_some()
+        {
+            return Some(InterruptReason::Reach);
+        }
+        match self.busy_with(treater) {
+            Some(busy) if busy.goes() => Some(InterruptReason::Moved),
+            Some(Busy::Fire) => Some(InterruptReason::Fired),
+            _ => None,
+        }
     }
 }

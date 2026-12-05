@@ -39,12 +39,18 @@ use crate::limits::{
     MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX,
     ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
 };
+use crate::treatment::TreatSite;
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Only a zone that is junctional says so.
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Bit equality: only the exact default is left out.
@@ -181,6 +187,13 @@ pub struct HitZone {
     /// so the two are refused together. Not written when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bleed_above_j: Option<f64>,
+    /// A zone of the body's junctions (the groin, the axilla, the neck) that a dressing made
+    /// for them is for ([`crate::treatment`] docs): without a `limb` such a zone would be
+    /// truncal, which a tourniquet reaches no better. A pack marks the zones it split off
+    /// for them; the defaults say nothing, so no world's text moves. Default false; written
+    /// only when it is true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub junctional: bool,
 }
 
 impl Default for HitZone {
@@ -200,12 +213,24 @@ impl Default for HitZone {
             fracture_above_j: None,
             bleed_ml_per_min: None,
             bleed_above_j: None,
+            junctional: false,
         }
     }
 }
 
 impl HitZone {
-    /// The zones of a body that says none of its own: a person of 1.8 m with the capsule's
+    /// Whether a treatment that goes on `site` may go on this zone: a zone with a `limb` is
+    /// a limb's zone, one marked `junctional` is a junction's, and one without a `limb` that
+    /// is not is truncal ([`TreatSite`] docs).
+    pub fn takes(&self, site: TreatSite) -> bool {
+        match site {
+            TreatSite::Limb => self.limb.is_some(),
+            TreatSite::Junctional => self.junctional,
+            TreatSite::Truncal => self.limb.is_none() && !self.junctional,
+        }
+    }
+
+    /// The zone of the body that says none of its own: a person of 1.8 m with the capsule's
     /// default radius of 0.3 m (the shares hold for any size). A tuning table: the proportions
     /// of a standing body, the multipliers of `docs/design/ballistics.md`.
     ///
@@ -440,6 +465,7 @@ fn zone(
         fracture_above_j: None,
         bleed_ml_per_min: None,
         bleed_above_j: None,
+        junctional: false,
     }
 }
 

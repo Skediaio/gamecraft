@@ -6,8 +6,16 @@
 //!   [`crate::zones`]) adds the zone's rate to the character's, in all and per zone: a later
 //!   wound in the same zone adds again. A character has one record ([`crate::Sim::bleeds`]),
 //!   with at most [`MAX_ZONES`] zones, the first wound of each zone naming whose round it was.
-//!   The per-zone rates and losses are what a tourniquet on a limb's zone stops
-//!   ([`crate::treat`]): the zone's rate goes to 0, its loss stays, and it is marked.
+//!   A zone keeps what its wounds opened ([`ZoneBleed::wound_ul_per_min`]) apart from what
+//!   stops it: a tourniquet on the zone takes all of it from the tick it is on and marks the
+//!   zone, a dressing takes a share of what was open when it went on
+//!   ([`Bleeding::dress`]), and what leaves the zone is the difference
+//!   ([`ZoneBleed::rate_ul_per_min`]). So a dressing goes under a tourniquet, and taking the
+//!   tourniquet off ([`Bleeding::untourniquet`]) gives back what the dressing left: the
+//!   wound's bleeding, whole when it is not dressed ([`crate::treat`] docs). A wound opened
+//!   later in a dressed zone bleeds in full: the dressing was for the wounds that were there.
+//!   A heal in progress gives blood back ([`Bleeding::heal_ul_per_min`]): the down tick is
+//!   computed at the rate that remains after it, as at any change of rate.
 //! - **Whole numbers.** A rate is kept in whole microlitres per minute and the loss as the sum,
 //!   over the ticks gone by, of the rate of each tick ([`Bleeding::credit`]): microlitres times
 //!   ticks per minute, and the volume lost is that over [`TICKS_PER_MINUTE`]. No floating-point
@@ -55,24 +63,76 @@ pub(crate) fn rate_ul_per_min(ml_per_min: f64) -> u64 {
     (ml_per_min * 1000.0).round() as u64
 }
 
+/// What one zone's bleeding has come to, as [`Sim::wounds`](crate::Sim::wounds) lists it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WoundState<'a> {
+    /// The zone, as the body names it.
+    pub zone: &'a str,
+    /// How fast it bleeds now, millilitres per minute: 0 under a tourniquet, the part a
+    /// dressing leaves under one.
+    pub ml_per_min: f64,
+    /// What it has cost so far, millilitres, counted to the end of the last tick.
+    pub lost_ml: f64,
+    /// A tourniquet is on the zone.
+    pub tourniquet: bool,
+    /// A dressing is on its wounds.
+    pub dressed: bool,
+}
+
 /// The bleeding wounds of one zone of a character's body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ZoneBleed {
     /// The zone, as the body names it.
     pub name: String,
-    /// The rates of its wounds added up, microlitres per minute.
-    pub rate_ul_per_min: u64,
-    /// What they have cost so far: the sum over the ticks gone by of the rate of each,
+    /// The rates of its wounds added up as they were opened, microlitres per minute: what a
+    /// dressing takes its share of, and what a tourniquet gives back when it comes off.
+    pub wound_ul_per_min: u64,
+    /// What a dressing on the zone stops of them ([`Bleeding::dress`]), microlitres per
+    /// minute. A wound opened later adds to the wounds and not to this.
+    pub dressed_ul_per_min: u64,
+    /// What the zone has cost so far: the sum over the ticks gone by of the rate of each,
     /// microlitres times ticks per minute.
     pub credit: u64,
     /// Who fired the round that opened the zone's first bleeding wound: the `down` event's
     /// `who` when this is the zone that bled most. `None` for a zone that never bled, which
     /// only a tourniquet put on an unwounded limb makes.
     pub shooter: Option<EntityId>,
-    /// A tourniquet is on the zone's limb ([`Bleeding::tourniquet`]): no more blood leaves
-    /// the zone, and a later wound there opens none. The loss stays, and so does the mark,
-    /// until the character goes down.
+    /// A tourniquet is on the zone ([`Bleeding::tourniquet`]): no more blood leaves the
+    /// zone, and a later wound there opens none. The loss stays, and so does the mark, until
+    /// the character goes down or it is taken off.
     pub tourniqueted: bool,
+    /// A dressing is on the wounds that were open when it went on.
+    pub dressed: bool,
+}
+
+impl ZoneBleed {
+    /// What leaves the zone a tick, microlitres per minute: nothing under a tourniquet, else
+    /// its wounds less what the dressing stops.
+    pub(crate) fn rate_ul_per_min(&self) -> u64 {
+        if self.tourniqueted {
+            0
+        } else {
+            self.wound_ul_per_min
+                .saturating_sub(self.dressed_ul_per_min)
+        }
+    }
+
+    /// What is still open to a dressing: the wounds less what one stops already.
+    pub(crate) fn open_ul_per_min(&self) -> u64 {
+        self.wound_ul_per_min
+            .saturating_sub(self.dressed_ul_per_min)
+    }
+
+    /// The zone as [`Sim::wounds`](crate::Sim::wounds) lists it.
+    pub(crate) fn state(&self) -> WoundState<'_> {
+        WoundState {
+            zone: &self.name,
+            ml_per_min: self.rate_ul_per_min() as f64 / 1000.0,
+            lost_ml: (self.credit / TICKS_PER_MINUTE) as f64 / 1000.0,
+            tourniquet: self.tourniqueted,
+            dressed: self.dressed,
+        }
+    }
 }
 
 /// The bleeding of one character: state of the simulation, not of the document. It is made by
@@ -94,6 +154,11 @@ pub(crate) struct Bleeding {
     /// The tick the loss reaches `down_at` at the rate it has now: a straight line from the
     /// last wound, as [`Self::down_tick`] computes it.
     down_tick: u64,
+    /// What a heal in progress on the character gives back, microlitres per minute in the unit
+    /// of a rate ([`crate::treat`] docs): the down tick counts at the rate that remains
+    /// after it ([`Self::net_ul_per_min`]). 0 while nobody heals it. The blood itself is
+    /// given back by the treatment, a tick at a time.
+    pub(crate) heal_ul_per_min: u64,
 }
 
 impl Bleeding {
@@ -113,7 +178,44 @@ impl Bleeding {
             down_at,
             zones: Vec::new(),
             down_tick: u64::MAX,
+            heal_ul_per_min: 0,
         }
+    }
+
+    /// The rate the loss grows at: the bleeding less what a heal gives back, 0 when the heal
+    /// outruns it.
+    pub(crate) fn net_ul_per_min(&self) -> u64 {
+        self.rate_ul_per_min.saturating_sub(self.heal_ul_per_min)
+    }
+
+    /// Computes the down tick again from what was lost, at the rate the loss grows at now
+    /// ([`Self::down_tick_after`]), the first tick of the straight line being `tick`; with
+    /// nothing growing there is none.
+    fn recompute(&mut self, tick: u64) {
+        let net = self.net_ul_per_min();
+        self.down_tick = if net > 0 {
+            Self::down_tick_after(self.credit, net, self.down_at, tick)
+        } else {
+            u64::MAX
+        };
+    }
+
+    /// A heal that gives back `heal_ul_per_min` (in the unit of a rate) is in progress from
+    /// the tick `tick` on: the down tick counts at what the loss grows at after it.
+    pub(crate) fn set_heal(&mut self, heal_ul_per_min: u64, tick: u64) {
+        self.heal_ul_per_min = heal_ul_per_min;
+        self.recompute(tick);
+    }
+
+    /// What the character has lost, in the unit of the credit.
+    pub(crate) fn credit(&self) -> u64 {
+        self.credit
+    }
+
+    /// A tick of a heal: the loss goes down by `credit` (the unit of the credit), to 0 at
+    /// most: blood is never had beyond the character's own volume.
+    pub(crate) fn restore(&mut self, credit: u64) {
+        self.credit = self.credit.saturating_sub(credit);
     }
 
     /// How many ticks after a hit in the tick `tick` the loss, `credit` by the tick before
@@ -152,19 +254,22 @@ impl Bleeding {
             if open.tourniqueted {
                 return false;
             }
-            open.rate_ul_per_min = open.rate_ul_per_min.saturating_add(rate_ul_per_min);
+            open.wound_ul_per_min = open.wound_ul_per_min.saturating_add(rate_ul_per_min);
         } else if self.zones.len() < MAX_ZONES {
             self.zones.push(ZoneBleed {
                 name: zone.to_owned(),
-                rate_ul_per_min,
+                wound_ul_per_min: rate_ul_per_min,
+                dressed_ul_per_min: 0,
                 credit: 0,
                 shooter: Some(shooter),
                 tourniqueted: false,
+                dressed: false,
             });
         }
+        // A new wound is not under the dressing that was for the wounds that were there: it
+        // bleeds in full.
         self.rate_ul_per_min = self.rate_ul_per_min.saturating_add(rate_ul_per_min);
-        self.down_tick =
-            Self::down_tick_after(self.credit, self.rate_ul_per_min, self.down_at, tick);
+        self.recompute(tick);
         true
     }
 
@@ -179,27 +284,88 @@ impl Bleeding {
     pub(crate) fn tourniquet(&mut self, zone: &str, tick: u64) -> bool {
         if let Some(known) = self.zones.iter_mut().find(|z| z.name == zone) {
             if !known.tourniqueted {
-                self.rate_ul_per_min = self.rate_ul_per_min.saturating_sub(known.rate_ul_per_min);
-                known.rate_ul_per_min = 0;
+                self.rate_ul_per_min = self.rate_ul_per_min.saturating_sub(known.rate_ul_per_min());
                 known.tourniqueted = true;
             }
         } else if self.zones.len() < MAX_ZONES {
             self.zones.push(ZoneBleed {
                 name: zone.to_owned(),
-                rate_ul_per_min: 0,
+                wound_ul_per_min: 0,
+                dressed_ul_per_min: 0,
                 credit: 0,
                 shooter: None,
                 tourniqueted: true,
+                dressed: false,
             });
         } else {
             return false;
         }
-        self.down_tick = if self.rate_ul_per_min > 0 {
-            Self::down_tick_after(self.credit, self.rate_ul_per_min, self.down_at, tick)
-        } else {
-            u64::MAX
-        };
+        self.recompute(tick);
         true
+    }
+
+    /// A tourniquet is taken off `zone` in the tick `tick` ([`crate::treat`] docs): the
+    /// zone's wounds bleed again from that tick, less what a dressing on them stops, and the
+    /// mark goes, so a later wound there opens a bleeding wound again. The loss stays. The
+    /// down tick is computed again as a wound computes it. Whether there was one to take off.
+    pub(crate) fn untourniquet(&mut self, zone: &str, tick: u64) -> bool {
+        let Some(known) = self.zones.iter_mut().find(|z| z.name == zone) else {
+            return false;
+        };
+        if !known.tourniqueted {
+            return false;
+        }
+        known.tourniqueted = false;
+        self.rate_ul_per_min = self.rate_ul_per_min.saturating_add(known.rate_ul_per_min());
+        self.recompute(tick);
+        true
+    }
+
+    /// A dressing goes on the wounds of `zone` in the tick `tick` and stops `stop_share` of
+    /// what they bleed that nothing stopped yet ([`ZoneBleed::open_ul_per_min`]), in whole
+    /// microlitres rounded to the nearest; the zone is marked. Under a tourniquet nothing
+    /// changes for now: what the dressing left comes back when the tourniquet comes off. The
+    /// down tick is computed again. What it stopped, microlitres per minute; 0 when the zone
+    /// has nothing open (the simulation refuses such a treatment before it starts).
+    pub(crate) fn dress(&mut self, zone: &str, stop_share: f64, tick: u64) -> u64 {
+        let Some(known) = self.zones.iter_mut().find(|z| z.name == zone) else {
+            return 0;
+        };
+        let open = known.open_ul_per_min();
+        if open == 0 {
+            return 0;
+        }
+        let stopped = if stop_share.is_finite() && stop_share > 0.0 {
+            ((open as f64 * stop_share.min(1.0)).round() as u64).min(open)
+        } else {
+            0
+        };
+        known.dressed_ul_per_min = known.dressed_ul_per_min.saturating_add(stopped);
+        known.dressed = true;
+        if !known.tourniqueted {
+            self.rate_ul_per_min = self.rate_ul_per_min.saturating_sub(stopped);
+        }
+        self.recompute(tick);
+        stopped
+    }
+
+    /// The zones a dressing is on, in the order they were recorded.
+    pub(crate) fn dressed_zones(&self) -> impl Iterator<Item = &str> {
+        self.zones
+            .iter()
+            .filter(|z| z.dressed)
+            .map(|z| z.name.as_str())
+    }
+
+    /// The zone's record, to see what is open to a treatment.
+    pub(crate) fn zone(&self, zone: &str) -> Option<&ZoneBleed> {
+        self.zones.iter().find(|z| z.name == zone)
+    }
+
+    /// Its wounds, in the order they were first opened, as [`Sim::wounds`](crate::Sim::wounds)
+    /// lists them.
+    pub(crate) fn wounds(&self) -> impl Iterator<Item = WoundState<'_>> {
+        self.zones.iter().map(ZoneBleed::state)
     }
 
     /// Whether a tourniquet is on `zone`.
@@ -225,7 +391,7 @@ impl Bleeding {
     pub(crate) fn tick(&mut self) {
         self.credit = self.credit.saturating_add(self.rate_ul_per_min);
         for z in &mut self.zones {
-            z.credit = z.credit.saturating_add(z.rate_ul_per_min);
+            z.credit = z.credit.saturating_add(z.rate_ul_per_min());
         }
     }
 

@@ -121,12 +121,7 @@ fn default_zone(name: &str, change: impl FnOnce(&mut HitZone)) -> HitZone {
 
 /// A treatment of `seconds` by `treater` on `zone` of `target`.
 fn tourniquet(target: EntityId, zone: &str, seconds: f64) -> Treat {
-    Treat {
-        target,
-        zone: zone.to_owned(),
-        kind: TreatKind::Tourniquet,
-        duration_s: seconds,
-    }
+    Treat::tourniquet(target, zone, seconds)
 }
 
 /// Fires `gun` level, along `yaw_deg`, between two ticks.
@@ -273,6 +268,7 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             done_at_tick: 2_401,
         }
     );
@@ -280,9 +276,12 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
         sim.treating(target),
         Some(Treating {
             treater: target,
+            target,
             kind: TreatKind::Tourniquet,
             zone: "leg_right".into(),
+            started_tick: 601,
             done_at_tick: 2_401,
+            remove: false,
         })
     );
     assert_eq!(sim.tourniquets(target).count(), 0);
@@ -309,6 +308,7 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: None,
         }
     );
@@ -397,6 +397,7 @@ fn a_tourniquet_on_one_wound_moves_the_down_of_the_other_to_the_arithmetic_tick(
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(23_581),
         }
     );
@@ -683,6 +684,7 @@ fn an_application_is_dropped_when_the_treater_or_the_target_goes_down_or_leaves(
             target,
             zone: zone.into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             reason,
         }
     };
@@ -896,6 +898,7 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             reason: DropReason::Replaced,
         }
     );
@@ -908,6 +911,7 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
                 target,
                 zone: "leg_left".into(),
                 kind: TreatKind::Tourniquet,
+                remove: false,
                 done_at_tick: 130,
             }
         )
@@ -928,6 +932,7 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
             target,
             zone: "leg_left".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(31_372),
         }
     );
@@ -984,6 +989,7 @@ fn a_zone_clock_s_slot_is_left_alone_by_a_tourniquet_and_its_down_comes_at_its_t
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(601),
         }
     );
@@ -1058,6 +1064,7 @@ fn a_tourniquet_due_in_the_tick_a_bleed_downs_the_character_loses_from_that_down
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             reason: DropReason::Down,
         }
     );
@@ -1183,6 +1190,7 @@ fn the_events_are_written_as_documented() {
             target: EntityId(7),
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             done_at_tick: 2_401,
         }),
         serde_json::json!({"tick": 1, "event": "treating", "who": 5, "target": 7,
@@ -1194,6 +1202,7 @@ fn the_events_are_written_as_documented() {
             target: EntityId(7),
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: None,
         }),
         serde_json::json!({"tick": 1, "event": "treated", "who": 5, "target": 7,
@@ -1205,6 +1214,7 @@ fn the_events_are_written_as_documented() {
             target: EntityId(7),
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(23_581),
         }),
         serde_json::json!({"tick": 1, "event": "treated", "who": 5, "target": 7,
@@ -1221,6 +1231,7 @@ fn the_events_are_written_as_documented() {
                 target: EntityId(7),
                 zone: "leg_right".into(),
                 kind: TreatKind::Tourniquet,
+                remove: false,
                 reason,
             }),
             serde_json::json!({"tick": 1, "event": "treatment_dropped", "who": 5, "target": 7,

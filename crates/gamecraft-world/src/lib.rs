@@ -109,6 +109,7 @@ mod terrain;
 pub mod text;
 pub mod tiles;
 mod transfer;
+pub mod treatment;
 mod view;
 pub mod water;
 mod world;
@@ -204,6 +205,10 @@ pub use tiles::CachedBuild;
 pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
     REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
+};
+pub use treatment::{
+    TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
+    Treatment, TreatmentKind,
 };
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};

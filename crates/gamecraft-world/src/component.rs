@@ -18,6 +18,7 @@ use crate::material::MadeOf;
 use crate::model::Model;
 use crate::road::Road;
 use crate::scale::Scale;
+use crate::treatment::Treatment;
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -84,11 +85,14 @@ pub enum Component {
     Magazine(Magazine),
     /// Named slots that hold items.
     Container(Container),
+    /// What treating with an item does: its kind, the zones it goes on, its seconds and its
+    /// effect (`treatment.rs`).
+    Treatment(Treatment),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 25] = [
+    pub const KINDS: [&'static str; 26] = [
         "shape",
         "plant",
         "character",
@@ -114,12 +118,13 @@ impl Component {
         "item",
         "magazine",
         "container",
+        "treatment",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones`, `plates`, `body`,
-    /// `audio_zone`, `item`, `magazine` or `container`),
+    /// `audio_zone`, `item`, `magazine`, `container` or `treatment`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -148,6 +153,7 @@ impl Component {
             Component::Item(_) => "item",
             Component::Magazine(_) => "magazine",
             Component::Container(_) => "container",
+            Component::Treatment(_) => "treatment",
         }
     }
 
@@ -179,6 +185,7 @@ impl Component {
             Component::Item(i) => i.validate(ctx),
             Component::Magazine(m) => m.validate(ctx),
             Component::Container(c) => c.validate(ctx),
+            Component::Treatment(t) => t.validate(ctx),
         }
     }
 }

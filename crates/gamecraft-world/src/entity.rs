@@ -3,6 +3,7 @@
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
+use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
     HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape,
@@ -335,6 +336,14 @@ impl Entity {
     pub fn magazine_mut(&mut self) -> Option<&mut Magazine> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Magazine(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The entity's `treatment` component: what treating with this item does.
+    pub fn treatment(&self) -> Option<&Treatment> {
+        self.components.iter().find_map(|c| match c {
+            Component::Treatment(t) => Some(t),
             _ => None,
         })
     }
