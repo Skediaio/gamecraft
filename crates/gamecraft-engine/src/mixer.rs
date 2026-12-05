@@ -40,10 +40,10 @@ pub(crate) struct Mixer {
     player_revision: u64,
 }
 
-/// The buses the pause menu has a slider for (`gamecraft_project::pause_ui::MIXER`), as
+/// The buses the engine's menus have a slider for (`gamecraft_project::menu::MIXER`), as
 /// `(bus, label, volume)`.
 pub(crate) fn mixer_rows(player: &BTreeMap<String, f64>) -> Vec<(&'static str, &'static str, f64)> {
-    gamecraft_project::pause_ui::MIXER
+    gamecraft_project::menu::MIXER
         .iter()
         .map(|(bus, label)| (*bus, *label, player.get(*bus).copied().unwrap_or(1.0)))
         .collect()
@@ -213,9 +213,14 @@ impl Mixer {
         self.player_revision
     }
 
-    /// The sliders of the pause menu: `(bus, label, volume)`.
+    /// The sliders of the engine's menus: `(bus, label, volume)`.
     pub(crate) fn mixer_rows(&self) -> Vec<(&'static str, &'static str, f64)> {
         mixer_rows(&self.player)
+    }
+
+    /// Every volume of the player the session knows, by bus (a slider of another bus).
+    pub(crate) fn player_volumes(&self) -> std::collections::BTreeMap<String, f64> {
+        self.player.clone()
     }
 
     /// Nothing plays and every fade ends: the document was replaced. The player's own

@@ -576,6 +576,7 @@ impl Menu {
         MenuView {
             menu: self.id.clone(),
             screen: screen.id.clone(),
+            screens: self.screen_ids().into_iter().map(String::from).collect(),
             title: resolve(&screen.title),
             columns,
             foot,
@@ -906,8 +907,8 @@ impl Catalog {
                         .fail(
                             &format!("{path}.act.command"),
                             format!(
-                                "{command:?} is no command of this engine or host; the id is the \
-                                 one control-protocol.md lists, like \"view.set\""
+                                "{command:?} is no command the registry knows; the id is the one \
+                                 control-protocol.md lists, like \"view.set\""
                             ),
                         ));
                     }
@@ -1542,6 +1543,8 @@ pub struct MenuView {
     pub menu: String,
     /// The screen's id within it.
     pub screen: String,
+    /// The ids of the menu's screens, in order: what `ui.open`'s `screen` may be.
+    pub screens: Vec<String>,
     /// The title, in the language in use.
     pub title: String,
     /// The columns' elements, left to right, from the top.

@@ -3,9 +3,10 @@
 //! ([`ScreenView`], worked out from the world), and the operations a person makes on it
 //! ([`ScreenOp`]), with the commands `ui.open`, `ui.close`, `ui.state` and `ui.act`.
 //!
-//! The pause menu (`screen: "pause"`, [`crate::pause`]) shares these commands: `ui.open` and
-//! `ui.close` open and close it, `ui.state` says what it shows, and its operations (`ui.act`)
-//! are a host's, since a rebind is `input.bind` and the controls are the host's.
+//! The menus ([`crate::menu`]) share these commands: `ui.open` opens one by its id (the
+//! pause menu also as `screen: "pause"`, as before), `ui.close` closes it, `ui.state` says
+//! what it shows, and its operations (`ui.act`) are a host's, since a rebind is `input.bind`
+//! and the controls are the host's.
 //!
 //! **The screen has no door of its own into the world.** Every operation becomes the
 //! `inventory.move`, `inventory.pickup` or `inventory.drop` with `who` = the player that an
@@ -24,11 +25,10 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::inventory_ui::{
-    ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS, RefusalView, SCREENS,
-    ScreenOp, ScreenView, Scroll, SlotView,
+    ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS, RefusalView, ScreenOp,
+    ScreenView, Scroll, SlotView,
 };
 use gamecraft_project::locale::Translate;
-use gamecraft_project::pause_ui::SCREEN as PAUSE;
 use gamecraft_sim::{DT, Event, EventKind};
 use gamecraft_world::inventory::NESTING_MAX;
 use gamecraft_world::{Entity, EntityId, MassNotes, World};
@@ -84,8 +84,10 @@ pub(crate) struct Screen {
     /// Why the last screen closed by itself (`out_of_reach`, `down`, `gone`, `not_lootable`),
     /// until the next opens.
     pub(crate) closed: Option<String>,
-    /// The pause menu, while it is open ([`crate::pause`]); one screen at a time.
-    pub(crate) pause: Option<crate::pause::Pause>,
+    /// The open menu ([`crate::menu`]); one screen at a time.
+    pub(crate) menu: Option<crate::menu::OpenMenu>,
+    /// The menus the open one replaced, newest last, for `back` ([`Session::menu_back`]).
+    pub(crate) menu_stack: Vec<(String, String)>,
 }
 
 impl Session {
@@ -123,7 +125,8 @@ impl Session {
             scroll: Scroll::default(),
         });
         self.ui.closed = None;
-        self.ui.pause = None;
+        self.ui.menu = None;
+        self.ui.menu_stack.clear();
         self.ui_note_moves();
         Ok(())
     }
@@ -133,11 +136,12 @@ impl Session {
         self.ui.open.take().is_some()
     }
 
-    /// Closes the open screen, the inventory screen or the pause menu; whether one was open.
+    /// Closes the open screen, the inventory screen or the menu; whether one was open.
     pub fn ui_close(&mut self) -> bool {
         let inventory = self.ui.open.take().is_some();
-        let pause = self.ui.pause.take().is_some();
-        inventory || pause
+        let menu = self.ui.menu.take().is_some();
+        self.ui.menu_stack.clear();
+        inventory || menu
     }
 
     /// What the open inventory screen shows now; `None` when it is closed.
@@ -789,8 +793,8 @@ fn state_json(session: &Session) -> Value {
 
 /// The open screen, before the language's part is added.
 fn screen_json(session: &Session) -> Value {
-    if session.pause_open() {
-        return session.pause_json(None);
+    if session.menu_open() {
+        return session.menu_json(None);
     }
     let layout = session.ui.layout.is_some();
     match session.ui.open.as_ref() {
@@ -824,6 +828,7 @@ fn screen_json(session: &Session) -> Value {
         None => json!({
             "open": false,
             "screen": Value::Null,
+            "menu": Value::Null,
             "layout": layout,
             "closed": session.ui.closed,
         }),
@@ -841,19 +846,27 @@ fn open_spec() -> CommandSpec {
          a tick in which the character is down or gone, or the other went out of reach, was \
          removed or is no longer lootable (ui.state's `closed` says why); refused, naming the \
          parameter, for a character without a container or down, and for another container out \
-         of reach or not lootable. \"pause\": the pause menu, which lists the HUD profiles and \
-         the controls (ui.state); a host takes its operations (ui.act). A screen is the \
-         window's, not the world's: not in the state hash or the journal, and the simulation \
-         runs on while it is open (the session has no pause; a window may pause its own). One \
-         screen at a time: opening one closes the other.",
+         of reach or not lootable. A menu: `menu` is its id as `menu.list` gives them (the \
+         engine's `pause`, `settings` and `start`, a pack's own), at its screen `screen` (its \
+         first when left out); it shows what its file says (ui.state) and a host takes its \
+         operations (ui.act). As before, `screen: \"pause\"` alone opens the pause menu. A \
+         screen is the window's, not the world's: not in the state hash or the journal, and \
+         the simulation runs on while it is open (the session has no pause; a window may pause \
+         its own). One screen at a time: opening one closes the other; the menu a menu replaces \
+         is where its `back` returns to.",
         vec![
             param(
                 "screen",
                 T::String,
-                "The screen to open: \"inventory\" or \"pause\".",
-            )
-            .required()
-            .allowed(&SCREENS),
+                "The screen to open: \"inventory\"; or, without `menu`, a menu's id (the same as \
+                 `menu`); or, with `menu`, one of its screens (ui.state's `screens`).",
+            ),
+            param(
+                "menu",
+                T::String,
+                "The menu to open, by its id as `menu.list` gives them. Left out: `screen` names \
+                 the screen or the menu.",
+            ),
             param(
                 "for",
                 T::Entity,
@@ -868,28 +881,52 @@ fn open_spec() -> CommandSpec {
             ),
         ],
         "ui.state's answer",
-        json!({"screen": "inventory", "for": "Scout"}),
+        json!({"menu": "pause"}),
     )
     .play()
 }
 
-fn open(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
-    let screen = p
-        .str("screen")?
-        .ok_or_else(|| bad("missing `screen`: \"inventory\""))?;
-    if !SCREENS.contains(&screen) {
-        return Err(bad(format!(
-            "`screen` is {:?}; the screens are {}",
-            crate::spec::excerpt(screen),
-            SCREENS.join(", ")
-        )));
+/// Opens the menu `menu` at the screen `screen` as `ui.open` asks; `named` is the parameter
+/// the menu's id came from.
+fn open_menu(
+    session: &mut Session,
+    menu: &str,
+    screen: Option<&str>,
+    named: &str,
+    p: &Params<'_>,
+) -> Result<Value, CommandError> {
+    if p.has("for") || p.has("other") {
+        return Err(bad("`for` and `other` go with `screen`: \"inventory\""));
     }
-    if screen == PAUSE {
-        if p.has("for") || p.has("other") {
-            return Err(bad("`for` and `other` go with `screen`: \"inventory\""));
+    session.ui_open_menu(menu, screen).map_err(|m| {
+        let mut m = m.replacen("`menu` is", &format!("`{named}` is"), 1);
+        // `screen` has a value of its own the sentence should not hide.
+        if named == "screen" && m.starts_with("`screen` is") {
+            m.push_str("; or \"inventory\", the inventory screen");
         }
-        session.ui_open_pause();
-        return Ok(state_json(session));
+        bad(m)
+    })?;
+    Ok(state_json(session))
+}
+
+fn open(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let screen = p.str("screen")?;
+    let menu = p.str("menu")?;
+    match (screen, menu) {
+        (None, None) => {
+            return Err(bad(
+                "missing `screen`: \"inventory\", or a menu's id (`menu.list` gives them)",
+            ));
+        }
+        (None, Some(menu)) => return open_menu(session, menu, None, "menu", &p),
+        // `screen` alone is the pause menu's old door, and any menu's now.
+        (Some(screen), None) if screen != "inventory" => {
+            return open_menu(session, screen, None, "screen", &p);
+        }
+        (Some(screen), Some(menu)) => {
+            return open_menu(session, menu, Some(screen), "screen", &p);
+        }
+        (Some(_), None) => {}
     }
     let world = session.current_world();
     let who = match p.entity_named("for", world)? {
@@ -907,9 +944,8 @@ fn close_spec() -> CommandSpec {
     spec(
         "ui.close",
         "Close Screen",
-        "Closes the window's open screen (the inventory screen or the pause menu), as its key \
-         or Escape does. Nothing in the world changes; moves the inventory screen started go \
-         on.",
+        "Closes the window's open screen (the inventory screen or a menu), as its key or \
+         Escape does. Nothing in the world changes; moves the inventory screen started go on.",
         vec![],
         "{open: false, was_open}",
         json!({}),
@@ -926,12 +962,15 @@ fn state_spec() -> CommandSpec {
     spec(
         "ui.state",
         "Screen State",
-        "What the window's open screen shows now, without pixels. The pause menu: the HUD \
-         profiles the world allows (`profiles`), the one in use (`current`), the default, every \
-         action of the controls with what is bound to it as a person reads it (`actions`, by \
-         group and name; null from the engine alone, for the controls are a host's), the action \
-         whose key is being pressed (`rebinding`), the last refusal, how far the list is \
-         scrolled (`scroll`) and whether Quit was asked. The inventory screen: its \
+        "What the window's open screen shows now, without pixels. A menu (`menu`, at its \
+         screen `screen`, titled `title`): its columns of elements and the foot's (`columns`, \
+         `foot`), each element with its id, its kind, its heading, its rows and the `ui.act` \
+         each row sends (`act`); beside them the HUD profiles the world allows (`profiles`), \
+         the one in use (`current`), the default, every action of the controls with what is \
+         bound to it as a person reads it (`actions`, by group and name; null from the engine \
+         alone, for the controls are a host's), the sliders (`mixer`), the action whose key is \
+         being pressed (`rebinding`), the last refusal, how far the list is scrolled (`scroll`) \
+         and whether Quit was asked. The inventory screen: its \
          character and other container, its two panes (each slot in tree order with its \
          container, name, depth, the item it belongs to, whether worn, its weapon key and the \
          items in it; the ground pane's items), each item with its id, name, icon, count, mass \
@@ -942,20 +981,24 @@ fn state_spec() -> CommandSpec {
          renderer draws is exactly this. In every state: the language in use and how it was \
          chosen (`lang`, `source`), the player's settings (`settings`: lang, ui_scale, palette, \
          reduce_motion; docs/design/locale.md), the engine's own words for the screens in that \
-         language by key (`texts`: the menus' and the palettes' names) and the layout's \
-         refusals by reason (`refusals`). Closed: `open` false and, when it closed by itself, \
-         why (`out_of_reach`, `down`, `gone`, `not_lootable`).",
+         language by key (`texts`: the menus', the palettes' and the actions' names) and the \
+         layout's refusals by reason (`refusals`). Closed: `open` false and, when it closed by \
+         itself, why (`out_of_reach`, `down`, `gone`, `not_lootable`).",
         vec![],
-        "{open, screen (inventory | pause)}, the pause menu {profiles: [{id, name, pack}], \
-         current, default, actions: [{id, label, group, keys: [text]}] | null, rebinding, \
-         refusal, scroll, quit}; the inventory screen {for, other, layout (whether a pack lays it \
+        "{open, screen (inventory | a screen's id)}, a menu {menu, screen, screens: [id], title, \
+         columns: \
+         [[{id, kind (button | choice | slider | bindings | text), setting, bus, heading, text, \
+         value, space, rows: [{id, text, keys: [text], chosen, act}], act, max_rows, min_rows}]], \
+         foot: [the same], foot_refusal, profiles: [{id, name, pack}], current, default, actions: \
+         [{id, label, label_key, group, keys: [text]}] | null, mixer: [{bus, label, volume}], \
+         rebinding, refusal, scroll, quit}; the inventory screen {for, other, layout (whether a pack lays it \
          out), panes: {own, other: \
          {kind (container | ground), entity, title, slots: [{container, slot, depth, of, worn, \
          weapon_key, items: [{id, name, prefab, icon, count, mass_kg, feel, rounds, capacity, \
          held}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
          to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
-         null, scroll: {own, other}, time_s}, or closed {open: false, screen: null, layout, \
-         closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion}, \
+         null, scroll: {own, other}, time_s}, or closed {open: false, screen: null, menu: null, \
+         layout, closed}; always {lang, source, settings: {lang, ui_scale, palette, reduce_motion}, \
          texts: {key: text}, refusals: {reason: text}}",
         json!({}),
     )
@@ -985,15 +1028,19 @@ fn act_spec() -> CommandSpec {
          are ui.setting; `rebind` with `action` makes the menu wait for the key pressed, and \
          with `key` too (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; \
          `scroll` moves the controls list `by` rows; `volume` sets the player's own volume of a \
-         `bus` (0 to 1, as the sliders do); `quit` asks the window to close. Each change is the \
-         command, answered under `sent`.",
+         `bus` (0 to 1, as the sliders do); `quit` asks the window to close; `open` with `menu` \
+         (a menu's id) and `screen` (one of its screens) opens it in place of this one, as its \
+         button does; `command` with `command` and `params` sends a command as an agent would \
+         (what a button of a pack's menu does); `back` returns to the menu this one was opened \
+         from, or closes it. Each change is the command, answered under `sent`.",
         vec![
             param(
                 "op",
                 T::String,
                 "What to do: on the inventory screen move, to_pane, activate, take, take_all, \
-                 drop or scroll; on the pause menu resume, hud, language, text_size, palette, \
-                 reduce_motion, rebind, cancel_rebind, scroll, volume or quit.",
+                 drop or scroll; on a menu resume, hud, language, text_size, palette, \
+                 reduce_motion, rebind, cancel_rebind, scroll, volume, quit, open, command or \
+                 back.",
             )
             .required()
             .allowed(&[
@@ -1012,8 +1059,12 @@ fn act_spec() -> CommandSpec {
                 "reduce_motion",
                 "rebind",
                 "cancel_rebind",
+                "scroll",
                 "volume",
                 "quit",
+                "open",
+                "command",
+                "back",
             ]),
             param(
                 "item",
@@ -1084,19 +1135,39 @@ fn act_spec() -> CommandSpec {
                 T::Number,
                 "For volume: the player's own volume of the bus, 0 (silence) to 1.",
             ),
+            param(
+                "menu",
+                T::String,
+                "For open: the menu to open, its id as ui.state's `menu` and menu.list give them.",
+            ),
+            param(
+                "screen",
+                T::String,
+                "For open: one of the menu's screens (ui.state's `screens`); left out, the first.",
+            ),
+            param(
+                "command",
+                T::String,
+                "For command: the command's id, as it is sent to the engine (`view.set`).",
+            ),
+            param(
+                "params",
+                T::Object,
+                "For command: its parameters, as an agent sends them.",
+            ),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
-         | null, scroll: {own, other}}; on the pause menu {sent, rebinding, refusal, scroll}",
+         | null, scroll: {own, other}}; on a menu {sent, rebinding, refusal, scroll}",
         json!({"op": "take_all"}),
     )
     .play()
 }
 
 fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
-    if session.pause_open() {
+    if session.menu_open() {
         return Err(failed(
-            "the pause menu's operations are a host's: send ui.act to a window, gamecraft-cli \
-             or the MCP server, which owns the controls (a rebind is input.bind)",
+            "the menu's operations are a host's: send ui.act to a window, gamecraft-cli or the \
+             MCP server, which owns the controls (a rebind is input.bind)",
         ));
     }
     // Names stand for ids: the item and the target container.

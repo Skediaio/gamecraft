@@ -15,7 +15,7 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_project::locale::{self, Catalog, Fallback, Translate, is_language_tag};
-use gamecraft_project::pause_ui::SettingsView;
+use gamecraft_project::menu::SettingsView;
 use gamecraft_project::{Settings, UI_SCALE_CHOICES, UI_SCALE_RANGE};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,6 +173,7 @@ impl Session {
         if let Some(layout) = self.inventory_layout() {
             out.extend(layout.keys());
         }
+        out.extend(self.menus.keys());
         out
     }
 
@@ -186,7 +187,8 @@ impl Session {
         self.locale.missing.borrow().iter().cloned().collect()
     }
 
-    /// The keys the engine's own screens show: the menus' and the palettes' names.
+    /// The keys the engine's own screens show: the menus' and the palettes' names and the
+    /// actions' (`menu.`, `palette.`, `action.`).
     fn menu_keys(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .locale
@@ -194,7 +196,11 @@ impl Session {
             .table(locale::REFERENCE)
             .map(|t| {
                 t.keys()
-                    .filter(|k| k.starts_with("menu.") || k.starts_with("palette."))
+                    .filter(|k| {
+                        k.starts_with("menu.")
+                            || k.starts_with("palette.")
+                            || k.starts_with(crate::menu::ACTION_KEY_PREFIX)
+                    })
                     .cloned()
                     .collect()
             })
@@ -213,7 +219,7 @@ impl Session {
         out
     }
 
-    /// The player's settings as the pause menu lists them.
+    /// The player's settings as a menu lists them.
     pub fn settings_view(&self) -> SettingsView {
         let settings = &self.locale.settings;
         SettingsView {

@@ -44,6 +44,7 @@ mod journal;
 mod lantern;
 mod layers;
 mod lower;
+mod menus;
 mod models;
 mod music;
 mod nav;
