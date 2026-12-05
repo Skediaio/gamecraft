@@ -263,7 +263,7 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
 
 /// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
 /// 6 s). A change means the simulation, the scripts or the example changed.
-const STACKFALL_HASH: &str = "70adaf3c978165b1";
+const STACKFALL_HASH: &str = "55b18497a7b429ce";
 
 #[test]
 fn stackfall_world_is_what_its_build_script_builds() {

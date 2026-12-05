@@ -126,10 +126,12 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
         ],
         &dir.0,
     );
+    // A picture draws the HUD or a menu over the world, one of them.
     let still = |file: &str, ui: Option<&str>| {
-        let mut p = json!({"width": 1280, "height": 720, "path": file, "hud": "stackfall"});
-        if let Some(ui) = ui {
-            p["ui"] = json!(ui);
+        let mut p = json!({"width": 1280, "height": 720, "path": file});
+        match ui {
+            Some(ui) => p["ui"] = json!(ui),
+            None => p["hud"] = json!("stackfall"),
         }
         p
     };
@@ -140,11 +142,6 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     }
     assert_eq!(start["ok"], true, "{start}");
     assert_eq!(start["result"]["ui"]["menu"], json!("start"), "{start}");
-    assert_eq!(
-        start["result"]["hud"]["profile"],
-        json!("stackfall"),
-        "{start}"
-    );
     assert_eq!(start["result"]["problems"], json!([]), "{start}");
     let state = s.ok("ui.state", json!({}));
     assert_eq!(state["menu"], json!("start"), "the start screen is open");
@@ -159,17 +156,18 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     let mut ticks = 0_u64;
     let mut rest: Vec<Value> = Vec::new();
     for step in script.as_array().unwrap() {
-        let (command, mut params) = (step[0].as_str().unwrap(), step[1].clone());
+        let (command, params) = (step[0].as_str().unwrap(), step[1].clone());
+        if ticks >= 100 {
+            rest.push(step.clone());
+            continue;
+        }
         if command == "sim.step" {
             let n = params["ticks"].as_u64().unwrap();
             if ticks + n > 100 {
-                if ticks < 100 {
-                    params["ticks"] = json!(100 - ticks);
-                    s.ok(command, params.clone());
-                }
-                let left = n - 100_u64.saturating_sub(ticks).min(n);
-                rest.push(json!(["sim.step", {"ticks": left}]));
-                ticks += n;
+                let now = 100 - ticks;
+                s.ok(command, json!({"ticks": now}));
+                rest.push(json!(["sim.step", {"ticks": n - now}]));
+                ticks = 100;
                 continue;
             }
             ticks += n;
@@ -179,7 +177,7 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     let play = s.ok("view.render", still("play.png", None));
     assert_eq!(
         play["hud"],
-        json!({"profile": "stackfall", "drawn": 5}),
+        json!({"profile": "stackfall", "drawn": 9}),
         "{play}"
     );
     assert_eq!(play["problems"], json!([]), "{play}");
@@ -255,8 +253,8 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     // The well is the strip in the middle of the picture: ten columns of 0.92 m from x = -5 to
     // 5, twenty rows from the floor at y = 0 to y = 20, seen square on with an orthographic
     // span of 23 m centred on (0, 10.5): 720 / 23 = 31.3 pixels a metre.
-    let well = (470_u32, 50_u32, 812_u32, 700_u32);
-    let bottom = (470_u32, 600_u32, 812_u32, 700_u32);
+    let well = (480_u32, 60_u32, 800_u32, 690_u32);
+    let bottom = (480_u32, 596_u32, 800_u32, 688_u32);
     let (start_blocks, play_blocks) = (coloured(&start, bottom), coloured(&play, bottom));
     println!(
         "stills: coloured pixels at the bottom of the well: start {start_blocks}, in play {play_blocks}; the won screen differs from the game in {differing_won} pixels of the well, the game-over screen in {differing_over}",
@@ -264,7 +262,7 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
         differing_over = differing(&play, &over, well),
     );
     assert_eq!(start_blocks, 0, "blocks before the first piece");
-    assert!(play_blocks > 1200, "no stack at the bottom: {play_blocks}");
+    assert!(play_blocks > 1500, "no stack at the bottom: {play_blocks}");
     assert!(differing(&play, &won, well) > 10_000, "no won screen");
     assert!(
         differing(&play, &over, well) > 10_000,
