@@ -1614,6 +1614,17 @@ name, its look and its rules), a pack under `examples/` built only with commands
 end by an agent over MCP with a pinned state hash, and with a picture. Each tests another part
 of the engine:
 
+**What done means for an example (the developer, 2026-12-05).** The first exported AppImages
+all opened the engine's example valley instead of their game (fixed the same day: the window
+now finds the marker at the root of an AppImage), and the developer found the examples did
+practically nothing. An example is a real, small, playable game, not a tech demo: a goal, a
+score or a clear win and lose state, a start and a pause menu with the controls shown, and an
+understandable first 30 seconds. It is done only when it is exported, its exported bundle opens
+its own world, and at least three stills of actual play (start, mid-game, win or lose) were
+rendered from that bundle and looked at by a reviewer; a passing bundle check is not enough.
+Besides the list below, two or three more small original games in other genres are wanted (a
+top-down arcade game, a racer on the vehicles, a short platformer).
+
 1. **Stackfall**, a falling-block puzzle: pieces of three to five cells drop into a well, a
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.

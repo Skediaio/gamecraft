@@ -135,8 +135,8 @@ for any other file.
 
 **A bundled game** (2026-12-04). `cargo xtask export` writes one marker, `game.gamecraft.json`,
 into every export (`docs/releasing.md`, *Exporting a game*), and the window, started without a
-world, looks for it beside its program and one folder up (an AppImage's `usr/bin`, the root of
-a zip), and in the browser beside the page. It is written by hand, one key by line:
+world, looks for it beside its program and up to two folders up (the root of a zip one up, the
+root of an AppImage's AppDir two up from its `usr/bin`; the nearest marker wins), and in the browser beside the page. It is written by hand, one key by line:
 
 ```json
 {
