@@ -8,6 +8,32 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: The ground under the feet is data the host hands over, and the leg is solved onto it
+
+Roadmap M6, *Feet on uneven ground* (`design/animation.md`, *Feet on uneven ground*). Decisions:
+
+- **The renderer never queries the simulation.** A host hands over, per character, the height
+  and the normal of the ground under where each foot stood in the picture before
+  (`FootGround`), found with the engine's own queries (a ray down through the terrain and the
+  solids, as `query.raycast` casts one): the window every frame, `gamecraft-cli`'s stills after
+  a pose pass without drawing (`WorldRenderer::pose_picture`). So the renderer stays a drawer
+  of data, a game can hand ground the queries do not know (a moving platform, a pack's own
+  surface), and nothing of it is hashed: the correction is for the picture, like the pose.
+- **Two bones, never a stretch.** The ankle goes to the ground, keeping the clip's own lift; the
+  knee bends in the plane of the clip's leg (a straight leg bends forward); the pelvis comes
+  down by the larger drop so that the lowest foot keeps its leg's length and the other knee
+  folds; the foot turns to the normal by at most 30 degrees. The alternative, scaling a leg to
+  reach, makes a body that walks over a slope look made of rubber; the drop makes it bob as a
+  person does.
+- **A swing foot follows the ground until the clip lifts it clear.** The correction fades out
+  from 3 cm to 12 cm of the clip's own lift, so a walking foot keeps a clearance over the
+  slope it crosses and a planted foot is on it within 1.5 cm; nothing in the air, nothing
+  prone. Retargeted mocap may change those numbers; they are constants with a name.
+- **One frame of lag in the window.** The ground is found under the feet of the picture before,
+  not of a pose pass of the picture at hand: at 60 ticks a foot moves a few centimetres a
+  frame and the correction changes smoothly, where a second skinning of every character per
+  frame is the cost the stills pay because they are single pictures.
+
 ### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
 
 Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
