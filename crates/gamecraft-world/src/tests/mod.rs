@@ -35,6 +35,7 @@ mod sound;
 mod store;
 mod stowage;
 mod sun;
+mod team;
 mod terrain;
 mod text;
 mod validation;

@@ -190,12 +190,14 @@ const MODULES: &[&[Registration]] = &[
     crate::sound_cmds::SPECS,
     crate::audio_cmds::SPECS,
     crate::music_cmds::SPECS,
+    crate::ambience_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
     crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::ai_cmds::SPECS,
+    crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
     crate::water_cmds::SPECS,
@@ -913,6 +915,26 @@ impl Session {
     /// that streams the files. Nothing of it is in the world or in any state hash.
     pub fn music(&self) -> Value {
         self.mixer.borrow().music_json()
+    }
+
+    /// The ambience layers of the pack the host opened (`sounds.ambience`): what
+    /// `audio.ambience.state` reports from now on. Handed over as the pack's samples are to
+    /// a window's bank; the pack's, not the world's: in no state hash and in no journal. A
+    /// layer that stays by name keeps its crossfade.
+    pub fn set_ambience(&mut self, layers: Vec<gamecraft_project::AmbienceLayer>) {
+        self.mixer.get_mut().set_ambience(layers);
+    }
+
+    /// `audio.ambience.state` for the listener at `at`, in the environment `environment`
+    /// when the host knows it (a window asks every frame and keeps the zones on a grid: it
+    /// must not walk them again); else the environment at `at` is looked up in the world,
+    /// which walks its zones once per ask, and is the one outside every zone when `at` is
+    /// `None`. A crossfade that starts here is remembered (the listener's ears', never the
+    /// world's).
+    pub fn ambience(&self, at: Option<[f64; 3]>, environment: Option<&str>) -> Value {
+        self.mixer
+            .borrow_mut()
+            .ambience_json(self.current_world(), at, environment)
     }
 
     /// Advances timed annotations and the mixer's music and fades on the window's edit

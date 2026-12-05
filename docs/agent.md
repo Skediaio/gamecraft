@@ -546,10 +546,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   character within the launcher's `sound_range_m`. A world with `sound` settings (`sound.set`)
   hears by level instead, and when the sound reaches the ear (343 m/s): `{who, target, point,
   kind, level_db, arrive_tick, arrive_offset_s, distance_m, direction_deg}` for a shot's
-  `blast` (with its `distance_band`), a supersonic round's `crack` (with its `miss_m`), a
-  `footstep` or an `impact`, to every character whose ear is above `threshold_db`
-  (`design/sound.md`); `sim.listen {at}` puts an ear of your own at a point (its events have
-  no `who`), and `sound.audible {at}` lists what the last 60 ticks started near a point. What
+  `blast` (with its `distance_band`), a supersonic round's `crack` or a passing round's
+  `flyby` (with its `miss_m`), a `footstep` (with the material under the foot as `surface`) or
+  an `impact`, to every character whose ear is above `threshold_db` (`design/sound.md`);
+  `sim.listen {at}` puts an ear of your own at a point (its events have no `who`), and
+  `sound.audible {at, at_tick?}` lists what reaches a point and when (a window of 60 ticks
+  either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
+  of the pack sound for a listener, by the weather and the audio zone it stands in. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
@@ -583,6 +586,15 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
+- **A squad that acts together** is a `team` component on an entity of its own:
+  `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
+  bound_s?}`. Out of contact the members keep a file `spacing_m` behind their leader (the
+  first member, or `leader`), over the navigation mesh when their behaviour walks it; what one
+  member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
+  (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
+  moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
+  `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
+  member and the overwatch (`design/ai.md`, *Teams*).
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by

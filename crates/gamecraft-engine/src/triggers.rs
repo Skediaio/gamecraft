@@ -283,6 +283,10 @@ impl Happening {
             | (Happening::Sim(EventKind::Wounded { .. }), When::Wounded { .. })
             | (Happening::Sim(EventKind::Bleeding { .. }), When::Bleeding { .. })
             | (Happening::Sim(EventKind::Treated { .. }), When::Treated { .. })
+            | (
+                Happening::Sim(EventKind::TreatmentInterrupted { .. }),
+                When::TreatmentInterrupted { .. },
+            )
             | (Happening::Sim(EventKind::Lamp { .. }), When::Lamp { .. })
             | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
             | (Happening::Sim(EventKind::ItemMoved { .. }), When::ItemMoved { .. })
@@ -836,7 +840,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Vault { who, target }
         | When::Wounded { who, target }
         | When::Bleeding { who, target }
-        | When::Treated { who, target } => (target.as_ref(), who.as_ref(), "target"),
+        | When::Treated { who, target }
+        | When::TreatmentInterrupted { who, target } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };
     let turned = match kind {

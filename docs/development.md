@@ -166,6 +166,9 @@ game*). It is Rust in `xtask` too, and needs, over what the AppImage needs:
 The wasm of a web export is built the way `cargo xtask wasm-hash` builds it, in release, and
 bound with `wasm-bindgen --target web`; a browser check of the folder is the page's own smoke
 script (`node apps/gamecraft/browser-smoke/smoke.mjs --dist dist/skirmish-web --software-gpu`).
+With `--zip` a web export is one zip of its folder, as a release attaches it, and
+`cargo xtask export --list` checks and prints the games a release exports
+(`examples/exports.json`, `docs/releasing.md`, *The games of a release*).
 
 ### Several builds at once
 

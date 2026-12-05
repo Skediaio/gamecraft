@@ -3,16 +3,18 @@
 Skill as a few numbers of a `behaviour` component, and what the simulation makes of them: a
 behaviour that sets any of them **knows its enemies gradually**, keeps an **alertness**, feels
 the **near misses** that miss it, **settles its aim** and, asked to, **fights from cover**.
-Status: built 2026-12-04 in the simulation (M7), ported from the first AI of 2026-11-21 into
-the state machine of [`ballistics.md`](ballistics.md), *Perception and behaviour*.
+Teams that act together were added on 2026-12-05 (M7): a `team` component, **a leader and a
+file**, **knowledge shared** within the team and **bounding overwatch**. Status: built
+2026-12-04 in the simulation (M7), ported from the first AI of 2026-11-21 into the state
+machine of [`ballistics.md`](ballistics.md), *Perception and behaviour*.
 
 The rule that shaped all of it ([`decisions.md`](../decisions.md), 2026-12-04): **a behaviour
 that sets none of these numbers decides exactly as it always did, and a world that sets none
 of them keeps every state hash.** The state machine (Idle, Patrol, Guard, Alert, Engage, Search
 and Return) stays; the numbers change *when* it reacts and *how well* it fires, never *what*
 the states are. The code is `gamecraft-sim/src/ai.rs` (knowledge, alertness, stress, the
-settling aim) and `gamecraft-sim/src/cover.rs` (the cover query); the behaviour uses both in
-`behaviour.rs`.
+settling aim), `gamecraft-sim/src/cover.rs` (the cover query) and `gamecraft-sim/src/teams.rs`
+(what a team does); the behaviour uses them in `behaviour.rs`.
 
 ## The numbers
 
@@ -193,8 +195,75 @@ comes up when they stop and its stress has fallen back below (at 0.1 a second: a
 after the last near miss). It fights from where it stands whenever it sees its enemy from the
 cover or the peek point, and only walks on to the peek point while it does not.
 
+## Teams
+
+A **team is data**: a `team` component on an entity of its own (made by `team.add`) that lists
+its members by entity id, names a leader and gives a spacing, with what a told knowledge is
+worth and the step of the bounds. It names no thing in a game world: a squad, a section or a
+pack is what a pack calls it. The members are characters of one side (a behaviour's `team` or
+a `team:<tag>`), none in two teams; a member without a behaviour gets one with the defaults.
+The rules of rule 7 hold: a member removed, down or no character any more is left out of
+everything, and nothing goes through an id that is not there.
+
+| Field | Default | Range | Meaning |
+|---|---|---|---|
+| `leader` | the first member by id | a member, or null | Who leads while it is there and standing |
+| `members` | (required) | 1 to 32, none twice | The squad, by entity id |
+| `spacing_m` | 3 | 1 to 100 | How far each follower keeps behind the one in front of it |
+| `share_delay_s` | 2 | 0 to 3600 | Seconds after a member first knew an enemy before the others are told |
+| `share_loss` | 0.2 | 0 to 1 | What a told knowledge loses (0.2: told at 80 %) |
+| `bound_s` | 20 | 1 to 3600 | Seconds one half moves in the bounding overwatch before they swap |
+
+**Who leads is derived, never stored twice.** The members that can act (there, a character
+with a behaviour, not down) are ranked by id. The leader named leads while it is among them;
+when it is removed, goes down or is taken out of the team, the next member by id leads, round
+the file, and with no leader named the first member by id does. A member an agent took over
+(`sim.input`) still counts: a squad follows a player who leads it.
+
+**The file.** Out of contact every follower keeps its place `rank * spacing_m` behind the
+leader, the way the leader faces (rank 1 is the first follower by id), and walks to it, in a
+straight line or over the navigation mesh as its own behaviour asks (`path`), giving way to
+the others as it walks. Within 2 m of its place it walks, from farther it runs. The leader
+acts on its own behaviour: a patrol leads the file along its route, a guard stands with the
+file behind it. A member without a behaviour that decides holds still.
+
+**Shared knowledge.** What a member with the skill numbers knows of an enemy is told to every
+other member that decides, once it has known that enemy for `share_delay_s`: at
+`knowledge * (1 - share_loss)`, with where the telling member last knew the enemy. The member
+told keeps the better of its own knowledge and the told one, and remembers who told it
+(`ai.inspect`: `from`, null when it sees the enemy itself). A member that is down or taken
+over tells nothing and is told nothing; an enemy that is down or gone is not told about. Told
+knowledge raises no state by itself: it is a threat a cover is weighed against, it makes the
+member aware, and it puts the team in contact. One telling per enemy and per tick: the member
+that knows it best tells (equals: the lower id).
+
+**Contact and the bounding overwatch.** A team is in contact while any member that decides
+reacts to an enemy (alert, engaging, or searching for one it lost) or knows one well enough
+to react to it (knowledge 0.25, seen or told). Then, before the behaviours decide:
+
+1. **Taking cover** (at most 15 s, the cover cycle's own limit): every member with
+   `cover_search_m` goes to a cover as above; the half that will hold first goes to one it
+   can fire from. A member still reacting has not settled: the bounds wait for it to engage.
+2. **Bounding**: the members by id alternate between two halves (even and odd rank). Each step
+   of `bound_s` one half moves from cover to cover towards the threat (a cover that protects
+   from at least half the threats it knows and lies at least a metre on; hiding 2 s at each;
+   without such a cover it takes the best protecting cover it can reach, and holds where it
+   is when there is none), while the other half holds where it is and fires at what it sees.
+   Then they swap. A member without the cover numbers holds where it is and fires.
+
+Everything is in id order, `f64` and without a random number. The entities with a team are
+found when the world is taken over, so a tick never walks the world for them.
+
 ## The commands
 
+- **`team.add`** makes a team: a new entity with the component, where the leader stands (or
+  `at`), its members by id, name or `tag:<tag>`; `team.set` changes only the fields given
+  (`members` replaces the list, `leader: null` clears the leader), `team.remove` takes the
+  component and the entity when it carries nothing else, and `team.inspect` shows the teams:
+  who leads now, every member with whether it is there, down or taken over, its place in the
+  file and its half, and, while playing, whether the team is in contact and its overwatch.
+  All four work on the running world as on the document (rule 6); every refusal names the
+  parameter.
 - **`ai.set`** sets the numbers, on the document and on the running world (rule 6): a
   character by id or name, `tag:<tag>` or a list of those (a squad in one command), and a
   character without a behaviour gets one with the defaults. The rest of the behaviour (team,
@@ -202,7 +271,9 @@ cover or the peek point, and only walks on to the peek point while it does not.
   with nothing to set.
 - **`ai.inspect`** shows what a character's behaviour is made of, the times and the aim error
   they make now, and, while playing, its state, its alertness, its stress, what it knows of
-  every enemy and the cover it chose with its phase and the seconds left. A read.
+  every enemy (with who told it of it, `from`, when it did not see it itself) and the cover
+  it chose with its phase and the seconds left; `squad` is the team it is a member of, with
+  its role and rank. A read.
 - **`query.cover`**: the query above, best first, for a character or a point and threats
   given as points or entities, or left out for the ones the character's behaviour knows of. A
   read.
@@ -216,6 +287,11 @@ did (checked by `cargo xtask wasm-hash`: the scenarios that set none of them are
 bit-identical). What is hashed, in order: the alertness, the stress, the enemy the aim
 settles on and for how long, every known enemy with its knowledge, its last known place and
 whether it is seen, and the cover (point, protection, corners passed, phase and time left).
+
+The teams have a mark of their own (`teams::HASH_MARK_TEAMS`), written only while a team has
+a member that acts: what each team knows (who told what, and since which tick) and its
+overwatch. Who told is left out of the knowledge of the mark above, so telling changes no
+hash where no team acts; a world without teams hashes as it did.
 
 ## Proven by
 
@@ -236,11 +312,28 @@ whether it is seen, and the cover (point, protection, corners passed, phase and 
 - The wasmcheck scenario `ai-skill`: a skilled and an unskilled team under the same seed,
   hashed every 10 ticks; it stops unless the skilled team knows more at tick 30, has chosen
   cover by then, and hits first.
+- `gamecraft-world/src/tests/team.rs`: the component round-trips, refuses a member twice, a
+  spacing or a step out of range, and derives who leads when the leader is gone.
+- `gamecraft-sim/tests/it/teams.rs`: followers keep the file behind a patrolling leader for
+  150 s and ask for a way over the mesh to their place; knowledge is told after the delay and
+  not before, with the loss and with who told; a delay of 0 tells at once and a loss of 1
+  nothing; a member that is down tells no more; a leader removed is replaced by the next
+  member by id, and a team removed is kept nowhere; a team in contact takes cover, then bounds
+  one half at a time with both halves firing; a team without the cover numbers holds.
+- `gamecraft-engine/tests/it/teams.rs`: the four commands on the document and on the running
+  world, every refusal naming its parameter, `ai.inspect` with who told, a squad following
+  its leader round a wall over the navigation mesh, and the overwatch through `team.inspect`.
+- The wasmcheck scenario `ai-teams`: two teams of four on a small map, hashed every 30 ticks
+  for 50 s; it stops unless every follower is in the file at tick 150 with nobody in contact,
+  both teams are in contact with an overwatch at tick 840, and each team hit the other.
 
 ## What is not here yet
 
-- **Teams that act together**: shared knowledge, a leader, bounding overwatch (the open item
-  of M7 in [`roadmap.md`](../roadmap.md)). The crowding term already keeps friends apart.
+- **More than the file**: formations of other shapes (a line abreast, a wedge), a leader
+  that waits for a follower left behind, and bounding along the relief rather than from cover
+  to cover where there is none.
+- **Reporting**: a member that sees an enemy first telling it in a sentence an agent reads
+  (`ai.inspect` shows who told; no event yet).
 - **Alertness that changes behaviour** beyond the state machine: a slower patrol while aware,
   reporting contact, a stance from alertness.
 - **Cover that knows vegetation** (a hedge, a fallen trunk) and **peeking by a lean**

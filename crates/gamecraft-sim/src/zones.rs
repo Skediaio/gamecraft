@@ -178,8 +178,10 @@ fn chance_of(f: &Fragmentation, entry_speed: f64) -> f64 {
 
 /// How well a character's four limbs still work: 1 sound, 0 disabled. State of the simulation,
 /// not of the document; a round that goes through a limb's zone lowers it ([`Limbs::wound`])
-/// and a round that breaks its bone disables it at once ([`Limbs::fracture`]); nothing raises
-/// a function or mends a bone yet.
+/// and a round that breaks its bone disables it at once ([`Limbs::fracture`]). A splint
+/// raises a limb's function to a set share ([`Limbs::splint`], `treat` docs), a broken bone
+/// included: the bone stays broken, and a splinted leg carries weight again at that share.
+/// Nothing mends a bone yet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limbs {
     /// The left arm.
@@ -193,6 +195,10 @@ pub struct Limbs {
     /// Which limbs have a broken bone ([`Limb::index`]): a leg that is broken keeps the body
     /// prone ([`Limbs::rise_ceiling`]) after its function is back, when something mends it.
     broken: [bool; 4],
+    /// Which limbs a splint is on ([`Limb::index`]): it raised the limb's function to its
+    /// share, and a broken leg with one carries weight again ([`Limbs::rise_ceiling`]). The
+    /// bone is not mended: a later round costs the limb again, splint or not.
+    splinted: [bool; 4],
 }
 
 impl Default for Limbs {
@@ -204,6 +210,7 @@ impl Default for Limbs {
             leg_left: 1.0,
             leg_right: 1.0,
             broken: [false; 4],
+            splinted: [false; 4],
         }
     }
 }
@@ -245,6 +252,46 @@ impl Limbs {
         }
     }
 
+    /// A splint goes on `limb` ([`crate::treat`] docs): its function is raised to `share`
+    /// (0 to 1) when it works below that, never above 1, and it is marked. The bone stays
+    /// broken. A `share` that is not a number, or out of range, splints the limb as it is.
+    pub(crate) fn splint(&mut self, limb: Limb, share: f64) {
+        let share = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            self.of(limb)
+        };
+        let raised = self.of(limb).max(share);
+        *match limb {
+            Limb::ArmLeft => &mut self.arm_left,
+            Limb::ArmRight => &mut self.arm_right,
+            Limb::LegLeft => &mut self.leg_left,
+            Limb::LegRight => &mut self.leg_right,
+        } = raised;
+        if let Some(slot) = self.splinted.get_mut(limb.index()) {
+            *slot = true;
+        }
+    }
+
+    /// Whether a splint is on `limb`.
+    pub fn is_splinted(&self, limb: Limb) -> bool {
+        self.splinted.get(limb.index()).copied().unwrap_or(false)
+    }
+
+    /// The limbs a splint is on, in [`Limb::ALL`] order.
+    pub fn splinted(&self) -> Vec<Limb> {
+        Limb::ALL
+            .iter()
+            .filter(|l| self.is_splinted(**l))
+            .copied()
+            .collect()
+    }
+
+    /// The limbs a splint is on, as the state hash writes them ([`Limb::index`] order).
+    pub(crate) fn splint_flags(&self) -> [bool; 4] {
+        self.splinted
+    }
+
     /// Whether the bone of `limb` is broken.
     pub fn is_broken(&self, limb: Limb) -> bool {
         self.broken.get(limb.index()).copied().unwrap_or(false)
@@ -268,12 +315,19 @@ impl Limbs {
         self.broken
     }
 
-    /// How far up the body these limbs let it rise: `None` while no leg is broken; a broken
-    /// leg carries no weight, so the body stays prone ([`crate::stance::broken_leg_upright`])
-    /// whatever its input asks for.
+    /// How far up the body these limbs let it rise: `None` while no leg is broken without a
+    /// splint; a broken leg carries no weight, so the body stays prone
+    /// ([`crate::stance::broken_leg_upright`]) whatever its input asks for. A splinted one
+    /// carries weight again at its function: it holds the limb, though the bone is whole
+    /// only when something mends it.
     pub fn rise_ceiling(&self) -> Option<f64> {
-        (self.is_broken(Limb::LegLeft) || self.is_broken(Limb::LegRight))
+        (self.holds_no_weight(Limb::LegLeft) || self.holds_no_weight(Limb::LegRight))
             .then_some(crate::stance::broken_leg_upright())
+    }
+
+    /// Whether `limb` is a broken leg without a splint.
+    fn holds_no_weight(&self, limb: Limb) -> bool {
+        self.is_broken(limb) && !self.is_splinted(limb)
     }
 
     /// Whether any limb is below 1.
@@ -1626,5 +1680,42 @@ mod tests {
         assert!(limbs.is_broken(Limb::LegLeft));
         assert_eq!(limbs.leg_left, 0.0);
         assert_eq!(limbs.broken(), vec![Limb::ArmLeft, Limb::LegLeft]);
+        // A splint raises a limb to its share and marks it; the bone stays broken, and a
+        // splinted broken leg lets the body rise again (at that function). A limb that
+        // works better keeps what it has; a later round costs it again, splint or not.
+        let mut limbs = Limbs::default();
+        limbs.fracture(Limb::LegRight);
+        limbs.wound(Limb::ArmLeft, 0.2);
+        assert_eq!(
+            limbs.rise_ceiling(),
+            Some(crate::stance::broken_leg_upright())
+        );
+        limbs.splint(Limb::LegRight, 0.5);
+        assert_eq!(
+            (limbs.leg_right, limbs.is_broken(Limb::LegRight)),
+            (0.5, true)
+        );
+        assert!(limbs.is_splinted(Limb::LegRight));
+        assert_eq!(limbs.splinted(), vec![Limb::LegRight]);
+        assert_eq!(limbs.splint_flags(), [false, false, false, true]);
+        assert_eq!(limbs.rise_ceiling(), None, "a splinted leg carries weight");
+        limbs.splint(Limb::ArmLeft, 0.5);
+        assert_eq!(limbs.arm_left, 0.8, "above the share already");
+        assert_eq!(limbs.splinted(), vec![Limb::ArmLeft, Limb::LegRight]);
+        limbs.splint(Limb::LegRight, f64::NAN);
+        assert_eq!(
+            limbs.leg_right, 0.5,
+            "a share that is not a number splints as it is"
+        );
+        limbs.splint(Limb::LegRight, 7.0);
+        assert_eq!(limbs.leg_right, 1.0);
+        limbs.wound(Limb::LegRight, 0.3);
+        assert_eq!(limbs.leg_right, 0.7);
+        assert!(limbs.is_broken(Limb::LegRight) && limbs.is_splinted(Limb::LegRight));
+        limbs.fracture(Limb::LegLeft);
+        assert_eq!(
+            limbs.rise_ceiling(),
+            Some(crate::stance::broken_leg_upright())
+        );
     }
 }

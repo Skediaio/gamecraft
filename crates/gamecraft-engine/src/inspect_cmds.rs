@@ -47,7 +47,7 @@ fn inspect_spec() -> CommandSpec {
          elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
          sidereal_deg, view: {start, third_person, \
          crosshair, game_master}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
-         walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
+         walk_db, run_db, crouch_db, prone_db}, impact_db, flyby_m}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
          instance_count}], entities: [{id, name, \
          position, rotation_y_deg, pitch_deg? and roll_deg? (only when they are not 0, as in \

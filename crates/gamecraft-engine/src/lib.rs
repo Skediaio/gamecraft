@@ -41,6 +41,7 @@
 
 mod ai_cmds;
 mod aim_cmds;
+mod ambience_cmds;
 mod attachment_cmds;
 mod audio_cmds;
 mod body_cmds;
@@ -86,6 +87,7 @@ mod sound_cmds;
 mod span;
 pub mod spec;
 mod steer;
+mod team_cmds;
 mod terrain_bake_cmds;
 mod terrain_cmds;
 mod timer_cmds;

@@ -21,6 +21,8 @@ use crate::model::Model;
 use crate::nav_link::NavLink;
 use crate::road::Road;
 use crate::scale::Scale;
+use crate::team::Team;
+use crate::treatment::Treatment;
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -92,13 +94,18 @@ pub enum Component {
     /// On which collision layer the entity's colliders are and which layers they collide
     /// with.
     Collision(Collision),
+    /// What treating with an item does: its kind, the zones it goes on, its seconds and its
+    /// effect (`treatment.rs`).
+    Treatment(Treatment),
+    /// A squad that acts together: a leader, its members and a spacing.
+    Team(Team),
     /// What holds the entity's rigid body to another, or to the world, while playing.
     Joint(Joint),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 28] = [
+    pub const KINDS: [&'static str; 30] = [
         "shape",
         "plant",
         "character",
@@ -126,13 +133,16 @@ impl Component {
         "magazine",
         "container",
         "collision",
+        "treatment",
+        "team",
         "joint",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
-    /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision` or `joint`),
+    /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
+    /// `team` or `joint`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -163,6 +173,8 @@ impl Component {
             Component::Container(_) => "container",
             Component::NavLink(_) => "nav_link",
             Component::Collision(_) => "collision",
+            Component::Treatment(_) => "treatment",
+            Component::Team(_) => "team",
             Component::Joint(_) => "joint",
         }
     }
@@ -197,6 +209,8 @@ impl Component {
             Component::Container(c) => c.validate(ctx),
             Component::NavLink(l) => l.validate(ctx),
             Component::Collision(c) => c.validate(ctx),
+            Component::Treatment(t) => t.validate(ctx),
+            Component::Team(t) => t.validate(ctx),
             Component::Joint(j) => j.validate(ctx),
         }
     }

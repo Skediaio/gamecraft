@@ -46,6 +46,10 @@
 //! between two points placed the same way ([`nav_link`]); the mesh places it, and a character
 //! crosses it because its behaviour walks the mesh.
 //!
+//! A `team` component is a squad that acts together, of one side: a leader, its members by id
+//! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
+//! step of their bounding overwatch ([`team`]); the simulation derives who leads.
+//!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
@@ -113,10 +117,12 @@ pub mod sound;
 pub mod statemachine;
 mod store;
 mod stowage;
+pub mod team;
 mod terrain;
 pub mod text;
 pub mod tiles;
 mod transfer;
+pub mod treatment;
 mod view;
 pub mod water;
 mod world;
@@ -132,7 +138,7 @@ pub use attachments::{
 };
 pub use audio::{
     AudioEnvironment, AudioZone, AudioZoneShape, ENVIRONMENT_DEFAULT, HDR_RELEASE_DEFAULT_S,
-    HDR_WINDOW_DEFAULT_DB, is_environment_name,
+    HDR_WINDOW_DEFAULT_DB, environment_at, environment_outside_zones, is_environment_name,
 };
 pub use bake::Baked;
 pub use body::{
@@ -214,12 +220,17 @@ pub use sound::{Footsteps, Sound};
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
+pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use tiles::CachedBuild;
 pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
     REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
+};
+pub use treatment::{
+    TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
+    Treatment, TreatmentKind,
 };
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};

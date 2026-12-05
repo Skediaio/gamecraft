@@ -63,8 +63,47 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-downed",
             "plate-worn",
             "ai-skill",
+            "treat-wounds",
+            "ai-teams",
         ]
     );
+}
+
+/// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance
+/// to its leader at tick 150, both teams' overwatch and told members at tick 840, and at the
+/// end when each came in contact, each team's first hit and who leads.
+#[test]
+fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
+    let outcome = outcome("ai-teams");
+    let labels = labels(&outcome);
+    let mut expected: Vec<String> = (0..=50).map(|i| format!("tick {}", i * 30)).collect();
+    // The distances come after the checkpoint of tick 150; they carry the follower's id.
+    let behind: Vec<String> = labels
+        .iter()
+        .skip(6)
+        .take_while(|l| l.ends_with("behind its leader"))
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(behind.len(), 6, "{behind:?}: {labels:?}");
+    expected.splice(6..6, behind);
+    expected.splice(
+        35..35,
+        [
+            "red overwatch at tick 840".to_owned(),
+            "red members told by tick 840".to_owned(),
+            "blue overwatch at tick 840".to_owned(),
+            "blue members told by tick 840".to_owned(),
+        ],
+    );
+    expected.extend([
+        "red in contact at tick".to_owned(),
+        "red team's first hit tick".to_owned(),
+        "red led by at the end".to_owned(),
+        "blue in contact at tick".to_owned(),
+        "blue team's first hit tick".to_owned(),
+        "blue led by at the end".to_owned(),
+    ]);
+    assert_eq!(labels, expected);
 }
 
 /// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what
@@ -778,6 +817,76 @@ fn tick_scripts_checkpoint_each_tick() {
             "tick 0", "tick 1", "tick 2", "tick 3", "tick 4", "tick 5", "tick 6", "tick 7"
         ]
     );
+}
+
+/// The treatments (`treat-wounds`) tell their story in order: a hash after each one, the
+/// checkpoints before and after, then the events and the wounds.
+#[test]
+fn the_treat_wounds_scenario_dresses_splints_heals_ties_and_unties_and_is_interrupted() {
+    let o = outcome("treat-wounds");
+    let labels = labels(&o);
+    let mut told: Vec<&str> = (0..=10)
+        .map(|i| match i {
+            0 => "tick 0",
+            1 => "tick 60",
+            2 => "tick 120",
+            3 => "tick 180",
+            4 => "tick 240",
+            5 => "tick 300",
+            6 => "tick 360",
+            7 => "tick 420",
+            8 => "tick 480",
+            9 => "tick 540",
+            _ => "tick 600",
+        })
+        .collect();
+    told.extend([
+        "dressing on",
+        "leg splinted",
+        "healed",
+        "tourniquet on",
+        "tourniquet off",
+        "interrupted",
+        "tick 2340",
+        "tick 2400",
+        "tick 2460",
+        "tick 2520",
+        "tick 2580",
+        "tick 2640",
+        "tick 2700",
+        "tick 2760",
+        "tick 2820",
+        "tick 2880",
+        "12 events",
+        "wounds",
+    ]);
+    assert_eq!(labels, told, "{o:?}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16), "{o:?}");
+}
+
+/// The hashes of the treatments are pinned: what a dressing, a splint, a heal and a removal
+/// do, and what is hashed of them, moves them on purpose, natively and in wasm alike.
+#[test]
+fn the_treat_wounds_scenario_hashes_as_pinned() {
+    let o = outcome("treat-wounds");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .filter(|(l, _)| !l.starts_with("tick ") || l == "tick 600")
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    let pinned: [(&str, &str); 9] = [
+        ("tick 600", "f81a885dc67b29ec"),
+        ("dressing on", "f18a28e00c518e81"),
+        ("leg splinted", "f63bc52ed3b99f37"),
+        ("healed", "c9e7cf1e181a32af"),
+        ("tourniquet on", "0893bbc78adbdcf9"),
+        ("tourniquet off", "d2e60a96beb54ee0"),
+        ("interrupted", "6e04a223c32b97bd"),
+        ("12 events", "7da8ceea4fd95df5"),
+        ("wounds", "2fd0161a57fd1bb4"),
+    ];
+    assert_eq!(got, pinned, "{got:?}");
 }
 
 /// The joints scene's checkpoints, every 60 ticks for ten seconds. They move only when the

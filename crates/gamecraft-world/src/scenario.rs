@@ -402,6 +402,18 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A treatment a character was applying was interrupted before it was done, and nothing
+    /// was applied (`docs/design/ballistics.md`, *Treatment and healing*): the treater moved,
+    /// fired, was hit, or the treated one got out of its reach. `who` is the character that
+    /// applied it, `target` the character treated.
+    TreatmentInterrupted {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// An action a pack declares turned on or off for a character
     /// (`docs/design/controls.md`, *A pack's own actions*). `who` is the character; the
     /// event has no `target`. The expressions `action` and `action_went_on` read what is on.
@@ -513,6 +525,7 @@ impl When {
             When::Wounded { .. } => "wounded",
             When::Bleeding { .. } => "bleeding",
             When::Treated { .. } => "treated",
+            When::TreatmentInterrupted { .. } => "treatment_interrupted",
             When::Action { .. } => "action",
             When::Lamp { .. } => "lamp",
             When::Weapon { .. } => "weapon",
@@ -540,6 +553,7 @@ impl When {
                 | When::Wounded { .. }
                 | When::Bleeding { .. }
                 | When::Treated { .. }
+                | When::TreatmentInterrupted { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
@@ -575,7 +589,8 @@ impl When {
             | When::Vault { who, target }
             | When::Wounded { who, target }
             | When::Bleeding { who, target }
-            | When::Treated { who, target } => {
+            | When::Treated { who, target }
+            | When::TreatmentInterrupted { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

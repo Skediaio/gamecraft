@@ -58,6 +58,17 @@
 //! [`ai::PEEK_S`], and goes back down; from a stress of [`ai::SUPPRESSED_AT`] it stays down.
 //! It fights from where it stands whenever it sees its enemy from the cover or the peek
 //! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`].
+//!
+//! A member of a team, a `team` component that lists it ([`crate::teams`], `docs/design/ai.md`,
+//! *Teams*), is one of a squad before it is on its own. Out of contact a follower keeps its
+//! place in the file behind the leader: `rank * spacing_m` behind it, the way the leader
+//! faces, walked straight or over the mesh as its behaviour asks, giving way as it walks; the
+//! leader acts on its own behaviour. In contact (the team's overwatch, [`crate::teams::Overwatch`])
+//! it does what its half does: while the team takes cover every member with the cover numbers
+//! goes to a cover, the half that will hold to one it can fire from; then one half bounds from
+//! cover to cover towards the threat, hiding [`ai::HIDE_S`] at each, while the other holds
+//! where it is and fires at what it sees from there, and they swap every `bound_s`. A member
+//! without the cover numbers holds where it is in contact.
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::limits::BEHAVIOUR_TIME_MAX_S;
@@ -75,6 +86,7 @@ use crate::index::SpatialIndex;
 use crate::perception::{self, effective_range_m, sees, sight_of};
 use crate::solid::Solids;
 use crate::steer::Steer;
+use crate::teams::{self, Overwatch, TeamMind, TeamView};
 use crate::vegetation::PlantSpecies;
 use crate::walk::{Crossing, LinkStart, Walk, crossing_failed, try_ticks};
 use crate::walk::{LINK_ARRIVE_M, LINK_REACH_M};
@@ -96,6 +108,9 @@ pub const TEAM_TAG_PREFIX: &str = "team:";
 /// The tag prefix that orders a character's behaviour into a stance: `stance:crouch`,
 /// `stance:prone` (any other name, and no tag, is standing).
 pub const STANCE_TAG_PREFIX: &str = "stance:";
+/// A follower of a team runs to its place behind the leader from farther than this, metres,
+/// and walks the rest.
+pub const FOLLOW_RUN_M: f64 = 2.0;
 
 /// The stance a character's `stance:<name>` tag orders (`gm.order`), `None` when it has none
 /// or the name is not a stance: it keeps standing.
@@ -294,6 +309,20 @@ pub(crate) struct Mind<'a> {
     pub(crate) covers: &'a [(EntityId, [f64; 2])],
     /// The tick being decided.
     pub(crate) tick: u64,
+    /// The teams of the running world with a member that acts, and what the simulation keeps
+    /// of them ([`crate::teams`]).
+    pub(crate) teams: &'a [TeamView],
+    pub(crate) minds: &'a BTreeMap<EntityId, TeamMind>,
+}
+
+/// The team `me` is a member of this tick: the team as the simulation sees it, its overwatch,
+/// `me`'s place among the members that act (its half is the parity) and in the file behind
+/// the leader (0 for the leader).
+struct TeamRole<'a> {
+    view: &'a TeamView,
+    mind: &'a TeamMind,
+    index: usize,
+    rank: usize,
 }
 
 impl Mind<'_> {
@@ -331,6 +360,34 @@ impl Mind<'_> {
             yaw_deg: self.me.rotation_y_deg,
             ..Input::default()
         }
+    }
+
+    /// The team `me` is a member of this tick ([`TeamRole`]), the first by the id of its
+    /// entity.
+    fn team(&self) -> Option<TeamRole<'_>> {
+        let view = self
+            .teams
+            .iter()
+            .find(|v| v.members.contains(&self.me.id))?;
+        let mind = self.minds.get(&view.id)?;
+        Some(TeamRole {
+            view,
+            mind,
+            index: view.index_of(self.me.id)?,
+            rank: view.rank_of(self.me.id)?,
+        })
+    }
+
+    /// Where follower `rank` of `view` keeps its place: `rank * spacing_m` behind `leader`,
+    /// the way the leader faces, on the leader's height.
+    fn formation_point(&self, view: &TeamView, rank: usize, leader: &Entity) -> [f64; 3] {
+        let f = gamecraft_math::yaw_forward(leader.rotation_y_deg);
+        let back = rank as f64 * view.spacing_m;
+        [
+            leader.position[0] - f.x * back,
+            leader.position[1],
+            leader.position[2] - f.z * back,
+        ]
     }
 }
 
@@ -412,12 +469,13 @@ impl Mind<'_> {
         for &(t, visibility) in seen {
             let chest = chest(t, self.posture(t.id));
             let gain = self.spot_gain(t, range, visibility);
-            let k = ai.knowledge.entry(t.id).or_insert(Knowledge {
-                knowledge: 0.0,
-                last_known: chest,
-                seen: false,
-            });
+            let k = ai
+                .knowledge
+                .entry(t.id)
+                .or_insert_with(|| Knowledge::first(0.0, chest, self.tick));
             k.seen = true;
+            // It knows this one by itself now, whoever told it of it before.
+            k.from = None;
             k.last_known = chest;
             let next = if spot_s > 0.0 {
                 k.knowledge + gain * DT / spot_s
@@ -625,12 +683,23 @@ impl Mind<'_> {
     /// Asks for cover against `threats` ([`crate::cover`]) and keeps, changes or drops the
     /// behaviour's cover ([`ai::keep_or_switch`]).
     fn choose_cover(&self, ai: &mut Ai, threats: &[Threat]) {
+        let found = self.cover_candidates(threats, ai.cover);
+        ai.cover = ai::keep_or_switch(ai.cover, &found);
+    }
+
+    /// The cover query ([`crate::cover::evaluate`]) for this character against `threats`,
+    /// with its friends where they stand and the covers they chose (`mine`: its own), best
+    /// first; nothing for a character without a `character` component.
+    fn cover_candidates(
+        &self,
+        threats: &[Threat],
+        mine: Option<InCover>,
+    ) -> Vec<cover::CoverPoint> {
         let Some(character) = self.me.character() else {
-            ai.cover = None;
-            return;
+            return Vec::new();
         };
         let posture = self.posture(self.me.id);
-        let friends = self.friends(ai.cover);
+        let friends = self.friends(mine);
         let ask = CoverAsk {
             me: Some(self.me.id),
             feet: self.me.position,
@@ -642,14 +711,208 @@ impl Mind<'_> {
             threats,
             friends: &friends,
         };
-        let found = cover::evaluate(
+        cover::evaluate(
             self.world,
             self.heights,
             Some(self.index),
             self.solids,
             &ask,
-        );
-        ai.cover = ai::keep_or_switch(ai.cover, &found);
+        )
+    }
+
+    /// Asks for cover for a member of a team in contact and keeps, changes or drops its
+    /// cover as its part needs ([`crate::teams`]). Not `towards`: a **firing position**, the
+    /// best reachable cover it can fire from without stepping out (its peek is the point
+    /// itself), else the cover the cycle would choose. `towards`: the next cover of a
+    /// **bound**, the reachable cover with the most progress towards the first threat among
+    /// those that protect from at least half of them, a metre from where it stands at the
+    /// least; without one, the best reachable cover that protects and is not where it stands;
+    /// without one, what it has.
+    fn choose_team_cover(&self, ai: &mut Ai, threats: &[Threat], towards: bool) {
+        let found = self.cover_candidates(threats, ai.cover);
+        let moving_to = |at: cover::CoverPoint| InCover {
+            at,
+            via_passed: 0,
+            phase: CoverPhase::Move {
+                left_s: ai::COVER_MOVE_MAX_S,
+            },
+        };
+        let reachable = |c: &&cover::CoverPoint| c.reachable == Some(true) && c.protection > 0.0;
+        if !towards {
+            if let Some(c) = found.iter().find(|c| {
+                reachable(c)
+                    && c.peek
+                        .is_some_and(|p| horizontal(p, c.point) <= ai::COVER_ARRIVE_M)
+            }) {
+                ai.cover = Some(moving_to(*c));
+            } else {
+                ai.cover = ai::keep_or_switch(ai.cover, &found);
+            }
+            return;
+        }
+        let here = self.me.position;
+        let threat = threats.first().map_or(here, |t| t.point);
+        let to_threat = |p: [f64; 3]| horizontal(p, threat);
+        let d_here = to_threat(here);
+        let mut best: Option<(f64, f64, cover::CoverPoint)> = None;
+        for c in found
+            .iter()
+            .filter(|c| c.reachable == Some(true) && c.protection >= teams::BOUND_MIN_PROTECTION)
+        {
+            let progress = d_here - to_threat(c.point);
+            if progress < ARRIVE_M {
+                continue;
+            }
+            if best.is_none_or(|(p, score, _)| progress > p || (progress == p && c.score > score)) {
+                best = Some((progress, c.score, *c));
+            }
+        }
+        ai.cover = match best {
+            Some((_, _, c)) => Some(moving_to(c)),
+            None => match found
+                .iter()
+                .find(|c| reachable(c) && horizontal(here, c.point) > ai::COVER_ARRIVE_M)
+            {
+                Some(c) => Some(moving_to(*c)),
+                None => ai::keep_or_switch(ai.cover, &found),
+            },
+        };
+        // A cover kept from before the bound is walked to again from the start.
+        if let Some(c) = ai.cover.as_mut() {
+            c.phase = CoverPhase::Move {
+                left_s: ai::COVER_MOVE_MAX_S,
+            };
+            c.via_passed = 0;
+        }
+    }
+
+    /// In contact, a member of a team with the cover numbers does what its half does
+    /// (`docs/design/ai.md`, *Teams*): a moving one (its half this step, or either while the
+    /// whole team takes cover) bounds from cover to cover towards the first threat it knows,
+    /// hiding [`ai::HIDE_S`] at each and firing from there when it sees its enemy; a holding
+    /// one goes to a firing position only while the team takes cover, then holds where it is,
+    /// firing at an enemy it sees in range and keeping its cover for when it moves again.
+    /// Without the cover numbers, or without a threat known, it holds where it is. The second
+    /// of the pair is whether it steers on the mesh.
+    fn overwatch(
+        &self,
+        brain: &mut Brain,
+        enemy: Option<&Entity>,
+        error_mrad: f64,
+        time_factor: f64,
+        steer: Option<&mut Steer>,
+        wanted: &mut Option<[f64; 3]>,
+    ) -> (Input, bool) {
+        let b = self.behaviour;
+        let (moving, taking) = self.team().map_or((false, false), |t| {
+            let taking = matches!(t.mind.overwatch, Overwatch::TakeCover { .. });
+            let moving = taking
+                || t.mind.overwatch.moving_half() == Some(u8::try_from(t.index % 2).unwrap_or(0));
+            (moving, taking)
+        });
+        let engaging = matches!(brain.state, BrainState::Engage { .. });
+        let fight = |t: &Entity| {
+            let fire = engaging && horizontal(self.me.position, t.position) <= b.engage_range_m;
+            self.aim(t, fire, error_mrad)
+        };
+        let face = |threat: Option<[f64; 3]>| {
+            threat.map_or(self.me.rotation_y_deg, |p| {
+                yaw_towards(self.me.position, p).unwrap_or(self.me.rotation_y_deg)
+            })
+        };
+        let threats = brain.ai.as_ref().map(|ai| ai.threats()).unwrap_or_default();
+        let first = threats.first().map(|t| t.point);
+        let hold =
+            |enemy: Option<&Entity>| (enemy.map_or_else(|| self.stand(face(first)), fight), false);
+        let Some(ai) = brain.ai.as_mut() else {
+            return hold(enemy);
+        };
+        if b.cover_search_m <= 0.0 || first.is_none() {
+            ai.cover = None;
+            ai.cover_eval_in = 0;
+            return hold(enemy);
+        }
+        let at = |p: [f64; 3], within: f64| horizontal(self.me.position, p) <= within;
+        let hide_s = ai::HIDE_S * time_factor;
+        let mesh = b.path == WalkStyle::Nav;
+        let walking = |to: [f64; 3], steer: Option<&mut Steer>, wanted: &mut Option<[f64; 3]>| {
+            let (input, link) = self.head_for(to, true, steer, wanted);
+            let steering = mesh && (input.forward != 0.0 || input.right != 0.0) && link.is_none();
+            (input, steering)
+        };
+        let holding = !moving && !taking;
+        // As the cycle does, it asks for cover in turn; a holding member keeps what it has.
+        if ai.cover_eval_in == 0 && !holding {
+            let ticks = f64::from(ai::COVER_EVAL_TICKS) * time_factor;
+            ai.cover_eval_in = if ticks.is_finite() && ticks >= 1.0 {
+                (ticks.round().min(f64::from(u32::MAX)) as u32).max(1)
+            } else {
+                ai::COVER_EVAL_TICKS
+            };
+            self.choose_team_cover(ai, &threats, moving || taking);
+        } else {
+            ai.cover_eval_in = ai.cover_eval_in.saturating_sub(1);
+        }
+        let Some(mut c) = ai.cover else {
+            return hold(enemy);
+        };
+        let (input, steering, phase) = match c.phase {
+            // A holder does not walk on to a cover now: the way is kept for when it moves.
+            CoverPhase::Move { .. } if holding => return hold(enemy),
+            CoverPhase::Move { left_s } => {
+                let left = left_s - DT;
+                if left <= 0.0 {
+                    ai.cover = None;
+                    ai.cover_eval_in = 0;
+                    return hold(enemy);
+                }
+                let corners: Vec<[f64; 3]> = c.at.via.into_iter().flatten().collect();
+                while let Some(&corner) = corners.get(usize::from(c.via_passed)) {
+                    if !at(corner, ai::CORNER_ARRIVE_M) {
+                        break;
+                    }
+                    c.via_passed = c.via_passed.saturating_add(1);
+                }
+                match corners.get(usize::from(c.via_passed)) {
+                    Some(&corner) => {
+                        let (input, steering) = walking(corner, steer, wanted);
+                        (input, steering, CoverPhase::Move { left_s: left })
+                    }
+                    None if at(c.at.point, ai::COVER_ARRIVE_M) => {
+                        (hold(enemy).0, false, CoverPhase::Hide { left_s: hide_s })
+                    }
+                    None => {
+                        let (input, steering) = walking(c.at.point, steer, wanted);
+                        (input, steering, CoverPhase::Move { left_s: left })
+                    }
+                }
+            }
+            phase => {
+                let left_s = phase.left_s();
+                if holding {
+                    (hold(enemy).0, false, CoverPhase::Hide { left_s: hide_s })
+                } else {
+                    // Down behind its cover, firing from there when it sees its enemy; drifted
+                    // off it, back to it.
+                    let (input, steering) = if at(c.at.point, 2.0 * ai::COVER_ARRIVE_M) {
+                        hold(enemy)
+                    } else {
+                        walking(c.at.point, steer, wanted)
+                    };
+                    let left = left_s - DT;
+                    if left > 0.0 {
+                        (input, steering, CoverPhase::Hide { left_s: left })
+                    } else {
+                        // The pause is over: on to the next cover towards the threat.
+                        self.choose_team_cover(ai, &threats, true);
+                        return hold(enemy);
+                    }
+                }
+            }
+        };
+        c.phase = phase;
+        ai.cover = Some(c);
+        (input, steering)
     }
 
     fn eye(&self) -> [f64; 3] {
@@ -1088,91 +1351,133 @@ impl Mind<'_> {
                 b.alertness,
             );
         }
-        // Fighting from cover: in a fight, with a threat known, for a behaviour that sets
-        // `cover_search_m`. Otherwise the input of the state.
-        let from_cover = if brain.ai.is_some() && b.cover_search_m > 0.0 && fighting(brain.state) {
-            self.take_cover(
-                brain,
-                enemy,
-                error_mrad,
-                time_factor,
-                steer.as_deref_mut(),
-                &mut wanted,
-            )
-        } else {
-            if let Some(ai) = brain.ai.as_mut() {
-                ai.cover = None;
-                ai.cover_eval_in = 0;
+        // A member of a team ([`crate::teams`]): out of contact a follower keeps its place in
+        // the file behind the leader; in contact the team's overwatch says whether its half
+        // moves (and whether the whole team is still taking cover).
+        let team = self.team();
+        let contact = team.as_ref().is_some_and(|t| t.mind.overwatch.in_contact());
+        let follow = match &team {
+            Some(t)
+                if !contact
+                    && t.rank > 0
+                    && enemy.is_none()
+                    && !matches!(
+                        brain.state,
+                        BrainState::Alert { .. } | BrainState::Engage { .. }
+                    ) =>
+            {
+                self.world
+                    .entity(t.view.leader)
+                    .map(|leader| self.formation_point(t.view, t.rank, leader))
             }
-            None
+            _ => None,
         };
-        let (input, gives_way, closes_on, link) = match from_cover {
-            Some(covered) => (covered.0, covered.1, None, None),
-            None => match brain.state {
-                BrainState::Alert { .. } => match enemy {
-                    Some(t) => (self.aim(t, false, error_mrad), false, None, None),
-                    None => (self.stand(self.me.rotation_y_deg), false, None, None),
+        let overwatch = contact && team.is_some();
+        // Fighting from cover on its own: in a fight, with a threat known, for a behaviour
+        // that sets `cover_search_m`, while its team is not in contact (then it does what its
+        // half does). Otherwise the input of the state.
+        let from_cover =
+            if brain.ai.is_some() && b.cover_search_m > 0.0 && fighting(brain.state) && !contact {
+                self.take_cover(
+                    brain,
+                    enemy,
+                    error_mrad,
+                    time_factor,
+                    steer.as_deref_mut(),
+                    &mut wanted,
+                )
+            } else {
+                if let Some(ai) = brain.ai.as_mut()
+                    && !contact
+                {
+                    ai.cover = None;
+                    ai.cover_eval_in = 0;
+                }
+                None
+            };
+        let (input, gives_way, closes_on, link) = if let Some(to) = follow {
+            let far = horizontal(self.me.position, to);
+            if far.is_finite() && far > ARRIVE_M {
+                walking(
+                    self.head_for(to, far > FOLLOW_RUN_M, steer, &mut wanted),
+                    None,
+                )
+            } else {
+                (self.stand(self.me.rotation_y_deg), false, None, None)
+            }
+        } else if overwatch {
+            let (input, steering) =
+                self.overwatch(brain, enemy, error_mrad, time_factor, steer, &mut wanted);
+            (input, steering, None, None)
+        } else {
+            match from_cover {
+                Some(covered) => (covered.0, covered.1, None, None),
+                None => match brain.state {
+                    BrainState::Alert { .. } => match enemy {
+                        Some(t) => (self.aim(t, false, error_mrad), false, None, None),
+                        None => (self.stand(self.me.rotation_y_deg), false, None, None),
+                    },
+                    BrainState::Engage { .. } => match enemy {
+                        // In range, unless it is on a link: a character on a ladder or a vault
+                        // goes on with it to the landing.
+                        Some(t)
+                            if horizontal(self.me.position, t.position) <= b.engage_range_m
+                                && !steer.as_ref().is_some_and(|s| s.crossing().is_some()) =>
+                        {
+                            (self.aim(t, true, error_mrad), false, None, None)
+                        }
+                        Some(t) => walking(
+                            self.head_for(t.position, true, steer, &mut wanted),
+                            Some(t.id),
+                        ),
+                        None => (self.stand(self.me.rotation_y_deg), false, None, None),
+                    },
+                    BrainState::Search { point: [x, z], .. } => {
+                        let to = [x, self.me.position[1], z];
+                        if horizontal(self.me.position, to) > ARRIVE_M {
+                            walking(self.head_for(to, true, steer, &mut wanted), None)
+                        } else {
+                            (
+                                self.stand(wrap_deg(
+                                    self.me.rotation_y_deg + SEARCH_TURN_DEG_PER_S * DT,
+                                )),
+                                false,
+                                None,
+                                None,
+                            )
+                        }
+                    }
+                    BrainState::Return => {
+                        let home = self.home(brain);
+                        if horizontal(self.me.position, home) > ARRIVE_M {
+                            walking(self.head_for(home, false, steer, &mut wanted), None)
+                        } else {
+                            brain.state = BrainState::base(b.mode);
+                            (self.stand(self.me.rotation_y_deg), false, None, None)
+                        }
+                    }
+                    BrainState::Patrol => {
+                        // A patrol that walks its route over the mesh gives way too ([`avoid`]).
+                        if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
+                            return self.follow(brain, walk);
+                        }
+                        let mut target = self.home(brain);
+                        if horizontal(self.me.position, target) <= ARRIVE_M && !b.route.is_empty() {
+                            brain.waypoint = (brain.waypoint + 1) % b.route.len();
+                            target = self.home(brain);
+                        }
+                        (self.go(target, false), false, None, None)
+                    }
+                    BrainState::Guard => {
+                        if horizontal(self.me.position, brain.post) > ARRIVE_M {
+                            (self.go(brain.post, false), false, None, None)
+                        } else {
+                            (self.stand(brain.post_yaw_deg), false, None, None)
+                        }
+                    }
+                    BrainState::Idle => (self.stand(self.me.rotation_y_deg), false, None, None),
                 },
-                BrainState::Engage { .. } => match enemy {
-                    // In range, unless it is on a link: a character on a ladder or a vault
-                    // goes on with it to the landing.
-                    Some(t)
-                        if horizontal(self.me.position, t.position) <= b.engage_range_m
-                            && !steer.as_ref().is_some_and(|s| s.crossing().is_some()) =>
-                    {
-                        (self.aim(t, true, error_mrad), false, None, None)
-                    }
-                    Some(t) => walking(
-                        self.head_for(t.position, true, steer, &mut wanted),
-                        Some(t.id),
-                    ),
-                    None => (self.stand(self.me.rotation_y_deg), false, None, None),
-                },
-                BrainState::Search { point: [x, z], .. } => {
-                    let to = [x, self.me.position[1], z];
-                    if horizontal(self.me.position, to) > ARRIVE_M {
-                        walking(self.head_for(to, true, steer, &mut wanted), None)
-                    } else {
-                        (
-                            self.stand(wrap_deg(
-                                self.me.rotation_y_deg + SEARCH_TURN_DEG_PER_S * DT,
-                            )),
-                            false,
-                            None,
-                            None,
-                        )
-                    }
-                }
-                BrainState::Return => {
-                    let home = self.home(brain);
-                    if horizontal(self.me.position, home) > ARRIVE_M {
-                        walking(self.head_for(home, false, steer, &mut wanted), None)
-                    } else {
-                        brain.state = BrainState::base(b.mode);
-                        (self.stand(self.me.rotation_y_deg), false, None, None)
-                    }
-                }
-                BrainState::Patrol => {
-                    // A patrol that walks its route over the mesh gives way too ([`avoid`]).
-                    if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
-                        return self.follow(brain, walk);
-                    }
-                    let mut target = self.home(brain);
-                    if horizontal(self.me.position, target) <= ARRIVE_M && !b.route.is_empty() {
-                        brain.waypoint = (brain.waypoint + 1) % b.route.len();
-                        target = self.home(brain);
-                    }
-                    (self.go(target, false), false, None, None)
-                }
-                BrainState::Guard => {
-                    if horizontal(self.me.position, brain.post) > ARRIVE_M {
-                        (self.go(brain.post, false), false, None, None)
-                    } else {
-                        (self.stand(brain.post_yaw_deg), false, None, None)
-                    }
-                }
-                BrainState::Idle => (self.stand(self.me.rotation_y_deg), false, None, None),
-            },
+            }
         };
         Decision {
             input,

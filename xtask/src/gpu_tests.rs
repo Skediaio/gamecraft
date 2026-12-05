@@ -594,6 +594,10 @@ fn run_gpu(mine: &[&Gpu], harness: &[String]) -> Result<(), String> {
 /// whole, then the unit tests, the CPU-only test files and the doc tests of the three packages
 /// that have GPU files.
 pub fn run_without_gpu() -> Result<(), String> {
+    // The debug CLI first: the tests of xtask open the example games with the engine, as an
+    // export does before it copies anything (`export::list`), and the packages' tests below
+    // build the same binary for their integration tests anyway.
+    run_cargo(&["build", "--locked", "-p", "gamecraft-cli"])?;
     let mut workspace = vec!["test", "--workspace"];
     for package in &PACKAGES {
         workspace.push("--exclude");
