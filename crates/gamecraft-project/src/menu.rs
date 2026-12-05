@@ -1598,13 +1598,18 @@ impl Element {
 }
 
 impl MenuView {
-    /// The rows the menu has: every element's rows (a list's at most its `max_rows`), the
-    /// refusal when there is one, and the foot's buttons. What fits the picture is the
-    /// renderer's (`docs/design/ui.md`): a bigger text size leaves room for fewer rows.
+    /// The rows the menu has: every element's rows (a choice list's at most its `max_rows`;
+    /// every binding, the list scrolls), the refusal when there is one, and the foot's
+    /// buttons. What fits the picture is the renderer's (`docs/design/ui.md`): a bigger text
+    /// size leaves room for fewer rows.
     pub fn rows(&self) -> usize {
         let mut n = 0;
         for element in self.columns.iter().flatten().chain(&self.foot) {
-            n += element.rows.len().min(element.max_rows);
+            n += if element.kind == ElementKind::Bindings {
+                element.rows.len()
+            } else {
+                element.rows.len().min(element.max_rows)
+            };
         }
         if self.refusal.is_some() && self.foot_refusal {
             n += 1;
