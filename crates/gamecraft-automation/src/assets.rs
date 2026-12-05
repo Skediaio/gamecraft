@@ -1486,7 +1486,7 @@ fn read_small(path: &Path) -> Result<Vec<u8>, String> {
 /// Writes files that do not exist yet into the pack in `dir`, their folders made, each whole;
 /// the pack-relative paths written, in order. A folder that is a link out of the project stops
 /// it.
-fn write_new(dir: &Path, targets: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+pub(crate) fn write_new(dir: &Path, targets: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
     let mut written = Vec::new();
     for (relative, data) in targets {
         let target = dir.join(relative);

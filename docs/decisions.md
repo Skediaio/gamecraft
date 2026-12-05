@@ -66,6 +66,45 @@ built (`docs/design/projects.md`, *Emissive* and *A `glow` component*).
   nothing (that is a `light`), so it casts none. It is one item with an instance per glow
   because a hundred windows of a street are one draw.
 
+### 2026-12-05: The geodata importer reads WGS 84 / UTM only, its rules are a table in data, and a building is a box until a shape carries a footprint
+
+Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodata.md`):
+`geodata.import`, `geodata.to_world` and `gamecraft-cli project import-geodata`. Decisions:
+
+- **UTM only, by the EPSG codes of WGS 84 / UTM** (32601 to 32660 and 32701 to 32760), or a
+  user-defined CRS that says WGS 84 and a transverse Mercator projection. A raster in another
+  projection is reprojected first with the GIS tool the user already has (`gdalwarp`): the
+  engine does not become a projection library. The vertical datum is not read; the numbers are
+  metres as the file holds them.
+- **The projection is Krueger's series to the sixth order as Karney (2011) gives it**, written
+  from the paper in `gamecraft-math` through `Portable`, not taken from a library: the rule of
+  no new dependency and of deterministic maths on every platform, and UTM is one projection
+  with a closed form that a zone wide is exact to a millimetre. Its tests hold GeoConvert's
+  points to a millimetre.
+- **The origin is a sample of the DEM and a window an even number of intervals wide**, so the
+  centre is a sample with the same room on every side; the frame's extent is the square of the
+  samples, where the terrain gives ground, not the outer edge of the pixels.
+- **The reader of `.osm` is our own, streamed**, as the GeoTIFF reader is: OSM XML is plain
+  elements with attributes. PBF is refused with the command that converts it. A reference to a
+  node the file does not hold is a skip that is counted, not an error, so one gap in an
+  extract does not stop a map; a coordinate that is not a number is an error.
+- **The rules are a table in data** (`ImportRules`): the width of a road by `highway` class,
+  3 m a storey, a default height of 7 m, the names of the layers; the command takes what
+  differs. What a building *is* in a game (its prefab, its material, whether it can be
+  entered) stays in the game (rule 16).
+- **A building is an oriented box**: the least rectangle around the hull of its footprint,
+  standing on the lowest ground under its corners. No component carries a polygon today (a
+  `shape` is a box, a sphere or a cylinder), and a new component is the developer's to decide.
+  Open: a footprint shape; the importer then places it and keeps the holes of a multipolygon.
+- **Water is one flat surface at the median height of its shore** (the `water` component is
+  flat): robust against one wrong shore sample; a lake on a slope is a step at one side.
+- **The licences are parameters; the importer assumes none.** A record of each source goes
+  into the pack as an asset beside the licence record the user gives, as `asset.import` writes
+  them. ODbL is not one of the three licences the engine writes the credit line of (2026-12-04),
+  so `asset.credits` lists the extract in `other`; whether the engine learns ODbL is open.
+- **An element's `name` tag names its entity** (at most 200 characters), so a player or an
+  agent finds a road or a lake by name; no other tag is kept in the world.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
