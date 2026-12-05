@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Renders the pictures of the example with the control protocol (docs/control-protocol.md),
 # over its project (so the pack's HUD and menus are drawn): the start menu over the town, the
-# courier hidden in an alley while the watch passes, and the won shift with its score. Run
-# from the root of the repository:
+# courier hidden in an alley while the watch passes, the won shift with its score, and the
+# four screens a shift can end on (won, caught, lost, time up). Run from the root of the
+# repository:
 #
 #   bash examples/courier/tools/shots.sh [OUT_DIR]      (default: examples/courier/shots)
 #
-# The three pictures land in OUT_DIR as start.png, hiding.png and won.png; the replies of the
-# host are kept beside them as shots.log. The CLI: `GAMECRAFT_CLI="/path/to/gamecraft-cli"`
+# The pictures land in OUT_DIR (start.png, hiding.png, won.png, won-menu.png, caught-menu.png,
+# lost-menu.png, time-up-menu.png); the replies of the host are kept beside them as shots.log. The CLI: `GAMECRAFT_CLI="/path/to/gamecraft-cli"`
 # to run a built binary, else `cargo run`. A machine without a GPU answers "no GPU was found".
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
