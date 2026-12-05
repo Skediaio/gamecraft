@@ -159,7 +159,7 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     let steps = script.as_array().unwrap();
     let (mut at, mut ticks, mut pending) = (0_usize, 0_u64, 0_u64);
     let mut play_to = |s: &mut Server, up_to: u64| {
-        while ticks < up_to {
+        while ticks < up_to && at < steps.len() {
             let step = &steps[at];
             let (command, params) = (step[0].as_str().unwrap(), step[1].clone());
             if command != "sim.step" {
