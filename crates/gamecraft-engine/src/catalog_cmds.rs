@@ -1957,7 +1957,7 @@ const KINDS: &[Kind] = &[
                   a whole model glows through the model's `emissive`.",
         fields: GLOW_FIELDS,
         minimal: || json!({"type": "glow"}),
-        example: || json!({"type": "glow", "size_m": [1.2, 0.8], "color": [1.0, 0.5, 0.25], "strength": 4, "two_sided": true}),
+        example: || json!({"type": "glow", "size_m": [1.2, 0.8], "color": [1.0, 0.5, 0.25], "strength": 4, "two_sided": true, "interior": {"depth_m": 5, "seed": 7}}),
     },
 ];
 
@@ -1969,12 +1969,6 @@ type Example = fn() -> Value;
 /// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
-    (
-        "glow",
-        &[
-            || json!({"type": "glow", "size_m": [1.2, 1.5], "strength": 4, "interior": {"depth_m": 5, "seed": 7}}),
-        ],
-    ),
     (
         "treatment",
         &[

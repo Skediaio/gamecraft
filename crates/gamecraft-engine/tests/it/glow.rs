@@ -31,8 +31,7 @@ fn flat() -> Session {
     Session::new(w)
 }
 
-/// A lit window 1.2 m by 0.8 m, warm orange, seen from both sides: every field set, but no
-/// room behind it (that is `room()`).
+/// A lit window 1.2 m by 0.8 m, warm orange, seen from both sides, with no room behind it.
 fn window() -> Value {
     json!({
         "type": "glow",
@@ -47,6 +46,14 @@ fn window() -> Value {
 fn room() -> Value {
     let mut c = window();
     c["interior"] = json!({"depth_m": 3.0, "seed": 2});
+    c
+}
+
+/// The catalog's example, every field set: the window with a room 5 m deep behind it, seed 7,
+/// as the engine writes it back.
+fn every_field() -> Value {
+    let mut c = window();
+    c["interior"] = json!({"depth_m": 5.0, "seed": 7});
     c
 }
 
@@ -163,9 +170,14 @@ fn component_list_describes_the_glow_and_its_example_is_accepted() {
         .iter()
         .find(|c| c["type"] == json!("glow"))
         .unwrap();
-    // The example as the engine writes it back.
+    // The example shows every field, the room behind the pane included, as the engine writes
+    // it back.
     let written: Component = serde_json::from_value(kind["example"].clone()).unwrap();
-    assert_eq!(serde_json::to_value(written).unwrap(), window());
+    assert_eq!(
+        serde_json::to_value(&written).unwrap(),
+        every_field(),
+        "{written:?}"
+    );
     let fields = kind["fields"].as_array().unwrap();
     let names: Vec<&str> = fields.iter().map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -180,29 +192,6 @@ fn component_list_describes_the_glow_and_its_example_is_accepted() {
         assert!(doc.contains("Default "), "{name}: {doc}");
         assert_eq!(f["default"], Value::Null, "{name}");
     }
-    // The room behind the pane has its own example, so that the first stays a plain pane: it
-    // is accepted as it is, and read back as the engine writes it.
-    let room = json!({
-        "type": "glow",
-        "size_m": [1.2, 1.5],
-        "strength": 4.0,
-        "interior": {"depth_m": 5.0, "seed": 7},
-    });
-    assert_eq!(
-        kind["examples"],
-        json!([{"type": "glow", "size_m": [1.2, 1.5], "strength": 4, "interior": {"depth_m": 5, "seed": 7}}]),
-        "{}",
-        kind["examples"]
-    );
-    let id = s
-        .run(
-            "entity.add",
-            &json!({"name": "Room", "position": [0.0, 0.0, 0.0], "components": [kind["examples"][0].clone()]}),
-        )
-        .unwrap()["id"]
-        .clone();
-    let r = s.run("entity.get", &json!({"id": id})).unwrap();
-    assert_eq!(r["components"][0], room, "{r}");
     // The minimal component and the example are accepted by entity.add, as they are.
     let minimal = s
         .run(
@@ -221,7 +210,7 @@ fn component_list_describes_the_glow_and_its_example_is_accepted() {
         .unwrap()["id"]
         .clone();
     let r = s.run("entity.get", &json!({"id": id})).unwrap();
-    assert_eq!(r["components"][0], window(), "{r}");
+    assert_eq!(r["components"][0], every_field(), "{r}");
     // The glow is one of the component types a command names.
     assert!(
         kind["summary"]
