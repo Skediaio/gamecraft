@@ -10,11 +10,11 @@ use crate::limits::{
     BEHAVIOUR_TIME_MAX_S, BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML,
     BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, DAMAGE_PER_JOULE_MAX,
     DISPERSION_MAX_MRAD, EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG,
-    FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S,
-    LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS,
-    MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM,
-    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
-    TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    FRAGMENTS_MAX, HEALTH_MAX, INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX,
+    LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
+    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
+    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
+    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use crate::{AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
@@ -1286,11 +1286,13 @@ pub fn is_event_name(name: &str) -> bool {
 }
 
 /// What hits take away. A hit takes `energy_j * damage_per_joule - armor` (at least 0) from
-/// `current`; at 0 a character is down: it takes no input and stops. A character with hit zones
-/// also bleeds ([`blood_volume_ml`](Self::blood_volume_ml)): a hit in a zone with
-/// `bleed_ml_per_min` opens a wound, and when the character has lost
-/// [`bleed_down_share`](Self::bleed_down_share) of its blood it goes down as a hit that used
-/// up its health leaves it (`docs/design/ballistics.md`, *Bleeding*).
+/// `current`; at 0 a character is down: it takes no input and stops, and dies at once unless
+/// its health says it is [`incapacitated`](Self::incapacitation) instead (`docs/design/
+/// ballistics.md`, *Down, revive and die*). A character with hit zones also bleeds
+/// ([`blood_volume_ml`](Self::blood_volume_ml)): a hit in a zone with `bleed_ml_per_min` opens
+/// a wound, and when the character has lost [`bleed_down_share`](Self::bleed_down_share) of its
+/// blood it goes down as a hit that used up its health leaves it (`docs/design/ballistics.md`,
+/// *Bleeding*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Health {
@@ -1310,6 +1312,37 @@ pub struct Health {
     /// [`DEFAULT_BLEED_DOWN_SHARE`]. Written only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bleed_down_share: Option<f64>,
+    /// What becomes of the character at 0 ([`Incapacitation`]): down and alive on a clock, to
+    /// be revived, or dead at once as it always was. Left out: dead at once. Written only when
+    /// set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incapacitation: Option<Incapacitation>,
+}
+
+/// What becomes of a character whose health reaches 0: the `incapacitation` block of `health`
+/// (`docs/design/ballistics.md`, *Down, revive and die*). Off (and left out, as in every world
+/// before it) a character at 0 is dead at once, as it always was. On, it is **down and alive**:
+/// it lies, takes no input, dies when [`bleed_out_s`](Self::bleed_out_s) has passed untreated
+/// or a hit on it hurts more than [`die_above_damage`](Self::die_above_damage), and another
+/// character brings it back with a `revive` treatment. A pack decides which its characters do;
+/// the engine has both.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Incapacitation {
+    /// Whether a character at 0 is down and alive. Default false: dead at once, as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enabled: bool,
+    /// How long a character that is down lives untreated, seconds, above 0 and at most
+    /// [`INCAPACITATION_BLEED_OUT_MAX_S`]: whole ticks, rounded up, from the tick it went down
+    /// in (and from the tick a treatment on it is done in).
+    pub bleed_out_s: f64,
+    /// The share of its `max` health a character comes back with when it is revived, above 0
+    /// and at most 1. A `revive` treatment of its own `revive_health` says another share.
+    pub revive_health: f64,
+    /// A hit on it while it is down whose damage, in health points, is above this finishes it
+    /// at once; 0 to [`INCAPACITATION_DAMAGE_MAX`]. Left out: 0, so any hit that hurts does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub die_above_damage: Option<f64>,
 }
 
 /// The blood of a character whose `health` gives no `blood_volume_ml`: an adult's, millilitres.
@@ -1326,6 +1359,7 @@ impl Default for Health {
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         }
     }
 }
@@ -1362,7 +1396,17 @@ impl Health {
                 "",
             )?;
         }
+        if let Some(block) = &self.incapacitation {
+            block.validate(ctx)?;
+        }
         Ok(())
+    }
+
+    /// The rule that applies when the health reaches 0, when a character at 0 is down and
+    /// alive: the `incapacitation` block while it is `enabled`. `None` when a character at 0
+    /// is dead at once (no block, or one that is switched off).
+    pub fn incapacitation(&self) -> Option<&Incapacitation> {
+        self.incapacitation.as_ref().filter(|block| block.enabled)
     }
 
     /// How much blood the character has, millilitres: the one given, or
@@ -1380,6 +1424,42 @@ impl Health {
     /// Whether this health is used up (a character with it is down).
     pub fn is_down(&self) -> bool {
         self.current <= 0.0
+    }
+}
+
+impl Incapacitation {
+    /// The damage a hit on a downed character must be above to finish it, health points: the
+    /// one given, or 0 (any hit that hurts).
+    pub fn die_above_damage(&self) -> f64 {
+        self.die_above_damage.unwrap_or(0.0)
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        above_zero(
+            ctx,
+            "health.incapacitation.bleed_out_s",
+            self.bleed_out_s,
+            INCAPACITATION_BLEED_OUT_MAX_S,
+            " seconds",
+        )?;
+        let revive = self.revive_health;
+        if revive.is_finite() && revive > 0.0 && revive <= 1.0 {
+        } else {
+            return Err(ctx.invalid(
+                "health.incapacitation.revive_health",
+                revive,
+                "it must be above 0 and at most 1 (the share of its `max` health a revived \
+                 character comes back with)",
+            ));
+        }
+        ctx.range(
+            "health.incapacitation.die_above_damage",
+            self.die_above_damage.unwrap_or(0.0),
+            0.0,
+            INCAPACITATION_DAMAGE_MAX,
+            "",
+        )?;
+        Ok(())
     }
 }
 
@@ -1445,7 +1525,9 @@ impl WalkStyle {
 /// on seeing a character of another team it turns, waits its reaction time and fires at it
 /// with its aim error; on hearing a shot it searches towards it; and it returns when it has
 /// seen nothing for `search_s`. It decides through the same input records a player uses, so
-/// `sim.input` takes it over (until `sim.release`).
+/// `sim.input` takes it over (until `sim.release`). The machine that decides which state it
+/// is in is a graph of the state-machine format (`docs/design/state-machines.md`): the
+/// engine's own, or the one `graph` names among a project's `graphs/<id>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Behaviour {
@@ -1514,6 +1596,13 @@ pub struct Behaviour {
     /// `safe`.
     #[serde(skip_serializing_if = "Alertness::is_safe")]
     pub alertness: Alertness,
+    /// The id of the state machine it decides with: a graph of the project's `graphs/<id>.json`
+    /// whose every state names a doing the engine has (`idle`, `patrol`, `guard`, `alert`,
+    /// `engage`, `search`, `return`), or `behaviour` for the engine's own. Default empty: the
+    /// engine's own. Written only when set (`docs/design/state-machines.md`, *A behaviour's
+    /// graph*).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub graph: String,
     /// How much the leaves of the plants count against a wall in its choice of a cover, 0 to
     /// 1: a candidate scores `protection + concealment_weight * concealment`, where
     /// `concealment` is what the plants along the threats' lines of sight take away (0 to 1;
@@ -1558,6 +1647,13 @@ pub const DEFAULT_CALM_S: f64 = 30.0;
 pub const DEFAULT_CONCEALED_FIRE_RANGE_M: f64 = 20.0;
 /// The default of [`Behaviour::wary_s`], seconds.
 pub const DEFAULT_WARY_S: f64 = 15.0;
+
+/// The id of the engine's own behaviour graph, which [`Behaviour::graph`] may name: the one a
+/// behaviour that names none runs (`docs/design/state-machines.md`).
+pub const OWN_BEHAVIOUR_GRAPH: &str = "behaviour";
+/// Most characters in the id of a behaviour's graph ([`Behaviour::graph`]), as a graph's file
+/// is named.
+pub const MAX_GRAPH_ID_CHARS: usize = 64;
 
 /// Bit equality: only the exact default is left out.
 fn is_default_calm(v: &f64) -> bool {
@@ -1672,6 +1768,7 @@ impl Default for Behaviour {
             cover_search_m: 0.0,
             calm_s: DEFAULT_CALM_S,
             alertness: Alertness::Safe,
+            graph: String::new(),
             concealment_weight: 0.5,
             concealed_fire_range_m: DEFAULT_CONCEALED_FIRE_RANGE_M,
             wary_at: Alertness::Aware,
@@ -1812,7 +1909,27 @@ impl Behaviour {
                 ),
             ));
         }
+        // An id, as a graph's file is named; empty for the engine's own.
+        let plain = self
+            .graph
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if self.graph.len() > MAX_GRAPH_ID_CHARS || (!self.graph.is_empty() && !plain) {
+            return Err(ctx.invalid(
+                "behaviour.graph",
+                self.graph.clone(),
+                format!(
+                    "it must be the id of a graph of the project (1 to {MAX_GRAPH_ID_CHARS} ASCII \
+                     letters, digits, `-` and `_`), or left out for the engine's own"
+                ),
+            ));
+        }
         Ok(())
+    }
+
+    /// Whether [`Behaviour::graph`] names the engine's own machine (empty, or its id).
+    pub fn runs_own_graph(&self) -> bool {
+        self.graph.is_empty() || self.graph == OWN_BEHAVIOUR_GRAPH
     }
 
     /// Whether any of skill, precision, detection, settling, courage, cover, concealment,

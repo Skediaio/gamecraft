@@ -15,6 +15,7 @@ mod common;
 use common::{clip_infos, locomotion_clips, stance_clips};
 use gamecraft_render::locomotion::{LocomotionClips, LocomotionState, Mode, Source, State, WALK};
 use gamecraft_render::pose::{Motion, Skeleton};
+use gamecraft_world::EntityId;
 use gamecraft_world::statemachine::{Machine, Value};
 
 const DT_TEST: f64 = 1.0 / 60.0;
@@ -257,4 +258,66 @@ fn the_report_is_what_the_last_step_played() {
     assert!((total - 1.0).abs() < 1e-6);
     assert_eq!(report.parameters[1].1, Value::Bool(false));
     assert_eq!(set.clip_name(Source::Stance), None);
+}
+
+/// The report's JSON is what `graph.state` answers, the same from a picture and from a
+/// window's frame: the character, the machine, the layers with their six fields, the
+/// parameters, the rate, the fading and the problems, and nothing else.
+#[test]
+fn the_report_s_json_is_what_graph_state_answers() {
+    let (sk, set) = set_of(&machine());
+    let mut locomotion = LocomotionState::default();
+    let _ = locomotion.step_with(
+        &set,
+        &sk,
+        &walking(1.6),
+        &[("wounded", Value::Bool(true))],
+        DT_TEST,
+    );
+    let report = locomotion.report(&set).unwrap();
+    let json = report.to_json(EntityId(7));
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "entity",
+            "fading",
+            "layers",
+            "machine",
+            "parameters",
+            "problems",
+            "rate",
+        ],
+        "the seven fields of the command's result, and no other"
+    );
+    assert_eq!(json["entity"], 7);
+    assert_eq!(json["machine"], "limp");
+    let layer = &json["layers"][0];
+    assert_eq!(layer.as_object().unwrap().len(), 6, "{layer}");
+    assert_eq!(layer["id"], "limp");
+    assert_eq!(layer["name"], "limp");
+    assert_eq!(layer["clip"], WALK);
+    assert_eq!(layer["share"], 1.0);
+    assert_eq!(layer["since_s"], 0.0);
+    assert_eq!(
+        layer["time_s"], 0.0,
+        "entered on this step: its clock has not run"
+    );
+    assert_eq!(
+        json["parameters"],
+        serde_json::json!({"speed_mps": f64::from(1.6_f32), "wounded": true})
+    );
+    assert_eq!(json["fading"], serde_json::Value::Null);
+    assert_eq!(json["problems"], serde_json::json!([]));
+    near(
+        json["rate"].as_f64().unwrap() as f32,
+        1.6 / common::WALK_SPEED,
+        "the rate",
+    );
 }

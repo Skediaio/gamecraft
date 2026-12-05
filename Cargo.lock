@@ -1348,6 +1348,7 @@ version = "0.1.0"
 dependencies = [
  "gamecraft-engine",
  "gamecraft-math",
+ "gamecraft-project",
  "gamecraft-sim",
  "gamecraft-world",
  "serde_json",

@@ -286,7 +286,8 @@ from `current`. Reaching 0 produces a `down` event and the character stops takin
 "down" means for a game (respawn, lose, a body that can be looted) is the pack's triggers. A
 character with hit zones takes that damage zone by zone, with each zone's share, and a zone's
 rule can down it at once: *Bodies*. A landing from a fall takes health the same way, by its
-impact speed alone (`falls.md`): a `fall` event, and `down` when it used up the health.
+impact speed alone (`falls.md`): a `fall` event, and `down` when it used up the health. A `health` may carry an `incapacitation` block: then 0 is
+down and alive on a clock, to be revived, instead of dead at once (*Down, revive and die*).
 
 ## Perception and behaviour
 
@@ -947,8 +948,9 @@ pack's, and applying any of them takes time during which the treater is busy.
    treater's `reach_m` (2 m by default) of its eye to the treated body's axis. A treater
    whose input moves, jumps, vaults or fires, or that is in the air, treats nobody: the
    command is refused, and an application in progress is **interrupted**. A target at health 0
-   stays refused, as since the tourniquet: what a downed body returns to is a decision not
-   taken (*Open*). A prone, wounded character that is alive is treated like a standing one.
+   is refused, as since the tourniquet, unless its `health` has its `incapacitation` block on:
+   then it is down and alive and takes every treatment, and a revive besides (*Down, revive
+   and die*). A prone, wounded character that is alive is treated like a standing one.
 3. **A dressing** stops its share of what the zone's wounds bleed when it is applied, in whole
    microlitres: a wound opened later in the zone bleeds in full. The zone keeps three things
    apart: its wounds, what a dressing stops and the tourniquet's mark. So a dressing goes
@@ -1002,6 +1004,78 @@ pack's, and applying any of them takes time during which the treater is busy.
    10 a second is 100.0 after 30 ticks and done.
 9. **The same inputs give the same events and hashes**; a world where nobody treats writes
    nothing new and hashes as it did (*Determinism, hash and cost*).
+
+### Down, revive and die
+
+Built 2026-12-05 (roadmap M5; in *Open* until then as "what a downed body returns to"). A
+character at health 0 was dead for every treatment and for the game: nothing brought it back,
+and a medic stood over a body it could not help. In a fight most of the men who go down are
+not dead: they are shocked or unconscious, and they die of their wounds in the minutes after
+unless somebody stops the bleeding. So a character's `health` may say that it is **down and
+alive** instead of dead at once, on a clock; and one treatment more, a revive, stands it up.
+
+1. **The data.** An optional `incapacitation` block on `health`:
+   `{enabled, bleed_out_s, revive_health, die_above_damage?}`. `enabled` (default false: with
+   it off the block does nothing, and no world without a block plays or hashes otherwise);
+   `bleed_out_s` (above 0, at most 3600): how long it has before it dies of its clock;
+   `revive_health` (above 0, at most 1): the share of its `max` health it comes back with;
+   `die_above_damage` (0 to 1e9, left out: 0): a hit on it while it is down that hurts more
+   than this, in health points, finishes it at once. Written only when set, so no world text
+   moves. A treatment's `kind` gains `revive`, with `revive_health` (above 0, at most 1; left
+   out: the character's own): for the whole body, as a heal (`applies_to` left out). Either
+   is refused on the other's fields, naming the field. `component.list` documents both.
+2. **Down and alive.** When the health of a character with the block on reaches 0, by a hit, a
+   fall, the clock of a wound or of a bleeding, or a command, its `down` event is as it always
+   was and it lies where it fell and takes no input: but it is not dead. The simulation keeps
+   a **record**: the tick it went down in, who caused it (the shooter, or the character itself)
+   and the zone its `down` named; the tick it dies at the start of (the tick it went down in
+   plus `bleed_out_s` in whole ticks, rounded up) and, once it died, when and of what. State of
+   the simulation, not of the document: the document says the health is 0 (down) and its block
+   says it is alive; the tick and the death follow from the play, which the journal replays.
+3. **It dies** at the start of the tick its clock names (`cause: "clock"`), or at once when a
+   hit on it hurts more than its `die_above_damage` (`cause: "damage"`; a lighter hit only
+   moves its limbs, as before, and opens no new wound): a `died` event either way. From its
+   death nothing is applied to it, as to a character that died at once, and the refusal of a
+   treatment says when and of what it died.
+4. **It goes on bleeding**, so that there is something to dress: the record of what it bled
+   stays and grows while it is down and alive, and goes when it dies. It takes every treatment
+   a standing one takes, within reach as ever. While it is down a heal gives it blood back but
+   no health (nothing stands it up but a revive) and is done when the blood is back. **What a
+   treatment does to the clock:** a heal, a dressing and a tourniquet that are done on it buy
+   it `bleed_out_s` again from the tick they are done in; and when after a dressing or a
+   tourniquet nothing of its wounds bleeds any more it is **stabilised**: its clock stops and
+   it does not die of it until something bleeds again (a tourniquet taken off, which starts
+   the clock anew from that tick). A splint changes nothing to the clock. A treatment on it is
+   dropped as `dead` when it dies meanwhile; a character that goes down while a treatment runs
+   on it keeps it, where one that went down and died at once is dropped as `down`, as ever.
+5. **A revive** is applied by another character within reach for the item's `duration_s`, and
+   is interrupted like any application (the progress is lost). Done, the character is up from
+   that tick with `revive_health` of its `max` health (the item's, else its block's), its
+   record goes, and a `revived` event says how much health it came back with. Its bleeding
+   counts again from what it lost: with more lost than its `bleed_down_share` it goes down
+   again at the next tick, on a clock of its own, unless the bleeding is stopped or blood is
+   given back. Refused, naming `treat.target`: on a character that is up, on one that is dead
+   (when and of what it died is said), with a zone (it is for the whole body), and by a
+   character that is down, as any treatment.
+6. **A command** that takes a character's health to 0 while the world plays starts its clock
+   without an event (the character itself its cause); one that gives a character that is down
+   its health again, dead or alive, ends it without an event: the document's word is followed.
+   A world that begins with a character at 0 and the block on starts its clock at tick 0.
+7. **The state.** `sim.state` lists a character that is down and alive with `down_since_tick`,
+   `downed_by` and `down_dies_in_s` (how long it has before it dies; `null` while it is
+   stabilised), and once it died with `died: {tick, cause}`. `health.down` is true for both.
+8. **The arithmetic** of the tests (`gamecraft-sim/tests/it/revive.rs`). Down in tick 1 with
+   ten seconds: dead at the start of tick 601, `dies_in_s` 10.0 at tick 1. A revive of six
+   seconds asked for in tick 1: up at the start of tick 361 with 30 of 100; interrupted in
+   tick 182 by walking off and asked for again in 183: done in 543, before the clock. The
+   thigh at 200 mL/min from tick 1 and down in tick 2: a dressing done at the start of tick
+   302 leaves 20 mL/min and moves the death from 602 to 902; a tourniquet on at once
+   stabilises it (no death) and one taken off, done in 2300, runs the clock to 2900. A
+   revive after a bleeding downs the body in tick 31,501 (it lost 1750 mL) stands it up in
+   31,861 and it goes down again in 31,862, on a clock of its own.
+9. **The same inputs give the same events and hashes**; the records are hashed under a mark
+   of their own, written only where there is any, so a world without the block hashes as it
+   did (*Determinism, hash and cost*). The wasmcheck scenario `revive-downed` pins it.
 
 ### Plates wear
 
@@ -1144,7 +1218,17 @@ unprotected: *As built*) is bit-identical natively and in Node.
   is being taken off, was taken off or was not, and `treatment_interrupted` is `{tick, event:
   "treatment_interrupted", who (the treater), target, zone, kind, remove?, reason}` with
   `reason` `moved`, `fired`, `hit` or `reach`: the application ended before it was done and
-  nothing was applied.
+  nothing was applied. Since 2026-12-05 (*Down, revive and die*) `reason` is `dead` too: the
+  character treated died while it was down and alive.
+- `died` (2026-12-05): `{tick, event: "died", who, target, zone?, cause}` when a character
+  that was down and alive died (*Down, revive and die*): `who` the character that downed it
+  (the shooter of the round, or itself for a fall, a clock of its own or a command), or the
+  shooter of the round that finished it; `zone` the zone its `down` named, or the one the
+  finishing round was in; `cause` `clock` (its `bleed_out_s` ran out) or `damage` (a hit
+  above its `die_above_damage`). A character that died at once has no `died`: its `down` is
+  its death, as ever. `revived`: `{tick, event: "revived", who (the treater), target, health}`
+  when a revive stands one up, `health` what it came back with. A trigger waits for either
+  with `{"event": "died", "who"?, "target"?}` or `{"event": "revived", "who"?, "target"?}`.
 - `fracture`: `{target, limb, zone, point}`, when a round broke the bone of `target`'s `limb`
   in the zone `zone` of its body, at `point` (where it met the bone, world metres). It comes
   before the round's final `hit`, with the other events of the body, and before the
@@ -1196,7 +1280,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
   each dressing stops and on which wounds (per zone, under a mark written only where any
   is), the zones a splint is on (likewise) and, of an application in progress, its six
   fields where it is not a plain tourniquet (a world that only ties those hashes as it did),
-  and (2026-12-03)
+  (2026-12-05) the characters down and alive (per character: the tick it went down in, who,
+  its zone, its clock or that it is stabilised, and its death), under a mark written only
+  where there is any, and (2026-12-03)
   the wear of every plate whose material declares it (per plate: the share set everywhere, the
   hits, the energy, whether it failed, and per spot where it landed and what it took off
   there). The
@@ -1396,9 +1482,9 @@ is the source of what a helmet and a plate cover.
   hours, then the limb is lost): a splint raises a broken limb and a tourniquet comes off
   (*Treatment and healing*, 2026-12-05), nothing more. The window has no key for a treatment:
   it is a command only.
-- Reviving a character at health 0: a target that is down stays refused for every treatment
-  (the orchestrator's decision, 2026-12-05). What a downed body returns to (stance, clocks,
-  the `down` event) is its own feature.
+- What a character down and alive looks like (it lies as one that fell; nothing shows that
+  it breathes, and getting up after a revive is a change of stance from one tick to the
+  next): animation, M6. Built otherwise: *Down, revive and die* (2026-12-05).
 - Taking an item out of its slot before treating with it (a slot's `access_s`): today the
   application's `duration_s` is all the time it takes.
 
@@ -1740,3 +1826,26 @@ hash did not change.
   trigger on `treatment_interrupted`, a journal replay to the same hash, `component.list`,
   every refusal) and the wasmcheck scenario `treat-wounds`.
 
+## As built: down, revive and die (2026-12-05)
+
+- `health.incapacitation` (`gamecraft-world/src/combat.rs`): the optional block of *Down,
+  revive and die*, validated by the world field by field, written only when set;
+  `Health::incapacitation` (the block while it is `enabled`). `TreatmentKind::Revive`, added
+  after `Heal` so no value moves, with `Treatment.revive_health`; `When::Died` and
+  `When::Revived`.
+- `gamecraft-sim/src/incapacity.rs`: `Downed` (the record), `DeathCause`, the mark of its
+  own in the state hash, and on `Sim`: `downed` and `is_dead`, the clock that expires at the
+  start of a step, what a treatment does to it, the revive, and the take-over that follows
+  the document. A hit on a character that is down goes through the same module.
+  `EventKind::Died` and `EventKind::Revived`; `DropReason::Dead`. `bleed.rs` keeps what a
+  character down and alive lost, `recheck_bleed_slot` never puts a `down` in the past.
+- The engine: a revive through `sim.input`'s `treat.item`, the clock of a character down and
+  alive in `sim.state`, `died` and `revived` in the triggers, the block and the kind in
+  `component.list`.
+- Tests: `gamecraft-sim/tests/it/revive.rs` (the arithmetic of 8 above, the clock to the
+  tick, a hit above the threshold, a revive within reach and out of it, interrupted, every
+  refusal naming its field, a treatment on a character down and alive, the take-over, a
+  world without the block unchanged), `gamecraft-engine/tests/it/revive.rs` (the commands,
+  the state, a trigger on `died` and on `revived`, the catalog, every refusal, the same
+  hash twice) and the wasmcheck scenario `revive-downed`. The pins of every other scenario,
+  `treat-wounds` among them, did not move.

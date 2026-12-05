@@ -45,10 +45,10 @@ What is left, per milestone (the details are in each section):
 | M2 Direct | done 2026-11-28 | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05) | vehicles (8, in progress), the later steps of `design/physics.md` |
-| M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05) built | swimming and doors |
-| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
+| M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05) built | swimming and doors |
+| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings (2026-12-05) done | interface from scripts (in progress), action labels cut short at 150 %, pack fonts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
@@ -78,8 +78,12 @@ found these gaps, now part of the milestones named:
   deterministic evaluator in `gamecraft-world`, the locomotion graph in it (a picture to the
   bit with the code graph's), a pack's `graphs/<id>.json` layered by id, a model naming its
   graph, `graph.list`, `graph.get`, `graph.check` and the host's `graph.state`
-  (`design/state-machines.md`). Open: step 2, the behaviours (M7) on the same format, and a
-  window answering `graph.state`.
+  (`design/state-machines.md`). **Step 2 done 2026-12-04:** a behaviour's transitions are the
+  engine's own graph, a file beside the simulation's code written to the bit as the code always
+  decided (888 hashes unchanged), or a pack's that the behaviour's `graph` names; `ai.set
+  {graph}`, `ai.inspect` and `graph.state {graph: "behaviour"}` say what it runs
+  (`design/state-machines.md`, *A behaviour's graph*). Open: a window answering `graph.state`
+  from its own frames.
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,
@@ -1619,7 +1623,7 @@ Later examples, each for what the first five do not test (the order follows the 
    the coloured beams reach their crystals, levels made from seeds. Tests turn-based input,
    undo per move and generated levels.
 8. **Hollow Bell**, first-person exploration of a dark cave where sound shows the space (a bell
-   you ring, its echoes). Tests audio as play: reverb zones, music, the mixer.
+   you ring, its echoes). Tests audio as play: reverb zones, music, the mixer. **Done 2026-12-05** (`examples/hollow-bell`).
 9. **Tidecourt**, a two-player versus game in the browser: each side drops weighted blocks on a
    see-saw island, and whoever tips it into the sea loses. Tests rollback over the engine's
    determinism, with physics.

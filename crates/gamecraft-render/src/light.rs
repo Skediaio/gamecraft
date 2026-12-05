@@ -555,6 +555,108 @@ pub(crate) fn spot_of(e: &Entity, lamp: Option<&Lamp>, look: Option<[f64; 3]>) -
     })
 }
 
+/// The candela of the light an echo's surface is shown with when the echo comes back at the
+/// threshold of hearing (40 dB at the ear): a faint glow, a few thousandths of a candle, so a
+/// ring of 50 surfaces lights the walls it came back from as a pale shimmer and not as a lamp
+/// (measured in a closed room on the darkest night, to which the eye is wide open: 32
+/// folded lights of 2 cd read as daylight, of 0.25 cd as a lit hall).
+pub(crate) const ECHO_CANDELA_AT_THRESHOLD_DB: f64 = 0.02;
+/// The level an echo comes back at that [`ECHO_CANDELA_AT_THRESHOLD_DB`] is for, decibels.
+pub(crate) const ECHO_THRESHOLD_DB: f64 = 40.0;
+/// The most the light of an echo's surface has, candela, however loud the sound was and
+/// however many surfaces fold into one light.
+pub(crate) const ECHO_CANDELA_MAX: f64 = 0.5;
+/// How far the light of an echo's surface reaches, metres.
+pub(crate) const ECHO_RANGE_M: f64 = 5.0;
+/// How far off its surface the light of an echo stands, metres: outside the wall it is on.
+const ECHO_OFF_SURFACE_M: f64 = 0.08;
+/// Surfaces an echo found within this of each other light as one, metres: the rays of one
+/// sound that meet the same stretch of wall give one light of their sum (at most
+/// [`ECHO_CANDELA_MAX`]), so a ring does not ask for more lights than a cell of the renderer
+/// holds.
+pub(crate) const ECHO_MERGE_M: f64 = 1.0;
+
+/// The light a surface an echo came back from is shown with at `tick`
+/// ([`gamecraft_sim::sound::Reveal`]; [`WorldRenderer::set_reveals`](crate::WorldRenderer::set_reveals)):
+/// a point light just off the surface, where the sound met it, in the sound's colour, twice
+/// as strong for every 10 dB the echo came back over the threshold and at most
+/// [`ECHO_CANDELA_MAX`], times [`Reveal::share`](gamecraft_sim::sound::Reveal::share): found
+/// whole, fading straight out to nothing.
+pub(crate) fn echo_spot(reveal: gamecraft_sim::sound::Reveal, tick: u64) -> Spot {
+    let [x, y, z] = reveal.point;
+    let [nx, ny, nz] = reveal.normal;
+    let decades = ((reveal.level_db - ECHO_THRESHOLD_DB) / 10.0).floor();
+    let candela = (ECHO_CANDELA_AT_THRESHOLD_DB * 2.0_f64.ppowi(decades as i32))
+        .clamp(0.0, ECHO_CANDELA_MAX)
+        * reveal.share(tick);
+    Spot {
+        position: [
+            x + nx * ECHO_OFF_SURFACE_M,
+            y + ny * ECHO_OFF_SURFACE_M,
+            z + nz * ECHO_OFF_SURFACE_M,
+        ],
+        color: reveal.color,
+        candela,
+        lumens: candela * std::f64::consts::TAU * 2.0,
+        range_m: ECHO_RANGE_M,
+        cone: None,
+    }
+}
+
+/// The lights the surfaces an echo found are shown with, at most this many over a picture:
+/// a renderer keeps a count of lights per cell of its own, and a ring in a small room finds
+/// more surfaces than that.
+pub(crate) const ECHO_LIGHTS_MAX: usize = 32;
+
+/// The lights of the surfaces an echo found ([`echo_spot`]) folded into at most
+/// [`ECHO_LIGHTS_MAX`]: those within [`ECHO_MERGE_M`] of each other light as one (their
+/// positions by their strengths, the sum of their candela up to [`ECHO_CANDELA_MAX`]); where
+/// that still leaves more than the most, the stretch within which they fold grows until it
+/// does not.
+pub(crate) fn merge_echoes(spots: Vec<Spot>) -> Vec<Spot> {
+    if spots.len() <= ECHO_LIGHTS_MAX {
+        return spots;
+    }
+    let mut stretch = ECHO_MERGE_M;
+    loop {
+        let folded = fold_within(&spots, stretch);
+        if folded.len() <= ECHO_LIGHTS_MAX || stretch > 64.0 {
+            return folded;
+        }
+        stretch *= 1.5;
+    }
+}
+
+/// `spots` with those in the same cell of a grid of `stretch` metres folded into one.
+fn fold_within(spots: &[Spot], stretch: f64) -> Vec<Spot> {
+    let mut out: Vec<([i64; 3], Spot)> = Vec::new();
+    for spot in spots.iter().cloned() {
+        let key: [i64; 3] = spot.position.map(|c| (c / stretch).floor() as i64);
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, kept)) => {
+                // The folded light shines from between the two, by their strengths.
+                let total = kept.candela + spot.candela;
+                if total > 0.0 {
+                    let (a, b) = (kept.candela, spot.candela);
+                    let between: Vec<f64> = kept
+                        .position
+                        .iter()
+                        .zip(spot.position.iter())
+                        .map(|(k, s)| (k * a + s * b) / total)
+                        .collect();
+                    for (at, c) in kept.position.iter_mut().zip(between) {
+                        *at = c;
+                    }
+                }
+                kept.candela = total.min(ECHO_CANDELA_MAX);
+                kept.lumens = kept.candela * std::f64::consts::TAU * 2.0;
+            }
+            None => out.push((key, spot)),
+        }
+    }
+    out.into_iter().map(|(_, spot)| spot).collect()
+}
+
 /// The unit vector of a facing, degrees counter-clockwise from north, level.
 fn level_facing(yaw_deg: f64) -> DVec3 {
     let f = yaw_forward(yaw_deg);

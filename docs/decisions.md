@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: A character that goes down is down and alive on a clock when its `health` says so, and a revive stands it up
+
+Roadmap M5, *Reviving a character that is down* (`design/ballistics.md`, *Down, revive and
+die*). Decisions:
+
+- **The rule is a block on `health`, off by default.** `incapacitation {enabled, bleed_out_s,
+  revive_health, die_above_damage?}`. Chosen over a flag or a block on `character`: health is
+  where being down lives (`current` 0 is down), and the block only changes what 0 means. With
+  the block absent or off nothing changes: no record, nothing in the state hash, the same
+  refusals word for word, and every pinned scenario is as it was (`cargo xtask wasm-hash`).
+- **Down and alive is state of the simulation, not of the document.** The document says the
+  health is 0 and the block says the character is alive; the tick it went down in, its clock
+  and its death follow from the play, which the journal replays. The `down` event keeps its
+  meaning (health 0: it stops); a `died` event says how it ended, a `revived` event that it is
+  up again, and a trigger waits for either.
+- **A revive is a treatment of an item.** `kind: "revive"` with its `duration_s`, applied by
+  another character within reach and interrupted like any application; it stands the character
+  up with a share of its `max` health, the item's `revive_health` or its block's. The engine
+  has no number for how long a revive takes or how much health it gives: a pack's item has. A
+  revive by kind alone is refused, as every kind but the tourniquet.
+- **While it is down it goes on bleeding and takes every treatment.** So a medic can stop the
+  bleeding of a character it cannot stand up yet. A heal, a dressing and a tourniquet buy the
+  clock again; with nothing bleeding it is stabilised (no clock) until something bleeds
+  again. A heal gives it blood, never health: nothing stands it up but a revive. It dies of
+  its clock (`cause: clock`) or of a hit above `die_above_damage` (`cause: damage`).
+- **In the state hash under a mark of its own, only where there is any** (per character down
+  and alive: since when, who, its zone, its clock, its death). `TreatmentKind::Revive` was
+  added after `Heal`, so no value moves.
+- **Not built** (*Open*): what a character down and alive looks like (animation, M6), and
+  getting up after a revive as a move.
+
 ### 2026-12-05: Treatment is an item's data; an application takes time, needs a still treater within reach, and is interrupted
 
 Roadmap M5, *Healing and treatment* (`design/ballistics.md`, *Treatment and healing*). The
@@ -53,14 +84,14 @@ command. Decisions:
 - **A target at health 0 stays refused** (the orchestrator's decision of 2026-12-05): the
   brief's "a downed one" means a prone, wounded character that is alive, which is treated as a
   standing one. Reviving a character at health 0 (what it returns to: stance, clocks, the
-  `down` event) is its own feature, under *Open*.
+  `down` event) is its own feature: *Down, revive and die* (the entry above).
 - **In the state hash only where there is any**: what each dressing stops and on which wounds,
   the zones a splint is on, and the six fields of an application that is not a plain
   tourniquet; the event JSON of the three treatment events gains `remove` only when true. So
   every world that ties a plain tourniquet or nothing keeps its hashes (`cargo xtask
   wasm-hash`: the pinned scenarios are as they were).
 - **Not built** (*Open*): a bone mended over time, a limb under a tourniquet (two hours), the
-  time of taking an item out of its slot, reviving, and a key of the window.
+  time of taking an item out of its slot, and a key of the window.
 
 ### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
 
@@ -106,9 +137,14 @@ Why: the state hash is the oracle (rule 3), so what never happens in a play may 
 hash, and a listener's ears are not the world (the mixer's decision); whatever the engine knows
 an agent can ask for (rule 4): arrivals, shares; a world command acts on a running world (rule
 6): `environment.set` moves the ambience at once; a mechanism is the engine's and the things
-are a pack's (rule 16): the engine gives the rule, the pack its layers. Left to the developer:
-whether a headless host (the control protocol, MCP) hands a pack's layers to the session too,
-which the window does and a headless host does not yet.
+are a pack's (rule 16): the engine gives the rule, the pack its layers. Whether a headless
+host (the control protocol, MCP) hands a pack's layers to the session too was left to the
+developer; **closed 2026-12-05: it does.** `project.open` hands the layers of the project's
+root pack and `file.open` those of the world file's pack to the session as it opens it, a
+world without a pack hands none: the pack whose `pack.json` the window reads its bank from,
+so `audio.ambience.state` answers the same headless as in the window, on the same clock. A
+dependency's layers are not read, in a window no more than here: one pack's file is the
+bank's.
 
 ### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
 
@@ -5301,8 +5337,58 @@ whole.
   a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
   them on the motion. Nothing of a graph is in the world, the state hash or the journal.
 - **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
-  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
-  for step 2 with the behaviours.
+  frames did not answer it at first, which needed the frame hook `view.screenshot` has.
+  **Done 2026-12-05:** the frame hook (`gamecraft_automation::Frame`) says what the window's
+  latest frame played for a character, and the control asks the window for it right before a
+  line that runs the command, as it takes a frame for `view.screenshot`; one method
+  (`LocomotionReport::to_json`) makes the JSON, so a picture and a frame cannot drift apart.
+  The report is a snapshot of the frame before the line, not a pose per command: a window
+  draws for itself, and `graph.state` never makes it draw.
+
+### 2026-12-04: A behaviour's transitions are its graph: the engine's own, written to the bit, or a pack's the behaviour names
+
+Decided by the orchestrator's brief of 2026-12-04 for M7, *State machines as data*, step 2
+(`feat/state-machines-2`); built by a worker. `design/state-machines.md`, *A behaviour's
+graph*, has the whole.
+
+- **The graph chooses the doing; the simulation does it.** A state of a behaviour's graph
+  names one of seven doings in `clip` (`idle`, `patrol`, `guard`, `alert`, `engage`, `search`,
+  `return`) and the code of `behaviour.rs` does it, as it always did. The cover, a team's file
+  and overwatch and the stance of a tag stay in the code: a graph has no notion of a cover
+  query, a formation or a stance, and the roadmap item asks for the transitions, not for a
+  rewrite of the actions. Chosen over leaving the transitions in code (a pack could change
+  nothing) and over moving the actions in (no format carries them).
+- **Parity outranks purity.** The built-in graph decides exactly as the code did: all 888
+  hashes of the wasmcheck scenarios are unchanged, natively and as wasm. So the code's own
+  clocks (what is left of an alert's wait and of a search) are fed as numbers a tick less and
+  compared with 0, where an accumulator of its own in the evaluator was not bit-identical (24
+  of 639 984 decisions differed in a trial); the search has the least time `"tick"`, so it is
+  never given up on the tick it begins; and `follows` and `overwatch` are fed as flags that
+  the code acts on after the choice.
+- **What is hashed.** The brain's state with its data is kept and hashed as it always was, so
+  every world on the engine's own graph hashes as it did. A behaviour on a pack's graph has
+  its run (the instance and what it was fed) hashed under `HASH_MARK_GRAPHS`; a pack's copy of
+  the engine's own graph, to the bit and under its name, is the engine's own. Chosen over
+  hashing every run (every hash would change) and over hashing none (a replay on a pack's
+  graph would not say where it was).
+- **`"tick"` joins the least times** of the format in L1 (with seconds and `"clip"`): one step,
+  however long the clip, which a host whose states do not crossfade needs.
+- **The file lives in `gamecraft-sim`**, `behaviour.graph.json` beside `behaviour.rs`, not in
+  `gamecraft-project` beside the locomotion graph: the simulation is its only reader and may
+  not depend upwards; a pack replaces it with `graphs/behaviour.json` as for `locomotion`,
+  and `graph.get {id: "behaviour"}` gives it to copy. Parsed once; a machine without
+  transitions stands in for a broken file, which a test keeps from being.
+- **Refused, not blocked.** A behaviour that names a graph that is not there, or that a
+  behaviour cannot decide with, runs the engine's own, and that is said once: in the
+  simulation's problems, in `ai.inspect` (`graph.refused`) and in `graph.state`. `sim.start`
+  is not refused for it: a running world takes every command (rule 6), and a change a game
+  master makes during play could not be refused after the fact either. What is a warning of
+  `graph.check` is a refusal for a behaviour's graph (a state nothing reaches, a cycle without
+  conditions: a character would be stuck, or spin).
+- **`graph.state` has two sources:** the host's pictures for a locomotion, and with
+  `graph: "behaviour"` the simulation, headless, through `ai.inspect`. `graph.list` lists the
+  engine's own `behaviour` too and says with `behaviour` whether a behaviour may name a graph;
+  the count assertions of its tests changed on purpose.
 
 ### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
 

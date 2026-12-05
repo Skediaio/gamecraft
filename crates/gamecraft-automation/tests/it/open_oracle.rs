@@ -89,6 +89,7 @@ fn town() -> World {
                             armor: 1.0,
                             blood_volume_ml: None,
                             bleed_down_share: None,
+                            incapacitation: None,
                         })]
                     } else {
                         Vec::new()
@@ -172,6 +173,7 @@ fn town() -> World {
                     armor: 2.0,
                     blood_volume_ml: None,
                     bleed_down_share: None,
+                    incapacitation: None,
                 }),
             ],
             layer: Some("people".into()),

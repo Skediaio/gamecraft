@@ -251,6 +251,16 @@ const NEEDS_INVENTORY: &str = "inventory.";
 /// Commands of the window's screens: they need a character with an inventory.
 const NEEDS_SCREEN: &str = "ui.";
 
+/// A playing world with sound settings: the `sound.emit` example needs them, and the example
+/// world has none (giving it some would change its hash).
+fn with_sound_playing() -> Session {
+    let mut world = example().document().clone();
+    world.sound = Some(gamecraft_world::Sound::default());
+    let mut s = Session::new(world);
+    s.run("sim.start", &serde_json::json!({})).unwrap();
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if name == "camera.clear" {
@@ -292,6 +302,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_plate(scope == Scope::Play)
     } else if NEEDS_MIXER.contains(&name) {
         session_with_mixer(scope == Scope::Play)
+    } else if name == "sound.emit" {
+        with_sound_playing()
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {

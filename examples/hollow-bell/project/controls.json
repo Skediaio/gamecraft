@@ -1,0 +1,8 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {"name": "ring", "kind": "button", "label": "Ring the hand bell", "group": "equipment",
+     "bindings": [{"input": "KeyR"}]}
+  ],
+  "bindings": null
+}

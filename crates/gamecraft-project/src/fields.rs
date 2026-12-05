@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 18] = [
+pub(crate) const WORLD_KEYS: [&str; 19] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -33,6 +33,7 @@ pub(crate) const WORLD_KEYS: [&str; 18] = [
     "terrain",
     "environment",
     "view",
+    "sound",
     "vars",
     "objectives",
     "triggers",
@@ -218,6 +219,13 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
             "materials".into(),
             to(serde_json::to_value(&world.materials))?,
         );
+    }
+    // How the world hears (thresholds, the air and the walls; `docs/design/sound.md`) is
+    // written only where the world says it, so a world without keeps its file. Until
+    // 2026-12-05 a project's world.json had no key for it, and `sound.set` was lost when a
+    // world became a project (the Hollow Bell example's caves went silent).
+    if let Some(sound) = &world.sound {
+        map.insert("sound".into(), to(serde_json::to_value(sound))?);
     }
     // Where a sound is heard is written only where the world says it, so a world without
     // keeps its file.

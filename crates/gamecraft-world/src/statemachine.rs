@@ -19,8 +19,13 @@
 //! transitions are taken in one step, so a cycle of transitions without conditions or a
 //! least time is bounded and reported ([`Problem`]).
 //!
-//! Nothing here is hashed, and nothing reaches the simulation yet.
+//! A host whose states do not crossfade (a behaviour's, `gamecraft-sim`) starts an instance
+//! in a state of its own ([`Instance::in_state`]), keeps only the state that plays
+//! ([`Instance::collapse`]) and writes what it keeps to a state hash of its own
+//! ([`Instance::write_hash`]); the least time `"tick"` holds a state for the step it was
+//! entered. Nothing here is hashed by itself, and nothing here knows a behaviour.
 
+use gamecraft_math::StateHasher;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
@@ -297,7 +302,7 @@ impl Band {
 }
 
 /// A least time before a transition may be taken, or before any leaves a state: a number
-/// of seconds or `"clip"` in a file.
+/// of seconds, `"clip"` or `"tick"` in a file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MinTime {
     /// Seconds since the source state was entered.
@@ -305,6 +310,10 @@ pub enum MinTime {
     /// As long as the clip the source state plays: the state is left once its clip has
     /// played once (a landing).
     Clip,
+    /// One step: the state is never left on the step it was entered, and may be on the next.
+    /// A behaviour's search is not given up on the tick it begins, whatever its parameters
+    /// say then.
+    Tick,
 }
 
 impl Serialize for MinTime {
@@ -312,6 +321,7 @@ impl Serialize for MinTime {
         match self {
             MinTime::Seconds(t) => serializer.serialize_f64(*t),
             MinTime::Clip => serializer.serialize_str("clip"),
+            MinTime::Tick => serializer.serialize_str("tick"),
         }
     }
 }
@@ -325,6 +335,7 @@ impl<'de> Deserialize<'de> for MinTime {
                 .map(MinTime::Seconds)
                 .ok_or_else(|| serde::de::Error::custom(min_time_rule())),
             Json::String(s) if s == "clip" => Ok(MinTime::Clip),
+            Json::String(s) if s == "tick" => Ok(MinTime::Tick),
             _ => Err(serde::de::Error::custom(min_time_rule())),
         }
     }
@@ -338,11 +349,12 @@ impl Default for MinTime {
 
 impl MinTime {
     /// The seconds it asks for, given that the source state's clip is `clip_s` long (0 for
-    /// the stance pose).
-    pub fn seconds(self, clip_s: f64) -> f64 {
+    /// the stance pose) and that a step is `dt_s`.
+    pub fn seconds(self, clip_s: f64, dt_s: f64) -> f64 {
         match self {
             MinTime::Seconds(s) => s,
             MinTime::Clip => clip_s,
+            MinTime::Tick => dt_s,
         }
     }
 }
@@ -396,7 +408,8 @@ pub struct StateDef {
     /// The posture its clip is authored for.
     #[serde(default)]
     pub band: Band,
-    /// The least time before a transition leaves it, unless the transition names its own.
+    /// The least time before a transition leaves it, unless the transition names its own:
+    /// seconds, `"clip"` or `"tick"`.
     #[serde(default)]
     pub min_time_s: MinTime,
     /// A sentence or two.
@@ -416,7 +429,8 @@ pub struct Transition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<Condition>,
     /// The least time in the source state before it may be taken; left out, the source
-    /// state's own. `0` takes it whatever the source state says (an interrupt).
+    /// state's own. `0` takes it whatever the source state says (an interrupt). A number of
+    /// seconds, `"clip"` or `"tick"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_time_s: Option<MinTime>,
     /// How long its crossfade is; left out, the machine's.
@@ -976,7 +990,7 @@ impl Machine {
                     .get(from)
                     .map_or(MinTime::Seconds(0.0), |s| s.min_time_s)
             });
-            if min.seconds(1.0) > 0.0 {
+            if min.seconds(1.0, 1.0) > 0.0 {
                 continue;
             }
             let Some((to, _)) = self.state(&t.to) else {
@@ -999,6 +1013,12 @@ impl Machine {
         self.states.iter().enumerate().find(|(_, s)| s.id == id)
     }
 
+    /// The place of the start state among the states (0 when the document has none, which
+    /// the check refuses): where a new instance is before its first step.
+    pub fn start_state(&self) -> usize {
+        self.state(&self.start).map_or(0, |(i, _)| i)
+    }
+
     /// The machine as JSON, in a stable order (the struct's).
     pub fn to_json(&self) -> Json {
         serde_json::to_value(self).unwrap_or(Json::Null)
@@ -1015,7 +1035,7 @@ fn untimed(min: Option<MinTime>) -> bool {
     match min {
         None => true,
         Some(MinTime::Seconds(s)) => s == 0.0,
-        Some(MinTime::Clip) => false,
+        Some(MinTime::Clip | MinTime::Tick) => false,
     }
 }
 
@@ -1024,7 +1044,55 @@ fn bad_min_time(s: f64) -> bool {
 }
 
 fn min_time_rule() -> String {
-    format!("a least time is 0 to {MAX_MIN_TIME_S} seconds, or \"clip\"")
+    format!("min_time_s: a least time is 0 to {MAX_MIN_TIME_S} seconds, \"clip\" or \"tick\"")
+}
+
+/// The name among `names` nearest to `name` by its letters (the fewest changes), the first
+/// of equals; `None` for an empty `name` or an empty list. What a sentence offers as the
+/// nearest valid name.
+pub fn nearest<'a>(name: &str, names: &[&'a str]) -> Option<&'a str> {
+    if name.is_empty() || names.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for candidate in names {
+        let d = changes(name, candidate);
+        if best.is_none_or(|(b, _)| d < b) {
+            best = Some((d, candidate));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
+/// How many single-letter changes (a put-in, a taking-out or a swap) turn `a` into `b`.
+/// Bounded by the lengths: an author's typo is short.
+fn changes(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    // One row of the matrix of edit distances, the one before it kept as `old`.
+    let mut old: Vec<usize> = (0..=m).collect();
+    let mut row = vec![0usize; m + 1];
+    for i in 1..=n {
+        if let Some(at) = row.first_mut() {
+            *at = i;
+        }
+        for j in 1..=m {
+            let cost = usize::from(a.get(i - 1) != b.get(j - 1));
+            let put_in = row.get(j - 1).copied().unwrap_or(0);
+            let take_out = old.get(j).copied().unwrap_or(0);
+            let swap = old.get(j - 1).copied().unwrap_or(0);
+            let best = swap
+                .saturating_add(cost)
+                .min(put_in.saturating_add(1))
+                .min(take_out.saturating_add(1));
+            if let Some(at) = row.get_mut(j) {
+                *at = best;
+            }
+        }
+        std::mem::swap(&mut old, &mut row);
+    }
+    old.get(m).copied().unwrap_or(m)
 }
 
 /// `name`, or why it cannot be an id.
@@ -1269,6 +1337,24 @@ impl Instance {
         Instance::default()
     }
 
+    /// An instance that entered `state` on the step before: nothing plays under it, its
+    /// clock and the time since entry are 0, and its first step sees no edge. For a host
+    /// whose machine has no one start state (a behaviour's, which starts in the state that
+    /// does its mode's doing) and for one that puts an instance into another state (the same
+    /// behaviour, another mode).
+    pub fn in_state(state: usize) -> Instance {
+        Instance {
+            layers: vec![Layer {
+                state,
+                time_s: 0.0,
+                since_s: 0.0,
+                fade_s: 0.0,
+            }],
+            before: Vec::new(),
+            stepped: false,
+        }
+    }
+
     /// The state now; `None` before anything was stepped.
     pub fn current(&self) -> Option<usize> {
         self.layers.last().map(|l| l.state)
@@ -1277,6 +1363,40 @@ impl Instance {
     /// The states that still play, the oldest first, with their clocks.
     pub fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+
+    /// Keeps only the state now, as if nothing played under it: for a host whose states do
+    /// not crossfade (a behaviour's), so the states it left never pile up to the cap. The
+    /// state now keeps its clocks and the step before's values.
+    pub fn collapse(&mut self) {
+        let drop = self.layers.len().saturating_sub(1);
+        self.layers.drain(..drop);
+    }
+
+    /// What the instance keeps: the states that still play with their clocks, and for a
+    /// stepped instance the values of the step before. For a host that hashes an instance
+    /// under its own mark (a behaviour on a pack's graph); a picture is never hashed.
+    pub fn write_hash(&self, hasher: &mut StateHasher) {
+        hasher.write_u64(self.layers.len() as u64);
+        for layer in &self.layers {
+            hasher.write_u64(layer.state as u64);
+            hasher.write_f64(layer.time_s);
+            hasher.write_f64(layer.since_s);
+        }
+        hasher.write_bool(self.stepped);
+        hasher.write_u64(self.before.len() as u64);
+        for value in &self.before {
+            match value {
+                Value::Number(n) => {
+                    hasher.write_bool(true);
+                    hasher.write_f64(*n);
+                }
+                Value::Bool(b) => {
+                    hasher.write_bool(false);
+                    hasher.write_bool(*b);
+                }
+            }
+        }
     }
 
     /// One step of `dt_s` seconds (not a positive finite number: 0). Every state that plays
@@ -1321,7 +1441,7 @@ impl Instance {
                 Some(was) => before.get(i).is_some_and(|b| b == was),
             }
         };
-        let start = machine.state(&machine.start).map_or(0, |(i, _)| i);
+        let start = machine.start_state();
         let playable = |state: usize| {
             clips.clip(state).is_some()
                 || machine
@@ -1347,7 +1467,7 @@ impl Instance {
                     continue;
                 }
                 let clip_s = clips.clip(from).map_or(0.0, |c| c.length_s);
-                if since_s < min.seconds(clip_s) {
+                if since_s < min.seconds(clip_s, dt) {
                     continue;
                 }
                 let Some((to, _)) = machine.state(&t.to) else {
@@ -1974,8 +2094,92 @@ mod tests {
         assert!(!p.set(&m, "nope", Value::Number(1.0)));
         assert!(p.set_number(&m, "dial", 4.5) && p.set_flag(&m, "switch", true));
         assert_eq!(p.to_json(&m), json!({"dial": 4.5, "switch": true}));
-        assert_eq!(MinTime::Clip.seconds(0.3), 0.3);
-        assert_eq!(MinTime::Seconds(0.1).seconds(0.3), 0.1);
+        assert_eq!(MinTime::Clip.seconds(0.3, 0.5), 0.3);
+        assert_eq!(MinTime::Seconds(0.1).seconds(0.3, 0.5), 0.1);
+        assert_eq!(MinTime::Tick.seconds(0.3, 0.5), 0.5);
         assert_eq!(Band::Crouch.name(), "crouch");
+        assert_eq!(serde_json::to_value(MinTime::Tick).unwrap(), json!("tick"));
+        assert_eq!(
+            serde_json::from_value::<MinTime>(json!("tick")).unwrap(),
+            MinTime::Tick
+        );
+        let e = Machine::parse(
+            r#"{"gamecraft_graph": 1, "id": "x", "name": "X", "start": "a", "states": [{"id": "a", "clip": "c", "min_time_s": "ticks"}]}"#,
+            "test",
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("min_time_s: a least time is 0 to 3600 seconds, \"clip\" or \"tick\""),
+            "{e}"
+        );
+        assert_eq!(nearest("enggae", &DOINGS), Some("engage"));
+        assert_eq!(nearest("idle", &DOINGS), Some("idle"));
+        assert_eq!(nearest("patrols", &DOINGS), Some("patrol"));
+        assert_eq!(nearest("zzzz", &DOINGS), Some("idle"));
+        assert_eq!(nearest("", &DOINGS), None);
+        assert_eq!(nearest("a", &[]), None);
+    }
+
+    const DOINGS: [&str; 7] = [
+        "idle", "patrol", "guard", "alert", "engage", "search", "return",
+    ];
+
+    /// An instance starts in a state of the host's choosing, is never left on the step it
+    /// was entered under a least time of `"tick"`, and is left on the next; collapsed,
+    /// only the state now plays; what it keeps is written to a hash as the values before.
+    #[test]
+    fn a_host_starts_in_a_state_and_a_tick_holds_the_entry_step() {
+        let m = machine(
+            r#"{
+            "gamecraft_graph": 1, "id": "tick", "name": "Tick", "start": "idle",
+            "parameters": [{"name": "go", "kind": "bool", "default": false}],
+            "states": [{"id": "idle", "clip": "c"}, {"id": "search", "clip": "c", "min_time_s": "tick"},
+                       {"id": "return", "clip": "c"}],
+            "transitions": [
+                {"from": "idle", "to": "search", "when": [{"param": "go", "op": "==", "value": true}]},
+                {"from": "search", "to": "return"}
+            ]
+        }"#,
+        );
+        let mut instance = Instance::in_state(0);
+        assert_eq!(instance.current(), Some(0));
+        assert_eq!(instance.layers().len(), 1);
+        assert_eq!(instance.layers()[0].since_s, 0.0);
+        let go = params(&m, &[("go", Value::Bool(true))]);
+        let out = instance.step(&m, &Fixed(1.0), &go, 0.1);
+        assert_eq!(out.current(), Some(1), "entered search");
+        assert_eq!(
+            out.layers.len(),
+            2,
+            "the idle still plays under it until collapsed"
+        );
+        instance.collapse();
+        assert_eq!(instance.layers().len(), 1);
+        // The unconditional exit is held on the entry step by the tick, and taken on the next.
+        let stay = params(&m, &[("go", Value::Bool(false))]);
+        let out = instance.step(&m, &Fixed(1.0), &stay, 0.1);
+        assert_eq!(out.current(), Some(2), "the step after the entry");
+        assert_eq!(instance.layers()[0].since_s, 0.1);
+        // The same machine without the tick leaves search on the step it is entered.
+        let mut loose = m.clone();
+        loose.states[1].min_time_s = MinTime::Seconds(0.0);
+        let loose = Machine::from_value(&loose.to_json(), "test").unwrap();
+        let mut instance = Instance::in_state(0);
+        let out = instance.step(&loose, &Fixed(1.0), &go, 0.1);
+        assert_eq!(out.current(), Some(2), "idle → search → return in one step");
+        // A start state of the host's: an instance in `return` stays there.
+        let mut instance = Instance::in_state(2);
+        let out = instance.step(&m, &Fixed(1.0), &go, 0.1);
+        assert_eq!(out.current(), Some(2));
+        // What it keeps is hashed: the state, the clocks, and the values before.
+        let mut a = StateHasher::new();
+        instance.collapse();
+        instance.write_hash(&mut a);
+        let first = a.finish();
+        let _ = instance.step(&m, &Fixed(1.0), &go, 0.1);
+        instance.collapse();
+        let mut b = StateHasher::new();
+        instance.write_hash(&mut b);
+        assert_ne!(first, b.finish(), "the clocks and the step before moved on");
     }
 }

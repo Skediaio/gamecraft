@@ -52,6 +52,8 @@ pub struct Bank {
     step: Option<usize>,
     impact: Option<usize>,
     own_flyby: usize,
+    own_chime: usize,
+    own_echo: usize,
     /// The pack's sound events, by name.
     events: Vec<EventSamples>,
     /// The pack's ambience layers, as its manifest names them: the window plays them by the
@@ -75,6 +77,8 @@ impl Bank {
             step: None,
             impact: None,
             own_flyby: 0,
+            own_chime: 0,
+            own_echo: 0,
             events: Vec::new(),
             ambience: Vec::new(),
             problems: Vec::new(),
@@ -86,6 +90,8 @@ impl Bank {
         bank.own_step = bank.add(synth::step());
         bank.own_impact = bank.add(synth::impact());
         bank.own_flyby = bank.add(synth::flyby());
+        bank.own_chime = bank.add(synth::chime());
+        bank.own_echo = bank.add(synth::echo());
         bank
     }
 
@@ -351,6 +357,17 @@ impl Bank {
     /// A flyby: the window's own, as the first cut names no flyby sample.
     pub fn flyby(&self) -> Arc<Sample> {
         self.get(self.own_flyby)
+    }
+
+    /// A sound a command started at a thing that names no event of the pack: the window's
+    /// own, a hand bell's ring.
+    pub fn chime(&self) -> Arc<Sample> {
+        self.get(self.own_chime)
+    }
+
+    /// The echo of such a sound off a surface: the window's own.
+    pub fn echo(&self) -> Arc<Sample> {
+        self.get(self.own_echo)
     }
 }
 

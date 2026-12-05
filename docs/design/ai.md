@@ -16,6 +16,15 @@ the states are. The code is `gamecraft-sim/src/ai.rs` (knowledge, alertness, str
 settling aim), `gamecraft-sim/src/cover.rs` (the cover query) and `gamecraft-sim/src/teams.rs`
 (what a team does); the behaviour uses them in `behaviour.rs`.
 
+Since 2026-12-04 the state machine itself is data
+([`state-machines.md`](state-machines.md), *A behaviour's graph*): the transitions between
+the seven states are the engine's own graph, a file beside the simulation's code, written to
+the bit as that code always decided; a behaviour's `graph` names another (`ai.set {graph}`),
+whose states name the same seven doings and whose transitions read what the simulation feeds
+each tick, among them `knows` and `stress`. The numbers below decide the feed and how well
+the doing is done, never the choice of doing; the cover, a team's file and the overwatch stay
+the code's, whatever graph runs.
+
 ## The numbers
 
 Fields of the `behaviour` component ([`control-protocol.md`](../control-protocol.md),
@@ -328,15 +337,19 @@ found when the world is taken over, so a tick never walks the world for them.
   mode, route, ranges) stays. The numbers of concealment and of a patrol's alertness
   (`concealment_weight`, `concealed_fire_range_m`, `wary_at`, `alert_at`, `wary_pace`,
   `wary_pause_s`, `wary_s`) are set the same way; `alert_at` below `wary_at` is refused,
-  naming `behaviour.alert_at`. Refused, naming the number, for one outside its range; refused
-  with nothing to set.
+  naming `behaviour.alert_at`. `graph` names the state machine it decides with (a graph of
+  `graph.list` with `behaviour: true`, or `behaviour` for the engine's own): whether it is
+  there and can be run is said when the simulation starts, in its problems. Refused, naming
+  the number, for one outside its range; refused with nothing to set.
 - **`ai.inspect`** shows what a character's behaviour is made of, the times and the aim error
   they make now, and, while playing, its state, its alertness, its stress, what it knows of
   every enemy (with who told it of it, `from`, when it did not see it itself) and the cover
   it chose with its phase, the seconds left, its protection and its concealment; for a
   patrol, `patrol`: its mode, the seconds left of its pause and where the shot it remembers
   was heard (`noise`, null without one). `squad` is the team it is a member of, with its
-  role and rank. A read.
+  role and rank; `graph` is the state machine it decides with: the one it names, the one
+  it runs or would run (`refused` says why not the one it names), and while playing its state,
+  what it was fed and what it found odd. A read.
 - **`query.cover`**: the query above, best first, for a character or a point and threats
   given as points or entities, or left out for the ones the character's behaviour knows of;
   every candidate says `protection` and `concealment`, and a plant's point has `source:
@@ -364,6 +377,11 @@ that remembers nothing writes nothing: a world hashes as it did until a patrol w
 numbers hears a shot, pauses at a corner or leaves its route to search. So `ai-teams`, whose
 two leaders are patrols with the numbers, hashes differently from its first contact on, with
 the same states, moves and outcomes as before.
+
+The graph a behaviour decides with has a mark of its own too (`behaviour::HASH_MARK_GRAPHS`),
+written only while a behaviour runs a pack's graph: where it is in that machine and what it
+was fed. The engine's own graph is not hashed: its state is the doing, which the brain's state
+already says, so every world on it hashes as it did.
 
 ## Proven by
 

@@ -1,0 +1,1132 @@
+{
+  "gamecraft_world": 1,
+  "name": "Hollow Bell",
+  "seed": 8,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 2.0,
+    "size_m": 96.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 1.0,
+    "dark_night": true,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 0.0,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 0.0
+  },
+  "sound": {},
+  "vars": {
+    "found": 0.0,
+    "open": 0.0,
+    "rung": 1.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "escape",
+      "status": "open",
+      "title": "Find the five bronze chimes, ring your bell beside the last one and leave by the north gate"
+    },
+    {
+      "hidden": false,
+      "id": "chime-east",
+      "status": "open",
+      "title": "Ring the chime of the East chamber"
+    },
+    {
+      "hidden": false,
+      "id": "chime-south-east",
+      "status": "open",
+      "title": "Ring the chime of the South-East chamber"
+    },
+    {
+      "hidden": false,
+      "id": "chime-south",
+      "status": "open",
+      "title": "Ring the chime of the South chamber"
+    },
+    {
+      "hidden": false,
+      "id": "chime-south-west",
+      "status": "open",
+      "title": "Ring the chime of the South-West chamber"
+    },
+    {
+      "hidden": false,
+      "id": "chime-west",
+      "status": "open",
+      "title": "Ring the chime of the West chamber"
+    },
+    {
+      "hidden": false,
+      "id": "open-way",
+      "status": "open",
+      "title": "Ring your bell beside the last chime"
+    },
+    {
+      "hidden": false,
+      "id": "reach-exit",
+      "status": "open",
+      "title": "Leave by the north gate"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "tide"
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 0,
+            "track": "cave-dark"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "It is dark. Ring your bell (R) and the cave answers in light. Five chimes hang in the chambers around you."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "start",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              0.35,
+              0.65,
+              1.0
+            ],
+            "echo_max_m": 30,
+            "echo_rays": 48,
+            "entity": "$who",
+            "event": "bell.ring",
+            "height_m": 1.2,
+            "level_db": 95,
+            "reveal_s": 3
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "rung",
+            "value": 0
+          }
+        },
+        {
+          "command": "timer.start",
+          "params": {
+            "id": "ring-again"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "ring",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "rung"
+      },
+      "once": false,
+      "when": {
+        "event": "action",
+        "name": "ring",
+        "on": true,
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "rung",
+            "value": 1
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "ring-again",
+      "once": false,
+      "when": {
+        "event": "timer",
+        "timer": "ring-again"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "The East chamber. Something bronze hums in the dark."
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 12,
+            "echo_rays": 48,
+            "entity": "Chime East",
+            "event": "chime.hum",
+            "level_db": 70,
+            "reveal_s": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "enter-east",
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "East chamber"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "chime-east",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "found"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 14,
+            "echo_rays": 64,
+            "entity": "$target",
+            "event": "chime.ring",
+            "height_m": 0.0,
+            "level_db": 100,
+            "reveal_s": 4
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 3,
+            "track": "cave-found"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 8,
+            "text": "The chime of the East chamber rings: {var:found} of 5 found."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "chime-east",
+      "once": true,
+      "when": {
+        "event": "interact",
+        "target": "Chime East",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "open-way",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "open",
+            "value": 1
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.6,
+              0.2
+            ],
+            "echo_max_m": 30,
+            "echo_rays": 96,
+            "entity": "Gate",
+            "event": "gate.open",
+            "height_m": 2.0,
+            "level_db": 110,
+            "reveal_s": 5
+          }
+        },
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Gate"
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 2,
+            "track": "cave-open"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "open-east",
+      "if": {
+        "all": [
+          {
+            "op": ">=",
+            "value": 5.0,
+            "var": "found"
+          },
+          {
+            "expr": "distance($who, \"Chime East\") < 4.5"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "action",
+        "name": "ring",
+        "on": true,
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "The South-East chamber. Something bronze hums in the dark."
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 12,
+            "echo_rays": 48,
+            "entity": "Chime South-East",
+            "event": "chime.hum",
+            "level_db": 70,
+            "reveal_s": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "enter-south-east",
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "South-East chamber"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "chime-south-east",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "found"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 14,
+            "echo_rays": 64,
+            "entity": "$target",
+            "event": "chime.ring",
+            "height_m": 0.0,
+            "level_db": 100,
+            "reveal_s": 4
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 3,
+            "track": "cave-found"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 8,
+            "text": "The chime of the South-East chamber rings: {var:found} of 5 found."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "chime-south-east",
+      "once": true,
+      "when": {
+        "event": "interact",
+        "target": "Chime South-East",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "open-way",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "open",
+            "value": 1
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.6,
+              0.2
+            ],
+            "echo_max_m": 30,
+            "echo_rays": 96,
+            "entity": "Gate",
+            "event": "gate.open",
+            "height_m": 2.0,
+            "level_db": 110,
+            "reveal_s": 5
+          }
+        },
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Gate"
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 2,
+            "track": "cave-open"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "open-south-east",
+      "if": {
+        "all": [
+          {
+            "op": ">=",
+            "value": 5.0,
+            "var": "found"
+          },
+          {
+            "expr": "distance($who, \"Chime South-East\") < 4.5"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "action",
+        "name": "ring",
+        "on": true,
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "The South chamber. Something bronze hums in the dark."
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 12,
+            "echo_rays": 48,
+            "entity": "Chime South",
+            "event": "chime.hum",
+            "level_db": 70,
+            "reveal_s": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "enter-south",
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "South chamber"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "chime-south",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "found"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 14,
+            "echo_rays": 64,
+            "entity": "$target",
+            "event": "chime.ring",
+            "height_m": 0.0,
+            "level_db": 100,
+            "reveal_s": 4
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 3,
+            "track": "cave-found"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 8,
+            "text": "The chime of the South chamber rings: {var:found} of 5 found."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "chime-south",
+      "once": true,
+      "when": {
+        "event": "interact",
+        "target": "Chime South",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "open-way",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "open",
+            "value": 1
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.6,
+              0.2
+            ],
+            "echo_max_m": 30,
+            "echo_rays": 96,
+            "entity": "Gate",
+            "event": "gate.open",
+            "height_m": 2.0,
+            "level_db": 110,
+            "reveal_s": 5
+          }
+        },
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Gate"
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 2,
+            "track": "cave-open"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "open-south",
+      "if": {
+        "all": [
+          {
+            "op": ">=",
+            "value": 5.0,
+            "var": "found"
+          },
+          {
+            "expr": "distance($who, \"Chime South\") < 4.5"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "action",
+        "name": "ring",
+        "on": true,
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "The South-West chamber. Something bronze hums in the dark."
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 12,
+            "echo_rays": 48,
+            "entity": "Chime South-West",
+            "event": "chime.hum",
+            "level_db": 70,
+            "reveal_s": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "enter-south-west",
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "South-West chamber"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "chime-south-west",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "found"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 14,
+            "echo_rays": 64,
+            "entity": "$target",
+            "event": "chime.ring",
+            "height_m": 0.0,
+            "level_db": 100,
+            "reveal_s": 4
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 3,
+            "track": "cave-found"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 8,
+            "text": "The chime of the South-West chamber rings: {var:found} of 5 found."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "chime-south-west",
+      "once": true,
+      "when": {
+        "event": "interact",
+        "target": "Chime South-West",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "open-way",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "open",
+            "value": 1
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.6,
+              0.2
+            ],
+            "echo_max_m": 30,
+            "echo_rays": 96,
+            "entity": "Gate",
+            "event": "gate.open",
+            "height_m": 2.0,
+            "level_db": 110,
+            "reveal_s": 5
+          }
+        },
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Gate"
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 2,
+            "track": "cave-open"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "open-south-west",
+      "if": {
+        "all": [
+          {
+            "op": ">=",
+            "value": 5.0,
+            "var": "found"
+          },
+          {
+            "expr": "distance($who, \"Chime South-West\") < 4.5"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "action",
+        "name": "ring",
+        "on": true,
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 6,
+            "text": "The West chamber. Something bronze hums in the dark."
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 12,
+            "echo_rays": 48,
+            "entity": "Chime West",
+            "event": "chime.hum",
+            "level_db": 70,
+            "reveal_s": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "enter-west",
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "West chamber"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "chime-west",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "found"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.85,
+              0.4
+            ],
+            "echo_max_m": 14,
+            "echo_rays": 64,
+            "entity": "$target",
+            "event": "chime.ring",
+            "height_m": 0.0,
+            "level_db": 100,
+            "reveal_s": 4
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 3,
+            "track": "cave-found"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 8,
+            "text": "The chime of the West chamber rings: {var:found} of 5 found."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "chime-west",
+      "once": true,
+      "when": {
+        "event": "interact",
+        "target": "Chime West",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "open-way",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "open",
+            "value": 1
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "color": [
+              1.0,
+              0.6,
+              0.2
+            ],
+            "echo_max_m": 30,
+            "echo_rays": 96,
+            "entity": "Gate",
+            "event": "gate.open",
+            "height_m": 2.0,
+            "level_db": 110,
+            "reveal_s": 5
+          }
+        },
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Gate"
+          }
+        },
+        {
+          "command": "music.play",
+          "params": {
+            "fade_s": 2,
+            "track": "cave-open"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 12,
+            "text": "The last chime answers your bell. Far off, stone grinds aside: the north gate is open."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "open-west",
+      "if": {
+        "all": [
+          {
+            "op": ">=",
+            "value": 5.0,
+            "var": "found"
+          },
+          {
+            "expr": "distance($who, \"Chime West\") < 4.5"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "action",
+        "name": "ring",
+        "on": true,
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "reach-exit",
+            "status": "done"
+          }
+        },
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "escape",
+            "status": "done"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 30,
+            "text": "You step out of the cave into the night. Hollow Bell is won."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "escape",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "open"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Way out"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "escape",
+            "status": "failed"
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 30,
+            "text": "The spring tide fills the cave. Hollow Bell is lost."
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "tide",
+      "if": {
+        "objective": "escape",
+        "status": "open"
+      },
+      "once": true,
+      "when": {
+        "event": "timer",
+        "timer": "tide"
+      }
+    }
+  ],
+  "timers": [
+    {
+      "duration_s": 2.0,
+      "id": "ring-again"
+    },
+    {
+      "duration_s": 600.0,
+      "id": "tide"
+    }
+  ],
+  "audio": {
+    "buses": [
+      {
+        "name": "bell",
+        "parent": "effects"
+      },
+      {
+        "name": "ambience",
+        "parent": "music",
+        "volume_db": -4.0
+      }
+    ],
+    "music": [
+      {
+        "files": [
+          "assets/audio/music-cave-dark.wav"
+        ],
+        "id": "cave-dark",
+        "volume_db": -8.0
+      },
+      {
+        "files": [
+          "assets/audio/music-cave-found.wav"
+        ],
+        "id": "cave-found",
+        "volume_db": -8.0
+      },
+      {
+        "files": [
+          "assets/audio/music-cave-open.wav"
+        ],
+        "id": "cave-open",
+        "volume_db": -6.0
+      }
+    ]
+  }
+}

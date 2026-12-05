@@ -222,8 +222,9 @@ use std::sync::Arc;
 use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
-use gamecraft_world::layers::LayerTable;
+use gamecraft_world::layers::{LayerMasks, LayerTable};
 use gamecraft_world::limits::MAX_COORDINATE_M;
+use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
     PartRole, PartStates, WalkStyle, World,
@@ -249,6 +250,7 @@ pub mod combat;
 pub mod cover;
 mod events;
 pub mod falls;
+mod incapacity;
 pub mod index;
 mod kit;
 mod lower;
@@ -279,13 +281,17 @@ pub mod wear;
 pub mod zones;
 
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
-pub use behaviour::{Brain, BrainState};
+pub use behaviour::{
+    Brain, BrainState, DOINGS, Doing, GRAPH_ID as BEHAVIOUR_GRAPH_ID, GraphRun, Graphs,
+    HASH_MARK_GRAPHS,
+};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
+pub use incapacity::{DeathCause, Downed};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
@@ -318,6 +324,49 @@ pub use zones::Limbs;
 /// not a body (its collider moves with it: [`Sim::is_body`]).
 pub fn is_solid(world: &World, entity: &Entity) -> bool {
     colliders::fixed(world, entity).is_some()
+}
+
+/// Whether the collisions of the character `character` pass over the entity `id` of `world`:
+/// whether it is no obstacle to the character's walk, the one rule for the walk itself
+/// ([`Sim::step`]) and for a host that asks on the character's behalf (the ground under its
+/// feet, a held weapon's ray), so the two cannot disagree. Passed over: the character itself,
+/// another character (characters do not collide with each other), anything that is no
+/// collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model
+/// without boxes), a body whose `collision` component and the character's do not let each
+/// other through ([`physics::meet`], by the `layers` of the world), and an entity that is
+/// not in the world. Met: a fixed solid, whatever its layer (the walk's circle stops at it
+/// whatever the capsule's pairs), and a body on a layer they share. `character` not being
+/// in the world passes over everything.
+pub fn collisions_pass_over(
+    world: &World,
+    layers: &LayerTable,
+    character: EntityId,
+    id: EntityId,
+) -> bool {
+    let Some(me) = world.entity(character) else {
+        return true;
+    };
+    let Some(other) = world.entity(id) else {
+        return true;
+    };
+    if other.character().is_some() {
+        return true;
+    }
+    if other.body().is_none() {
+        return !is_solid(world, other);
+    }
+    !physics::meet(
+        groups_of_masks(layers.masks(me.collision())),
+        groups_of_masks(layers.masks(other.collision())),
+    )
+}
+
+/// The collision layers of one collider from the table's masks.
+fn groups_of_masks(masks: LayerMasks) -> Groups {
+    Groups {
+        on: masks.on,
+        with: masks.with,
+    }
 }
 
 /// Simulation ticks per second.
@@ -779,6 +828,9 @@ pub enum SimError {
     NoBody(EntityId),
     /// The entity has no joint in the physics world ([`physics`]).
     NoJoint(EntityId),
+    /// The world has no `sound` settings, so a sound a command starts would not be heard
+    /// ([`Sim::emit_sound`]).
+    NoSound,
 }
 
 impl fmt::Display for SimError {
@@ -829,6 +881,11 @@ impl fmt::Display for SimError {
                 f,
                 "entity {id} has no joint in the physics world; give it a `joint` component \
                  with joint.add"
+            ),
+            Self::NoSound => write!(
+                f,
+                "the world has no sound settings, so nothing is heard by level and a sound a \
+                 command starts would reach no ear; give them with sound.set"
             ),
         }
     }
@@ -1026,6 +1083,16 @@ pub struct Sim {
     loose: parts::LooseWorld,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
+    /// The behaviour machines a pack gave, by id, beside the engine's own
+    /// ([`Sim::set_behaviour_graphs`]): what a behaviour's `graph` may name.
+    graphs: behaviour::Graphs,
+    /// Whether the graphs were handed over ([`Sim::set_behaviour_graphs`]): until then a
+    /// behaviour that names one that is not there is not said (the engine hands them over
+    /// before the first step).
+    graphs_handed: bool,
+    /// Whether what a behaviour names and cannot run was said for a simulation nobody handed
+    /// graphs ([`Sim::step`], once).
+    refusals_said: bool,
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
@@ -1058,6 +1125,11 @@ pub struct Sim {
     /// [`sound::MAX_AUDIBLE_SOUNDS`] of them. Not in the state hash: they follow from what was
     /// started, which a journal replays.
     recent: Vec<SoundSource>,
+    /// The surfaces the echoes of commanded sounds came back from ([`Sim::emit_sound`]), each
+    /// shown until its tick ([`Sim::reveals`]), in the order they were found, at most
+    /// [`sound::MAX_REVEALS`] of them. Not in the state hash: they follow from the sounds,
+    /// which a journal replays.
+    reveals: Vec<sound::Reveal>,
     /// Sounds started since the last tick began: the cap of [`sound::MAX_SOURCES_PER_TICK`].
     started: usize,
     /// Sounds on their way to an ear in a world with `sound` settings, by the tick they reach
@@ -1090,8 +1162,13 @@ pub struct Sim {
     /// The incapacitation a wound's clock counts down to, by character ([`PendingDown`]):
     /// at most one each, the earliest. In the state hash only while there is any.
     pending_downs: BTreeMap<EntityId, PendingDown>,
+    /// The characters down and alive on their clock, and those that died of it, by character
+    /// ([`incapacitation`] docs): made where one with the block goes down, gone when it is
+    /// revived. In the state hash only while there is any.
+    downs: BTreeMap<EntityId, Downed>,
     /// What the bleeding wounds of a character add up to, by character ([`bleed`] docs):
-    /// made by the first wound that bleeds, gone when the character goes down or leaves. In
+    /// made by the first wound that bleeds, gone when the character dies, goes down at once
+    /// or leaves (a character down and alive keeps it: [`incapacitation`]). In
     /// the state hash only while there is any.
     bleeds: BTreeMap<EntityId, Bleeding>,
     /// What the plates that wear took, by character ([`wear`] docs): made by the first hit
@@ -1209,6 +1286,7 @@ fn crack_event(
             round: None,
             speed_mps: None,
             surface: None,
+            sound_event: None,
         },
     ))
 }
@@ -1258,6 +1336,7 @@ fn flyby_event(
             round: None,
             speed_mps: Some(flyby.speed_mps),
             surface: None,
+            sound_event: None,
         },
     ))
 }
@@ -1341,6 +1420,9 @@ impl Sim {
             kit_events: Vec::new(),
             slotted: Vec::new(),
             brains: BTreeMap::new(),
+            graphs: behaviour::Graphs::default(),
+            graphs_handed: false,
+            refusals_said: false,
             teams: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
@@ -1351,6 +1433,7 @@ impl Sim {
             sounds: Vec::new(),
             strides: BTreeMap::new(),
             recent: Vec::new(),
+            reveals: Vec::new(),
             started: 0,
             pending: BTreeMap::new(),
             pending_count: 0,
@@ -1362,6 +1445,7 @@ impl Sim {
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
+            downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
             wear: BTreeMap::new(),
             treatments: BTreeMap::new(),
@@ -2757,6 +2841,55 @@ impl Sim {
         self.index = SpatialIndex::build_with_plants(&self.world, Arc::clone(&self.plants));
     }
 
+    /// Hands over the state machines a project's packs gave, by id (`graph.list`), that a
+    /// behaviour's `graph` may name, and puts every behaviour on the one it names: on the
+    /// state that does what it was doing. A behaviour that names a graph that is not there,
+    /// or that a behaviour cannot decide with (a state naming a doing the engine has not, a
+    /// cycle without conditions), keeps the engine's own; each is said in [`Sim::problems`],
+    /// and all of them together are the error here, for a host that refuses them (the engine
+    /// does not: it says them and the world plays; `docs/design/state-machines.md`, *A
+    /// behaviour's graph*). From then on a behaviour that names one it cannot run is said
+    /// when the running world changes too.
+    pub fn set_behaviour_graphs(
+        &mut self,
+        packs: Vec<(String, Arc<Machine>)>,
+    ) -> Result<(), String> {
+        self.graphs.set(packs);
+        let mut said = Vec::new();
+        for (id, brain) in &mut self.brains {
+            let Some(behaviour) = self.world.entity(*id).and_then(Entity::behaviour) else {
+                continue;
+            };
+            brain.adapt(behaviour, &self.graphs);
+            if let Some(why) = &brain.graph.refused
+                && !said.contains(why)
+            {
+                said.push(why.clone());
+            }
+        }
+        self.graphs_handed = true;
+        self.refusals_said = true;
+        self.say_graphs_refused(&said);
+        if said.is_empty() {
+            Ok(())
+        } else {
+            Err(said.join("; "))
+        }
+    }
+
+    /// Keeps each refusal of a graph as a problem sentence, once each.
+    fn say_graphs_refused(&mut self, said: &[String]) {
+        for why in said {
+            self.problem(why.clone());
+        }
+    }
+
+    /// The machine the behaviour of `id` decides with and where it is in it, `None` for a
+    /// character without a behaviour (`graph.state {graph: "behaviour"}`).
+    pub fn behaviour_graph(&self, id: EntityId) -> Option<&behaviour::GraphRun> {
+        self.brains.get(&id).map(|b| &b.graph)
+    }
+
     /// How many solids the steps have tested so far: a count of the work of character
     /// collision (AGENTS.md rule 18).
     pub fn solid_tests(&self) -> u64 {
@@ -3058,6 +3191,8 @@ impl Sim {
             until_tick: 0,
             round: round.map(str::to_owned),
             surface: None,
+            event: None,
+            own_hears: false,
         })
     }
 
@@ -3109,6 +3244,128 @@ impl Sim {
             self.arrive(arrival, kind);
         }
         Vec::new()
+    }
+
+    /// Starts a sound of `level_db` at 1 m at the entity `source`, between two ticks or in a
+    /// command's own time: a `signal` ([`SoundKind::Signal`]) heard by every ear that its
+    /// level reaches, the entity's own included (a character that rings a bell hears it), and
+    /// named by `event` for the window, as a launcher's `sound_event` names its shot. With
+    /// `echo` the surfaces around it are found ([`sound::reflect`]) and each one's echo is
+    /// heard ([`SoundKind::Echo`]) by every ear it comes back to, arriving by the length of
+    /// its way; the surfaces are shown until `reveal_ticks` after ([`Sim::reveals`]). The
+    /// sound is kept for [`Sim::audible`]. Nothing of it is in the state hash. The answer is
+    /// what the echo found, in the order of its directions. It starts `height_m` over the
+    /// entity's position (a bell is rung at hand height, not at the feet).
+    ///
+    /// `NoEntity` for an entity the running world has not, `NoSound` for a world without
+    /// `sound` settings, `BadInput` for a level that is not 0 to 200, a height that is not 0
+    /// to 100, an echo whose reach is not above 0 or whose count of rays is above
+    /// [`sound::MAX_ECHO_RAYS`], or a position that is not a finite point.
+    pub fn emit_sound(
+        &mut self,
+        source: EntityId,
+        height_m: f64,
+        level_db: f64,
+        event: Option<&str>,
+        echo: Option<sound::Echo>,
+    ) -> Result<Vec<sound::Reflected>, SimError> {
+        let Some(entity) = self.world.entity(source) else {
+            return Err(SimError::NoEntity(source));
+        };
+        if !(height_m.is_finite() && (0.0..=100.0).contains(&height_m)) {
+            return Err(SimError::BadInput(format!(
+                "the sound starts {height_m} over the entity; it must be a number of metres \
+                 from 0 to 100"
+            )));
+        }
+        let at = entity.position;
+        let point = [at[0], at[1] + height_m, at[2]];
+        if !point.iter().all(|c| c.is_finite()) {
+            return Err(SimError::BadInput(format!(
+                "the position of entity {source} is not a finite point"
+            )));
+        }
+        if !(level_db.is_finite() && (0.0..=200.0).contains(&level_db)) {
+            return Err(SimError::BadInput(format!(
+                "the level of the sound is {level_db}; it must be a number of decibels from 0 \
+                 to 200"
+            )));
+        }
+        if let Some(echo) = &echo
+            && (!(echo.max_m.is_finite() && echo.max_m > 0.0) || echo.rays > sound::MAX_ECHO_RAYS)
+        {
+            return Err(SimError::BadInput(format!(
+                "the echo reaches nothing: echo_max_m must be above 0 and echo_rays at most {}",
+                sound::MAX_ECHO_RAYS
+            )));
+        }
+        let Some(settings) = self.world.sound.clone() else {
+            return Err(SimError::NoSound);
+        };
+        let mut started = sound::SoundSource {
+            kind: SoundKind::Signal,
+            source,
+            point,
+            level_db,
+            // Heard from the start of the tick the command runs in, as a shot is.
+            tick: self.tick,
+            start_tick: self.tick,
+            until_tick: 0,
+            round: None,
+            surface: None,
+            event: event.map(str::to_owned),
+            own_hears: true,
+        };
+        started.until_tick = sound::audible_until(level_db, &settings, self.tick);
+        self.recent.push(started.clone());
+        if self.recent.len() > sound::MAX_AUDIBLE_SOUNDS {
+            let oldest = self.recent.len() - sound::MAX_AUDIBLE_SOUNDS;
+            self.recent.drain(..oldest);
+        }
+        let ear = self.ear;
+        for (arrival, kind) in sound::heard(&self.field(), &started, &settings, self.tick, ear) {
+            self.arrive(arrival, kind);
+        }
+        let Some(echo) = echo else {
+            return Ok(Vec::new());
+        };
+        let surfaces = sound::reflect(&self.field(), &started, &settings, &echo);
+        for (arrival, kind) in sound::echo_heard(
+            &self.field(),
+            &started,
+            &settings,
+            &surfaces,
+            self.tick,
+            ear,
+        ) {
+            self.arrive(arrival, kind);
+        }
+        let tick = self.tick;
+        self.reveals
+            .extend(surfaces.iter().map(|found| sound::Reveal {
+                point: found.point,
+                normal: found.normal,
+                entity: found.entity,
+                born_tick: tick,
+                until_tick: tick.saturating_add(echo.reveal_ticks),
+                level_db: found.level_db,
+                color: echo.color,
+            }));
+        let over = self.reveals.len().saturating_sub(sound::MAX_REVEALS);
+        if over > 0 {
+            self.reveals.drain(..over);
+        }
+        Ok(surfaces)
+    }
+
+    /// The surfaces the echoes of sounds showed that are still shown at the current tick, in
+    /// the order they were found ([`Sim::emit_sound`]): what a picture lights as lights that
+    /// fade, each by [`sound::Reveal::share`]. Not in the state hash.
+    pub fn reveals(&self) -> impl Iterator<Item = sound::Reveal> + '_ {
+        self.reveals
+            .iter()
+            .filter(|r| r.until_tick > self.tick)
+            .copied()
     }
 
     /// Puts a `heard` event on its way to the ear that hears it, to be given out in the tick
@@ -3192,10 +3449,14 @@ impl Sim {
             && self.brains.contains_key(who)
             && self.sounds.len() < MAX_PENDING_EVENTS
             && match kind {
-                // An impact, a crack and a flyby are the shot's consequence: the blast was
-                // heard or was not.
-                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby) => false,
+                // An impact, a crack, a flyby and an echo are a sound's consequence: what
+                // started it was heard or was not. A sound a command started is a thing's
+                // own: the character it came from does not go looking for it.
+                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby | SoundKind::Echo) => {
+                    false
+                }
                 Some(SoundKind::Footstep) => !self.same_team(*who, *target),
+                Some(SoundKind::Signal) => *who != *target,
                 _ => true,
             }
         {
@@ -3300,6 +3561,10 @@ impl Sim {
                     .acting_slot(id)
                     .and_then(|keeping| self.magazine_kept(id, keeping))
                     .map_or(0, |m| m.shots),
+                rounds_left: self
+                    .acting_slot(id)
+                    .and_then(|keeping| self.magazine_kept(id, keeping))
+                    .map_or(0, |m| m.left),
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,
@@ -3326,6 +3591,9 @@ impl Sim {
         self.climb_asks.clear();
         for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
+            for said in &decision.problems {
+                self.problem(format!("the behaviour of entity {id} found {said}"));
+            }
             let input = decision.input;
             let finite = [input.forward, input.right, input.yaw_deg, input.pitch_deg]
                 .iter()
@@ -3682,6 +3950,7 @@ impl Sim {
                 &mut self.pending_downs,
                 &mut self.bleeds,
                 &mut self.wear,
+                &mut self.downs,
                 &cast,
                 &mut tests,
                 tick,
@@ -3832,6 +4101,17 @@ impl Sim {
     /// Advances `ticks` fixed steps (at most [`MAX_STEP_TICKS`]). Never fails and never writes
     /// a non-finite number into the world.
     pub fn step(&mut self, ticks: u32) {
+        if !self.refusals_said {
+            // A simulation nobody handed graphs (the engine does, before the first step): a
+            // behaviour naming a graph that is not there is said once, here.
+            self.refusals_said = true;
+            let refused: Vec<String> = self
+                .brains
+                .values()
+                .filter_map(|b| b.graph.refused.clone())
+                .collect();
+            self.say_graphs_refused(&refused);
+        }
         let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
             // The tick being stepped. A clock that counts to it downs its character first,
@@ -3840,6 +4120,8 @@ impl Sim {
             // The transfers that land in this tick land first, before anyone fires or moves.
             let transfers = self.finish_transfers(stepping);
             let mut downs = self.expire_pending(stepping);
+            // Then the characters down and alive whose clock ran out die.
+            downs.extend(self.expire_downs(stepping));
             // The actions that turn on in this tick are this tick's.
             self.went_on.clear();
             // What went down since, by a clock just now or by a command, treats nobody and
@@ -4213,6 +4495,14 @@ impl Sim {
             self.flush_arrivals();
             // What reached every ear that could hear it, and a second passed, is not listed.
             self.recent.retain(|s| s.until_tick > self.tick);
+            // A surface an echo showed is shown no longer once its tick passed.
+            if self
+                .reveals
+                .first()
+                .is_some_and(|r| r.until_tick <= self.tick)
+            {
+                self.reveals.retain(|r| r.until_tick > self.tick);
+            }
         }
     }
 
@@ -4277,6 +4567,8 @@ impl Sim {
                 until_tick: 0,
                 round: None,
                 surface,
+                event: None,
+                own_hears: false,
             });
         }
         out
@@ -4313,6 +4605,8 @@ impl Sim {
                     until_tick: 0,
                     round: None,
                     surface: None,
+                    event: None,
+                    own_hears: false,
                 }),
                 _ => None,
             };
@@ -4561,8 +4855,7 @@ impl Sim {
             health.is_down()
         };
         if down {
-            self.pending_downs.remove(&id);
-            self.bleeds.remove(&id);
+            self.goes_down(id, id, None, self.tick.saturating_add(1));
             events.push(EventKind::Down {
                 who: id,
                 target: id,
@@ -4595,25 +4888,29 @@ impl Sim {
             let Some(pending) = self.pending_downs.remove(&id) else {
                 continue;
             };
-            let bleeding = self.bleeds.remove(&id);
+            let top = self
+                .bleeds
+                .get(&id)
+                .and_then(Bleeding::top)
+                .map(|z| (z.name.clone(), z.shooter));
             let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
                 continue;
             };
             if health.is_down() {
+                self.bleeds.remove(&id);
                 continue;
             }
             health.current = 0.0;
             // A bleeding downs the character with the zone that bled most by now and whose
             // round opened it; what the slot says stands when the record is gone.
-            let (zone, shooter, cause) =
-                match (pending.cause, bleeding.as_ref().and_then(Bleeding::top)) {
-                    (Cause::Bleed, Some(top)) => (
-                        top.name.clone(),
-                        top.shooter.unwrap_or(pending.shooter),
-                        Some(Cause::Bleed),
-                    ),
-                    _ => (pending.zone, pending.shooter, None),
-                };
+            let (zone, shooter, cause) = match (pending.cause, top) {
+                (Cause::Bleed, Some((name, shooter))) => {
+                    (name, shooter.unwrap_or(pending.shooter), Some(Cause::Bleed))
+                }
+                _ => (pending.zone, pending.shooter, None),
+            };
+            // Down: alive on its clock with the block (its bleeding is kept), else as before.
+            self.goes_down(id, shooter, Some(zone.clone()), tick);
             events.push(EventKind::Down {
                 who: shooter,
                 target: id,
@@ -4627,18 +4924,28 @@ impl Sim {
 
     /// One tick of bleeding for every character that bleeds ([`bleed`] docs): the whole and
     /// each zone lose a tick's worth at their rates. A character that is down or gone since
-    /// (a command between two ticks) loses its record first: nothing bleeds on after a down.
-    /// Nothing is done while nobody bleeds.
+    /// (a command between two ticks) loses its record first: nothing bleeds on after a down,
+    /// but for one that is down and alive: its wounds are still open
+    /// ([`incapacitation`]). Nothing is done while nobody bleeds.
     fn bleed_a_tick(&mut self) {
         if self.bleeds.is_empty() {
             return;
         }
-        self.bleeds.retain(|id, _| {
-            self.world
-                .entity(*id)
-                .and_then(Entity::health)
-                .is_some_and(|h| !h.is_down())
-        });
+        // One that is down and alive goes on bleeding (its loss grows, to be dressed or healed
+        // back); one that died bleeds no more, and one that went down at once lost its record.
+        let open: Vec<EntityId> = self
+            .bleeds
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.world
+                    .entity(*id)
+                    .and_then(Entity::health)
+                    .is_some_and(|h| !h.is_down())
+                    || self.down_alive(*id)
+            })
+            .collect();
+        self.bleeds.retain(|id, _| open.contains(id));
         for bleeding in self.bleeds.values_mut() {
             bleeding.tick();
         }
@@ -5096,6 +5403,7 @@ impl Sim {
                         &self.world,
                         entity,
                         kept,
+                        &self.graphs,
                     );
                 }
                 self.solids.renew(&world, &ids);
@@ -5160,6 +5468,7 @@ impl Sim {
                             &self.world,
                             entity,
                             kept,
+                            &self.graphs,
                         );
                     }
                 }
@@ -5175,6 +5484,17 @@ impl Sim {
             None => &running,
         };
         self.taken_over.retain(|id| self.brains.contains_key(id));
+        // A behaviour that names a graph that is not there or cannot be run keeps the engine's
+        // own, and says so once: with the graphs as they were handed over (before that, the
+        // engine still has to say which there are).
+        if self.graphs_handed {
+            let refused: Vec<String> = self
+                .brains
+                .values()
+                .filter_map(|b| b.graph.refused.clone())
+                .collect();
+            self.say_graphs_refused(&refused);
+        }
         self.sounds.retain(|(id, _)| self.brains.contains_key(id));
         // How far characters have gone towards their next step is for a world that hears
         // steps, and for the characters it still has.
@@ -5215,11 +5535,22 @@ impl Sim {
         self.pending_downs.retain(|id, _| {
             self.bodies.contains_key(id) && !world.entity(*id).is_some_and(Entity::is_down)
         });
+        // A character down and alive keeps its clock over a take-over, one shown up again
+        // loses it and one shown down with the block on and no clock gets one from here.
+        self.sync_downs(&world);
         // The same for what a character bleeds: it goes with the character, and with a
-        // character the new world shows as down already.
-        self.bleeds.retain(|id, _| {
-            self.bodies.contains_key(id) && !world.entity(*id).is_some_and(Entity::is_down)
-        });
+        // character the new world shows as down already, but for one that is down and alive:
+        // its wounds are still open.
+        let open: Vec<EntityId> = self
+            .bleeds
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.bodies.contains_key(id)
+                    && (world.entity(*id).is_some_and(|e| !e.is_down()) || self.down_alive(*id))
+            })
+            .collect();
+        self.bleeds.retain(|id, _| open.contains(id));
         // A route of corners belongs to the route it was planned for ([`walk`]): the engine
         // plans again for a route that changed. The walk is kept while its character still
         // patrols that route, and goes with the character, its behaviour or the route.
@@ -6231,6 +6562,7 @@ impl Sim {
         self.hash_fractures(&mut hasher);
         self.hash_splints(&mut hasher);
         self.hash_pending_downs(&mut hasher);
+        self.hash_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);
@@ -7203,6 +7535,22 @@ impl Sim {
                 p.write_hash(hasher);
             }
         }
+        // Where the behaviours on a pack's graph are in it, under their own mark and only
+        // where any is: the state of one on the engine's own is the doing, which the brain's
+        // state already says above, so a world without a pack's graph hashes as it did.
+        let packed: Vec<(EntityId, &behaviour::GraphRun)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, b)| (!b.graph.own).then_some((*id, &b.graph)))
+            .collect();
+        if !packed.is_empty() {
+            hasher.write_u64(behaviour::HASH_MARK_GRAPHS);
+            hasher.write_u64(packed.len() as u64);
+            for (id, run) in packed {
+                hasher.write_u64(id.0);
+                run.instance.write_hash(hasher);
+            }
+        }
     }
 }
 
@@ -7227,6 +7575,7 @@ fn gather(
     old: &World,
     entity: &Entity,
     kept: (Option<Body>, Option<Input>, Option<Magazine>, Option<Brain>),
+    graphs: &behaviour::Graphs,
 ) {
     let (body, input, magazine, brain) = kept;
     if entity.character().is_some() {
@@ -7261,7 +7610,7 @@ fn gather(
         magazines.insert(entity.id, magazine);
     }
     if let (Some(behaviour), Some(_)) = (entity.behaviour(), entity.character()) {
-        let mut brain = brain.unwrap_or_else(|| Brain::new(entity, behaviour));
+        let mut brain = brain.unwrap_or_else(|| Brain::new(entity, behaviour, graphs));
         let old_route = old
             .entity(entity.id)
             .and_then(Entity::behaviour)
@@ -7270,7 +7619,7 @@ fn gather(
             // A new route starts at its first point.
             brain.waypoint = 0;
         }
-        brain.adapt(behaviour);
+        brain.adapt(behaviour, graphs);
         brains.insert(entity.id, brain);
     }
 }
@@ -7475,11 +7824,10 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     }
 }
 
-/// Whether the sorted list of ids holds `id`.
-/// The bodies a character's walk takes no notice of, by the collision layers: those whose
-/// `collision` component and the character's do not let each other through. They are no
-/// obstacles for its circle: it neither stops at them nor pushes them, and the physics gives
-/// its capsule no pair with them either. Only bodies that are among the solids; in id order.
+/// The bodies a character's walk takes no notice of, by the collision layers
+/// ([`collisions_pass_over`]): the rigid bodies it passes over. They are no obstacles for
+/// its circle: it neither stops at them nor pushes them, and the physics gives its capsule
+/// no pair with them either. Only bodies that are among the solids; in id order.
 fn walked_through(
     world: &World,
     layers: &LayerTable,
@@ -7487,33 +7835,21 @@ fn walked_through(
     solids: &solid::Solids,
     character: EntityId,
 ) -> Vec<EntityId> {
-    let Some(entity) = world.entity(character) else {
+    if world.entity(character).is_none() {
         return Vec::new();
-    };
-    let mine = layers.masks(entity.collision());
-    let mine = Groups {
-        on: mine.on,
-        with: mine.with,
-    };
+    }
     rigids
         .iter()
         .copied()
         .filter(|id| {
             solids.moving(*id).is_some()
-                && world.entity(*id).is_some_and(|body| {
-                    let its = layers.masks(body.collision());
-                    !physics::meet(
-                        mine,
-                        Groups {
-                            on: its.on,
-                            with: its.with,
-                        },
-                    )
-                })
+                && world.entity(*id).is_some()
+                && collisions_pass_over(world, layers, character, *id)
         })
         .collect()
 }
 
+/// Whether the sorted list of ids holds `id`.
 fn sorted_has(list: &[EntityId], id: EntityId) -> bool {
     list.binary_search(&id).is_ok()
 }

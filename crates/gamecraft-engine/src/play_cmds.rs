@@ -63,9 +63,15 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...], splinted?: \
      [limb, ...]} (only while any is below 1), \
      down_at_tick?: number (the tick a wound's clock will down the character in; only while \
-     one runs: `design/ballistics.md`, *Bodies*), blood_lost_ml?: number, bleed_ml_per_min?: \
+     one runs: `design/ballistics.md`, *Bodies*), down_since_tick?: number, downed_by?: id, \
+     down_dies_in_s?: number | null, died?: {tick, cause: \"clock\" | \"damage\"} (only while its \
+     `health` has an `incapacitation` block that is on and it went down: since when it is down, \
+     who downed it, how long it has before it dies (null while it is stabilised, nothing of its \
+     wounds bleeding) and, once it died, when and of what: `design/ballistics.md`, *Down, revive \
+     and die*), blood_lost_ml?: number, bleed_ml_per_min?: \
      number (what its bleeding wounds cost so far and how fast it bleeds; from its first \
-     bleeding wound or tourniquet until it is down: `design/ballistics.md`, *Bleeding*), \
+     bleeding wound or tourniquet until it dies: a character down and alive goes on bleeding: \
+     `design/ballistics.md`, *Bleeding*), \
      wounds?: [{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}] (its bleeding \
      wounds, each with how fast it bleeds now and whether a tourniquet or a dressing is on it \
      and whether its limb is splinted: `splinted` only while it is), \
@@ -104,7 +110,7 @@ const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a tr
     character applies, itself allowed (self-aid), to the zone `zone` of `target`'s body (a heal \
     takes no zone: it is for the whole body). One of two forms. `item` names a treatment item the \
     character carries (its prefab's id or its name, in a slot of a container it carries): its \
-    `treatment` component says the kind (`tourniquet`, `dressing`, `splint`, `heal`), the zones it \
+    `treatment` component says the kind (`tourniquet`, `dressing`, `splint`, `heal`, `revive`), the zones it \
     goes on, how long the application takes and its effect, and one unit of it is used up when it \
     is done. Or `kind` is \"tourniquet\" with `duration_s` (0 to 600), the game's seconds: a \
     tourniquet has no numbers but the time (as built on 2026-12-01); any other kind by name is \
@@ -114,12 +120,17 @@ const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a tr
     taken off lets its wounds bleed again, less what a dressing stops; a dressing stops a share of \
     what the zone bleeds then (junctional and truncal zones too); a splint raises the limb's \
     function to a share, a broken bone included; a heal restores health and blood from the next \
-    tick on, up to its cap. The treater stands still within reach of the target the whole time: \
+    tick on, up to its cap, and on a character that is down and alive gives blood only and buys \
+    its clock again; a revive, by an item, stands a character that is down and alive up with a \
+    share of its max health (the item's `revive_health`, or the share its own `health` names), \
+    and ends its down with a `revived` event. The treater stands still within reach of the target the whole time: \
     an input that moves, jumps, vaults or fires, a hit or a fall on it, or a target out of reach \
     interrupts it (a `treatment_interrupted` event with the reason; the progress is lost). One \
     application per character at a time: a new `treat` of the same character replaces it (a \
-    `treatment_dropped` event, reason \"replaced\"); if the treater or the target goes down or \
-    leaves, it is dropped (\"down\", \"removed\"). A `treating` event says when it started and a \
+    `treatment_dropped` event, reason \"replaced\"); if the treater goes down, or the target goes \
+    down (a character down and alive keeps its treatment) or leaves, it is dropped (\"down\", \
+    \"removed\"), and as \"dead\" when the target dies while it is down and alive. A \
+    `treating` event says when it started and a \
     `treated` event when it is done, with the tick the character will still go down at (null when \
     nothing will). Refused, naming the field: both forms at once, neither, a kind that is not, a \
     kind but a tourniquet without an item, an item the character does not carry or that is no \
@@ -306,8 +317,28 @@ fn characters(sim: &Sim) -> Vec<Value> {
                     json!({"by": down.by, "raising_s": down.raising_s, "raise_s": down.raise_s}),
                 );
             }
+            // Only while its `health` has an `incapacitation` block that is on and it went
+            // down: since when, who downed it, how long it has (null: stabilised), and when
+            // and of what it died.
+            if let Some(downed) = sim.downed(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert("down_since_tick".to_owned(), json!(downed.since_tick));
+                fields.insert("downed_by".to_owned(), json!(downed.who));
+                if let Some((tick, cause)) = downed.death {
+                    fields.insert(
+                        "died".to_owned(),
+                        json!({"tick": tick, "cause": cause.name()}),
+                    );
+                } else {
+                    fields.insert(
+                        "down_dies_in_s".to_owned(),
+                        json!(downed.dies_in_s(sim.tick())),
+                    );
+                }
+            }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
-            // its first tourniquet until it is down. The loss is counted to the end of the
+            // its first tourniquet until it dies. The loss is counted to the end of the
             // last tick; the rate is 0 under tourniquets.
             if let Some(blood) = sim.bleeding(id)
                 && let Value::Object(fields) = &mut listed
@@ -502,12 +533,16 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     }
     needs_ground(session.document(), "a simulation can start")?;
     let world = session.document().clone();
-    let sim = Sim::with_plants(
+    let graphs = session.graphs.behaviour_graphs();
+    let mut sim = Sim::with_plants(
         world.clone(),
         session.document_ground_shared(),
         session.plant_species(),
     )
     .map_err(failed)?;
+    // The graphs the packs gave: a behaviour that names one it cannot run keeps the engine's
+    // own, said in the problems of this answer.
+    let _ = sim.set_behaviour_graphs(graphs);
     let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
     let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
     session.start_live(sim, world);

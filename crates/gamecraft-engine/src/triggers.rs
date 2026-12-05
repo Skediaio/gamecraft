@@ -6,7 +6,8 @@
 //! session hands every event, in order, to [`happen`]: each enabled trigger of the running
 //! world that waits for it, whose references match and whose condition holds, runs its
 //! commands in order as one all-or-nothing transaction on the running world: world commands,
-//! `message.show`, and `timer.start` and `timer.stop`. A trigger with
+//! `message.show`, `timer.start` and `timer.stop`, the music and a sound a command starts
+//! (`sound.emit`). A trigger with
 //! `once` is disabled when it has run successfully. Variables changed by a trigger's commands
 //! are `var` events run in the same pass, depth first, at most [`MAX_TRIGGER_DEPTH`] deep.
 //! A failing trigger leaves the world as it was before it and is reported, never fatal.
@@ -50,12 +51,13 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// The commands a trigger may run besides world commands: a message, starting or stopping
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
 /// alarm music, AGENTS.md rule 6).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 5] = [
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 6] = [
     "message.show",
     "timer.start",
     "timer.stop",
     "music.play",
     "music.stop",
+    "sound.emit",
 ];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
@@ -233,6 +235,10 @@ pub(crate) struct PlayLog {
 
 /// Something triggers wait for.
 #[derive(Clone, Debug, PartialEq)]
+// `EventKind` is one wide value by design: it is handed on by value, never queued, and its
+// `heard` event carries all a listener is told. That it is far wider than the others is no
+// reason to box every event a trigger sees.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Happening {
     /// An event of the simulation.
     Sim(EventKind),
@@ -275,6 +281,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
+            | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
+            | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
@@ -664,7 +672,7 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             Some(_) => {
                 return Err(format!(
                     "step {}: a script cannot run `{command}`; use a world command, message.show, \
-                     timer.start, timer.stop, music.play or music.stop",
+                     timer.start, timer.stop, music.play, music.stop or sound.emit",
                     index + 1
                 ));
             }
@@ -833,6 +841,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Hit { who, target }
         | When::Down { who, target }
+        | When::Died { who, target }
+        | When::Revived { who, target }
         | When::Heard { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }

@@ -1,5 +1,6 @@
 //! The state machines as data: `graph.list`, `graph.get` and `graph.check`, with the engine's
-//! own locomotion graph and a pack's beside it (`docs/design/state-machines.md`).
+//! own locomotion and behaviour graphs and a pack's beside them
+//! (`docs/design/state-machines.md`).
 
 #![allow(
     clippy::unwrap_used,
@@ -13,6 +14,7 @@ use crate::common;
 use common::refuse;
 use gamecraft_engine::Session;
 use gamecraft_project::graphs::{GraphOf, builtin_locomotion, builtin_locomotion_text};
+use gamecraft_sim::behaviour::{self, builtin_graph_text};
 use gamecraft_world::{World, statemachine::Machine};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -52,20 +54,28 @@ fn limp() -> GraphOf {
     }
 }
 
-/// A bare session has the engine's own locomotion graph and no other; a pack's graph handed
-/// over is listed after it with its pack, and the list counts what the document holds.
+/// A bare session has the engine's own locomotion and behaviour graphs and no other; a
+/// pack's graph handed over is listed before them with its pack, and the list counts what
+/// the document holds and says whether a behaviour may name it.
 #[test]
 fn the_graphs_there_are_are_listed() {
     let mut s = Session::new(World::new("Empty", 1));
     let listed = s.run("graph.list", &json!({})).unwrap();
     let graphs = listed["graphs"].as_array().unwrap();
-    assert_eq!(graphs.len(), 1, "{listed}");
+    assert_eq!(graphs.len(), 2, "{listed}");
     assert_eq!(graphs[0]["id"], "locomotion");
     assert_eq!(graphs[0]["pack"], Value::Null);
     assert_eq!(graphs[0]["states"], 11);
     assert_eq!(graphs[0]["transitions"], 13);
     assert_eq!(graphs[0]["parameters"], 6);
+    assert_eq!(graphs[0]["behaviour"], false, "clips are not doings");
     assert!(graphs[0]["summary"].as_str().is_some_and(|t| !t.is_empty()));
+    assert_eq!(graphs[1]["id"], "behaviour");
+    assert_eq!(graphs[1]["pack"], Value::Null);
+    assert_eq!(graphs[1]["states"], 7);
+    assert_eq!(graphs[1]["transitions"], 14);
+    assert_eq!(graphs[1]["parameters"], 16);
+    assert_eq!(graphs[1]["behaviour"], true);
 
     s.set_graphs(vec![limp()]);
     let listed = s.run("graph.list", &json!({})).unwrap();
@@ -75,10 +85,44 @@ fn the_graphs_there_are_are_listed() {
             .iter()
             .map(|g| (g["id"].as_str().unwrap(), g["pack"].as_str()))
             .collect::<Vec<_>>(),
-        [("limp", Some("game")), ("locomotion", None)]
+        [
+            ("limp", Some("game")),
+            ("locomotion", None),
+            ("behaviour", None)
+        ]
     );
     assert_eq!(graphs[0]["states"], 3);
     assert_eq!(graphs[0]["name"], "Limp");
+    assert_eq!(graphs[0]["behaviour"], false);
+
+    // A pack's copy of the engine's own behaviour graph with a state naming no doing.
+    let mut doc: Value = serde_json::from_str(builtin_graph_text()).unwrap();
+    doc["states"][0]["clip"] = json!("stand");
+    s.set_graphs(vec![GraphOf {
+        id: "limping".to_string(),
+        pack: Some("game".to_string()),
+        machine: Arc::new(Machine::from_value(&doc, "graphs/limping.json").unwrap()),
+    }]);
+    let listed = s.run("graph.list", &json!({})).unwrap();
+    assert_eq!(listed["graphs"][0]["id"], "limping");
+    assert_eq!(listed["graphs"][0]["behaviour"], false);
+}
+
+/// The engine's own behaviour graph is there to be copied into a pack: its document is the
+/// file beside the simulation's module, to the text, and it is valid.
+#[test]
+fn the_engines_own_behaviour_graph_is_its_file() {
+    let mut s = Session::new(World::new("Empty", 1));
+    let got = s.run("graph.get", &json!({"id": "behaviour"})).unwrap();
+    assert_eq!(got["id"], "behaviour");
+    assert_eq!(got["pack"], Value::Null);
+    let file = Machine::parse(builtin_graph_text(), "file").unwrap();
+    assert_eq!(got["machine"], file.to_json());
+    assert_eq!(*behaviour::builtin_graph(), file);
+    assert_eq!(file.id, behaviour::GRAPH_ID);
+    behaviour::check_graph(&file).unwrap();
+    let out = s.run("graph.check", &json!({"id": "behaviour"})).unwrap();
+    assert_eq!(out, json!({"valid": true, "errors": [], "warnings": []}));
 }
 
 /// A graph comes as its document, in a stable order: what a pack writes. The engine's own is
@@ -139,7 +183,7 @@ fn an_unknown_graph_is_refused() {
         &mut s,
         "graph.get",
         json!({"id": "limp"}),
-        &["`limp`", "the graphs are locomotion"],
+        &["`limp`", "the graphs are locomotion, behaviour"],
     );
     refuse(&mut s, "graph.get", json!({"id": 5}), &["`id`"]);
     refuse(
@@ -153,7 +197,7 @@ fn an_unknown_graph_is_refused() {
         &mut s,
         "graph.check",
         json!({"id": "limp"}),
-        &["`limp`", "the graphs are locomotion"],
+        &["`limp`", "the graphs are locomotion, behaviour"],
     );
 }
 

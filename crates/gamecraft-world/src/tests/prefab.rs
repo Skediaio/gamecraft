@@ -291,6 +291,7 @@ fn changing_a_prefab_changes_its_instances_but_keeps_their_overrides() {
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         }),
         Component::Tags(Tags {
             tags: vec!["team:blue".into()],

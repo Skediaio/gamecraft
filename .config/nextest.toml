@@ -14,6 +14,7 @@ binary_id(=gamecraft-render::clips) |
 binary_id(=gamecraft-render::colliders) |
 binary_id(=gamecraft-render::decals) |
 binary_id(=gamecraft-render::depth) |
+binary_id(=gamecraft-render::echo) |
 binary_id(=gamecraft-render::emissive) |
 binary_id(=gamecraft-render::far_cache) |
 binary_id(=gamecraft-render::far_cells) |
