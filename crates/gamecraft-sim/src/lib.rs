@@ -61,9 +61,11 @@
 //! `bleed_ml_per_min` opens a wound, every tick costs blood at the rates of the wounds added
 //! up, and when the loss reaches `bleed_down_share` of the character's blood it is down from
 //! that tick on, `delayed` and `cause: bleed`, unless it went down earlier. A character can
-//! treat a wound as an input ([`treat`] docs): a tourniquet on a limb's zone, applied over the
-//! ticks a game says it takes, stops that zone's bleeding from the tick it is done, with
-//! `treating`, `treated` and `treatment_dropped` events.
+//! treat a wound as an input ([`treat`] docs): a tourniquet, a dressing, a splint or a heal,
+//! an item's data or a tourniquet's seconds, applied over whole ticks by a treater that
+//! stands still within reach, changes the body from the tick it is done (a heal restores from
+//! the next tick on), with `treating`, `treated`, `treatment_interrupted` and
+//! `treatment_dropped` events.
 //!
 //! In a world with `sound` settings every sound is heard by level at the ear ([`sound`]), and
 //! when it reaches it: a sound's `heard` events are given out in the tick the sound arrives,
@@ -293,7 +295,7 @@ pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
-pub use treat::{DropReason, MAX_TREAT_S, Treat, TreatKind, Treating};
+pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
@@ -392,6 +394,9 @@ const HASH_MARK_PENDING_DOWN: u64 = 0xDA7A_CC10_5C0C_DA7A;
 const HASH_MARK_BLEED: u64 = 0xB1EE_D5B1_EED5_B1EE;
 /// Marks the tourniquets and the treatments in progress in the state hash.
 const HASH_MARK_TREAT: u64 = 0x70EA_770E_A77E_47EA;
+/// Marks the dressings on wounds and the splints on limbs in the state hash (only while any
+/// is, so every world without them hashes as it did).
+const HASH_MARK_DRESSED: u64 = 0xD8E5_5ED0_5B17_5B17;
 /// Marks the actions a pack declares that are on for a character in the state hash (only
 /// while any is, so every world without them hashes as it did).
 const HASH_MARK_ACTIONS: u64 = 0xAC70_1A5A_C70A_1C75;
@@ -604,6 +609,25 @@ pub struct Input {
 /// Whether a flag is off: only an on flag is written.
 fn is_off(set: &bool) -> bool {
     !*set
+}
+
+/// The characters a round hit, a round went through or a fall hurt in this tick, from the
+/// events of it: who treats is interrupted by it ([`treat`] docs).
+fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
+    hits.iter().chain(falls).fold(Vec::new(), |mut hurt, kind| {
+        let id = match kind {
+            EventKind::Hit {
+                target: Some(id), ..
+            }
+            | EventKind::Fall { who: id, .. } => Some(*id),
+            EventKind::Penetrate { target: id, .. } => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|id| !hurt.contains(id)) {
+            hurt.push(id);
+        }
+        hurt
+    })
 }
 
 impl Default for Input {
@@ -3659,7 +3683,7 @@ impl Sim {
             self.went_on.clear();
             // What went down since, by a clock just now or by a command, treats nobody and
             // is not treated; then what is done at the start of this tick is applied.
-            let mut treatments = self.drop_broken_treatments();
+            let mut treatments = self.drop_broken_treatments(stepping);
             treatments.extend(self.finish_treatments(stepping));
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
@@ -3966,6 +3990,9 @@ impl Sim {
             let actions = self.sync_actions();
             let shots = self.shoot();
             let hits = self.fly();
+            // Who a round hit or a fall hurt in this tick, before the events go their way:
+            // it interrupts whoever treats among them.
+            let hurt = hurt_of(&hits, &falls);
             let cracks = std::mem::take(&mut self.cracks);
             self.tick = self.tick.saturating_add(1);
             // The parts thrown in this tick fall from now on.
@@ -4011,8 +4038,12 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             // What a round or a landing of this tick did to who treats or is treated: said
-            // after their `down`.
-            for kind in self.drop_broken_treatments() {
+            // after their `down`. Then what those and the ticks' inputs ended: a treater
+            // that was hit or hurt, that moved or fired, or a target out of its reach.
+            for kind in self.drop_broken_treatments(tick) {
+                self.push_event(tick, kind);
+            }
+            for kind in self.interrupt_treatments(tick, &hurt) {
                 self.push_event(tick, kind);
             }
             self.feel(&cracks);
@@ -5016,7 +5047,7 @@ impl Sim {
         self.takeover_reads = read;
         // What the change did to who treats or is treated (a character removed, one shown
         // down) is said now, between the ticks, as the tick that just ended.
-        for kind in self.drop_broken_treatments() {
+        for kind in self.drop_broken_treatments(self.tick.saturating_add(1)) {
             self.push_event(self.tick, kind);
         }
         self.sync_wear();
@@ -5820,6 +5851,7 @@ impl Sim {
         self.hash_kits(&mut hasher);
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
+        self.hash_splints(&mut hasher);
         self.hash_pending_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
         self.hash_treatments(&mut hasher);
@@ -5954,9 +5986,34 @@ impl Sim {
             hasher.write_u64(bleeding.zones.len() as u64);
             for zone in &bleeding.zones {
                 hasher.write_str(&zone.name);
-                hasher.write_u64(zone.rate_ul_per_min);
+                hasher.write_u64(zone.rate_ul_per_min());
                 hasher.write_u64(zone.credit);
                 hasher.write_u64(zone.shooter.map_or(0, |s| s.0));
+            }
+        }
+    }
+
+    /// The limbs a splint is on, of every character with one, in id order, written only when
+    /// there are any: the splint decides what a broken leg carries and what the function
+    /// means, which the function alone would not say.
+    fn hash_splints(&self, hasher: &mut StateHasher) {
+        let splinted: Vec<(EntityId, [bool; 4])> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                let flags = body.limbs.splint_flags();
+                flags.iter().any(|f| *f).then_some((*id, flags))
+            })
+            .collect();
+        if splinted.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_DRESSED);
+        hasher.write_u64(splinted.len() as u64);
+        for (id, flags) in splinted {
+            hasher.write_u64(id.0);
+            for flag in flags {
+                hasher.write_bool(flag);
             }
         }
     }
@@ -5965,7 +6022,11 @@ impl Sim {
     /// kind, the tick it started and the tick it will be done), then the zones a tourniquet
     /// is on, per character in id order, written only when there is any of either, so a world
     /// where nobody treats hashes as it did: the mark on a zone decides what a later wound
-    /// there does, which the rate of 0 alone would not say.
+    /// there does, which the rate of 0 alone would not say. An application that is not a plain
+    /// tourniquet writes what makes it another one after them: whether it takes one off, the
+    /// item it uses and the numbers of its effect. The zones a dressing is on are written
+    /// after the tourniquets under their own mark, each with what it stops: what a
+    /// tourniquet taken off gives back depends on it.
     fn hash_treatments(&self, hasher: &mut StateHasher) {
         let tied: Vec<EntityId> = self
             .bleeds
@@ -5973,7 +6034,13 @@ impl Sim {
             .filter(|(_, b)| b.tourniquets().next().is_some())
             .map(|(id, _)| *id)
             .collect();
-        if self.treatments.is_empty() && tied.is_empty() {
+        let dressed: Vec<EntityId> = self
+            .bleeds
+            .iter()
+            .filter(|(_, b)| b.dressed_zones().next().is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        if self.treatments.is_empty() && tied.is_empty() && dressed.is_empty() {
             return;
         }
         hasher.write_u64(HASH_MARK_TREAT);
@@ -5982,9 +6049,25 @@ impl Sim {
             hasher.write_u64(treater.0);
             hasher.write_u64(t.target.0);
             hasher.write_str(&t.zone);
-            hasher.write_u64(t.kind as u64);
+            hasher.write_u64(t.data.kind as u64);
             hasher.write_u64(t.started_tick);
             hasher.write_u64(t.done_at_tick);
+            if t.remove || t.data.kind != TreatKind::Tourniquet {
+                hasher.write_u64(u64::from(t.remove));
+                hasher.write_u64(t.item.map_or(0, |i| i.0));
+                for v in [
+                    t.data.stop_share,
+                    t.data.function_share,
+                    t.data.health_per_s,
+                    t.data.blood_ml_per_s,
+                    t.data.up_to,
+                ] {
+                    hasher.write_bool(v.is_some());
+                    if let Some(v) = v {
+                        hasher.write_f64(v);
+                    }
+                }
+            }
         }
         hasher.write_u64(tied.len() as u64);
         for id in tied {
@@ -5996,6 +6079,29 @@ impl Sim {
             hasher.write_u64(zones.len() as u64);
             for zone in zones {
                 hasher.write_str(zone);
+            }
+        }
+        // Only where there is any: the bytes before are those a world without dressings
+        // always wrote.
+        if !dressed.is_empty() {
+            hasher.write_u64(HASH_MARK_DRESSED);
+            hasher.write_u64(dressed.len() as u64);
+            for id in dressed {
+                let Some(bleeding) = self.bleeds.get(&id) else {
+                    continue;
+                };
+                hasher.write_u64(id.0);
+                let zones: Vec<(&str, u64)> = bleeding
+                    .zones
+                    .iter()
+                    .filter(|z| z.dressed)
+                    .map(|z| (z.name.as_str(), z.dressed_ul_per_min))
+                    .collect();
+                hasher.write_u64(zones.len() as u64);
+                for (zone, stopped) in zones {
+                    hasher.write_str(zone);
+                    hasher.write_u64(stopped);
+                }
             }
         }
     }

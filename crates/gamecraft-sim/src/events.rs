@@ -15,7 +15,7 @@ use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape
 use serde::Serialize;
 
 use crate::sound::{DistanceBand, SoundKind};
-use crate::treat::{DropReason, TreatKind};
+use crate::treat::{DropReason, InterruptReason, TreatKind};
 use crate::{Posture, VaultKind};
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
@@ -324,39 +324,49 @@ pub enum EventKind {
     },
     /// The character `who` started to apply a treatment of `kind` to the zone `zone` of
     /// `target`'s body ([`crate::treat`]): it is done at the start of tick `done_at_tick`,
-    /// with a `treated` event, unless it is dropped before that
-    /// ([`EventKind::TreatmentDropped`]). The zone keeps bleeding meanwhile. One application
-    /// per character at a time: a new `treat` of the same character replaces it.
+    /// with a `treated` event, unless it is dropped or interrupted before that
+    /// ([`EventKind::TreatmentDropped`], [`EventKind::TreatmentInterrupted`]). The zone
+    /// keeps bleeding meanwhile (a heal restores from the next tick on). One application per
+    /// character at a time: a new `treat` of the same character replaces it. `remove` says a
+    /// tourniquet is being taken off, not put on.
     Treating {
         /// The character that applies it (`$who`): the target itself for self-aid.
         who: EntityId,
         /// The character treated (`$target`).
         target: EntityId,
-        /// The zone of its body (`leg_right`).
+        /// The zone of its body (`leg_right`); empty for a heal.
         zone: String,
-        /// What is applied (`tourniquet`).
+        /// What is applied (`tourniquet`, `dressing`, `splint`, `heal`).
         kind: TreatKind,
         /// The tick the application is done at the start of.
         done_at_tick: u64,
+        /// A tourniquet is being taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
     },
     /// The treatment `who` was applying to `zone` of `target` is done ([`crate::treat`]): a
     /// tourniquet is on, from this tick no blood leaves that zone, and a later wound there
-    /// opens no bleeding wound. The blood already lost stays lost. `down_at_tick` is the tick
-    /// the character will still go down at, the earliest of its clocks (a zone's or its
-    /// remaining bleeding); `None` when nothing will down it later any more. A trigger
-    /// waits for it with `{"event": "treated", "who"?, "target"?}`.
+    /// opens no bleeding wound; taken off (`remove`), its wounds bleed again, less what a
+    /// dressing stops; a dressing stops its share of the zone's bleeding; a splint raised the
+    /// limb; a heal restored what it could. The blood already lost stays lost. `down_at_tick`
+    /// is the tick the character will still go down at, the earliest of its clocks (a zone's
+    /// or its remaining bleeding); `None` when nothing will down it later any more. A
+    /// trigger waits for it with `{"event": "treated", "who"?, "target"?}`.
     Treated {
         /// The character that applied it (`$who`).
         who: EntityId,
         /// The character treated (`$target`).
         target: EntityId,
-        /// The zone of its body.
+        /// The zone of its body; empty for a heal.
         zone: String,
         /// What was applied.
         kind: TreatKind,
         /// The tick the character will go down in, while a clock of a wound or its remaining
         /// bleeding counts to one; `None` otherwise.
         down_at_tick: Option<u64>,
+        /// A tourniquet was taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
     },
     /// The treatment `who` was applying to `zone` of `target` was dropped, and nothing was
     /// applied ([`crate::treat`]): the treater or the target went down (`down`), one of them
@@ -367,12 +377,35 @@ pub enum EventKind {
         who: EntityId,
         /// The character that was being treated (`$target`).
         target: EntityId,
-        /// The zone of its body.
+        /// The zone of its body; empty for a heal.
         zone: String,
         /// What was being applied.
         kind: TreatKind,
+        /// A tourniquet was being taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
         /// Why it was dropped.
         reason: DropReason,
+    },
+    /// The treatment `who` was applying to `zone` of `target` was interrupted before it was
+    /// done, and nothing was applied ([`crate::treat`] docs): the treater moved (`moved`),
+    /// fired (`fired`), was hit or hurt by a fall (`hit`), or the treated character got out
+    /// of its reach (`reach`). The progress is lost. A trigger waits for it with
+    /// `{"event": "treatment_interrupted", "who"?, "target"?}`.
+    TreatmentInterrupted {
+        /// The character that was applying it (`$who`).
+        who: EntityId,
+        /// The character that was being treated (`$target`).
+        target: EntityId,
+        /// The zone of its body; empty for a heal.
+        zone: String,
+        /// What was being applied.
+        kind: TreatKind,
+        /// A tourniquet was being taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
+        /// Why it was interrupted.
+        reason: InterruptReason,
     },
     /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
     /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
@@ -609,6 +642,7 @@ impl EventKind {
             EventKind::Treating { .. } => "treating",
             EventKind::Treated { .. } => "treated",
             EventKind::TreatmentDropped { .. } => "treatment_dropped",
+            EventKind::TreatmentInterrupted { .. } => "treatment_interrupted",
             EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
@@ -642,6 +676,7 @@ impl EventKind {
             | EventKind::Treating { who, .. }
             | EventKind::Treated { who, .. }
             | EventKind::TreatmentDropped { who, .. }
+            | EventKind::TreatmentInterrupted { who, .. }
             | EventKind::Fall { who, .. }
             | EventKind::Vault { who, .. }
             | EventKind::Action { who, .. }
@@ -679,6 +714,7 @@ impl EventKind {
             | EventKind::Treating { target, .. }
             | EventKind::Treated { target, .. }
             | EventKind::TreatmentDropped { target, .. }
+            | EventKind::TreatmentInterrupted { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. }
             | EventKind::Fragment { target, .. }

@@ -33,6 +33,7 @@ mod fragmentation;
 mod game_master;
 mod graph_cmds;
 mod ground;
+mod healing;
 mod heightmap;
 mod hit_zones;
 mod hud_cmds;
