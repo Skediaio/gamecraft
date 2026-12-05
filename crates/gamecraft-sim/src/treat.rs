@@ -481,8 +481,8 @@ impl Sim {
             }
             (None, None, None, true) => {
                 return Err(bad(
-                    "`treat.remove` takes a tourniquet off: give `treat.kind: \"tourniquet\"` \
-                     with `treat.duration_s`"
+                    "`treat.remove` takes a tourniquet off: give `treat.kind` as tourniquet, with \
+                     `treat.duration_s`"
                         .to_owned(),
                 ));
             }
@@ -1176,13 +1176,16 @@ impl Sim {
     }
 
     /// The slot of a bleeding is computed again at the rate the loss grows at now, as a new
-    /// wound computes it: it replaces the pending slot that counted the bleeding, and goes
-    /// when nothing grows any more; a slot a zone's clock holds is not touched. What the
+    /// wound computes it: the slot that counted the bleeding is replaced, or made when there
+    /// was none (a tourniquet taken off or a heal that ended brings a bleeding back), and it
+    /// goes when nothing grows any more; a slot a zone's clock holds is not touched. What the
     /// slot says after: the tick the character will go down in, `None` when no clock counts
     /// any more.
     fn recheck_bleed_slot(&mut self, target: EntityId) -> Option<u64> {
-        let slot = self.pending_downs.get(&target)?;
-        if slot.cause != Cause::Bleed {
+        let before = self.pending_downs.get(&target).cloned();
+        if let Some(slot) = &before
+            && slot.cause != Cause::Bleed
+        {
             return Some(slot.at_tick);
         }
         let Some(bleeding) = self.bleeds.get(&target) else {
@@ -1192,13 +1195,21 @@ impl Sim {
         if bleeding.net_ul_per_min() == 0 {
             self.pending_downs.remove(&target);
         } else {
+            // The zone that bled most names the `down`, and its shooter is the `who`; a zone
+            // that never bled (a tourniquet on a sound limb) names nobody.
             let top = bleeding.top();
+            let zone = bleeding.first_bleeding_zone().or(top);
+            let shooter = top
+                .and_then(|z| z.shooter)
+                .or_else(|| zone.and_then(|z| z.shooter))
+                .or_else(|| before.as_ref().map(|s| s.shooter))
+                .unwrap_or(EntityId(0));
             self.pending_downs.insert(
                 target,
                 PendingDown {
                     at_tick: bleeding.down_tick(),
                     zone: top.map_or_else(String::new, |z| z.name.clone()),
-                    shooter: top.and_then(|z| z.shooter).unwrap_or(slot.shooter),
+                    shooter,
                     cause: Cause::Bleed,
                 },
             );

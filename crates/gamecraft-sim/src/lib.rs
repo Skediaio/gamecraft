@@ -591,8 +591,8 @@ fn is_off(set: &bool) -> bool {
     !*set
 }
 
-/// The characters a round hit or a fall hurt in this tick, from the events of it: who treats
-/// is interrupted by it ([`treat`] docs).
+/// The characters a round hit, a round went through or a fall hurt in this tick, from the
+/// events of it: who treats is interrupted by it ([`treat`] docs).
 fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
     hits.iter().chain(falls).fold(Vec::new(), |mut hurt, kind| {
         let id = match kind {
@@ -600,6 +600,7 @@ fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
                 target: Some(id), ..
             }
             | EventKind::Fall { who: id, .. } => Some(*id),
+            EventKind::Penetrate { target: id, .. } => Some(*id),
             _ => None,
         };
         if let Some(id) = id.filter(|id| !hurt.contains(id)) {

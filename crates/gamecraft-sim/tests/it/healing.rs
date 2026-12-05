@@ -200,6 +200,15 @@ const WITHIN_REACH_M: f64 = 1.5;
 /// Out of reach from there.
 const OUT_OF_REACH_M: f64 = 3.5;
 
+/// The thigh's gun for a body that must keep the health it was given: the round opens the
+/// wound and costs no health.
+fn harmless() -> Launcher {
+    Launcher {
+        damage_per_joule: 0.0,
+        ..m855(0.2)
+    }
+}
+
 /// A thigh that bleeds 200 mL/min from a round in tick 1, which downs in tick 31501 without
 /// help (`bleed_out.rs`).
 fn bleeding_thigh() -> HitZone {
@@ -224,8 +233,30 @@ fn field(
     own: &[(&str, Option<Treatment>)],
     kit: &[(&str, Option<Treatment>)],
 ) -> (World, EntityId, EntityId, EntityId) {
+    field_with(
+        zones,
+        health,
+        medic_x,
+        own,
+        kit,
+        Launcher {
+            damage_per_joule: 0.05,
+            ..m855(0.2)
+        },
+    )
+}
+
+/// As [`field`], with the gun's launcher.
+fn field_with(
+    zones: Vec<HitZone>,
+    health: Health,
+    medic_x: f64,
+    own: &[(&str, Option<Treatment>)],
+    kit: &[(&str, Option<Treatment>)],
+    launcher: Launcher,
+) -> (World, EntityId, EntityId, EntityId) {
     let mut w = range();
-    let gun = add_gun(&mut w, [THIGH_X_M, 0.0, 0.0], m855(0.2), THIGH_M);
+    let gun = add_gun(&mut w, [THIGH_X_M, 0.0, 0.0], launcher, THIGH_M);
     let own: Vec<EntityId> = own
         .iter()
         .map(|(n, t)| add_item(&mut w, n, t.clone()))
@@ -385,14 +416,15 @@ fn a_dressing_stops_its_share_of_the_bleeding_to_the_microlitre_and_moves_the_do
     assert_eq!(wounds, [("leg_right", 20.0, true)]);
     // The unit is used up: the medic carries nothing more.
     assert!(carried(&sim, medic).is_empty(), "the dressing is used up");
-    // Sixty seconds on, by the end of tick 4441: 168,000,000 + 3600 * 20,000 =
-    // 240,000,000, / 3600 = 66,666 µL. Without the dressing: 168,000,000 + 720,000,000 =
-    // 888,000,000, / 3600 = 246,666 µL. The minute cost a tenth, to the microlitre.
+    // Sixty seconds on, by the end of tick 4441: the tick 841 bled one tick of the tenth, so
+    // 168,000,000 + 3601 * 20,000 = 240,020,000, / 3600 = 66,672 µL. Without the dressing:
+    // 4441 * 200,000 = 888,200,000, / 3600 = 246,722 µL. The minute after 841 cost a tenth
+    // (66,672 - 46,672 = 20,000 against 246,722 - 46,722 = 200,000), to the microlitre.
     run(&mut sim, 3_600, &mut log);
     assert_eq!(sim.tick(), 4_441);
     assert_eq!(
         bleeding_of(&sim, target),
-        (Some(66.666), Some(20.0), Some(307_441))
+        (Some(66.672), Some(20.0), Some(307_441))
     );
     let (w, gun, bare, _medic) = field(
         vec![bleeding_thigh()],
@@ -404,11 +436,11 @@ fn a_dressing_stops_its_share_of_the_bleeding_to_the_microlitre_and_moves_the_do
     let mut plain = Sim::new(w).unwrap();
     fire(&mut plain, gun, 0.0);
     run(&mut plain, 4_441, &mut log);
-    assert_eq!(bleeding_of(&plain, bare).0, Some(246.666));
+    assert_eq!(bleeding_of(&plain, bare).0, Some(246.722));
     assert_eq!(
         (
-            (888_000_000u64 - 168_000_000) / TICKS_PER_MINUTE,
-            (240_000_000u64 - 168_000_000) / TICKS_PER_MINUTE
+            (888_200_000u64 - 168_200_000) / TICKS_PER_MINUTE,
+            (240_020_000u64 - 168_020_000) / TICKS_PER_MINUTE
         ),
         (200_000, 20_000)
     );
@@ -461,7 +493,9 @@ fn a_tourniquet_taken_off_after_half_a_minute_lets_the_wound_bleed_again() {
     run(&mut sim, 1_800, &mut log);
     assert_eq!(sim.tick(), 3_601);
     let treated = of_kind(&log, "treated");
-    assert_eq!(treated.len(), 1, "{:?}", names(&log));
+    assert_eq!(treated.len(), 2, "{:?}", names(&log));
+    assert_eq!(treated[0].tick, 602, "the one that went on");
+    let treated = &treated[1..];
     assert_eq!(
         treated[0].kind.clone(),
         EventKind::Treated {
@@ -475,7 +509,8 @@ fn a_tourniquet_taken_off_after_half_a_minute_lets_the_wound_bleed_again() {
     );
     assert_eq!(
         bleeding_of(&sim, target),
-        (Some(33.388), Some(200.0), Some(34_500))
+        // (Tick 3601 itself bled its 200,000 again: 33.444 mL by its end.)
+        (Some(33.444), Some(200.0), Some(34_500))
     );
     assert_eq!(sim.tourniquets(target).count(), 0);
     assert!(sim.treating(target).is_none());
@@ -497,7 +532,7 @@ fn a_tourniquet_taken_off_after_half_a_minute_lets_the_wound_bleed_again() {
 fn a_dressing_under_a_tourniquet_waits_and_the_tourniquet_off_leaves_a_tenth_bleeding() {
     // The tourniquet goes on at 601; the dressing (4 s) is done at the start of 842 and
     // changes nothing under it. Taken off at once at 842: a tenth bleeds, and the line runs
-    // from the 120,200,000 of tick 601 at 20,000: 308,389 ticks after 843.
+    // from the 120,200,000 of tick 601 at 20,000: 308,990 ticks after 843.
     let (w, gun, target, medic) = field(
         vec![bleeding_thigh()],
         blood(1000.0, 1000.0),
@@ -531,11 +566,13 @@ fn a_dressing_under_a_tourniquet_waits_and_the_tourniquet_off_leaves_a_tenth_ble
     sim.treat(medic, Treat::tourniquet_off(target, "leg_right", 0.0))
         .unwrap();
     run(&mut sim, 1, &mut log);
+    // A tenth bleeds from tick 843 on, and that tick bled one of it (33.394 mL by its end);
+    // the line runs from the 33.388 mL of tick 601.
     assert_eq!(
         bleeding_of(&sim, target),
-        (Some(33.388), Some(20.0), Some(843 + 308_389))
+        (Some(33.394), Some(20.0), Some(843 + 308_990))
     );
-    assert_eq!((6_300_000_000u64 - 120_200_000) / 20_000, 308_389);
+    assert_eq!((6_300_000_000u64 - 120_200_000) / 20_000, 308_990);
 }
 
 #[test]
@@ -547,7 +584,7 @@ fn a_splint_raises_a_broken_limb_to_its_share_and_the_leg_carries_weight_again()
         blood(1000.0, 1000.0),
         WITHIN_REACH_M,
         &[],
-        &[("Splint", Some(splint()))],
+        &[("Splint", Some(splint())), ("Splint", Some(splint()))],
     );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
@@ -600,7 +637,7 @@ fn a_splint_raises_a_broken_limb_to_its_share_and_the_leg_carries_weight_again()
         200.0,
         "a splint stops no blood"
     );
-    assert!(carried(&sim, medic).is_empty());
+    assert_eq!(carried(&sim, medic), ["Splint"], "one unit is used up");
     // Asked to stand, it gets up: a splinted leg is no broken leg to the rise.
     sim.set_input(
         target,
@@ -630,17 +667,18 @@ fn a_splint_raises_a_broken_limb_to_its_share_and_the_leg_carries_weight_again()
 #[test]
 fn a_heal_restores_health_and_blood_at_its_rates_up_to_its_cap_on_the_right_tick() {
     // From 40 of 100 health, 10 a second, up to three quarters: 35 health is 210 ticks, so
-    // the heal is spent at the start of tick 811 (asked for at 601), long before the 10 s it
-    // may take. The blood: 100 mL/s gives back more than the thigh bleeds, so nothing is lost
+    // the heal is spent at the start of tick 811 (asked for at 601), before the 10 s (600
+    // ticks, to 1201) it may take. The blood: 100 mL/s gives back more than the thigh bleeds, so nothing is lost
     // from the first tick on; the line after it: 6,300,000,000 / 200,000 = 31,500 ticks after
     // 811: down in tick 32,311.
     assert_eq!(40.0 + 10.0 * 210.0 / 60.0, 75.0);
-    let (w, gun, target, medic) = field(
+    let (w, gun, target, medic) = field_with(
         vec![bleeding_thigh()],
         blood(100.0, 40.0),
         WITHIN_REACH_M,
         &[],
         &[("Medkit", Some(medkit(Some(0.75))))],
+        harmless(),
     );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
@@ -653,7 +691,7 @@ fn a_heal_restores_health_and_blood_at_its_rates_up_to_its_cap_on_the_right_tick
     let treating = sim.treating(target).unwrap();
     assert_eq!(
         (treating.done_at_tick, treating.zone.clone()),
-        (3_601, String::new())
+        (1_201, String::new())
     );
     assert_eq!(names(&log), ["hit", "bleeding", "treating"], "{log:?}");
     // One tick on: a tick's worth of health, and nothing lost any more.
@@ -661,9 +699,13 @@ fn a_heal_restores_health_and_blood_at_its_rates_up_to_its_cap_on_the_right_tick
     assert_eq!(sim.tick(), 602);
     assert_eq!(health(&sim, target), 40.0 + 10.0 / 60.0);
     assert_eq!(sim.pending_down(target), None, "the heal outruns the bleed");
-    // 601 ticks of 200,000 less one tick of 6,000,000: 114,200,000, / 3600 = 31,722 µL.
-    assert_eq!((601 * 200_000 - 6_000_000) / TICKS_PER_MINUTE, 31_722);
-    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 31.722);
+    // 601 ticks of 200,000, less the tick of 6,000,000 the heal gave back at the start of
+    // 602, plus the 200,000 tick 602 itself bled: 114,400,000, / 3600 = 31,777 µL.
+    assert_eq!(
+        (601 * 200_000 - 6_000_000 + 200_000) / TICKS_PER_MINUTE,
+        31_777
+    );
+    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 31.777);
     // By the start of tick 811: exactly the cap, spent, `treated` there.
     run(&mut sim, 209, &mut log);
     assert_eq!(sim.tick(), 811);
@@ -683,25 +725,28 @@ fn a_heal_restores_health_and_blood_at_its_rates_up_to_its_cap_on_the_right_tick
         }
     );
     assert!(sim.treating(target).is_none());
-    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 0.0);
+    // The tick 811 itself bled its 200,000 after the last of the blood came back at its
+    // start: 0.055 mL by its end.
+    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 0.055);
     assert_eq!(sim.bleeding(target).unwrap().ml_per_min, 200.0);
     assert!(carried(&sim, medic).is_empty());
     // The health stays at the cap, and the bleed's line is kept.
     run(&mut sim, 600, &mut log);
     assert_eq!(health(&sim, target), 75.0);
-    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 33.333);
+    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 33.388);
     assert_eq!(sim.pending_down(target).map(|p| p.at_tick), Some(32_311));
 }
 
 #[test]
 fn a_heal_never_goes_beyond_the_character_s_own_maximum() {
     // 95 of 100, 10 a second, no cap: 5 health is 30 ticks, and the health is 100, no more.
-    let (w, gun, target, medic) = field(
+    let (w, gun, target, medic) = field_with(
         vec![bleeding_thigh()],
         blood(100.0, 95.0),
         WITHIN_REACH_M,
         &[],
         &[("Medkit", Some(medkit(None)))],
+        harmless(),
     );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
@@ -728,7 +773,8 @@ fn a_heal_never_goes_beyond_the_character_s_own_maximum() {
             down_at_tick: Some(631 + 31_500),
         }
     );
-    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 0.0);
+    // The tick 631 itself bled its 200,000 again: 0.055 mL by its end.
+    assert_eq!(sim.bleeding(target).unwrap().lost_ml, 0.055);
     // A heal on a character at its maximum and with nothing lost is done at once.
     let (w, _gun, target, medic) = field(
         vec![],
@@ -762,9 +808,12 @@ fn applying_is_interrupted_by_moving_firing_being_hit_and_losing_reach_and_the_p
     fire(&mut sim, gun, 0.0);
     run(&mut sim, 10, &mut log);
     let treat = Treat::with_item(target, Some("leg_right"), "Dressing");
+    // Every phase starts from a clear log: only what the phase's ticks say is looked at.
     // Moving: after 90 of the 240 ticks the medic is asked to walk: interrupted in that
     // tick, nothing applied, nothing used up.
     sim.treat(medic, treat.clone()).unwrap();
+    sim.take_events();
+    log.clear();
     run(&mut sim, 90, &mut log);
     assert_eq!(sim.treating(target).unwrap().progress(sim.tick()), 0.375);
     sim.set_input(
@@ -796,14 +845,16 @@ fn applying_is_interrupted_by_moving_firing_being_hit_and_losing_reach_and_the_p
     assert_eq!(sim.bleeding(target).unwrap().ml_per_min, 200.0);
     // On the move it cannot start one either.
     refused(&mut sim, medic, treat.clone(), &["`entity`", "to move"]);
-    // Stopped, it starts over: done at 102 + 240, not at 251.
+    // Stopped, it starts over: done at 101 + 240, not at 250.
     sim.set_input(medic, Input::default()).unwrap();
     sim.treat(medic, treat.clone()).unwrap();
-    assert_eq!(sim.treating(target).unwrap().done_at_tick, 342);
-    assert_eq!(sim.treating(target).unwrap().progress(102), 0.0);
+    sim.take_events();
+    log.clear();
+    assert_eq!(sim.treating(target).unwrap().done_at_tick, 341);
+    assert_eq!(sim.treating(target).unwrap().progress(101), 0.0);
     // Firing.
     run(&mut sim, 49, &mut log);
-    assert_eq!(sim.tick(), 151);
+    assert_eq!(sim.tick(), 150);
     sim.set_input(
         medic,
         Input {
@@ -825,11 +876,17 @@ fn applying_is_interrupted_by_moving_firing_being_hit_and_losing_reach_and_the_p
     // Hit: a round through the medic in tick 202, after its `hit`.
     sim.set_input(medic, Input::default()).unwrap();
     sim.treat(medic, treat.clone()).unwrap();
+    sim.take_events();
+    log.clear();
     run(&mut sim, 50, &mut log);
     fire(&mut sim, medic_gun, 0.0);
     run(&mut sim, 1, &mut log);
-    assert_eq!(sim.tick(), 203);
-    assert_eq!(names(&log), ["hit", "treatment_interrupted"], "{log:?}");
+    assert_eq!(sim.tick(), 202);
+    assert_eq!(
+        names(&log),
+        ["penetrate", "treatment_interrupted"],
+        "{log:?}"
+    );
     assert!(matches!(
         log.last().unwrap().kind,
         EventKind::TreatmentInterrupted {
@@ -838,11 +895,12 @@ fn applying_is_interrupted_by_moving_firing_being_hit_and_losing_reach_and_the_p
         }
     ));
     assert!(health(&sim, medic) < 1000.0);
-    // Reach: the treated walks off; when its body is out of the medic's reach the
-    // application ends.
+    // Reach: the treated walks off as soon as the dressing is asked for (it may move; only
+    // the treater stands still): at 2 m/s its axis is out of the medic's 2 m after 1.32 m,
+    // some 199 ticks, before the 240 of the application.
     sim.treat(medic, treat.clone()).unwrap();
-    run(&mut sim, 47, &mut log);
-    assert_eq!(sim.tick(), 250);
+    sim.take_events();
+    log.clear();
     sim.set_input(
         target,
         Input {
@@ -860,7 +918,7 @@ fn applying_is_interrupted_by_moving_firing_being_hit_and_losing_reach_and_the_p
         }
     }
     let (tick, last) = ended.expect("the application ends when the target is out of reach");
-    assert!(tick > 250 && tick < 650, "{tick}");
+    assert!(tick > 202 && tick < 442, "{tick}");
     assert_eq!(
         last.kind,
         EventKind::TreatmentInterrupted {

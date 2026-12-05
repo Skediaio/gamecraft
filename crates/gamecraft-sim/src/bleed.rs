@@ -410,6 +410,12 @@ impl Bleeding {
         self.down_tick
     }
 
+    /// The first zone in the record that was opened by a round: the one whose shooter a
+    /// `down` names when no zone has bled more than another yet. `None` when none bled.
+    pub(crate) fn first_bleeding_zone(&self) -> Option<&ZoneBleed> {
+        self.zones.iter().find(|z| z.shooter.is_some())
+    }
+
     /// The zone that has bled most so far: the first of it on a tie (the earliest wound).
     /// `None` while no zone is recorded, which is never once a wound is opened (the first
     /// makes one).
@@ -497,7 +503,9 @@ mod tests {
         // Off: a tenth of the wound bleeds again; the line runs from the tick it came off.
         assert!(b.untourniquet("leg_right", 1801));
         assert_eq!(b.net_ul_per_min(), 20_000);
-        assert_eq!(b.rate_ul_per_min, 200_000);
+        // The whole is what the zones bleed added up: the dressed tenth, not the wound's
+        // 200,000 (the zone keeps the wound, the dressing and the mark apart).
+        assert_eq!(b.rate_ul_per_min, 20_000);
         assert_eq!(b.wounds().next().map(|w| w.ml_per_min), Some(20.0));
         assert_eq!(b.credit, 120_000_000);
         assert_eq!(b.down_tick(), 1801 + 309_000);
