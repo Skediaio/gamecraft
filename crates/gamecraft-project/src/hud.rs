@@ -693,7 +693,8 @@ pub enum Kind {
     },
     /// A dotted line in the world along a list of points (the binding `throw.arc`: where the
     /// body in the character's hands would go if it left now), hidden behind whatever stands
-    /// between it and the eye, as the body would be. Its `size` is the thickness of a dot.
+    /// between it and the eye, as the body would be. Its `size` (0.006) is the thickness of a
+    /// dot.
     Arc {
         /// The colour of the dots.
         color: Color,
@@ -1381,7 +1382,7 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
         "icon" => 0.05,
         "bar" => 0.015,
         "marker" => 0.04,
-        "arc" => 0.004,
+        "arc" => 0.006,
         "compass_tape" => 0.03,
         _ => 0.025,
     };
@@ -2779,7 +2780,7 @@ mod tests {
             {"kind": "arc", "bind": "throw.arc"}
         ])))
         .unwrap();
-        assert_eq!(p.widgets[0].size, 0.004, "a dot's thickness by default");
+        assert_eq!(p.widgets[0].size, 0.006, "a dot's thickness by default");
         assert_eq!(
             p.widgets[0].kind.color_role(),
             Some(([1.0, 1.0, 1.0, 0.9], None))

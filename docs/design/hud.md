@@ -58,7 +58,7 @@ there.
 | `compass_tape` | a strip of headings with the heading under a mark | `span_deg`, `length`, `labels`, `color`, `role` |
 | `prompt` | the bound key's name in a frame and the bound words | `key_action`, `image` (a key frame image behind the key name), `color`, `role` |
 | `marker` | a hit marker fading over `fade_s` | `image`, `fade_s`, `color`, `role` |
-| `arc` | (since 2026-12-05) a dotted line **in the world** through the points of its binding: where the body in the character's hands would go if it left now, hidden behind whatever stands between it and the eye, as the body would be; its `size` (0.004) is a dot's thickness; only `throw.arc` feeds it | `color`, `role` |
+| `arc` | (since 2026-12-05) a dotted line **in the world** through the points of its binding: where the body in the character's hands would go if it left now, hidden behind whatever stands between it and the eye, as the body would be; its `size` (0.006) is a dot's thickness, its alpha fading to 0.65 of the colour's at the far end; only `throw.arc` feeds it | `color`, `role` |
 | `screen_effect` | `vignette`, `veil`, `desaturate`, `blur`, `flash` over the frame | `effect`, `color`, `role`, `curve` |
 | `notices` | the notices showing for the character, the newest first, at most `lines` of them, each fading out over `fade_s` before it goes; reads no binding | `lines` (1 to 8, 4), `fade_s` (0 to 60 s, 0.5), `color`, `role`, `backing` |
 
@@ -105,7 +105,7 @@ of text.
 **An aim arc** is a pack's choice, off until its profile has the widget:
 
 ```json
-{"kind": "arc", "bind": "throw.arc", "color": [1.0, 0.8, 0.2, 0.9]}
+{"kind": "arc", "bind": "throw.arc", "size": 0.008, "color": [1.0, 0.45, 0.15, 0.95]}
 {"kind": "bar", "bind": "throw.charge", "range": [0, 1], "length": 0.2, "anchor": "bottom", "offset": [0, -0.08]}
 ```
 

@@ -36,9 +36,9 @@ use std::sync::Arc;
 /// The share of the way from one point of an arc to the next that a dot covers.
 const ARC_DOT_SHARE: f64 = 0.45;
 /// How much of its alpha an arc keeps at its far end (it starts at the widget colour's).
-const ARC_FAR_ALPHA: f64 = 0.4;
+const ARC_FAR_ALPHA: f64 = 0.65;
 /// An arc's thickness in pixels, at least and at most, whatever the frame's height.
-const ARC_PX: (f32, f32) = (1.5, 12.0);
+const ARC_PX: (f32, f32) = (2.5, 12.0);
 
 /// The dotted lines of the `arc` widgets `frame` draws, in the world: one short dash per step
 /// between its points, in the widget's colour (a colour that names a role takes the
@@ -1146,10 +1146,10 @@ mod tests {
             [0.0, 1.25 + 0.25 * ARC_DOT_SHARE, -1.0 - 0.5 * ARC_DOT_SHARE]
         );
         assert_eq!(lines[1].from, [0.0, 1.5, -1.5]);
-        // 0.005 of 720 pixels thick; the colour's bytes, the alpha falling to 0.4 times.
+        // 0.005 of 720 pixels thick; the colour's bytes, the alpha falling to 0.65 times.
         assert_eq!(lines[0].width_px, 3.6);
         assert_eq!(lines[0].rgba, [255, 204, 51, 204]);
-        assert_eq!(lines[1].rgba, [255, 204, 51, 82]);
+        assert_eq!(lines[1].rgba, [255, 204, 51, 133]);
         // Clamped to a readable thickness on a small picture.
         let thin = arc_segments(&frame, &Theme::default(), 100);
         assert_eq!(thin[0].width_px, ARC_PX.0);
