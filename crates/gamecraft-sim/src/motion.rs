@@ -1064,6 +1064,23 @@ impl Surroundings<'_> {
                 push: None,
             };
         }
+        // A climb in progress ([`crate::climb`]): the body goes up the line to the landing,
+        // whatever the input asks of it, and stands on its feet when it is over.
+        if let Some(mut climb) = body.climbing {
+            let over = climb.advance();
+            body.velocity = [0.0; 3];
+            body.grounded = over;
+            body.climbing = (!over).then_some(climb);
+            return Stepped {
+                state: State {
+                    position: climb.position(),
+                    rotation_y_deg,
+                    body,
+                },
+                landing_mps: None,
+                push: None,
+            };
+        }
         let (vx, vz) = self.wading(x0, z0, y0, vx, vz);
         let mut grounded = state.body.grounded;
         let mut vy = state.body.velocity[1];
@@ -1174,6 +1191,7 @@ impl Surroundings<'_> {
                 posture,
                 limbs: body.limbs,
                 vaulting: None,
+                climbing: None,
             },
         };
         let finite = next.position.iter().all(|v| v.is_finite())

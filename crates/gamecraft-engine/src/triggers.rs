@@ -26,6 +26,7 @@
 use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
 use crate::spec::Scope;
+use gamecraft_project::locale::Translate;
 use gamecraft_sim::{Event, EventKind, Sim};
 use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
@@ -102,7 +103,12 @@ impl Recipient {
 /// A line shown to the players.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Message {
+    /// The words as shown when the message was shown; a message by key resolves them anew in
+    /// the language in use whenever it is listed.
     pub(crate) text: String,
+    /// The key and arguments the words came from (`message.show` with a text by key,
+    /// `docs/design/locale.md`).
+    pub(crate) by_key: Option<Keyed>,
     /// Who it is for; everyone when `None`.
     pub(crate) to: Option<Recipient>,
     pub(crate) shown_at_s: f64,
@@ -111,14 +117,38 @@ pub(crate) struct Message {
     pub(crate) until_tick: u64,
 }
 
+/// A message's text by key: the key and its arguments, as `message.show` gave them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Keyed {
+    pub(crate) key: String,
+    pub(crate) args: Vec<(String, Value)>,
+}
+
 impl Message {
-    /// `{text, to, recipients, shown_at_s, until_s}`: `to` is an id, `"tag:<tag>"` or null
-    /// (everyone); `recipients` the characters of `world` it reaches, null for everyone.
-    /// `characters` are the ids of the world's characters, in id order.
+    /// The words in the language `texts` gives: the message's own, or its key's.
+    pub(crate) fn words(&self, texts: &dyn Translate) -> String {
+        match &self.by_key {
+            None => self.text.clone(),
+            Some(keyed) => {
+                let args: Vec<(&str, Value)> = keyed
+                    .args
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), v.clone()))
+                    .collect();
+                texts.text(&keyed.key, &args)
+            }
+        }
+    }
+
+    /// `{text, key?, args?, to, recipients, shown_at_s, until_s}`: `to` is an id,
+    /// `"tag:<tag>"` or null (everyone); `recipients` the characters of `world` it reaches,
+    /// null for everyone. `characters` are the ids of the world's characters, in id order.
+    /// `text` is in the language `texts` gives.
     pub(crate) fn to_json(
         &self,
         world: &World,
         characters: impl Iterator<Item = EntityId>,
+        texts: &dyn Translate,
     ) -> Value {
         let (to, recipients) = match &self.to {
             None => (Value::Null, Value::Null),
@@ -130,13 +160,19 @@ impl Message {
                 json!(r.characters(world, characters)),
             ),
         };
-        json!({
-            "text": self.text,
+        let mut out = json!({
+            "text": self.words(texts),
             "to": to,
             "recipients": recipients,
             "shown_at_s": self.shown_at_s,
             "until_s": self.until_s,
-        })
+        });
+        if let (Some(keyed), Value::Object(map)) = (&self.by_key, &mut out) {
+            let args: Map<String, Value> = keyed.args.iter().cloned().collect();
+            map.insert("key".into(), json!(keyed.key));
+            map.insert("args".into(), Value::Object(args));
+        }
+        out
     }
 
     /// Whether `entity` sees this message.

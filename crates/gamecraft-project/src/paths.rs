@@ -63,6 +63,8 @@ pub(crate) enum FileKind {
     LayerCell(String, String, Cell),
     /// `worlds/<world>/terrain/edits.json`.
     TerrainEdits(String),
+    /// `graphs/<id>.json`: a state machine of the pack.
+    Graph(String),
     /// Anything else (assets, notes): not read.
     Other,
 }
@@ -112,6 +114,19 @@ pub(crate) fn classify(path: &str, location: &str) -> Result<FileKind, ProjectEr
             }
             FileKind::World((*world).to_string())
         }
+        ["graphs", file] => match stem(file) {
+            Some(id) if is_plain_name(&id) => FileKind::Graph(id),
+            Some(_) => {
+                return Err(ProjectError::in_file(
+                    &shown,
+                    format!(
+                        "a graph file is named after its machine's id: 1 to {MAX_PLAIN_NAME_CHARS} \
+                         ASCII letters, digits, `-` and `_`"
+                    ),
+                ));
+            }
+            None => FileKind::Other,
+        },
         ["worlds", world, "terrain", "edits.json"] => {
             if !is_plain_name(world) {
                 return Err(ProjectError::in_file(&shown, name_rule()));

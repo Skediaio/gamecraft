@@ -26,10 +26,14 @@
 //! The steer is runtime state of the simulation, like a brain or a walk: in the state hash
 //! under its own mark, never in the document. A character that walks a steer **steers** this
 //! tick, and gives way to other characters ([`crate::avoid`]).
+//!
+//! A corner of the way may start an off-mesh link ([`crate::walk`]): the behaviour crosses it
+//! as a patrol does, and the steer keeps the crossing ([`Steer::crossing`]) to time it.
 
 use gamecraft_world::{EntityId, WalkStyle};
 
-use crate::{Sim, SimError};
+use crate::walk::{LinkStart, check_links};
+use crate::{Sim, SimError, walk::Crossing};
 
 /// The goal moved farther than this from the place its way was planned for, metres: the
 /// character asks for a new way.
@@ -51,6 +55,12 @@ pub struct Steer {
     pub blocked: Option<String>,
     /// The corner to walk to next, into `corners`.
     pub(crate) next: usize,
+    /// For each corner, the off-mesh link that starts there, or `None` for a corner that is
+    /// walked on from; the corner after a link's start is where it lands. No longer than
+    /// `corners`; empty for no links ([`Steer::linked`]).
+    pub kinds: Vec<Option<LinkStart>>,
+    /// The link being crossed, while the character is between its start and its landing.
+    pub(crate) crossing: Option<Crossing>,
 }
 
 impl Steer {
@@ -62,7 +72,61 @@ impl Steer {
             corners,
             blocked,
             next: 0,
+            kinds: Vec::new(),
+            crossing: None,
         }
+    }
+
+    /// A way of `corners` to `goal` where corner `i` starts the link `kinds[i]` (`None` for
+    /// a corner that is walked on from); `kinds` may be shorter than `corners`.
+    /// [`Sim::set_steer`] checks that a link has a corner to land on.
+    pub fn linked(goal: [f64; 3], corners: Vec<[f64; 2]>, kinds: Vec<Option<LinkStart>>) -> Steer {
+        Steer {
+            kinds,
+            crossing: None,
+            ..Steer::new(goal, corners, None)
+        }
+    }
+
+    /// The link that starts at the corner to walk to next, if any.
+    pub fn link(&self) -> Option<LinkStart> {
+        (self.blocked.is_none())
+            .then(|| self.kinds.get(self.next).copied().flatten())
+            .flatten()
+    }
+
+    /// The link that starts at corner `index`, if any.
+    pub fn link_at(&self, index: usize) -> Option<LinkStart> {
+        self.kinds.get(index).copied().flatten()
+    }
+
+    /// The link the character is crossing, if any.
+    pub fn crossing(&self) -> Option<Crossing> {
+        self.crossing
+    }
+
+    /// Notes that the character reached corner `corner`, the start of a link, in `tick`.
+    pub(crate) fn crossing_from(&mut self, corner: usize, tick: u64) {
+        self.crossing = Some(Crossing {
+            corner,
+            since: tick,
+        });
+    }
+
+    /// The link is crossed: the character is past its landing.
+    pub(crate) fn crossed(&mut self) {
+        self.crossing = None;
+    }
+
+    /// Blocks the way with `reason` (a link that was not crossed in time).
+    pub(crate) fn block_with(&mut self, reason: String) {
+        self.crossing = None;
+        self.blocked = Some(reason);
+    }
+
+    /// How many links the way crosses.
+    pub fn link_count(&self) -> usize {
+        self.kinds.iter().flatten().count()
     }
 
     /// Whether the steer was planned for `goal`: the goal is within [`REPLAN_GOAL_M`] of
@@ -187,6 +251,10 @@ impl Sim {
                 crate::MAX_WALK_CORNERS
             )));
         }
+        check_links(&steer.kinds, &steer.corners, "the way").map_err(|e| match e {
+            SimError::BadWalk(why) => bad(why),
+            other => other,
+        })?;
         for (i, corner) in steer.corners.iter().enumerate() {
             for (axis, v) in corner.iter().enumerate() {
                 if !v.is_finite() {

@@ -1239,6 +1239,7 @@ dependencies = [
  "gamecraft-math",
  "gamecraft-project",
  "gamecraft-render",
+ "gamecraft-sim",
  "gamecraft-world",
  "glam 0.30.10",
  "png 0.17.16",

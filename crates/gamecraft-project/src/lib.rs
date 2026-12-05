@@ -36,6 +36,10 @@
 //! same function for the host and the renderer; a skinned primitive is measured in the bind
 //! pose.
 //!
+//! Its **state machines** ([`graphs`]): a pack's `graphs/<id>.json` files, a later pack's
+//! graph of the same id replacing an earlier one's, and the engine's own locomotion graph,
+//! which a character's model may name another one over (`docs/design/state-machines.md`).
+//!
 //! Pure: no files, no clock. The host reads and writes the files (`gamecraft-automation`).
 
 pub mod ammo;
@@ -46,43 +50,60 @@ pub mod cells;
 mod error;
 mod fields;
 pub mod geotiff;
+pub mod graphs;
 pub mod heightmap;
 pub mod hud;
 pub mod inventory_ui;
 mod layer;
+pub mod locale;
 pub mod lod;
 mod manifest;
 pub mod map;
 pub mod model;
 pub mod model_check;
 mod pack;
+pub mod palette;
 mod paths;
 pub mod pause_ui;
 mod project;
 mod resolve;
 pub mod reticle;
 pub mod rig_check;
+pub mod settings;
 pub mod skin;
 pub mod sound_events;
 mod terrain;
 mod text;
 pub mod textures;
 
-pub use ammo::{AMMO_FILE, AmmoCatalog, MAX_AMMO_ENTRIES, NamedLoadout};
-pub use assets::{
-    ASSETS_DIR, AssetRecord, License, MAX_LICENSE_ID_CHARS, PROPRIETARY, PackAsset, RECORD_SUFFIX,
-    check_assets, credits, record_path,
+pub use ammo::{
+    AMMO_FILE, AMMO_FORMAT, AMMO_KEY, AMMO_VERSION, AmmoCatalog, MAX_AMMO_ENTRIES, NamedLoadout,
 };
-pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BakeRecord};
+pub use assets::{
+    ASSETS_DIR, AssetRecord, License, MAX_LICENSE_ID_CHARS, PROPRIETARY, PackAsset, RECORD_FORMAT,
+    RECORD_KEY, RECORD_SUFFIX, RECORD_VERSION, check_assets, credits, record_path,
+};
+pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BAKE_RECORD_FORMAT, BakeRecord};
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
+pub use graphs::{
+    GRAPHS_DIR, GraphEntry, GraphOf, LOCOMOTION_ID, MAX_GRAPHS, builtin_locomotion,
+    builtin_locomotion_text, graph_path, is_graph_id,
+};
 pub use heightmap::{
     ElevationFormat, HEIGHTMAP_DIR, MAX_ELEVATION_BYTES, TILE_BYTES, TILE_HEADER,
     TILE_HEADER_BYTES, TILES_DIR, Tile, decode_tile, encode_tile, encode_tiles, read_elevation,
     read_tiles, tile_file_name, tile_path, tile_problem,
 };
-pub use layer::LAYER_FORMAT;
+pub use layer::{LAYER_FILE_FORMAT, LAYER_FORMAT};
+pub use locale::{
+    Catalog, CatalogTexts, Category, Fallback, LANG_DIR, LANG_FORMAT, LANG_KEY, LANG_VERSION,
+    LangFile, MAX_ARGS, MAX_KEY_CHARS, MAX_LANG_BYTES, MAX_LANGS, MAX_MESSAGES, Message, REFERENCE,
+    Report, Table, canonical_tag, categories, format_str, is_key, is_language_tag, keyed,
+    language_file, language_of, number_text, pack_tables, plural_category, system_language,
+    tag_of_file,
+};
 pub use lod::{
     DRAW_COVERAGE, Levels, LodDistances, LodOverride, LodSource, MIN_MODEL_SIZE_M,
     REFERENCE_FOV_Y_DEG, REFERENCE_HEIGHT_PX, SWITCH_COVERAGE, check_coverage, coarser_check,
@@ -102,16 +123,23 @@ pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
     ModelSummary, inspect, is_collider_name,
 };
-pub use pack::{MAX_LAYERS, PackSource};
+pub use pack::{MAX_LAYERS, PREFAB_FILE_FORMAT, PREFAB_KEY, PREFAB_VERSION, PackSource};
+pub use palette::{CONTRAST_MIN, Chrome, Kind, MACHADO, Palette, Role, contrast, simulate};
 pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
     is_plain_name, is_prefab_file_id,
 };
+pub use pause_ui::SettingsView;
 pub use project::{
     DEFAULT_LAYER, EntitySource, PackInfo, Project, ProjectAsset, Provenance, SavePlan, Saving,
     manifests, pack_assets,
 };
 pub use reticle::Reticle;
+pub use settings::{
+    DEFAULT_UI_SCALE, MAX_SETTINGS_BYTES, PALETTE_NAMES, SETTINGS_FILE, SETTINGS_FORMAT,
+    SETTINGS_KEY, SETTINGS_VERSION, Settings, UI_SCALE_CHOICES, UI_SCALE_RANGE, lang_parse,
+    palette_parse, reduce_motion_parse, ui_scale_parse,
+};
 pub use skin::{AnimationSummary, INFLUENCES, MAX_JOINTS, SkeletonSummary, SkinSummary};
 pub use sound_events::{
     DEFAULT_LAYER_BUS, ENVIRONMENT_FROM_SHOOTER_DEFAULT_M, FirstPerson, LayerFile, LevelFrom,
@@ -119,5 +147,5 @@ pub use sound_events::{
     MAX_LAYER_ENVIRONMENTS, MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent,
     SoundLayer,
 };
-pub use terrain::TERRAIN_EDITS_FORMAT;
+pub use terrain::{TERRAIN_EDITS_FILE_FORMAT, TERRAIN_EDITS_FORMAT};
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

@@ -23,7 +23,7 @@ fn inspect_spec() -> CommandSpec {
         "Inspect World",
         "Describes the current world (the running world while playing): name, seed, terrain, \
          environment, sun, moon and sidereal time, the view it is played in, the materials, its sound settings \
-         (sound.set), the prefabs, the scenario's variables, objectives and trigger count \
+         (sound.set), its collision layers (collision_layers: default first; physics.set), the prefabs, the scenario's variables, objectives and trigger count \
          (scenario.inspect has the triggers), and its entities in id order, a page at a time.",
         vec![
             param(
@@ -125,6 +125,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "view": crate::view_cmds::view_json(&world.view),
         "sound": crate::sound_cmds::sound_of(world),
         "audio": crate::audio_cmds::audio_of(world),
+        "collision_layers": crate::physics_cmds::layers_json(world),
         "sun": {
             "azimuth_deg": sun.azimuth_deg,
             "elevation_deg": sun.elevation_deg,

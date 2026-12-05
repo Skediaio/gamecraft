@@ -27,7 +27,8 @@ pub mod solid;
 pub mod tile;
 
 use gamecraft_math::{Portable, StateHasher, deg_to_rad};
-use gamecraft_world::{HeightField, ModelBox, ShapeKind, WaterArea, World};
+use gamecraft_world::limits::{MAX_DROP_DEFAULT_M, MAX_DROP_MAX_M, MAX_DROP_MIN_M};
+use gamecraft_world::{HeightField, LinkKind, ModelBox, ShapeKind, WaterArea, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -43,13 +44,17 @@ pub const MM_PER_M: f64 = 1000.0;
 /// A point of a path is kept in voxel units times this (a quarter of a millimetre at [`VOXEL_M`]).
 pub const FIXED: i64 = 1024;
 /// The agent the commands assume when none is given: the default character
-/// (`gamecraft_world::Character`), the simulation's step and its deepest waded water.
+/// (`gamecraft_world::Character`), the simulation's step, its deepest waded water, and a jump
+/// down of at most the deepest a character drops by default (`gamecraft_world::limits::
+/// MAX_DROP_DEFAULT_M`); it climbs no ladder and vaults nothing until asked.
 pub const DEFAULT_AGENT: Agent = Agent {
     radius_m: 0.3,
     height_m: 1.8,
     max_climb_m: 0.35,
     max_slope_deg: 45.0,
     max_depth_m: 1.5,
+    max_drop_m: MAX_DROP_DEFAULT_M,
+    can: Can::DROP,
 };
 /// The largest radius, metres, an agent may have: the erosion is counted in voxels and the
 /// padding of a tile grows with it (4 m is a car, not a character).
@@ -147,11 +152,88 @@ pub struct Agent {
     pub max_slope_deg: f64,
     /// The deepest water it wades, metres. A surface under more water is not walkable.
     pub max_depth_m: f64,
+    /// The deepest it jumps down, metres, when it `can` drop: a ledge of more is no way.
+    pub max_drop_m: f64,
+    /// What it crosses besides walking: off-mesh links, each walkable for it or not.
+    pub can: Can,
 }
 
 impl Default for Agent {
     fn default() -> Self {
         DEFAULT_AGENT
+    }
+}
+
+/// What an agent crosses besides walking: a jump down at a ledge, a ladder, a vault. Each
+/// kind of off-mesh link is walkable for the agent or not ([`Agent::can`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Can {
+    /// Jumps down a ledge of at most `max_drop_m`.
+    pub drop: bool,
+    /// Climbs a ladder.
+    pub ladder: bool,
+    /// Vaults, as the vault mechanic takes it.
+    pub vault: bool,
+}
+
+impl Can {
+    /// Nothing but walking.
+    pub const NONE: Can = Can {
+        drop: false,
+        ladder: false,
+        vault: false,
+    };
+    /// A jump down only (the default agent's).
+    pub const DROP: Can = Can {
+        drop: true,
+        ladder: false,
+        vault: false,
+    };
+    /// Everything.
+    pub const ALL: Can = Can {
+        drop: true,
+        ladder: true,
+        vault: true,
+    };
+
+    /// Whether the agent crosses links of `kind`.
+    pub fn has(self, kind: LinkKind) -> bool {
+        match kind {
+            LinkKind::Drop => self.drop,
+            LinkKind::Ladder => self.ladder,
+            LinkKind::Vault => self.vault,
+        }
+    }
+
+    /// With `kind` crossed or not.
+    pub fn with(self, kind: LinkKind, yes: bool) -> Can {
+        match kind {
+            LinkKind::Drop => Can { drop: yes, ..self },
+            LinkKind::Ladder => Can {
+                ladder: yes,
+                ..self
+            },
+            LinkKind::Vault => Can { vault: yes, ..self },
+        }
+    }
+
+    /// The kinds it crosses, in the order the answers list them.
+    pub fn kinds(self) -> impl Iterator<Item = LinkKind> {
+        LinkKind::ALL.into_iter().filter(move |k| self.has(*k))
+    }
+
+    /// The kinds as three bits: drop 1, ladder 2, vault 4.
+    pub const fn bits(self) -> u8 {
+        (self.drop as u8) | ((self.ladder as u8) << 1) | ((self.vault as u8) << 2)
+    }
+
+    /// The kinds of three bits, as [`Can::bits`] writes them; a bit beyond the three is nothing.
+    pub const fn from_bits(bits: u8) -> Can {
+        Can {
+            drop: bits & 1 != 0,
+            ladder: bits & 2 != 0,
+            vault: bits & 4 != 0,
+        }
     }
 }
 
@@ -182,6 +264,15 @@ impl Agent {
         field("height_m", self.height_m, MAX_AGENT_METRES)?;
         field("max_climb_m", self.max_climb_m, MAX_AGENT_METRES)?;
         field("max_depth_m", self.max_depth_m, MAX_AGENT_METRES)?;
+        if !self.max_drop_m.is_finite()
+            || self.max_drop_m < MAX_DROP_MIN_M
+            || self.max_drop_m > MAX_DROP_MAX_M
+        {
+            return Err(NavError::BadAgent(format!(
+                "`max_drop_m` is {}; it must be from {MAX_DROP_MIN_M} to {MAX_DROP_MAX_M}",
+                self.max_drop_m
+            )));
+        }
         if !(1.0..=89.0).contains(&self.max_slope_deg) || !self.max_slope_deg.is_finite() {
             return Err(NavError::BadAgent(format!(
                 "`max_slope_deg` is {}; it must be from 1 to 89 degrees",
@@ -212,12 +303,21 @@ impl Agent {
             (cos.max(0.0) * COS_SCALE).floor() as u32
         };
         let positive = |v: i32| u32::try_from(v).unwrap_or(0);
+        // An agent that cannot drop shares its tiles with one that cannot drop either,
+        // whatever its max_drop_m says.
+        let drop_mm = if self.can.drop {
+            positive(mm("max_drop_m", self.max_drop_m)?)
+        } else {
+            0
+        };
         Ok(AgentKey {
             erode_need,
             height_mm: positive(mm("height_m", self.height_m)?),
             climb_mm: positive(mm("max_climb_m", self.max_climb_m)?),
             cos_q,
             depth_mm: positive(mm("max_depth_m", self.max_depth_m)?),
+            drop_mm,
+            can: self.can.bits(),
         })
     }
 }
@@ -237,6 +337,17 @@ pub struct AgentKey {
     pub cos_q: u32,
     /// The deepest water in millimetres.
     pub depth_mm: u32,
+    /// The deepest jump down in millimetres; 0 when the agent cannot drop.
+    pub drop_mm: u32,
+    /// What it crosses besides walking, as bits ([`Can::bits`]).
+    pub can: u8,
+}
+
+impl AgentKey {
+    /// What the agent crosses besides walking.
+    pub fn can(&self) -> Can {
+        Can::from_bits(self.can)
+    }
 }
 
 /// A solid of the world as the raster sees it: a footprint on the ground plane and a span
@@ -669,6 +780,8 @@ mod tests {
             max_climb_m: climb,
             max_slope_deg: slope,
             max_depth_m: depth,
+            max_drop_m: DEFAULT_AGENT.max_drop_m,
+            can: DEFAULT_AGENT.can,
         }
     }
 
@@ -709,6 +822,13 @@ mod tests {
         assert!(agent(0.3, f64::NAN, 0.35, 45.0, 1.5).validate().is_err());
         assert!(agent(0.3, 1.8, 0.35, 0.0, 1.5).validate().is_err());
         assert!(agent(0.3, 1.8, 0.35, 90.0, 1.5).validate().is_err());
+        let mut no_drop = Agent::new();
+        no_drop.max_drop_m = 0.0;
+        assert!(no_drop.validate().is_err());
+        no_drop.max_drop_m = MAX_DROP_MAX_M + 1.0;
+        assert!(no_drop.validate().is_err());
+        no_drop.max_drop_m = f64::NAN;
+        assert!(no_drop.validate().is_err());
         let a = Agent::new().key().unwrap();
         assert_eq!(
             a,
@@ -718,8 +838,33 @@ mod tests {
                 climb_mm: 350,
                 cos_q: 707_106,
                 depth_mm: 1500,
+                drop_mm: 2000,
+                can: 1,
             }
         );
+        assert_eq!(a.can(), Can::DROP);
+        // An agent that cannot drop keys the same whatever its max_drop_m; one that drops
+        // deeper is another agent (its tiles hold other links).
+        let mut blind = Agent::new();
+        blind.can = Can::NONE;
+        blind.max_drop_m = 9.0;
+        assert_eq!(
+            blind.key().unwrap(),
+            AgentKey {
+                drop_mm: 0,
+                can: 0,
+                ..a
+            }
+        );
+        let mut deep = Agent::new();
+        deep.max_drop_m = 3.0;
+        assert_eq!(deep.key().unwrap(), AgentKey { drop_mm: 3000, ..a });
+        let all = Can::ALL;
+        assert_eq!(all.bits(), 7);
+        assert_eq!(Can::from_bits(7), all);
+        assert_eq!(Can::from_bits(8), Can::NONE);
+        assert_eq!(all.kinds().collect::<Vec<_>>(), LinkKind::ALL.to_vec());
+        assert!(!Can::DROP.has(LinkKind::Ladder) && Can::DROP.with(LinkKind::Ladder, true).ladder);
         // A share of a half voxel more is the same erosion; a millimetre more is another agent.
         assert_eq!(agent(0.3, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);
         assert_eq!(agent(0.26, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);

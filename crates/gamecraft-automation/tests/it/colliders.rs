@@ -299,7 +299,11 @@ fn a_world_file_in_the_pack_gets_the_parts_and_the_box_collider_stays_a_wall() {
         "query.raycast",
         json!({"origin": [AT[0], 1.0, AT[2] + 6.0], "direction": [0.0, 0.0, -1.0], "max_m": 12}),
     );
-    assert_eq!(ray["hit"], false, "through the doorway: {ray}");
+    // The mesh does not stop the ray; the walker that went through the doorway does (a
+    // character is met while a simulation runs, and is no solid).
+    assert_eq!(ray["solid"], false, "through the doorway: {ray}");
+    assert_eq!(ray["kind"], json!("character"), "{ray}");
+    assert_eq!(ray["name"], json!("Through"), "{ray}");
     // With the `box` collider the same house is a wall: a walker is stopped at the facade.
     ok(
         &mut h,

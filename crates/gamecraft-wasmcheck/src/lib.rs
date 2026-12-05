@@ -127,6 +127,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::steering,
     },
     Scenario {
+        name: "steer-offmesh",
+        run: scenarios::offmesh,
+    },
+    Scenario {
         name: "loot-and-load",
         run: scenarios::looting,
     },

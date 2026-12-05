@@ -1,9 +1,10 @@
 //! The pause menu's operations, on the host's side (`docs/design/ui.md`): what `ui.act` does
 //! on the open menu, and the key pressed while a rebind waits.
 //!
-//! **Every change is the command an agent would send.** A profile is `hud.set` and a rebind is
-//! `input.bind`, each run as sent ([`Host::execute`]): the host owns the controls, so the
-//! engine could not bind a key itself. The answer is `ui.act`'s shape for the inventory
+//! **Every change is the command an agent would send.** A profile is `hud.set`, a setting is
+//! `ui.setting` and a rebind is `input.bind`, each run as sent ([`Host::execute`]): the host
+//! owns the controls and the settings, so the engine could not bind a key or keep a setting
+//! itself (a window keeps both where the user's files are, [`Host::save_user_settings`]). The answer is `ui.act`'s shape for the inventory
 //! screen: what was sent, each command with its result or error, and what the menu shows
 //! afterwards (`ui.state`'s answer, with the controls' rows).
 
@@ -41,6 +42,8 @@ impl Host {
             rebinding,
             refusal,
             scroll,
+            settings: self.session().settings_view(),
+            texts: self.session().menu_texts(),
         }
     }
 
@@ -95,6 +98,26 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
         PauseOp::Hud { profile } => {
             host.sync_hud_keys();
             let (entry, error) = sent(host, "hud.set", json!({"profile": profile}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+        }
+        PauseOp::Language { lang } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"lang": lang}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+        }
+        PauseOp::TextSize { ui_scale } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"ui_scale": ui_scale}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+        }
+        PauseOp::Palette { palette } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"palette": palette}));
+            sent_out.push(entry);
+            host.session_mut().pause_refusal(error);
+        }
+        PauseOp::ReduceMotion { on } => {
+            let (entry, error) = sent(host, "ui.setting", json!({"reduce_motion": on}));
             sent_out.push(entry);
             host.session_mut().pause_refusal(error);
         }

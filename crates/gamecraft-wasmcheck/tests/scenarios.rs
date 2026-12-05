@@ -40,6 +40,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "navigation",
             "walk-the-mesh",
             "steer-the-mesh",
+            "steer-offmesh",
             "loot-and-load",
             "physics-600-ticks",
             "scatter-slope",
@@ -86,6 +87,27 @@ fn the_ai_skill_scenario_hashes_each_ten_ticks_knowledge_cover_and_the_first_hit
         "unskilled team's first hit tick".to_owned(),
     ]);
     assert_eq!(labels(&outcome("ai-skill")), expected);
+}
+
+/// The patrol over the off-mesh links ( `steer-offmesh`) hashes the three paths, the links
+/// listed and counted, the order, the state every second for 24 s and the overview at the end.
+#[test]
+fn the_offmesh_scenario_hashes_the_paths_the_links_and_the_patrol() {
+    let mut expected: Vec<String> = [
+        "path from the top",
+        "path onto the top",
+        "the walker's path",
+        "links listed",
+        "links counted",
+        "tick 0",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    expected.push("patrol ordered".to_owned());
+    expected.extend((1..=24).map(|i| format!("tick {}", i * 60)));
+    expected.push("overview".to_owned());
+    assert_eq!(labels(&outcome("steer-offmesh")), expected);
 }
 
 /// The two plays with weapons as items hash what they say: the ticks every second, the burst,
