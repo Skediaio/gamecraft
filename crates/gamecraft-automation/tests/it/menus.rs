@@ -507,19 +507,3 @@ fn gameover_screen_menu() -> gamecraft_project::menu::Catalog {
     );
     catalog
 }
-
-fn gameover_menu() -> gamecraft_project::menu::Catalog {
-    let text = json!({"gamecraft_menu": 1, "id": "gameover",
-        "screens": [{"id": "main", "title": "Full", "columns": [{"items": [
-            {"kind": "button", "id": "again", "text": "Play again", "act": {"op": "restart"}}
-        ]}], "foot": {"refusal": true, "items": []}}]})
-    .to_string();
-    let mut catalog = gamecraft_project::menu::Catalog::engine();
-    catalog.add_pack(
-        "pack",
-        &[std::sync::Arc::new(
-            gamecraft_project::menu::Menu::parse(&text, "pack/menus/gameover.json").unwrap(),
-        )],
-    );
-    catalog
-}

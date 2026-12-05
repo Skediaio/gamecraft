@@ -2,7 +2,8 @@
 //! *Determinism*).
 //!
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
-//! world played for 600 ticks with scripted input, the Lantern, Skirmish and Hollow Bell prototypes and the Tumble example played
+//! world played for 600 ticks with scripted input, the Lantern, Skirmish and Hollow Bell prototypes,
+//! the Tumble example and the Stackfall example played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, a road that levels the ground under it, the navigation mesh of a built world and
 //! characters walking it and steering towards what moves on it, a burst through walls and off
@@ -113,6 +114,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "tumble-playthrough",
         run: scenarios::tumble,
+    },
+    Scenario {
+        name: "stackfall-playthrough",
+        run: scenarios::stackfall,
     },
     Scenario {
         name: "query-aim",

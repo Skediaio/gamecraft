@@ -1,4 +1,4 @@
-//! The three example games of `examples/`, through the built binary: each is rebuilt from its
+//! The example games of `examples/`, through the built binary: each is rebuilt from its
 //! `build.json` and must equal the committed world, its `playthrough.json` must win it with a
 //! pinned state hash that a second run repeats, and a player who does nothing useful loses.
 #![allow(
@@ -259,4 +259,34 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
     for chamber in ["east", "south-east", "south", "south-west", "west"] {
         assert_eq!(status(&state, &format!("chime-{chamber}")), "open");
     }
+}
+
+/// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
+/// 6 s). A change means the simulation, the scripts or the example changed.
+const STACKFALL_HASH: &str = "70adaf3c978165b1";
+
+#[test]
+fn stackfall_world_is_what_its_build_script_builds() {
+    assert_build_matches("stackfall", r#"{"name": "Stackfall", "seed": 8}"#);
+}
+
+#[test]
+fn stackfall_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("stackfall").join("playthrough.json"));
+    let first = play("stackfall", Some(&script), "10");
+    assert_eq!(status(&first, "five"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["hash"], STACKFALL_HASH, "golden hash changed");
+    let second = play("stackfall", Some(&script), "10");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn stackfall_is_lost_by_starting_and_doing_nothing() {
+    // The game is started (`phase` 1, what its start screen's Play does) and no key is
+    // touched: the pieces stack up in the spawn's columns until one cannot enter.
+    let script = text(&game("stackfall").join("lose.json"));
+    let state = play("stackfall", Some(&script), "120");
+    assert_eq!(status(&state, "five"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
 }

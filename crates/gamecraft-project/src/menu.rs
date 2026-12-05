@@ -28,7 +28,7 @@
 //! in the world, the state hash or the journal. Pure: no files, no clock, no pixels.
 
 use crate::ProjectError;
-use crate::hud::{Arg, VAR_PREFIX, Where, Words, is_var_binding, shown};
+use crate::hud::{Arg, VAR_BINDING, Where, Words, is_var_binding, shown};
 use crate::locale::{self, Translate};
 use crate::palette::Palette;
 use crate::paths::is_plain_name;
@@ -617,7 +617,7 @@ impl Menu {
         texts: &dyn Translate,
     ) -> MenuView {
         let variable = |name: &str| {
-            name.strip_prefix(VAR_PREFIX)
+            is_var_binding(name)
                 .and_then(|name| values.vars.get(name))
                 .cloned()
                 .unwrap_or(Value::Null)
@@ -1416,13 +1416,13 @@ fn menu_words(at: &Where<'_>, path: &str, value: &Value) -> Result<Words, Projec
     let words = Words::parse(at, path, value)?;
     if let Words::Key { args, .. } = &words
         && let Some((name, Arg::Bind(bind))) = args.iter().find(|(_, a)| matches!(a, Arg::Bind(_)))
-        && !is_var_binding(bind)
+        && is_var_binding(bind).is_none()
     {
         return Err(at.fail(
             &format!("{path}.args.{name}"),
             format!(
                 "binds {bind:?}, a character's; a menu's text takes plain values and a world \
-                 variable's ({{\"bind\": \"{VAR_PREFIX}<name>\"}})"
+                 variable's ({{\"bind\": \"{VAR_BINDING}<name>\"}})"
             ),
         ));
     }

@@ -1,0 +1,18 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "stackfall.title": "Stackfall",
+    "stackfall.rules": "Stukken van drie tot vijf blokken vallen in de put. Ruim een volle rij op om te scoren; bij elke tien rijen valt alles wat sneller. Ruim 5 rijen op en je wint. Is de put vol, dan is het spel voorbij.",
+    "stackfall.goal": "Ruim 5 rijen op: {lines} gedaan",
+    "stackfall.keys": "Links en rechts: schuiven   Omhoog: draaien   Omlaag: sneller zakken   Spatie: meteen vallen   Esc: pauzeren",
+    "stackfall.hud_lines": "Rijen {value}",
+    "stackfall.hud_level": "Niveau {value}",
+    "stackfall.over": "De stapel reikt tot aan de top",
+    "stackfall.over_score": "Score {score}",
+    "stackfall.over_lines": "{lines} rijen, niveau {level}",
+    "stackfall.won": "Vijf rijen, netjes gestapeld",
+    "stackfall.won_score": "Je wint met {score} punten",
+    "stackfall.again": "Opnieuw spelen"
+  }
+}

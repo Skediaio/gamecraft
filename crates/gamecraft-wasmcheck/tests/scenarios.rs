@@ -672,6 +672,16 @@ fn the_hollow_bell_playthrough_is_won() {
 }
 
 #[test]
+fn the_stackfall_playthrough_is_won() {
+    let o = outcome("stackfall-playthrough");
+    assert_eq!(o.hashes.len(), 10 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[10].0, "tick 600");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective five");
+    assert_eq!(won, "done");
+}
+
+#[test]
 fn every_aim_answer_is_hashed() {
     let o = outcome("query-aim");
     assert!(o.hashes.len() >= 6, "{:?}", labels(&o));

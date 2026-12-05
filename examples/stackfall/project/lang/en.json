@@ -1,0 +1,18 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "stackfall.title": "Stackfall",
+    "stackfall.rules": "Pieces of three to five blocks fall into the well. Fill a row to clear it and score; the fall quickens every ten lines. Clear 5 lines and you win. The game is lost when a new piece cannot enter.",
+    "stackfall.goal": "Clear 5 lines: {lines} done",
+    "stackfall.keys": "Left and right: move   Up: turn   Down: soft drop   Space: hard drop   Esc: pause",
+    "stackfall.hud_lines": "Lines {value}",
+    "stackfall.hud_level": "Level {value}",
+    "stackfall.over": "The stack reached the top",
+    "stackfall.over_score": "Score {score}",
+    "stackfall.over_lines": "{lines} lines, level {level}",
+    "stackfall.won": "Five lines, well stacked",
+    "stackfall.won_score": "You win with {score} points",
+    "stackfall.again": "Play again"
+  }
+}
