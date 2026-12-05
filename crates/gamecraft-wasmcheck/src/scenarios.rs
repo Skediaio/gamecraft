@@ -6,8 +6,8 @@ use gamecraft_math::{Rng, StateHasher};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
-use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_sim::{BrainState, TICK_HZ};
+use gamecraft_world::joint::{Distance, Fixed, Revolute};
 use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
     Body, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Shape, ShapeKind,
@@ -4924,6 +4924,10 @@ pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
     }
     if !problems.is_empty() {
         return Err(format!("the joints scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
 /// A sentry that holds its post whatever it sees: one state, held while an enemy is noticed.
 const SENTRY_GRAPH: &str = r#"{
     "gamecraft_graph": 1, "id": "sentry", "name": "Sentry",

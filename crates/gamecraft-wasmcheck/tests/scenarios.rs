@@ -1025,6 +1025,8 @@ fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
     let swing: i64 = o.hashes[13].1.parse().unwrap();
     assert!(swing >= 30, "{swing}");
     assert_eq!(o.hashes[15].1, "", "{:?}", o.hashes[15]);
+}
+
 /// The guards on their graphs (`behaviour-graph`) hash the problems of the start, every ten
 /// ticks for six seconds, and at tick 30 what `ai.inspect` says of each one's graph.
 #[test]
