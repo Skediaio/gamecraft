@@ -172,12 +172,13 @@ fn extract() -> String {
     ] {
         osm.block(x, z, width, depth, -12.0, &[("building", "yes"), tag]);
     }
-    // The lake: an ellipse of sixteen points in the valley.
+    // The lake: an ellipse of sixteen points in the valley, south of the road along its
+    // north shore.
     let mut lake = Vec::new();
     for i in 0..16 {
         let angle = f64::from(i) * 22.5;
         let (sin, cos) = (angle.to_radians().psin(), angle.to_radians().pcos());
-        lake.push(osm.node(180.0 + 110.0 * cos, 40.0 + 70.0 * sin));
+        lake.push(osm.node(180.0 + 110.0 * cos, 130.0 + 70.0 * sin));
     }
     lake.push(lake[0]);
     osm.way(&lake, &[("natural", "water"), ("name", "Mill Pond")]);
@@ -275,7 +276,7 @@ fn a_dem_and_an_extract_draw_as_a_place() {
     for (name, camera) in [
         (
             "hill.png",
-            r#"{"position": [620, 430, 700], "target": [-40, 25, -20], "fov_y_deg": 55}"#,
+            r#"{"position": [560, 300, 760], "target": [-40, 25, -10], "fov_y_deg": 55}"#,
         ),
         (
             "village.png",
