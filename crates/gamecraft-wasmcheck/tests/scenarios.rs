@@ -721,7 +721,7 @@ fn the_tumble_playthrough_is_won() {
 
 /// The state hash after the Skyllop playthrough and 35 s in all, as the CLI test of the
 /// example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world.
-const SKYLLOP_END_HASH: &str = "d7855bbcd32d9106";
+const SKYLLOP_END_HASH: &str = "01c5e01a243f0687";
 
 #[test]
 fn the_skyllop_playthrough_is_won() {

@@ -294,12 +294,12 @@ fn stackfall_is_lost_by_starting_and_doing_nothing() {
 /// The state hash after the Skyllop playthrough and 35 s in all (its playthrough wins at
 /// 34.4 s with every token and three lives). A change means the simulation, the scripts, the
 /// triggers or the example changed.
-const SKYLLOP_HASH: &str = "d7855bbcd32d9106";
+const SKYLLOP_HASH: &str = "01c5e01a243f0687";
 /// After the script that runs east and never jumps: three falls, three lives lost, the game
 /// over at 5.8 s, and the hopper back on the pad; the script steps 7.5 s in all.
-const SKYLLOP_LOST_HASH: &str = "dffcae6561b68067";
+const SKYLLOP_LOST_HASH: &str = "2e906f1aadf95301";
 /// After the script that stands still until the clock runs out (150 s) and 152 s in all.
-const SKYLLOP_TIMED_OUT_HASH: &str = "1c32feb053bdf3bb";
+const SKYLLOP_TIMED_OUT_HASH: &str = "d729bd89e8c69674";
 
 #[test]
 fn skyllop_world_is_what_its_build_script_builds() {

@@ -87,6 +87,10 @@ beacon's rule until it is lit, then "reach it"), and the game's notices.
   `coyote_ticks` (8), `rise_gravity_mps2` (34) and `fall_gravity_mps2` (24), so a held jump is
   2.44 m high and 7.00 m long at a run of 6 m/s, a tap a short hop, and the fall is quicker
   than the rise.
+- The prefabs are defined in the order of their ids (`ferry`, `lift`, `token`). A project keeps
+  them as files named by id, in that order, and the state hash is taken of the world's text,
+  prefabs included: in another order the project and the lone world file hash differently from
+  the first tick.
 - The camera is data: `camera.set {mode: "follow", offset: [0, 0, 12.5], follow_height_m: 1.6,
   turn_with_entity: false}` (`docs/design/camera.md`).
 - Sound is synthesised by `tools/make_sounds.py` (sines and seeded noise, CC0, each file with

@@ -33,55 +33,6 @@
   },
   "prefabs": [
     {
-      "id": "lift",
-      "name": "Lift",
-      "components": [
-        {
-          "type": "shape",
-          "kind": "box",
-          "size": [
-            4.0,
-            0.9,
-            4.0
-          ],
-          "color": [
-            0.2961,
-            0.117,
-            0.2122
-          ],
-          "solid": true
-        }
-      ],
-      "children": [
-        {
-          "name": "Lift cap",
-          "offset": [
-            0.0,
-            0.9,
-            0.0
-          ],
-          "rotation_y_deg": 0.0,
-          "components": [
-            {
-              "type": "shape",
-              "kind": "box",
-              "size": [
-                4.0,
-                0.14,
-                4.0
-              ],
-              "color": [
-                0.8879,
-                0.7913,
-                0.552
-              ],
-              "solid": true
-            }
-          ]
-        }
-      ]
-    },
-    {
       "id": "ferry",
       "name": "Ferry",
       "components": [
@@ -118,6 +69,55 @@
                 4.0,
                 0.14,
                 6.0
+              ],
+              "color": [
+                0.8879,
+                0.7913,
+                0.552
+              ],
+              "solid": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lift",
+      "name": "Lift",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            4.0,
+            0.9,
+            4.0
+          ],
+          "color": [
+            0.2961,
+            0.117,
+            0.2122
+          ],
+          "solid": true
+        }
+      ],
+      "children": [
+        {
+          "name": "Lift cap",
+          "offset": [
+            0.0,
+            0.9,
+            0.0
+          ],
+          "rotation_y_deg": 0.0,
+          "components": [
+            {
+              "type": "shape",
+              "kind": "box",
+              "size": [
+                4.0,
+                0.14,
+                4.0
               ],
               "color": [
                 0.8879,

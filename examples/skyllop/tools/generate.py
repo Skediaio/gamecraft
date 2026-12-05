@@ -180,6 +180,22 @@ def world_commands():
     for i, (x0, x1, top, depth, colour) in enumerate(SLABS, start=1):
         out += slab(i, x0, x1, top, depth, colour)
 
+    # The prefabs are defined in the order of their ids (`ferry`, `lift`, `token`): a project
+    # keeps them as files named by id, in that order, and the state hash is taken of the
+    # world's text, prefabs included. In another order the project and the lone world file
+    # would hash differently from the first tick.
+    # The ferry: a slab that glides back and forth across the long gap, moved by a script
+    # that carries a hopper standing on it; its cap is its child and goes with it.
+    out.append(["prefab.add", {"id": "ferry", "name": "Ferry",
+                               "components": [
+                                   {"type": "shape", "kind": "box", "size": FERRY["size"],
+                                    "color": SAND}],
+                               "children": [
+                                   {"name": "Ferry cap", "offset": [0.0, FERRY["size"][1], 0.0],
+                                    "components": [
+                                        {"type": "shape", "kind": "box",
+                                         "size": r3([FERRY["size"][0], CAP, FERRY["size"][2]]),
+                                         "color": CREAM}]}]}])
     # The lift: a slab that rises and falls, moved by a script; its cap is its child and
     # goes with it.
     out.append(["prefab.add", {"id": "lift", "name": "Lift",
@@ -196,18 +212,6 @@ def world_commands():
     out.append(["prefab.spawn", {"prefab": "lift", "name": "Lift",
                                  "position": r3([(LIFT["x0"] + LIFT["x1"]) / 2,
                                                  LIFT["low"] - BASE - CAP, 0.0])}])
-    # The ferry: a slab that glides back and forth across the long gap, moved by a script
-    # that carries a hopper standing on it; its cap is its child and goes with it.
-    out.append(["prefab.add", {"id": "ferry", "name": "Ferry",
-                               "components": [
-                                   {"type": "shape", "kind": "box", "size": FERRY["size"],
-                                    "color": SAND}],
-                               "children": [
-                                   {"name": "Ferry cap", "offset": [0.0, FERRY["size"][1], 0.0],
-                                    "components": [
-                                        {"type": "shape", "kind": "box",
-                                         "size": r3([FERRY["size"][0], CAP, FERRY["size"][2]]),
-                                         "color": CREAM}]}]}])
     out.append(["prefab.spawn", {"prefab": "ferry", "name": "Ferry",
                                  "position": r3([FERRY["x"], FERRY["top"] - CAP - FERRY["size"][1],
                                                  0.0])}])
