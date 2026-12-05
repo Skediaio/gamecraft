@@ -1,0 +1,2463 @@
+//! Menus as data (`docs/design/ui.md`, *Menus as data*): a menu as a pack file, what a menu
+//! shows worked out without pixels ([`MenuView`]), and the operations a person makes on it
+//! ([`MenuOp`]): the commands `ui.open`, `ui.state` and `ui.act` on a menu.
+//!
+//! A **menu** is a file `menus/<id>.json` of a pack ([`Menu::parse`]): named **screens**, each
+//! with a title by key and **columns** of **items**, over a foot of buttons with the last
+//! refusal. An item is a `button` (its operation is the `ui.act` it sends: resume, quit, open
+//! another menu, any command with its params), a `choice` (a setting: a HUD profile, the
+//! language, the text size, the palette, reduced motion), a `slider` (the player's own volume
+//! of a bus), `bindings` (the key bindings of the controls) or `text` (a key with arguments).
+//! Every word is by key (`docs/design/locale.md`). The engine ships `start`, `pause` and
+//! `settings` ([`Catalog::engine`]); a pack's file of the same id replaces the engine's, as a
+//! HUD profile does.
+//!
+//! **What a menu shows** ([`MenuView`]) is worked out from the menu and the session's values
+//! ([`Values`]): every element with its rows, and for each the `ui.act` a click sends, so a
+//! window and a headless picture draw the same menu and an agent can do what a click does.
+//! The renderer lays it out and draws it (`gamecraft_render::menu`).
+//!
+//! The menus are the window's (the session's, as a host holds it): whether one is open is not
+//! in the world, the state hash or the journal. Pure: no files, no clock, no pixels.
+
+use crate::ProjectError;
+use crate::hud::{Arg, Where, Words, shown};
+use crate::locale::{self, Translate};
+use crate::palette::Palette;
+use crate::paths::is_plain_name;
+use gamecraft_world::format::Format;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Where a pack keeps its menus.
+pub const MENUS_DIR: &str = "menus";
+/// The key of a menu file's version.
+pub const MENU_KEY: &str = "gamecraft_menu";
+/// The version of the menu format this crate reads.
+pub const MENU_VERSION: u32 = 1;
+/// The menu format: its version key and the version this engine reads.
+pub const MENU_FORMAT: Format = Format {
+    kind: "a menu",
+    key: MENU_KEY,
+    current: MENU_VERSION,
+    steps: &[],
+};
+/// Largest menu file, bytes.
+pub const MAX_MENU_BYTES: usize = 64 * 1024;
+/// Most menu files one pack gives.
+pub const MAX_MENUS: usize = 16;
+/// Most screens one menu has.
+pub const MAX_SCREENS: usize = 8;
+/// Most columns one screen has.
+pub const MAX_COLUMNS: usize = 4;
+/// Most items one screen has, its columns and its foot together.
+pub const MAX_ITEMS: usize = 96;
+/// Most rows a `choice` lists, however much room there is (`max_rows`).
+pub const MAX_LIST_ROWS: usize = 64;
+/// Largest gap before an item, in capitals (`space`).
+pub const MAX_SPACE: f64 = 8.0;
+/// The id of the built-in pause menu: what Escape opens.
+pub const PAUSE_ID: &str = "pause";
+/// The id of the row of the system's language in a `choice` of the language.
+pub const SYSTEM_LANGUAGE: &str = "system";
+
+/// The engine's own menus, as the files it ships give them.
+const BUILTIN_TEXTS: [(&str, &str); 3] = [
+    ("pause", include_str!("menus/pause.json")),
+    ("start", include_str!("menus/start.json")),
+    ("settings", include_str!("menus/settings.json")),
+];
+
+/// The path of the menu file of `id` inside a pack: `menus/<id>.json`.
+pub fn menu_path(id: &str) -> String {
+    format!("{MENUS_DIR}/{id}.json")
+}
+
+/// The id a menu file's path names (`menus/pause.json` gives `pause`), or the error saying
+/// what a menu file is named.
+pub fn id_of_file(path: &str) -> Result<String, String> {
+    let id = path
+        .strip_prefix(&format!("{MENUS_DIR}/"))
+        .and_then(|rest| rest.strip_suffix(".json"));
+    match id {
+        Some(id) if is_plain_name(id) => Ok(id.to_string()),
+        _ => Err(format!(
+            "`{path}` is not a menu file; it is `menus/<id>.json`, the id 1 to 64 ASCII \
+             letters, digits, `-` and `_`"
+        )),
+    }
+}
+
+// ------------------------------------------------------------------------- the file
+
+/// A setting a `choice` item changes: what a click on its row sends through `ui.act`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Setting {
+    /// A HUD profile: one row per profile the world allows (`hud`).
+    HudProfile,
+    /// The language: the system's, then the ones the packs and the engine give (`language`).
+    Language,
+    /// The text size: one row, a click steps to the next size (`text_size`).
+    TextSize,
+    /// The colour palette: one row with a swatch, a click steps to the next (`palette`).
+    Palette,
+    /// Reduced motion: one row, a click turns it on or off (`reduce_motion`).
+    ReduceMotion,
+}
+
+impl Setting {
+    /// The settings, as a file names them.
+    pub const NAMES: [&'static str; 5] = [
+        "hud_profile",
+        "language",
+        "text_size",
+        "palette",
+        "reduce_motion",
+    ];
+
+    /// The setting `name` names.
+    pub fn parse(name: &str) -> Option<Setting> {
+        Some(match name {
+            "hud_profile" => Setting::HudProfile,
+            "language" => Setting::Language,
+            "text_size" => Setting::TextSize,
+            "palette" => Setting::Palette,
+            "reduce_motion" => Setting::ReduceMotion,
+            _ => return None,
+        })
+    }
+
+    /// The setting as a file names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Setting::HudProfile => "hud_profile",
+            Setting::Language => "language",
+            Setting::TextSize => "text_size",
+            Setting::Palette => "palette",
+            Setting::ReduceMotion => "reduce_motion",
+        }
+    }
+
+    /// Whether the setting is a list (a row per choice) rather than one row that steps.
+    pub fn is_list(self) -> bool {
+        matches!(self, Setting::HudProfile | Setting::Language)
+    }
+
+    /// The rows the list has at most however much room there is, and the fewest it shows
+    /// with, when a file says neither: the profiles five and three (their heading would hang
+    /// over nothing with fewer), the languages the system's and five others, and two.
+    fn default_rows(self) -> (usize, usize) {
+        match self {
+            Setting::HudProfile => (5, 3),
+            Setting::Language => (6, 2),
+            _ => (1, 1),
+        }
+    }
+}
+
+/// What an item of a menu is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// A button: its words and the `ui.act` a click sends.
+    Button {
+        /// Its words.
+        text: Words,
+        /// The parameters of `ui.act` (an `op` with what it takes), checked when read.
+        act: Map<String, Value>,
+    },
+    /// A setting, one row a click steps to the next choice of, or a row per choice.
+    Choice {
+        /// The setting.
+        setting: Setting,
+        /// The rows a list has at most, however much room there is; `None`: the setting's own.
+        max_rows: Option<usize>,
+        /// The fewest rows a list shows with; `None`: the setting's own.
+        min_rows: Option<usize>,
+    },
+    /// A slider: the player's own volume of a bus (`audio.player.set`).
+    Slider {
+        /// The bus (`master`, `music`, ...).
+        bus: String,
+        /// Its words; `None`: the key `menu.volume.<bus>`, else the bus's name.
+        text: Option<Words>,
+    },
+    /// The key bindings: every action of the controls with what is bound to it.
+    Bindings,
+    /// A line of words by key.
+    Text {
+        /// Its words.
+        text: Words,
+    },
+}
+
+/// An item of a column or of the foot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    /// Its id in the screen (`resume`, `quit`, `master`): what `ui.state` lists it by.
+    pub id: String,
+    /// What it is.
+    pub kind: Kind,
+    /// The heading over it, when it has one.
+    pub heading: Option<Words>,
+    /// The gap before it, in capitals, instead of the layout's own.
+    pub space: Option<f64>,
+}
+
+/// A column of a screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    /// Its share of the panel's width (`0.3`); `None`: an equal share.
+    pub width: Option<f64>,
+    /// Its items, from the top.
+    pub items: Vec<Item>,
+}
+
+/// The foot of a screen: buttons at the bottom of the last column, over them the last refusal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foot {
+    /// Whether the last refusal is shown across the panel above the buttons.
+    pub refusal: bool,
+    /// The buttons, the last at the bottom.
+    pub items: Vec<Item>,
+}
+
+/// A screen of a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// Its id in the menu (`ui.open`'s `screen`).
+    pub id: String,
+    /// The title over the columns.
+    pub title: Words,
+    /// The columns, left to right.
+    pub columns: Vec<Column>,
+    /// The foot.
+    pub foot: Foot,
+}
+
+/// A menu: named screens of columns of items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    /// Its id (`pause`), the name of its file.
+    pub id: String,
+    /// Its screens; the first is the one `ui.open` shows.
+    pub screens: Vec<Screen>,
+}
+
+impl Menu {
+    /// Reads and checks a menu file; `file` names it in errors. Every error names the file
+    /// and the field (`screens[0].columns[1].items[2].act.op`), with what is allowed.
+    pub fn parse(text: &str, file: &str) -> Result<Menu, ProjectError> {
+        let at = Where { file };
+        if text.len() > MAX_MENU_BYTES {
+            return Err(at.fail(
+                "the file",
+                format!(
+                    "is {} bytes; a menu is at most {MAX_MENU_BYTES}",
+                    text.len()
+                ),
+            ));
+        }
+        let mut value: Value = serde_json::from_str(text).map_err(|e| {
+            ProjectError::in_file(file, format!("not valid JSON: {e}; a menu is an object"))
+        })?;
+        let Value::Object(map) = &mut value else {
+            return Err(ProjectError::in_file(
+                file,
+                "a menu is an object: {\"gamecraft_menu\": 1, \"id\": \"pause\", \"screens\": \
+                 [...]}",
+            ));
+        };
+        MENU_FORMAT
+            .read(map)
+            .map_err(|e| ProjectError::in_file(file, e))?;
+        const FIELDS: [&str; 3] = [MENU_KEY, "id", "screens"];
+        if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(at.fail(
+                unknown,
+                "is not a field of a menu; the fields are gamecraft_menu, id and screens",
+            ));
+        }
+        let id = match map.get("id").and_then(Value::as_str) {
+            Some(id) if is_plain_name(id) => id.to_string(),
+            Some(id) => {
+                return Err(at.fail(
+                    "id",
+                    format!(
+                        "{id:?} is not a plain name: 1 to 64 ASCII letters, digits, `-` and `_`"
+                    ),
+                ));
+            }
+            None => return Err(at.fail("id", "is missing; it is the menu's name, like \"pause\"")),
+        };
+        let screens = match map.get("screens") {
+            Some(Value::Array(screens)) if !screens.is_empty() => screens,
+            Some(other) => {
+                return Err(at.fail(
+                    "screens",
+                    format!(
+                        "must be a list with at least one screen, got {}",
+                        shown(other)
+                    ),
+                ));
+            }
+            None => {
+                return Err(at.fail(
+                    "screens",
+                    "is missing; it is the list of the menu's screens, the first the one shown",
+                ));
+            }
+        };
+        if screens.len() > MAX_SCREENS {
+            return Err(at.fail(
+                "screens",
+                format!(
+                    "lists {} screens; a menu has at most {MAX_SCREENS}",
+                    screens.len()
+                ),
+            ));
+        }
+        let mut out = Vec::new();
+        let mut items = 0usize;
+        for (i, screen) in screens.iter().enumerate() {
+            let path = format!("screens[{i}]");
+            let screen = parse_screen(&at, &path, screen, &mut items)?;
+            if out.iter().any(|s: &Screen| s.id == screen.id) {
+                return Err(at.fail(
+                    &format!("{path}.id"),
+                    format!(
+                        "{:?} is the id of an earlier screen of this menu; each screen has its own",
+                        screen.id
+                    ),
+                ));
+            }
+            out.push(screen);
+        }
+        Ok(Menu { id, screens: out })
+    }
+
+    /// The screen `id`, or the first when none is given; `None` for a screen it has not.
+    pub fn screen(&self, id: Option<&str>) -> Option<&Screen> {
+        match id {
+            Some(id) => self.screens.iter().find(|s| s.id == id),
+            None => self.screens.first(),
+        }
+    }
+
+    /// The ids of its screens, in order.
+    pub fn screen_ids(&self) -> Vec<&str> {
+        self.screens.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    /// Every item of `screen`: its columns' and its foot's.
+    pub fn items<'a>(screen: &'a Screen) -> impl Iterator<Item = &'a Item> {
+        screen
+            .columns
+            .iter()
+            .flat_map(|c| c.items.iter())
+            .chain(screen.foot.items.iter())
+    }
+
+    /// The keys of the language files the menu names: its titles', headings', buttons' and
+    /// lines'. What `locale.check` counts as used.
+    pub fn keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut add = |words: &Words| words.keys(&mut out);
+        for screen in &self.screens {
+            add(&screen.title);
+            for item in Self::items(screen) {
+                if let Some(heading) = &item.heading {
+                    add(heading);
+                }
+                match &item.kind {
+                    Kind::Button { text, .. } | Kind::Text { text } => add(text),
+                    Kind::Slider {
+                        text: Some(text), ..
+                    } => add(text),
+                    Kind::Choice { .. } | Kind::Bindings | Kind::Slider { text: None, .. } => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether every `open` of the menu's buttons names a menu of `catalog` and one of its
+    /// screens, and every item's id is the screen's once: the error names the item.
+    pub fn check_links(&self, catalog: &Catalog, file: &str) -> Result<(), ProjectError> {
+        let at = Where { file };
+        for (s, screen) in self.screens.iter().enumerate() {
+            for (c, column) in screen.columns.iter().enumerate() {
+                for (i, item) in column.items.iter().enumerate() {
+                    self.check_item(
+                        &at,
+                        &format!("screens[{s}].columns[{c}].items[{i}]"),
+                        item,
+                        catalog,
+                    )?;
+                }
+            }
+            for (i, item) in screen.foot.items.iter().enumerate() {
+                self.check_item(&at, &format!("screens[{s}].foot.items[{i}]"), item, catalog)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_item(
+        &self,
+        at: &Where<'_>,
+        path: &str,
+        item: &Item,
+        catalog: &Catalog,
+    ) -> Result<(), ProjectError> {
+        if let Kind::Button { act, .. } = &item.kind
+            && let Ok(MenuOp::Open { menu, screen }) = MenuOp::from_params(act)
+        {
+            let Some(target) = catalog.get(&menu) else {
+                return Err(at.fail(
+                    &format!("{path}.act.menu"),
+                    format!(
+                        "{menu:?} is not a menu; the menus are {}",
+                        catalog.ids().join(", ")
+                    ),
+                ));
+            };
+            if let Some(screen) = &screen
+                && target.menu.screen(Some(screen)).is_none()
+            {
+                return Err(at.fail(
+                    &format!("{path}.act.screen"),
+                    format!(
+                        "{screen:?} is not a screen of the menu {menu:?}; its screens are {}",
+                        target.menu.screen_ids().join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// What the menu's screen `screen` shows, worked out from the session's `values`, the
+    /// controls' `actions` (a host's; `None` lists no bindings) and the language `texts`
+    /// gives: every element with its rows and the `ui.act` each sends. The view's `texts` is
+    /// the caller's to fill (the engine's own words for the menus).
+    pub fn view(
+        &self,
+        screen: &Screen,
+        values: &Values,
+        actions: Option<&[ActionRow]>,
+        texts: &dyn Translate,
+    ) -> MenuView {
+        let resolve = |words: &Words| words.resolve(&Value::Null, &|_| Value::Null, texts);
+        let mut columns = Vec::new();
+        for column in &screen.columns {
+            columns.push(
+                column
+                    .items
+                    .iter()
+                    .map(|item| self.element(item, values, actions, &resolve, texts))
+                    .collect(),
+            );
+        }
+        let foot = screen
+            .foot
+            .items
+            .iter()
+            .map(|item| self.element(item, values, actions, &resolve, texts))
+            .collect();
+        MenuView {
+            menu: self.id.clone(),
+            screen: screen.id.clone(),
+            title: resolve(&screen.title),
+            columns,
+            foot,
+            foot_refusal: screen.foot.refusal,
+            profiles: values.profiles.clone(),
+            current: values.current.clone(),
+            default: values.default.clone(),
+            actions: actions.map(|a| a.to_vec()),
+            settings: values.settings.clone(),
+            rebinding: values.rebinding.clone(),
+            refusal: values.refusal.clone(),
+            scroll: values.scroll,
+            quit: values.quit,
+            texts: BTreeMap::new(),
+            mixer: values.mixer.clone(),
+        }
+    }
+
+    /// What one item shows and does.
+    fn element(
+        &self,
+        item: &Item,
+        values: &Values,
+        actions: Option<&[ActionRow]>,
+        resolve: &dyn Fn(&Words) -> String,
+        texts: &dyn Translate,
+    ) -> Element {
+        let heading = item.heading.as_ref().map(resolve);
+        let mut element = Element {
+            id: item.id.clone(),
+            kind: ElementKind::Text,
+            setting: None,
+            bus: None,
+            heading,
+            text: String::new(),
+            space: item.space,
+            rows: Vec::new(),
+            max_rows: usize::MAX,
+            min_rows: 1,
+            act: None,
+        };
+        match &item.kind {
+            Kind::Button { text, act } => {
+                element.kind = ElementKind::Button;
+                element.text = resolve(text);
+                element.act = Some(Value::Object(act.clone()));
+                element.rows = vec![ElementRow {
+                    id: item.id.clone(),
+                    text: element.text.clone(),
+                    keys: Vec::new(),
+                    chosen: false,
+                    act: element.act.clone(),
+                }];
+            }
+            Kind::Text { text } => {
+                element.kind = ElementKind::Text;
+                element.text = resolve(text);
+                element.rows = vec![ElementRow {
+                    id: item.id.clone(),
+                    text: element.text.clone(),
+                    keys: Vec::new(),
+                    chosen: false,
+                    act: None,
+                }];
+            }
+            Kind::Slider { bus, text } => {
+                element.kind = ElementKind::Slider;
+                element.bus = Some(bus.clone());
+                let key = format!("menu.volume.{bus}");
+                let label = texts.text(&key, &[]);
+                element.text = match text {
+                    Some(words) => resolve(words),
+                    // The words name the bus when the language has the key (else they are the
+                    // key itself).
+                    None if label != key => label,
+                    None => bus.clone(),
+                };
+                let volume = values.volume_of(bus);
+                element.act = Some(json!({"op": "volume", "bus": bus, "volume": volume}));
+                element.rows = vec![ElementRow {
+                    id: bus.clone(),
+                    text: element.text.clone(),
+                    keys: Vec::new(),
+                    chosen: false,
+                    act: element.act.clone(),
+                }];
+            }
+            Kind::Bindings => {
+                element.kind = ElementKind::Bindings;
+                let waiting = values.rebinding.as_deref();
+                element.rows = actions
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|action| ElementRow {
+                                id: action.id.clone(),
+                                text: action.label_in(&values.words),
+                                keys: action.keys.clone(),
+                                chosen: false,
+                                act: Some(if waiting == Some(action.id.as_str()) {
+                                    json!({"op": "cancel_rebind"})
+                                } else {
+                                    json!({"op": "rebind", "action": action.id})
+                                }),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            Kind::Choice {
+                setting,
+                max_rows,
+                min_rows,
+            } => {
+                element.kind = ElementKind::Choice;
+                element.setting = Some(*setting);
+                let (most, fewest) = setting.default_rows();
+                element.max_rows = max_rows.unwrap_or(most).min(MAX_LIST_ROWS);
+                element.min_rows = min_rows.unwrap_or(fewest).min(element.max_rows).max(1);
+                element.rows = choice_rows(setting, values, texts);
+                if !setting.is_list() {
+                    let row = element.rows.first().cloned().unwrap_or_default();
+                    element.text = row.text.clone();
+                    element.act = row.act.clone();
+                }
+            }
+        }
+        element
+    }
+}
+
+/// The rows of a `choice` of `setting`: a row per profile or language, with the `ui.act`
+/// that chooses it; or the one row of a setting a click steps to the next choice of.
+fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec<ElementRow> {
+    let settings = &values.settings;
+    match setting {
+        Setting::HudProfile => values
+            .profiles
+            .iter()
+            .map(|profile| ElementRow {
+                id: profile.id.clone(),
+                text: profile.name.clone(),
+                keys: Vec::new(),
+                chosen: profile.id == values.current,
+                act: Some(json!({"op": "hud", "profile": profile.id})),
+            })
+            .collect(),
+        Setting::Language => std::iter::once(ElementRow {
+            id: SYSTEM_LANGUAGE.to_string(),
+            text: texts.text("menu.system", &[]),
+            keys: Vec::new(),
+            chosen: settings.lang.is_none(),
+            act: Some(json!({"op": "language", "lang": Value::Null})),
+        })
+        .chain(settings.languages.iter().map(|tag| ElementRow {
+            id: tag.clone(),
+            text: tag.clone(),
+            keys: Vec::new(),
+            chosen: settings.lang.as_deref() == Some(tag.as_str()),
+            act: Some(json!({"op": "language", "lang": tag})),
+        }))
+        .collect(),
+        Setting::TextSize => {
+            let percent = format!("{:.0}", settings.ui_scale * 100.0);
+            vec![ElementRow {
+                id: "text_size".into(),
+                text: texts.text("menu.percent", &[("percent", json!(percent))]),
+                keys: Vec::new(),
+                chosen: false,
+                act: Some(json!({
+                    "op": "text_size",
+                    "ui_scale": next_choice(&settings.ui_scale_choices, settings.ui_scale),
+                })),
+            }]
+        }
+        Setting::Palette => vec![ElementRow {
+            id: "palette".into(),
+            text: texts.text(&format!("palette.{}", settings.palette), &[]),
+            keys: Vec::new(),
+            chosen: false,
+            act: Some(json!({
+                "op": "palette",
+                "palette": next_name(&settings.palettes, &settings.palette),
+            })),
+        }],
+        Setting::ReduceMotion => vec![ElementRow {
+            id: "reduce_motion".into(),
+            text: texts.text(
+                if settings.reduce_motion {
+                    "menu.on"
+                } else {
+                    "menu.off"
+                },
+                &[],
+            ),
+            keys: Vec::new(),
+            chosen: false,
+            act: Some(json!({"op": "reduce_motion", "on": !settings.reduce_motion})),
+        }],
+    }
+}
+
+/// The menus of a project and which are the engine's: a pack's menu of the same id replaces
+/// the engine's or an earlier pack's, in its place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Catalog {
+    /// The menus with the pack that gave each (`None`: the engine's own), in order.
+    pub menus: Vec<Entry>,
+}
+
+/// A menu and where it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// The menu.
+    pub menu: Arc<Menu>,
+    /// The pack that gave it; `None` for the engine's own.
+    pub pack: Option<String>,
+}
+
+impl Catalog {
+    /// The engine's own menus: `start`, `pause` and `settings`, parsed from the files it
+    /// ships (a unit test keeps them readable).
+    pub fn engine() -> Catalog {
+        // Infallible: the files are the engine's own, compiled in, and a unit test parses them.
+        #[allow(clippy::expect_used)]
+        let menus = BUILTIN_TEXTS
+            .iter()
+            .map(|(id, text)| {
+                let menu = Menu::parse(text, &format!("the engine's {id} menu"))
+                    .expect("the engine's own menu files are parsed by a unit test");
+                debug_assert_eq!(menu.id, *id);
+                Entry {
+                    menu: Arc::new(menu),
+                    pack: None,
+                }
+            })
+            .collect();
+        Catalog { menus }
+    }
+
+    /// The engine's menus under the packs': each `pack` is the menus of one pack in load
+    /// order with the pack's id, a later pack's menu of the same id replacing an earlier one's.
+    pub fn of_packs(packs: &[(&str, &[Arc<Menu>])]) -> Catalog {
+        let mut catalog = Catalog::engine();
+        for (pack, menus) in packs {
+            catalog.add_pack(pack, menus);
+        }
+        catalog
+    }
+
+    /// Adds the menus of `pack`, replacing those of an id already there, in its place.
+    pub fn add_pack(&mut self, pack: &str, menus: &[Arc<Menu>]) {
+        for menu in menus {
+            let entry = Entry {
+                menu: Arc::clone(menu),
+                pack: Some(pack.to_string()),
+            };
+            match self.menus.iter_mut().find(|e| e.menu.id == menu.id) {
+                Some(earlier) => *earlier = entry,
+                None => self.menus.push(entry),
+            }
+        }
+    }
+
+    /// The menu `id`, when the catalog has it.
+    pub fn get(&self, id: &str) -> Option<&Entry> {
+        self.menus.iter().find(|e| e.menu.id == id)
+    }
+
+    /// The ids, in order, as an error lists them.
+    pub fn ids(&self) -> Vec<&str> {
+        self.menus.iter().map(|e| e.menu.id.as_str()).collect()
+    }
+
+    /// The keys of the language files the menus name. What `locale.check` counts as used.
+    pub fn keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for entry in &self.menus {
+            out.extend(entry.menu.keys());
+        }
+        out
+    }
+
+    /// Whether every menu's buttons open menus and screens the catalog has (`file` names the
+    /// menu's file when a menu of the catalog was just added and is the one in error).
+    pub fn check_links(&self, file: &str) -> Result<(), ProjectError> {
+        for entry in &self.menus {
+            entry.menu.check_links(self, file)?;
+        }
+        Ok(())
+    }
+}
+
+fn parse_screen(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+    items: &mut usize,
+) -> Result<Screen, ProjectError> {
+    let Value::Object(map) = value else {
+        return Err(at.fail(
+            path,
+            format!(
+                "must be an object {{\"id\", \"title\", \"columns\": [...], \"foot\": {{...}}}}, got {}",
+                shown(value)
+            ),
+        ));
+    };
+    const FIELDS: [&str; 4] = ["id", "title", "columns", "foot"];
+    if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+        return Err(at.fail(
+            &format!("{path}.{unknown}"),
+            "is not a field of a screen; the fields are id, title, columns and foot",
+        ));
+    }
+    let id = match map.get("id") {
+        None => "main".to_string(),
+        Some(Value::String(id)) if is_plain_name(id) => id.clone(),
+        Some(other) => {
+            return Err(at.fail(
+                &format!("{path}.id"),
+                format!(
+                    "{other} is not a plain name: 1 to 64 ASCII letters, digits, `-` and `_`; \
+                     left out it is \"main\""
+                ),
+            ));
+        }
+    };
+    let title = map.get("title").ok_or_else(|| {
+        at.fail(
+            &format!("{path}.title"),
+            "is missing; it is the screen's title, by key",
+        )
+    })?;
+    let title = menu_words(at, &format!("{path}.title"), title)?;
+    let columns = match map.get("columns") {
+        Some(Value::Array(columns)) if !columns.is_empty() => columns,
+        Some(other) => {
+            return Err(at.fail(
+                &format!("{path}.columns"),
+                format!(
+                    "must be a list of columns with at least one, got {}",
+                    shown(other)
+                ),
+            ));
+        }
+        None => {
+            return Err(at.fail(
+                &format!("{path}.columns"),
+                "is missing; it is the list of the screen's columns, each {\"items\": [...]}",
+            ));
+        }
+    };
+    if columns.len() > MAX_COLUMNS {
+        return Err(at.fail(
+            &format!("{path}.columns"),
+            format!(
+                "lists {} columns; a screen has at most {MAX_COLUMNS}",
+                columns.len()
+            ),
+        ));
+    }
+    let mut out = Vec::new();
+    for (c, column) in columns.iter().enumerate() {
+        let cpath = format!("{path}.columns[{c}]");
+        out.push(parse_column(at, &cpath, column, items)?);
+    }
+    let mut foot = Foot {
+        refusal: true,
+        items: Vec::new(),
+    };
+    if let Some(value) = map.get("foot") {
+        let Value::Object(f) = value else {
+            return Err(at.fail(
+                &format!("{path}.foot"),
+                format!(
+                    "must be an object {{\"refusal\": true, \"items\": [...]}}, got {}",
+                    shown(value)
+                ),
+            ));
+        };
+        if let Some(unknown) = f
+            .keys()
+            .find(|k| !matches!(k.as_str(), "refusal" | "items"))
+        {
+            return Err(at.fail(
+                &format!("{path}.foot.{unknown}"),
+                "is not a field of a foot; the fields are refusal and items",
+            ));
+        }
+        if let Some(v) = f.get("refusal") {
+            foot.refusal = v.as_bool().ok_or_else(|| {
+                at.fail(
+                    &format!("{path}.foot.refusal"),
+                    format!("must be true or false, got {}", shown(v)),
+                )
+            })?;
+        }
+        if let Some(Value::Array(list)) = f.get("items") {
+            for (i, item) in list.iter().enumerate() {
+                let ipath = format!("{path}.foot.items[{i}]");
+                let item = parse_item(at, &ipath, item, items)?;
+                if foot.items.iter().any(|it: &Item| it.id == item.id) {
+                    return Err(at.fail(
+                        &format!("{ipath}.id"),
+                        format!("{:?} is the id of an earlier item of the foot", item.id),
+                    ));
+                }
+                foot.items.push(item);
+            }
+        } else if let Some(other) = f.get("items") {
+            return Err(at.fail(
+                &format!("{path}.foot.items"),
+                format!("must be a list of buttons, got {}", shown(other)),
+            ));
+        }
+    }
+    Ok(Screen {
+        id,
+        title,
+        columns: out,
+        foot,
+    })
+}
+
+fn parse_column(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+    items: &mut usize,
+) -> Result<Column, ProjectError> {
+    let Value::Object(map) = value else {
+        return Err(at.fail(
+            path,
+            format!(
+                "must be an object {{\"width\": 0.3, \"items\": [...]}}, got {}",
+                shown(value)
+            ),
+        ));
+    };
+    if let Some(unknown) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "width" | "items"))
+    {
+        return Err(at.fail(
+            &format!("{path}.{unknown}"),
+            "is not a field of a column; the fields are width and items",
+        ));
+    }
+    let mut width = None;
+    if let Some(v) = map.get("width") {
+        let w = crate::hud::number(at, &format!("{path}.width"), v, 0.05, 1.0)?;
+        width = Some(w);
+    }
+    let list = match map.get("items") {
+        Some(Value::Array(list)) => list,
+        Some(other) => {
+            return Err(at.fail(
+                &format!("{path}.items"),
+                format!("must be a list of items, got {}", shown(other)),
+            ));
+        }
+        None => {
+            return Err(at.fail(
+                &format!("{path}.items"),
+                "is missing; it is the column's items, from the top",
+            ));
+        }
+    };
+    let mut out = Vec::new();
+    let mut ids = BTreeSet::new();
+    for (i, item) in list.iter().enumerate() {
+        let ipath = format!("{path}.items[{i}]");
+        let item = parse_item(at, &ipath, item, items)?;
+        if !ids.insert(item.id.clone()) {
+            return Err(at.fail(
+                &format!("{ipath}.id"),
+                format!("{:?} is the id of an earlier item of this column", item.id),
+            ));
+        }
+        out.push(item);
+    }
+    Ok(Column { width, items: out })
+}
+
+/// Whether `id` is an item's default id: the kind and its place in the column.
+fn default_id(kind: &str, index: usize) -> String {
+    format!("{kind}{index}")
+}
+
+fn parse_item(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+    items: &mut usize,
+) -> Result<Item, ProjectError> {
+    *items += 1;
+    if *items > MAX_ITEMS {
+        return Err(at.fail(
+            path,
+            format!(
+                "the screen has more than {MAX_ITEMS} items, its columns and its foot together"
+            ),
+        ));
+    }
+    let Value::Object(map) = value else {
+        return Err(at.fail(
+            path,
+            format!(
+                "must be an object {{\"kind\": \"button\" | \"choice\" | \"slider\" | \"bindings\" \
+                 | \"text\", ...}}, got {}",
+                shown(value)
+            ),
+        ));
+    };
+    let kind = map.get("kind").and_then(Value::as_str).ok_or_else(|| {
+        at.fail(
+            &format!("{path}.kind"),
+            "is missing; it is button, choice, slider, bindings or text",
+        )
+    })?;
+    let index = *items;
+    let mut item = Item {
+        id: map
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| is_plain_name(id))
+            .map(str::to_string)
+            .unwrap_or_else(|| default_id(kind, index.saturating_sub(1))),
+        kind: Kind::Bindings,
+        heading: None,
+        space: None,
+    };
+    let allowed: &[&str] = match kind {
+        "button" => &["id", "kind", "text", "act", "heading", "space"],
+        "choice" => &[
+            "id", "kind", "setting", "heading", "space", "max_rows", "min_rows",
+        ],
+        "slider" => &["id", "kind", "bus", "text", "heading", "space"],
+        "bindings" => &["id", "kind", "heading", "space"],
+        "text" => &["id", "kind", "text", "heading", "space"],
+        other => {
+            return Err(at.fail(
+                &format!("{path}.kind"),
+                format!(
+                    "{other:?} is not a kind of item; an item is a button, a choice, a slider, \
+                     the bindings or text"
+                ),
+            ));
+        }
+    };
+    if let Some(unknown) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(at.fail(
+            &format!("{path}.{unknown}"),
+            format!(
+                "is not a field of a {kind}; the fields are {}",
+                allowed.join(", ")
+            ),
+        ));
+    }
+    if let Some(id) = map.get("id")
+        && item.id != *id.as_str().unwrap_or("")
+    {
+        return Err(at.fail(
+            &format!("{path}.id"),
+            format!(
+                "{} is not a plain name: 1 to 64 ASCII letters, digits, `-` and `_`",
+                shown(id)
+            ),
+        ));
+    }
+    if let Some(heading) = map.get("heading") {
+        item.heading = Some(menu_words(at, &format!("{path}.heading"), heading)?);
+    }
+    if let Some(space) = map.get("space") {
+        item.space = Some(crate::hud::number(
+            at,
+            &format!("{path}.space"),
+            space,
+            0.0,
+            MAX_SPACE,
+        )?);
+    }
+    let need = |field: &str| -> Result<&Value, ProjectError> {
+        map.get(field).ok_or_else(|| {
+            at.fail(
+                &format!("{path}.{field}"),
+                format!("is missing for a {kind}"),
+            )
+        })
+    };
+    match kind {
+        "button" => {
+            let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
+            let given = need("act")?;
+            let Value::Object(act) = given else {
+                return Err(at.fail(
+                    &format!("{path}.act"),
+                    format!(
+                        "must be the parameters of ui.act, {{\"op\": \"resume\"}}, got {}",
+                        shown(given)
+                    ),
+                ));
+            };
+            // What the op takes is checked as `ui.act` checks it.
+            if let Err(why) = MenuOp::from_params(act) {
+                return Err(at.fail(&format!("{path}.act"), why));
+            }
+            item.kind = Kind::Button {
+                text,
+                act: act.clone(),
+            };
+        }
+        "choice" => {
+            let given = need("setting")?;
+            let setting = given.as_str().and_then(Setting::parse).ok_or_else(|| {
+                at.fail(
+                    &format!("{path}.setting"),
+                    format!(
+                        "is {}; the settings are {}",
+                        shown(given),
+                        Setting::NAMES.join(", ")
+                    ),
+                )
+            })?;
+            let rows = |field: &str| -> Result<Option<usize>, ProjectError> {
+                match map.get(field) {
+                    None => Ok(None),
+                    Some(v) => {
+                        let n = crate::hud::number(
+                            at,
+                            &format!("{path}.{field}"),
+                            v,
+                            1.0,
+                            MAX_LIST_ROWS as f64,
+                        )?;
+                        Ok(Some(n as usize))
+                    }
+                }
+            };
+            let max_rows = rows("max_rows")?;
+            let min_rows = rows("min_rows")?;
+            if let (Some(max), Some(min)) = (max_rows, min_rows)
+                && min > max
+            {
+                return Err(at.fail(
+                    &format!("{path}.min_rows"),
+                    format!(
+                        "{min} is above max_rows {max}; a list shows with fewer rows than it \
+                             may have, never more"
+                    ),
+                ));
+            }
+            if !setting.is_list() && (max_rows.is_some() || min_rows.is_some()) {
+                return Err(at.fail(
+                    &format!("{path}.max_rows"),
+                    format!(
+                        "goes with a list ({}); {} is one row a click steps",
+                        Setting::NAMES
+                            .iter()
+                            .filter(|n| Setting::parse(n).is_some_and(|s| s.is_list()))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        setting.name()
+                    ),
+                ));
+            }
+            item.kind = Kind::Choice {
+                setting,
+                max_rows,
+                min_rows,
+            };
+        }
+        "slider" => {
+            let given = need("bus")?;
+            let bus = given
+                .as_str()
+                .filter(|bus| is_plain_name(bus))
+                .ok_or_else(|| {
+                    at.fail(
+                        &format!("{path}.bus"),
+                        format!(
+                            "is {}; it is the name of a bus, like \"master\"",
+                            shown(given)
+                        ),
+                    )
+                })?
+                .to_string();
+            let text = match map.get("text") {
+                None => None,
+                Some(v) => Some(menu_words(at, &format!("{path}.text"), v)?),
+            };
+            item.kind = Kind::Slider { bus, text };
+        }
+        "bindings" => item.kind = Kind::Bindings,
+        "text" => {
+            let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
+            item.kind = Kind::Text { text };
+        }
+        _ => {}
+    }
+    Ok(item)
+}
+
+/// Words of a menu: as a HUD profile's ([`Words::parse`]), but an argument is a plain value:
+/// a menu has no bindings to read.
+fn menu_words(at: &Where<'_>, path: &str, value: &Value) -> Result<Words, ProjectError> {
+    let words = Words::parse(at, path, value)?;
+    if let Words::Key { args, .. } = &words
+        && let Some((name, _)) = args.iter().find(|(_, a)| matches!(a, Arg::Bind(_)))
+    {
+        return Err(at.fail(
+            &format!("{path}.args.{name}"),
+            "is a binding; a menu's text takes plain values only",
+        ));
+    }
+    Ok(words)
+}
+
+// ------------------------------------------------------------------------- what a menu shows
+
+/// The session's values a menu shows: the HUD profiles, the player's settings, the player's
+/// own volumes, and what the open menu remembers. Outside the world, the hash and the journal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Values {
+    /// The HUD profiles the world allows, with the one in use among them.
+    pub profiles: Vec<ProfileRow>,
+    /// The profile in use.
+    pub current: String,
+    /// The profile a pack makes the default.
+    pub default: Option<String>,
+    /// The player's settings, as a menu lists them.
+    pub settings: SettingsView,
+    /// The sliders the engine's menus have: the player's own volume of `master`, `music`,
+    /// `effects` and `ui`, their names in the language in use.
+    pub mixer: Vec<MixRow>,
+    /// Every volume of the player the session knows, by bus (a slider of another bus).
+    pub volumes: BTreeMap<String, f64>,
+    /// The engine's own words for the menus, by key, in the language in use: what a row of
+    /// the bindings is named by when the language has the action's key (`action.jump`).
+    pub words: BTreeMap<String, String>,
+    /// The action whose key is being pressed, while a rebind is under way.
+    pub rebinding: Option<String>,
+    /// Why the last change was refused, until one goes through.
+    pub refusal: Option<String>,
+    /// How far the bindings list is scrolled down, in rows.
+    pub scroll: u32,
+    /// Quit was asked and not yet taken.
+    pub quit: bool,
+}
+
+impl Values {
+    /// The player's own volume of `bus`, 0 to 1; 1 (as the world mixes it) when none was set.
+    pub fn volume_of(&self, bus: &str) -> f64 {
+        self.volumes
+            .get(bus)
+            .copied()
+            .or_else(|| self.mixer.iter().find(|m| m.bus == bus).map(|m| m.volume))
+            .unwrap_or(1.0)
+    }
+}
+
+/// A HUD profile a menu lists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileRow {
+    /// The profile's id.
+    pub id: String,
+    /// Its name as a person reads it.
+    pub name: String,
+    /// The pack it comes from; `None` for the engine's own.
+    pub pack: Option<String>,
+}
+
+/// An action of the controls as a menu lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionRow {
+    /// The action's id (`jump`, `fire`).
+    pub id: String,
+    /// Its label: the engine's own words for it in the language in use when it has a key
+    /// (`action.jump`), else the label the controls give.
+    pub label: String,
+    /// The key of the label in the language files (`action.jump`); `None` for an action a pack
+    /// declares, whose label is its own.
+    pub label_key: Option<String>,
+    /// Its group.
+    pub group: String,
+    /// What is bound to it, as a person reads it (`W`, `Ctrl+WheelUp`, `MouseLeft`), each
+    /// once; empty for an action nothing is bound to.
+    pub keys: Vec<String>,
+}
+
+impl ActionRow {
+    /// The label as shown in a language whose words are `words`: the keyed one when the
+    /// language has it, else the label.
+    pub fn label_in(&self, words: &BTreeMap<String, String>) -> String {
+        self.label_key
+            .as_ref()
+            .and_then(|key| words.get(key))
+            .cloned()
+            .unwrap_or_else(|| self.label.clone())
+    }
+}
+
+/// The player's settings as a menu shows them (`docs/design/locale.md`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SettingsView {
+    /// The language the player chose (`nl-BE`); `None`: the system's.
+    pub lang: Option<String>,
+    /// The language in use: the chosen one, else the system's, else `en`.
+    pub lang_in_use: String,
+    /// The languages the project's packs and the engine give, as tags, sorted.
+    pub languages: Vec<String>,
+    /// The size of the HUD, the menus and their text.
+    pub ui_scale: f64,
+    /// The sizes the menu steps through.
+    pub ui_scale_choices: Vec<f64>,
+    /// The palette in use, as a setting names it.
+    pub palette: String,
+    /// The palettes there are, as settings name them.
+    pub palettes: Vec<String>,
+    /// Whether motion is reduced.
+    pub reduce_motion: bool,
+}
+
+/// A slider of a menu: the player's own volume of a bus, 0 to 1 (1: as the world mixes it).
+/// The player's settings keep it, never the world (`design/sound.md`, *The player's volumes*).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixRow {
+    /// The bus (`master`, `music`, `effects`, `ui`).
+    pub bus: String,
+    /// Its name as the menu shows it (`Music`).
+    pub label: String,
+    /// The player's volume, 0 to 1.
+    pub volume: f64,
+}
+
+/// The buses the engine's menus have a slider for, and the key of each one's name in the
+/// language files (`menu.volume.master`: Master, Hoofdvolume, ...), so a menu names them in
+/// the language in use (`design/locale.md`).
+pub const MIXER: [(&str, &str); 4] = [
+    ("master", "menu.volume.master"),
+    ("music", "menu.volume.music"),
+    ("effects", "menu.volume.effects"),
+    ("ui", "menu.volume.ui"),
+];
+
+/// The kind of an element of a menu, as `ui.state` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElementKind {
+    /// A button.
+    Button,
+    /// A setting: a row per choice, or one row a click steps.
+    Choice,
+    /// A slider of the player's own volume of a bus.
+    Slider,
+    /// The key bindings.
+    Bindings,
+    /// A line of words.
+    Text,
+}
+
+/// One row of an element as a menu shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ElementRow {
+    /// What the row names: a profile's id, a language's tag (`system` for the system's), an
+    /// action's id, a bus, or the element's id.
+    pub id: String,
+    /// Its words.
+    pub text: String,
+    /// What is bound to an action, as a person reads it (`W / S`).
+    pub keys: Vec<String>,
+    /// The choice in use.
+    pub chosen: bool,
+    /// The parameters of `ui.act` a click on the row sends; `None` for a line.
+    pub act: Option<Value>,
+}
+
+/// What one item of a menu shows and does.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Element {
+    /// The item's id in the screen.
+    pub id: String,
+    /// What it is.
+    pub kind: ElementKind,
+    /// The setting a choice changes.
+    pub setting: Option<Setting>,
+    /// The bus a slider sets.
+    pub bus: Option<String>,
+    /// The heading over it, in the language in use; `None` when it has none.
+    pub heading: Option<String>,
+    /// Its words: a button's, a slider's label, a line's, or the value a one-row choice shows.
+    pub text: String,
+    /// The gap before it, in capitals, instead of the layout's own.
+    pub space: Option<f64>,
+    /// Its rows: one per choice, per action of the controls, or the one row of the rest.
+    pub rows: Vec<ElementRow>,
+    /// The rows a list has at most, however much room there is.
+    pub max_rows: usize,
+    /// The fewest rows a list shows with (with fewer it is not drawn, nor its heading).
+    pub min_rows: usize,
+    /// The parameters of `ui.act` a click sends when it has no rows to click in; a slider's
+    /// names its bus with its volume as it is.
+    pub act: Option<Value>,
+}
+
+/// What a menu's screen shows, worked out without pixels: the oracle of the renderer and of
+/// `ui.state`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MenuView {
+    /// The menu's id.
+    pub menu: String,
+    /// The screen's id within it.
+    pub screen: String,
+    /// The title, in the language in use.
+    pub title: String,
+    /// The columns' elements, left to right, from the top.
+    pub columns: Vec<Vec<Element>>,
+    /// The foot's buttons, the last at the bottom.
+    pub foot: Vec<Element>,
+    /// Whether the foot shows the last refusal across the panel.
+    pub foot_refusal: bool,
+    /// The HUD profiles the world allows, with the one in use among them.
+    pub profiles: Vec<ProfileRow>,
+    /// The profile in use.
+    pub current: String,
+    /// The profile a pack makes the default.
+    pub default: Option<String>,
+    /// Every action of the controls, by group and name; `None` from the engine alone.
+    pub actions: Option<Vec<ActionRow>>,
+    /// The player's settings, as the menu lists them.
+    pub settings: SettingsView,
+    /// The action whose key is being pressed, while a rebind is under way.
+    pub rebinding: Option<String>,
+    /// Why the last change was refused, until one goes through.
+    pub refusal: Option<String>,
+    /// How far the bindings list is scrolled down, in rows.
+    pub scroll: u32,
+    /// Quit was asked and not yet taken.
+    pub quit: bool,
+    /// The engine's own words for the menus, by key of the language files, in the language in
+    /// use (`menu.paused`, `palette.deuteranopia`, ...): the renderer's for what depends on
+    /// the layout (the rows shown).
+    pub texts: BTreeMap<String, String>,
+    /// The sliders: the player's own volume of `master`, `music`, `effects` and `ui`, their
+    /// names in the language in use.
+    pub mixer: Vec<MixRow>,
+}
+
+impl MenuView {
+    /// The rows the menu has: every element's rows (a list's at most its `max_rows`), the
+    /// refusal when there is one, and the foot's buttons. What fits the picture is the
+    /// renderer's (`docs/design/ui.md`): a bigger text size leaves room for fewer rows.
+    pub fn rows(&self) -> usize {
+        let mut n = 0;
+        for element in self.columns.iter().flatten().chain(&self.foot) {
+            n += element.rows.len().min(element.max_rows);
+        }
+        if self.refusal.is_some() && self.foot_refusal {
+            n += 1;
+        }
+        n
+    }
+
+    /// A word of the menu: `key`'s text in the language in use; the key itself when the
+    /// engine has no such word.
+    pub fn text<'a>(&'a self, key: &'a str) -> &'a str {
+        self.texts.get(key).map_or(key, String::as_str)
+    }
+
+    /// A word with a placeholder filled: `key`'s text with `{name}` replaced by `value`.
+    pub fn text_with(&self, key: &str, name: &str, value: &str) -> String {
+        self.text(key).replace(&format!("{{{name}}}"), value)
+    }
+
+    /// The element with the id `id`, in a column or the foot.
+    pub fn element(&self, id: &str) -> Option<&Element> {
+        self.columns
+            .iter()
+            .flatten()
+            .chain(&self.foot)
+            .find(|e| e.id == id)
+    }
+}
+
+/// The choice after `current` in `choices`, round to the first: what a click on a row of one
+/// setting steps to. A current that is not among them goes to the first.
+pub fn next_choice(choices: &[f64], current: f64) -> f64 {
+    choices
+        .iter()
+        .position(|c| (c - current).abs() < 1e-9)
+        .and_then(|i| choices.get(i + 1))
+        .or_else(|| choices.first())
+        .copied()
+        .unwrap_or(1.0)
+}
+
+/// The name after `current` in `names`, round to the first.
+pub fn next_name(names: &[String], current: &str) -> String {
+    names
+        .iter()
+        .position(|n| n == current)
+        .and_then(|i| names.get(i + 1))
+        .or_else(|| names.first())
+        .cloned()
+        .unwrap_or_else(|| current.to_string())
+}
+
+/// The rows of a list a picture draws when it has room for `n` of the `rows` there are: the
+/// first `n`; the one in use, when it would fall off, takes the place of the last of them.
+/// What a window and a headless picture draw of a `choice` list.
+pub fn rows_shown(rows: &[ElementRow], n: usize) -> Vec<usize> {
+    let n = n.min(rows.len());
+    let mut out: Vec<usize> = (0..n).collect();
+    if let Some(chosen) = rows.iter().position(|r| r.chosen)
+        && chosen >= n
+        && let Some(last) = out.last_mut()
+    {
+        *last = chosen;
+    }
+    out
+}
+
+// ------------------------------------------------------------------------- operations
+
+/// What a person asks of an open menu: `ui.act`'s `op` on a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuOp {
+    /// Close the menu.
+    Resume,
+    /// Choose a HUD profile: `hud.set`.
+    Hud {
+        /// The profile's id.
+        profile: String,
+    },
+    /// Choose the language (`ui.setting`'s `lang`); `None`: the system's.
+    Language {
+        /// The language tag.
+        lang: Option<String>,
+    },
+    /// Choose the size of the text: `ui.setting`'s `ui_scale`.
+    TextSize {
+        /// The size, 0.75 to 2.
+        ui_scale: f64,
+    },
+    /// Choose the colour palette: `ui.setting`'s `palette`.
+    Palette {
+        /// The palette, as a setting names it.
+        palette: String,
+    },
+    /// Reduce motion or not: `ui.setting`'s `reduce_motion`.
+    ReduceMotion {
+        /// Whether motion is reduced.
+        on: bool,
+    },
+    /// Rebind an action: with a `key`, `input.bind` at once; without one, the menu waits for
+    /// the next key pressed, which is bound the same way.
+    Rebind {
+        /// The action's id.
+        action: String,
+        /// The input to bind (`KeyG`, `MouseLeft`), when given.
+        key: Option<String>,
+    },
+    /// Call the rebind off.
+    CancelRebind,
+    /// Move the bindings list `by` rows down (negative: up); nothing is sent.
+    Scroll {
+        /// The rows to move the list down by.
+        by: i64,
+    },
+    /// Set the player's own volume of a bus: `audio.player.set`.
+    Volume {
+        /// The bus.
+        bus: String,
+        /// 0 to 1.
+        volume: f64,
+    },
+    /// Leave the game: the window closes.
+    Quit,
+    /// Open another menu in place of this one (a button of a menu).
+    Open {
+        /// The menu's id.
+        menu: String,
+        /// One of its screens; `None`: the first.
+        screen: Option<String>,
+    },
+    /// Send a command as an agent would (a button of a menu), answered under `sent`.
+    Command {
+        /// The command's id (`view.set`).
+        command: String,
+        /// Its parameters.
+        params: Value,
+    },
+    /// Back to the menu this one was opened from; closes it when there was none.
+    Back,
+}
+
+impl MenuOp {
+    /// The ops, as `ui.act` names them.
+    pub const OPS: [&'static str; 14] = [
+        "resume",
+        "hud",
+        "language",
+        "text_size",
+        "palette",
+        "reduce_motion",
+        "rebind",
+        "cancel_rebind",
+        "scroll",
+        "volume",
+        "quit",
+        "open",
+        "command",
+        "back",
+    ];
+
+    /// Whether `command` is a command's id as the registry names one: letters, digits, `.`
+    /// and `_`, 1 to 64 characters.
+    fn is_command_id(command: &str) -> bool {
+        !command.is_empty()
+            && command.len() <= 64
+            && command
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+    }
+
+    /// The operation as the parameters of `ui.act` (what [`MenuOp::from_params`] reads).
+    pub fn to_value(&self) -> Value {
+        match self {
+            MenuOp::Resume => json!({"op": "resume"}),
+            MenuOp::Hud { profile } => json!({"op": "hud", "profile": profile}),
+            MenuOp::Language { lang } => json!({"op": "language", "lang": lang}),
+            MenuOp::TextSize { ui_scale } => {
+                json!({"op": "text_size", "ui_scale": ui_scale})
+            }
+            MenuOp::Palette { palette } => {
+                json!({"op": "palette", "palette": palette})
+            }
+            MenuOp::ReduceMotion { on } => {
+                json!({"op": "reduce_motion", "on": on})
+            }
+            MenuOp::Rebind { action, key } => {
+                json!({"op": "rebind", "action": action, "key": key})
+            }
+            MenuOp::CancelRebind => json!({"op": "cancel_rebind"}),
+            MenuOp::Scroll { by } => json!({"op": "scroll", "by": by}),
+            MenuOp::Volume { bus, volume } => {
+                json!({"op": "volume", "bus": bus, "volume": volume})
+            }
+            MenuOp::Quit => json!({"op": "quit"}),
+            MenuOp::Open { menu, screen } => {
+                json!({"op": "open", "menu": menu, "screen": screen})
+            }
+            MenuOp::Command { command, params } => {
+                json!({"op": "command", "command": command, "params": params})
+            }
+            MenuOp::Back => json!({"op": "back"}),
+        }
+    }
+
+    /// Reads an operation of `ui.act` on a menu: `{op, ...}`; errors name the field.
+    pub fn from_params(map: &Map<String, Value>) -> Result<MenuOp, String> {
+        let op = map.get("op").and_then(Value::as_str).ok_or(format!(
+            "`op` is missing; on a menu it is {}",
+            Self::OPS.join(", ")
+        ))?;
+        let text = |key: &str| -> Result<String, String> {
+            map.get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| format!("`{key}` is needed for the op {op:?}"))
+        };
+        match op {
+            "resume" => Ok(MenuOp::Resume),
+            "hud" => Ok(MenuOp::Hud {
+                profile: text("profile")?,
+            }),
+            "language" => {
+                let lang = match map.get("lang") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(tag)) if locale::is_language_tag(tag) => {
+                        Some(locale::canonical_tag(tag))
+                    }
+                    Some(other) => {
+                        return Err(format!(
+                            "`lang` is {other}; it is a language tag, like \"nl-BE\", or null for \
+                             the system's"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Language { lang })
+            }
+            "text_size" => {
+                let ui_scale = map
+                    .get("ui_scale")
+                    .and_then(Value::as_f64)
+                    .filter(|s| {
+                        s.is_finite()
+                            && (crate::UI_SCALE_RANGE[0]..=crate::UI_SCALE_RANGE[1]).contains(s)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "`ui_scale` must be a number from {} to {}",
+                            crate::UI_SCALE_RANGE[0],
+                            crate::UI_SCALE_RANGE[1]
+                        )
+                    })?;
+                Ok(MenuOp::TextSize { ui_scale })
+            }
+            "palette" => {
+                let palette = text("palette")?;
+                if Palette::parse(&palette).is_none() {
+                    return Err(format!(
+                        "`palette` is {palette:?}; the palettes are {}",
+                        crate::PALETTE_NAMES.join(", ")
+                    ));
+                }
+                Ok(MenuOp::Palette { palette })
+            }
+            "reduce_motion" => {
+                let on = map
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or("`on` (true or false) is needed for the op \"reduce_motion\"")?;
+                Ok(MenuOp::ReduceMotion { on })
+            }
+            "rebind" => {
+                let key = match map.get("key") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(key)) if !key.trim().is_empty() => Some(key.clone()),
+                    Some(_) => {
+                        return Err(
+                            "`key` must be an input's name, as input.bind takes it".to_string()
+                        );
+                    }
+                };
+                Ok(MenuOp::Rebind {
+                    action: text("action")?,
+                    key,
+                })
+            }
+            "cancel_rebind" => Ok(MenuOp::CancelRebind),
+            "scroll" => {
+                let by = map
+                    .get("by")
+                    .and_then(Value::as_i64)
+                    .ok_or("`by` (the rows to scroll down by, a whole number; negative to scroll up) is needed for scroll")?;
+                Ok(MenuOp::Scroll { by })
+            }
+            "volume" => {
+                let bus = text("bus")?;
+                let volume = map
+                    .get("volume")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                    .ok_or("`volume` (0 to 1) is needed for the op volume")?;
+                Ok(MenuOp::Volume { bus, volume })
+            }
+            "quit" => Ok(MenuOp::Quit),
+            "open" => {
+                let menu = text("menu")?;
+                if !is_plain_name(&menu) {
+                    return Err(format!(
+                        "`menu` is {menu:?}; it is a menu's id, like \"pause\""
+                    ));
+                }
+                let screen = match map.get("screen") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id)) if is_plain_name(id) => Some(id.clone()),
+                    Some(other) => {
+                        return Err(format!(
+                            "`screen` is {other}; it is a screen's id, or null for the menu's first"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Open { menu, screen })
+            }
+            "command" => {
+                let command = text("command")?;
+                if !Self::is_command_id(&command) {
+                    return Err(format!(
+                        "`command` is {command:?}; it is a command's id, like \"view.set\""
+                    ));
+                }
+                let params = match map.get("params") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(params @ Value::Object(_)) => params.clone(),
+                    Some(other) => {
+                        return Err(format!(
+                            "`params` is {other}; it is an object from a parameter's name to its \
+                             value, like {{\"hud\": \"builtin\"}}"
+                        ));
+                    }
+                };
+                Ok(MenuOp::Command { command, params })
+            }
+            "back" => Ok(MenuOp::Back),
+            other => Err(format!(
+                "`op` is {:?}; on a menu it is {}",
+                other.chars().take(40).collect::<String>(),
+                Self::OPS.join(", ")
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+    use super::*;
+    use crate::locale::Catalog as Locale;
+
+    fn parse(v: Value) -> Result<Menu, String> {
+        Menu::parse(&v.to_string(), "pack/menus/x.json").map_err(|e| e.to_string())
+    }
+
+    /// A translator over the engine's words.
+    struct Words_;
+    impl Translate for Words_ {
+        fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+            Locale::engine()
+                .text("en", key, &|name| {
+                    args.iter()
+                        .find(|(n, _)| *n == name)
+                        .map(|(_, v)| v.clone())
+                })
+                .0
+        }
+    }
+
+    fn values() -> Values {
+        Values {
+            profiles: vec![ProfileRow {
+                id: "builtin".into(),
+                name: "Built-in".into(),
+                pack: None,
+            }],
+            current: "builtin".into(),
+            default: None,
+            settings: SettingsView {
+                lang: None,
+                lang_in_use: "en".into(),
+                languages: vec!["en".into(), "nl-BE".into()],
+                ui_scale: 1.0,
+                ui_scale_choices: crate::UI_SCALE_CHOICES.to_vec(),
+                palette: "default".into(),
+                palettes: crate::PALETTE_NAMES.iter().map(|s| s.to_string()).collect(),
+                reduce_motion: false,
+            },
+            mixer: MIXER
+                .iter()
+                .map(|(bus, _)| MixRow {
+                    bus: (*bus).into(),
+                    label: Words_.text(&format!("menu.volume.{bus}"), &[]),
+                    volume: 1.0,
+                })
+                .collect(),
+            volumes: BTreeMap::new(),
+            words: BTreeMap::new(),
+            rebinding: None,
+            refusal: None,
+            scroll: 0,
+            quit: false,
+        }
+    }
+
+    #[test]
+    fn a_full_menu_reads_and_its_fields_are_named() {
+        let menu = parse(json!({
+            "gamecraft_menu": 1, "id": "x", "screens": [
+                {"id": "main", "title": {"key": "menu.paused"}, "columns": [
+                    {"width": 0.3, "items": [
+                        {"kind": "button", "id": "resume", "text": {"key": "menu.resume"}, "act": {"op": "resume"}},
+                        {"kind": "choice", "setting": "language", "heading": "Language", "max_rows": 4, "min_rows": 2, "space": 0.5}
+                    ]},
+                    {"items": [
+                        {"kind": "slider", "bus": "music"},
+                        {"kind": "text", "text": {"key": "notice.message", "args": {"text": "hi"}}},
+                        {"kind": "bindings", "heading": {"key": "menu.controls"}}
+                    ]}
+                ], "foot": {"refusal": false, "items": [
+                    {"kind": "button", "id": "back", "text": "Back", "act": {"op": "back"}},
+                    {"kind": "button", "id": "save", "text": "Save", "act": {"op": "command", "command": "project.save", "params": {}}}
+                ]}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(menu.id, "x");
+        let screen = menu.screen(None).unwrap();
+        assert_eq!(screen.id, "main");
+        assert_eq!(screen.columns.len(), 2);
+        assert_eq!(screen.columns[0].width, Some(0.3));
+        assert_eq!(screen.foot.items.len(), 2);
+        assert!(!screen.foot.refusal);
+        assert_eq!(
+            screen.columns[1].items[1].id, "text4",
+            "an id of its own when none is given"
+        );
+        let keys: BTreeSet<String> = [
+            "menu.paused",
+            "menu.resume",
+            "menu.controls",
+            "notice.message",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(menu.keys(), keys);
+        let catalog = Catalog::engine();
+        assert!(menu.check_links(&catalog, "f").is_ok());
+        // A button's `open` names a menu and a screen the catalog has.
+        let bad = parse(json!({
+            "id": "x", "screens": [{"title": "t", "columns": [{"items": [
+                {"kind": "button", "text": "Go", "act": {"op": "open", "menu": "nope"}}
+            ]}]}]
+        }))
+        .unwrap();
+        let e = bad
+            .check_links(&catalog, "pack/menus/x.json")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("pack/menus/x.json")
+                && e.contains("screens[0].columns[0].items[0].act.menu")
+                && e.contains("\"nope\" is not a menu")
+                && e.contains("pause"),
+            "{e}"
+        );
+        let bad = parse(json!({
+            "id": "x", "screens": [{"title": "t", "columns": [{"items": [
+                {"kind": "button", "text": "Go", "act": {"op": "open", "menu": "settings", "screen": "nope"}}
+            ]}]}]
+        }))
+        .unwrap();
+        let e = bad.check_links(&catalog, "f").unwrap_err().to_string();
+        assert!(
+            e.contains(".act.screen") && e.contains("\"settings\""),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_engine_s_own_menus_read_and_the_pause_one_is_three_columns() {
+        let catalog = Catalog::engine();
+        assert_eq!(catalog.ids(), ["pause", "start", "settings"]);
+        let pause = catalog.get("pause").unwrap();
+        assert_eq!(pause.pack, None);
+        assert_eq!(pause.menu.screens.len(), 1);
+        let screen = pause.menu.screen(None).unwrap();
+        assert_eq!(screen.id, "pause");
+        assert_eq!(screen.columns.len(), 3);
+        assert_eq!(screen.columns[0].width, Some(0.3));
+        assert_eq!(screen.columns[1].width, Some(0.4));
+        assert_eq!(screen.foot.refusal, true);
+        assert_eq!(screen.foot.items.len(), 1);
+        let kinds = |c: usize| -> Vec<ElementKind> {
+            let view = pause.menu.view(screen, &values(), None, &Words_);
+            view.columns[c].iter().map(|e| e.kind).collect()
+        };
+        assert_eq!(
+            kinds(0),
+            [
+                ElementKind::Button,
+                ElementKind::Choice,
+                ElementKind::Choice
+            ]
+        );
+        assert_eq!(
+            kinds(1),
+            [
+                ElementKind::Choice,
+                ElementKind::Choice,
+                ElementKind::Choice,
+                ElementKind::Slider,
+                ElementKind::Slider,
+                ElementKind::Slider,
+                ElementKind::Slider
+            ]
+        );
+        assert_eq!(kinds(2), [ElementKind::Bindings]);
+        assert!(catalog.check_links("the engine's").is_ok());
+        let settings = catalog.get("settings").unwrap();
+        assert_eq!(settings.menu.screen(None).unwrap().foot.items[0].id, "back");
+        let start = catalog.get("start").unwrap();
+        let screen = start.menu.screen(None).unwrap();
+        assert_eq!(screen.columns[0].items[1].id, "settings");
+        // The keys the engine's menus name are the engine's words, in every language.
+        let words = Locale::engine();
+        let en = words.table("en").unwrap();
+        for key in catalog.keys() {
+            assert!(en.contains_key(&key), "{key} is not a word of the engine");
+        }
+    }
+
+    #[test]
+    fn every_bad_field_is_named_with_its_path() {
+        let item =
+            |v: Value| json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": [v]}]}]});
+        let cases = [
+            (json!([]), "a menu is an object"),
+            (json!({"id": "x"}), "screens: is missing"),
+            (json!({"id": "x", "screens": []}), "at least one screen"),
+            (
+                json!({"id": "bad id", "screens": []}),
+                "id: \"bad id\" is not a plain name",
+            ),
+            (json!({"screens": []}), "id: is missing"),
+            (
+                json!({"id": "x", "screens": [3]}),
+                "screens[0]: must be an object",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{}]}]}),
+                "screens[0].columns[0].items: is missing",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": [1]}]}]}),
+                "screens[0].columns[0].items[0]: must be an object",
+            ),
+            (
+                item(json!({"kind": "fly", "text": "x"})),
+                "screens[0].columns[0].items[0].kind: \"fly\" is not a kind of item",
+            ),
+            (
+                item(json!({"text": "x"})),
+                "screens[0].columns[0].items[0].kind: is missing",
+            ),
+            (
+                item(json!({"kind": "button", "text": "x"})),
+                "screens[0].columns[0].items[0].act: is missing for a button",
+            ),
+            (
+                item(json!({"kind": "button", "text": "x", "act": {"op": "sideways"}})),
+                "screens[0].columns[0].items[0].act: `op` is \"sideways\"",
+            ),
+            (
+                item(
+                    json!({"kind": "button", "text": "x", "act": {"op": "open", "menu": "bad id"}}),
+                ),
+                "screens[0].columns[0].items[0].act: `menu` is \"bad id\"",
+            ),
+            (
+                item(
+                    json!({"kind": "button", "text": "x", "act": {"op": "command", "command": "a b"}}),
+                ),
+                "screens[0].columns[0].items[0].act: `command` is \"a b\"",
+            ),
+            (
+                item(json!({"kind": "button", "text": "x", "act": "resume"})),
+                "screens[0].columns[0].items[0].act: must be the parameters of ui.act",
+            ),
+            (
+                item(
+                    json!({"kind": "button", "text": "x", "act": {"op": "resume"}, "bus": "master"}),
+                ),
+                "screens[0].columns[0].items[0].bus: is not a field of a button",
+            ),
+            (
+                item(
+                    json!({"kind": "button", "id": "bad id", "text": "x", "act": {"op": "resume"}}),
+                ),
+                "screens[0].columns[0].items[0].id: \"bad id\" is not a plain name",
+            ),
+            (
+                item(json!({"kind": "choice", "setting": "mood"})),
+                "screens[0].columns[0].items[0].setting: \"mood\"; the settings are hud_profile",
+            ),
+            (
+                item(json!({"kind": "choice", "setting": "palette", "max_rows": 3})),
+                "screens[0].columns[0].items[0].max_rows: goes with a list",
+            ),
+            (
+                item(
+                    json!({"kind": "choice", "setting": "language", "max_rows": 2, "min_rows": 3}),
+                ),
+                "screens[0].columns[0].items[0].min_rows: 3 is above max_rows 2",
+            ),
+            (
+                item(json!({"kind": "choice", "setting": "language", "max_rows": 0})),
+                "screens[0].columns[0].items[0].max_rows: 0 is outside 1 to",
+            ),
+            (
+                item(json!({"kind": "slider"})),
+                "screens[0].columns[0].items[0].bus: is missing for a slider",
+            ),
+            (
+                item(json!({"kind": "slider", "bus": "the bus"})),
+                "screens[0].columns[0].items[0].bus: is \"the bus\"; it is the name of a bus",
+            ),
+            (
+                item(json!({"kind": "text"})),
+                "screens[0].columns[0].items[0].text: is missing for a text",
+            ),
+            (
+                item(
+                    json!({"kind": "text", "text": {"key": "a", "args": {"n": {"bind": "stance"}}}}),
+                ),
+                "screens[0].columns[0].items[0].text.args.n: is a binding",
+            ),
+            (
+                item(json!({"kind": "text", "text": "x", "space": 9})),
+                "screens[0].columns[0].items[0].space: 9 is outside",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [
+                    {"items": [{"kind": "text", "text": "a", "id": "same"},
+                               {"kind": "text", "text": "b", "id": "same"}]}]}]}),
+                "screens[0].columns[0].items[1].id: \"same\" is the id of an earlier item",
+            ),
+            (
+                json!({"id": "x", "screens": [{"id": "a", "title": "t", "columns": [{"items": []}]},
+                                               {"id": "a", "title": "t", "columns": [{"items": []}]}]}),
+                "screens[1].id: \"a\" is the id of an earlier screen",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{"width": 2, "items": []}]}]}),
+                "screens[0].columns[0].width: 2 is outside",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": []}], "foot": {"refusal": "yes"}}]}),
+                "screens[0].foot.refusal: must be true or false",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": []}], "foot": {"buttons": []}}]}),
+                "screens[0].foot.buttons: is not a field of a foot",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{}]}]}),
+                "screens[0].columns[0].items: is missing",
+            ),
+            (
+                json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": [], "colour": 1}]}]}),
+                "screens[0].columns[0].colour: is not a field of a column",
+            ),
+            (
+                json!({"gamecraft_menu": 9, "id": "x", "screens": []}),
+                "a menu",
+            ),
+            (Value::String("{".into()), "not valid JSON"),
+        ];
+        for (value, needle) in cases {
+            let e = parse(value.clone()).expect_err(&value.to_string());
+            assert!(e.contains("pack/menus/x.json"), "{e}");
+            assert!(e.contains(needle), "{value}: `{e}` lacks `{needle}`");
+        }
+        let too_many: Vec<Value> = (0..MAX_SCREENS + 1)
+            .map(|i| json!({"id": format!("s{i}"), "title": "t", "columns": [{"items": []}]}))
+            .collect();
+        let e = parse(json!({"id": "x", "screens": too_many}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("at most 8 screens"), "{e}");
+        let items: Vec<Value> = (0..MAX_ITEMS + 1)
+            .map(|_| json!({"kind": "text", "text": "x"}))
+            .collect();
+        let e = parse(item_all(items)).unwrap_err().to_string();
+        assert!(e.contains("more than 96 items"), "{e}");
+        let big = format!(
+            "{{\"id\": \"x\", \"screens\": [{{\"title\": \"{}\", \"columns\": [{{\"items\": []}}]}}]}}",
+            "t".repeat(MAX_MENU_BYTES)
+        );
+        assert!(
+            Menu::parse(&big, "f")
+                .unwrap_err()
+                .to_string()
+                .contains("bytes")
+        );
+    }
+
+    fn item_all(items: Vec<Value>) -> Value {
+        json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": items}]}]})
+    }
+
+    #[test]
+    fn a_later_pack_replaces_a_menu_of_the_same_id_in_its_place() {
+        let a = Arc::new(
+            parse(
+                json!({"id": "pause", "screens": [{"title": "A", "columns": [{"items": [
+                {"kind": "button", "id": "resume", "text": "A", "act": {"op": "resume"}}]}]}]}),
+            )
+            .unwrap(),
+        );
+        let b = Arc::new(
+            parse(
+                json!({"id": "extra", "screens": [{"title": "B", "columns": [{"items": [
+                {"kind": "text", "text": "B"}]}]}]}),
+            )
+            .unwrap(),
+        );
+        let catalog = Catalog::of_packs(&[("game", &[a]), ("mod", &[b])]);
+        assert_eq!(catalog.ids(), ["pause", "start", "settings", "extra"]);
+        let pause = catalog.get("pause").unwrap();
+        assert_eq!(pause.pack.as_deref(), Some("game"));
+        assert_eq!(
+            pause.menu.screen(None).unwrap().title,
+            Words::Literal("A".into())
+        );
+        assert_eq!(catalog.get("start").unwrap().pack, None);
+        assert!(
+            catalog.keys().contains("menu.paused"),
+            "the engine's keys count too"
+        );
+    }
+
+    #[test]
+    fn the_view_gives_every_element_its_rows_and_the_act_of_a_click() {
+        let catalog = Catalog::engine();
+        let menu = &catalog.get("pause").unwrap().menu;
+        let screen = menu.screen(None).unwrap();
+        let mut v = values();
+        v.volumes.insert("music".into(), 0.25);
+        v.rebinding = Some("run".into());
+        v.refusal = Some("refused".into());
+        v.settings.lang = Some("nl-BE".into());
+        let actions = vec![ActionRow {
+            id: "run".into(),
+            label: "Run".into(),
+            label_key: Some("action.run".into()),
+            group: "movement".into(),
+            keys: vec!["ShiftLeft".into()],
+        }];
+        let view = menu.view(screen, &v, Some(&actions), &Words_);
+        assert_eq!(view.menu, "pause");
+        assert_eq!(view.screen, "pause");
+        assert_eq!(view.title, "Paused");
+        assert_eq!(view.columns.len(), 3);
+        let resume = view.element("resume").unwrap();
+        assert_eq!(resume.kind, ElementKind::Button);
+        assert_eq!(resume.text, "Resume");
+        assert_eq!(resume.act, Some(json!({"op": "resume"})));
+        assert_eq!(resume.heading, None);
+        let profiles = view.element("hud_profile").unwrap();
+        assert_eq!(profiles.setting, Some(Setting::HudProfile));
+        assert_eq!(profiles.heading.as_deref(), Some("HUD profile"));
+        assert_eq!(profiles.space, Some(0.8));
+        assert_eq!(profiles.max_rows, 5);
+        assert_eq!(profiles.min_rows, 3);
+        assert_eq!(profiles.rows.len(), 1);
+        assert!(profiles.rows[0].chosen);
+        assert_eq!(
+            profiles.rows[0].act,
+            Some(json!({"op": "hud", "profile": "builtin"}))
+        );
+        let language = view.element("language").unwrap();
+        assert_eq!(language.max_rows, 6);
+        assert_eq!(language.min_rows, 2);
+        let ids: Vec<&str> = language.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["system", "en", "nl-BE"]);
+        assert!(language.rows[2].chosen && !language.rows[0].chosen);
+        assert_eq!(language.rows[0].text, "The system's language");
+        assert_eq!(
+            language.rows[0].act,
+            Some(json!({"op": "language", "lang": null}))
+        );
+        assert_eq!(language.act, None, "a list's act is each row's");
+        let text_size = view.element("text_size").unwrap();
+        assert_eq!(text_size.text, "100 %");
+        assert_eq!(
+            text_size.act,
+            Some(json!({"op": "text_size", "ui_scale": 1.25}))
+        );
+        assert_eq!(
+            view.element("palette").unwrap().act,
+            Some(json!({"op": "palette", "palette": "deuteranopia"}))
+        );
+        assert_eq!(
+            view.element("reduce_motion").unwrap().act,
+            Some(json!({"op": "reduce_motion", "on": true}))
+        );
+        let music = view.element("music").unwrap();
+        assert_eq!(music.kind, ElementKind::Slider);
+        assert_eq!(music.bus.as_deref(), Some("music"));
+        assert_eq!(music.text, "Music");
+        assert_eq!(
+            music.act,
+            Some(json!({"op": "volume", "bus": "music", "volume": 0.25}))
+        );
+        assert_eq!(
+            view.element("master").unwrap().act.as_ref().unwrap()["volume"],
+            json!(1.0)
+        );
+        let controls = view.element("controls").unwrap();
+        assert_eq!(controls.kind, ElementKind::Bindings);
+        assert_eq!(controls.rows.len(), 1);
+        assert_eq!(controls.rows[0].text, "Run");
+        assert_eq!(
+            controls.rows[0].act,
+            Some(json!({"op": "cancel_rebind"})),
+            "the action whose key is being pressed calls the rebind off"
+        );
+        assert_eq!(controls.heading.as_deref(), Some("Controls"));
+        // The words of the language name the action when they have its key.
+        v.words.insert("action.run".into(), "Rennen".into());
+        let view = menu.view(screen, &v, Some(&actions), &Words_);
+        assert_eq!(view.element("controls").unwrap().rows[0].text, "Rennen");
+        // Without the controls (the engine alone) the bindings have no rows.
+        let view = menu.view(screen, &v, None, &Words_);
+        assert!(view.element("controls").unwrap().rows.is_empty());
+        assert_eq!(view.actions, None);
+        assert_eq!(view.foot.len(), 1);
+        assert_eq!(view.foot[0].id, "quit");
+        assert!(view.foot_refusal);
+        // The rows the menu has: every element's, the refusal and the foot's.
+        assert_eq!(view.rows(), 1 + 1 + 3 + 3 + 4 + 0 + 1 + 1);
+        assert_eq!(
+            view.text("menu.quit"),
+            "menu.quit",
+            "the caller fills the words"
+        );
+    }
+
+    #[test]
+    fn the_rows_shown_keep_the_one_in_use_when_it_would_fall_off() {
+        let row = |id: &str, chosen: bool| ElementRow {
+            id: id.into(),
+            chosen,
+            ..ElementRow::default()
+        };
+        let rows = vec![
+            row("a", false),
+            row("b", false),
+            row("c", true),
+            row("d", false),
+        ];
+        assert_eq!(rows_shown(&rows, 4), [0, 1, 2, 3]);
+        assert_eq!(rows_shown(&rows, 10), [0, 1, 2, 3]);
+        assert_eq!(rows_shown(&rows, 3), [0, 1, 2]);
+        assert_eq!(
+            rows_shown(&rows, 2),
+            [0, 2],
+            "the chosen one takes the last place"
+        );
+        assert_eq!(rows_shown(&rows, 1), [0], "the first row stays");
+        assert!(rows_shown(&[], 3).is_empty());
+        let choices = [0.75, 1.0, 1.25, 1.5, 2.0];
+        assert_eq!(next_choice(&choices, 1.0), 1.25);
+        assert_eq!(next_choice(&choices, 2.0), 0.75);
+        assert_eq!(
+            next_choice(&choices, 1.1),
+            0.75,
+            "a size that is not listed"
+        );
+        let names = ["default", "high_contrast"].map(String::from).to_vec();
+        assert_eq!(next_name(&names, "default"), "high_contrast");
+        assert_eq!(next_name(&names, "high_contrast"), "default");
+        assert_eq!(next_name(&[], "default"), "default");
+    }
+
+    #[test]
+    fn every_op_reads_its_fields_and_a_bad_one_names_it() {
+        let read = |v: Value| MenuOp::from_params(v.as_object().unwrap());
+        assert_eq!(read(json!({"op": "resume"})), Ok(MenuOp::Resume));
+        assert_eq!(read(json!({"op": "quit"})), Ok(MenuOp::Quit));
+        assert_eq!(read(json!({"op": "back"})), Ok(MenuOp::Back));
+        assert_eq!(
+            read(json!({"op": "hud", "profile": "builtin"})),
+            Ok(MenuOp::Hud {
+                profile: "builtin".into()
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "rebind", "action": "fire", "key": "KeyG"})),
+            Ok(MenuOp::Rebind {
+                action: "fire".into(),
+                key: Some("KeyG".into())
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "rebind", "action": "fire", "key": null})),
+            Ok(MenuOp::Rebind {
+                action: "fire".into(),
+                key: None
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "scroll", "by": -3})),
+            Ok(MenuOp::Scroll { by: -3 })
+        );
+        assert_eq!(
+            read(json!({"op": "language", "lang": "nl-be"})),
+            Ok(MenuOp::Language {
+                lang: Some("nl-BE".into())
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "language", "lang": null})),
+            Ok(MenuOp::Language { lang: None })
+        );
+        assert_eq!(
+            read(json!({"op": "text_size", "ui_scale": 1.5})),
+            Ok(MenuOp::TextSize { ui_scale: 1.5 })
+        );
+        assert_eq!(
+            read(json!({"op": "palette", "palette": "tritanopia"})),
+            Ok(MenuOp::Palette {
+                palette: "tritanopia".into()
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "reduce_motion", "on": true})),
+            Ok(MenuOp::ReduceMotion { on: true })
+        );
+        assert_eq!(
+            read(json!({"op": "volume", "bus": "music", "volume": 0.5})),
+            Ok(MenuOp::Volume {
+                bus: "music".into(),
+                volume: 0.5
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "open", "menu": "settings", "screen": null})),
+            Ok(MenuOp::Open {
+                menu: "settings".into(),
+                screen: None
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "open", "menu": "settings", "screen": "main"})),
+            Ok(MenuOp::Open {
+                menu: "settings".into(),
+                screen: Some("main".into())
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "command", "command": "view.set", "params": {"hud_profiles": []}})),
+            Ok(MenuOp::Command {
+                command: "view.set".into(),
+                params: json!({"hud_profiles": []})
+            })
+        );
+        assert_eq!(
+            read(json!({"op": "command", "command": "sim.step"})),
+            Ok(MenuOp::Command {
+                command: "sim.step".into(),
+                params: json!({})
+            })
+        );
+        for op in [
+            MenuOp::Resume,
+            MenuOp::CancelRebind,
+            MenuOp::Quit,
+            MenuOp::Back,
+            MenuOp::Scroll { by: 2 },
+            MenuOp::Open {
+                menu: "m".into(),
+                screen: None,
+            },
+            MenuOp::Command {
+                command: "c.d".into(),
+                params: json!({"a": 1}),
+            },
+        ] {
+            assert_eq!(read(op.to_value()), Ok(op.clone()), "{op:?}");
+        }
+        assert_eq!(MenuOp::OPS.len(), 14);
+        for (params, field) in [
+            (json!({}), "op"),
+            (json!({"op": "nope"}), "op"),
+            (json!({"op": "hud"}), "profile"),
+            (json!({"op": "language", "lang": "dutch language"}), "lang"),
+            (json!({"op": "text_size", "ui_scale": 3}), "ui_scale"),
+            (json!({"op": "palette", "palette": "sepia"}), "palette"),
+            (json!({"op": "reduce_motion"}), "on"),
+            (json!({"op": "rebind"}), "action"),
+            (json!({"op": "rebind", "action": "fire", "key": 3}), "key"),
+            (json!({"op": "scroll"}), "by"),
+            (json!({"op": "volume", "volume": 0.5}), "bus"),
+            (json!({"op": "volume", "bus": "music"}), "volume"),
+            (
+                json!({"op": "volume", "bus": "music", "volume": 1.5}),
+                "volume",
+            ),
+            (json!({"op": "open"}), "menu"),
+            (json!({"op": "open", "menu": "bad id"}), "menu"),
+            (
+                json!({"op": "open", "menu": "pause", "screen": 3}),
+                "screen",
+            ),
+            (json!({"op": "command"}), "command"),
+            (json!({"op": "command", "command": "a b"}), "command"),
+            (
+                json!({"op": "command", "command": "c", "params": 3}),
+                "params",
+            ),
+        ] {
+            let error = read(params).unwrap_err();
+            assert!(error.contains(&format!("`{field}`")), "{error}");
+        }
+    }
+}

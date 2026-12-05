@@ -59,6 +59,7 @@ pub mod locale;
 pub mod lod;
 mod manifest;
 pub mod map;
+pub mod menu;
 pub mod model;
 pub mod model_check;
 mod pack;

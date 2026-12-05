@@ -1,0 +1,24 @@
+{
+  "gamecraft_menu": 1,
+  "id": "start",
+  "screens": [
+    {
+      "id": "start",
+      "title": {"key": "menu.start"},
+      "columns": [
+        {
+          "items": [
+            {"kind": "button", "id": "play", "text": {"key": "menu.play"}, "act": {"op": "resume"}},
+            {"kind": "button", "id": "settings", "text": {"key": "menu.settings"}, "act": {"op": "open", "menu": "settings"}}
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {"kind": "button", "id": "quit", "text": {"key": "menu.quit"}, "act": {"op": "quit"}}
+        ]
+      }
+    }
+  ]
+}
