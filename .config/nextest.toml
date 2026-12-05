@@ -65,6 +65,7 @@ binary_id(=gamecraft-cli::gpu) |
 binary_id(=gamecraft-cli::guide) |
 binary_id(=gamecraft-cli::reimport) |
 binary_id(=gamecraft-cli::sights) |
+binary_id(=gamecraft-cli::tumble_pictures) |
 binary_id(=gamecraft-cli::world_file_pack)
 '''
 test-group = 'gpu'
