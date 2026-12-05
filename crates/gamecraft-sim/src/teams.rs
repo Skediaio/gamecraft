@@ -17,10 +17,12 @@
 //!   threat a cover is weighed against, it makes the member `aware`, and the team is in
 //!   contact.
 //! - **Contact and the bounding overwatch** ([`overwatch`]): a team is in contact while any
-//!   member that decides reacts to an enemy (alert or engaging) or knows one, however little.
+//!   member that decides reacts to an enemy (alert, engaging or searching for one it lost) or
+//!   knows one well enough to react to it, seen or told.
 //!   On contact the team first **takes cover** ([`Overwatch::TakeCover`]: every member with
 //!   `cover_search_m` goes to a cover, the half that will hold to one it can fire from), until
-//!   all are down behind one or [`TAKE_COVER_MAX_S`] passed; then it **bounds**
+//!   all are down behind one (a member still reacting has not) or [`TAKE_COVER_MAX_S`]
+//!   passed; then it **bounds**
 //!   ([`Overwatch::Bound`]): the members by id alternate between two halves, and each step of
 //!   `bound_s` one half moves from cover to cover towards the threat while the other holds
 //!   and engages. The behaviours make the inputs (`behaviour.rs`, *Teams*).
