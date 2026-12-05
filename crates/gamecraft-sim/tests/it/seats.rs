@@ -1,0 +1,727 @@
+//! Seats in the simulation (`docs/design/physics.md`, *Seats*): a character takes the
+//! nearest free seat in reach and follows it; what is refused is refused by name; a driver's
+//! input drives and is refused on foot; leaving stands the character on free ground or says
+//! why; a press of `interact` does both; an order that drives brings the vehicle to its point
+//! (`docs/design/ai.md`, *Driving*); a vehicle that goes takes its riders out; and seats are
+//! in the state hash only while one is in use.
+
+// Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
+// test allowances do not reach their helper functions.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+use gamecraft_sim::{
+    DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DT, EventKind, Input, Seated, Sim, VehicleInput,
+};
+use gamecraft_world::{
+    Body, Component, EntityDraft, EntityId, Seat, Shape, ShapeKind, Vehicle, Wheel,
+};
+
+const GROUND: f64 = 0.0;
+/// The car's box: 1.8 m wide, 0.6 m high, 4 m long, its base at the entity's position.
+const CAR: [f64; 3] = [1.8, 0.6, 4.0];
+/// The spring of the tests' wheels: the defaults, a rest length of 0.3 m and a radius of
+/// 0.35 m.
+const REST_M: f64 = 0.3;
+const RADIUS_M: f64 = 0.35;
+/// Where the car starts: its wheels just touching the ground, so nothing drops.
+const START_Y: f64 = GROUND + REST_M + RADIUS_M;
+const MASS_KG: f64 = 1200.0;
+const WHEELBASE_M: f64 = 2.6;
+/// The car's seats in its own frame: left and right in front, each leaving to its own side.
+const DRIVER_SEAT: [f64; 3] = [-0.4, 0.0, -0.5];
+const PASSENGER_SEAT: [f64; 3] = [0.4, 0.0, -0.5];
+const DRIVER_EXIT: [f64; 3] = [-1.6, 0.0, -0.5];
+const PASSENGER_EXIT: [f64; 3] = [1.6, 0.0, -0.5];
+/// Where the car stands: facing north (-z).
+const CAR_AT: [f64; 3] = [0.0, START_Y, 100.0];
+/// The characters: one beside the driver's seat, one a little further from the passenger's,
+/// one out of reach.
+const DRIVER_AT: [f64; 3] = [-1.6, GROUND, 99.5];
+const PASSENGER_AT: [f64; 3] = [1.6, GROUND, 97.5];
+const FAR_AT: [f64; 3] = [6.0, GROUND, 99.5];
+
+/// A car with two seats, the driver's on the left: the box with a body, the vehicle whose
+/// steering wheels are in front (the entity's -z) and driven wheels behind.
+fn seats_car(world: &mut gamecraft_world::World, name: &str, position: [f64; 3]) -> EntityId {
+    let seat = |id: &str, role: &str, at: [f64; 3], exit: [f64; 3]| Seat {
+        id: id.into(),
+        role: role.into(),
+        position: at,
+        exit,
+        yaw_deg: 0.0,
+        camera: None,
+    };
+    let front = |x: f64| Wheel {
+        steer: true,
+        ..Wheel::at([x, 0.0, -WHEELBASE_M / 2.0])
+    };
+    let rear = |x: f64| Wheel {
+        drive: true,
+        ..Wheel::at([x, 0.0, WHEELBASE_M / 2.0])
+    };
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: CAR,
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(MASS_KG)),
+                Component::Vehicle(Vehicle {
+                    wheels: vec![front(-0.8), front(0.8), rear(-0.8), rear(0.8)],
+                    seats: vec![
+                        seat("driver", "driver", DRIVER_SEAT, DRIVER_EXIT),
+                        seat("passenger", "passenger", PASSENGER_SEAT, PASSENGER_EXIT),
+                    ],
+                    ..Vehicle::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A character of the scene.
+fn person(world: &mut gamecraft_world::World, name: &str, at: [f64; 3]) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: at,
+            components: vec![Component::Character(Default::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The scene: flat ground, the car with its two seats, and three characters. The simulation,
+/// settled, and the ids.
+fn scene() -> (Sim, EntityId, EntityId, EntityId, EntityId) {
+    scene_with(DRIVER_AT)
+}
+
+/// The scene with the driver character at `driver_at`.
+fn scene_with(driver_at: [f64; 3]) -> (Sim, EntityId, EntityId, EntityId, EntityId) {
+    let mut world = common::flat_world(GROUND);
+    let car = seats_car(&mut world, "Car", CAR_AT);
+    let driver = person(&mut world, "driver", driver_at);
+    let passenger = person(&mut world, "passenger", PASSENGER_AT);
+    let far = person(&mut world, "far", FAR_AT);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    (sim, car, driver, passenger, far)
+}
+
+/// A solid box on the ground.
+fn box_in(world: &mut gamecraft_world::World, centre: [f64; 3], size: [f64; 3]) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "Box".into(),
+            position: centre,
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size,
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The seat's place in the world for a character on it: the car's base and the seat's offset.
+fn on_seat(sim: &Sim, car: EntityId, who: EntityId, seat: [f64; 3]) -> bool {
+    let base = common::pos(sim, car);
+    let at = common::pos(sim, who);
+    // A car under way pitches and rolls by a whisker: the seat's offset changes with it.
+    (at[0] - base[0] - seat[0]).abs() < 1e-4 && (at[2] - base[2] - seat[2]).abs() < 1e-4
+}
+
+fn throttle(value: f64) -> Input {
+    Input {
+        throttle: value,
+        ..Input::default()
+    }
+}
+
+#[test]
+fn a_character_takes_the_nearest_free_seat_in_reach_and_follows_it() {
+    let (mut sim, car, driver, passenger, far) = scene();
+    // Left out: the nearest free one. The one beside the driver's seat takes it.
+    assert_eq!(sim.enter(driver, car, None).unwrap(), 0);
+    assert_eq!(
+        sim.seated(driver),
+        Some(Seated {
+            vehicle: car,
+            index: 0
+        })
+    );
+    assert_eq!(sim.occupant_of(car, 0), Some(driver));
+    assert_eq!(sim.seat_occupants(car), vec![Some(driver), None]);
+    // At the seat's place in the world, facing the car's way.
+    assert!(
+        on_seat(&sim, car, driver, DRIVER_SEAT),
+        "{:?}",
+        common::pos(&sim, driver)
+    );
+    assert_eq!(sim.world().entity(driver).unwrap().rotation_y_deg, 0.0);
+    let events = sim.take_events();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [event] if matches!(
+                &event.kind,
+                EventKind::Entered { who, target, seat }
+                    if *who == driver && *target == car && seat == "driver"
+            )
+        ),
+        "{events:?}"
+    );
+    // Out of reach: the nearest free seat is too far, and it says how far and how close.
+    let why = sim.enter(far, car, None).unwrap_err().to_string();
+    assert!(
+        why.contains("nearest free seat \"passenger\"")
+            && why.contains("5.6 m")
+            && why.contains("3 m"),
+        "{why}"
+    );
+    // The other one beside the car takes the passenger's seat: the nearest free one for it.
+    assert_eq!(sim.enter(passenger, car, None).unwrap(), 1);
+    assert!(on_seat(&sim, car, passenger, PASSENGER_SEAT));
+    // All taken.
+    let why = sim.enter(far, car, None).unwrap_err().to_string();
+    assert!(
+        why.contains("2 seats and all are taken") && why.contains(&format!("{driver}")),
+        "{why}"
+    );
+    // It follows: the car drives off and both stay on their seats.
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            throttle: 0.3,
+            ..VehicleInput::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..120 {
+        sim.step(1);
+    }
+    assert!(sim.vehicle(car).unwrap().speed_mps > 1.0);
+    assert!(common::pos(&sim, car)[2] < 98.5, "the car went");
+    assert!(on_seat(&sim, car, driver, DRIVER_SEAT));
+    assert!(on_seat(&sim, car, passenger, PASSENGER_SEAT));
+    // A seated character does not walk: asked to, it stays on its seat while the car rolls on.
+    sim.set_input(driver, common::walk(90.0)).unwrap();
+    sim.set_input(passenger, common::walk(270.0)).unwrap();
+    for _ in 0..30 {
+        sim.step(1);
+    }
+    assert!(on_seat(&sim, car, driver, DRIVER_SEAT));
+    assert!(on_seat(&sim, car, passenger, PASSENGER_SEAT));
+    // Who sits where is read back.
+    assert_eq!(sim.occupant_of(car, 1), Some(passenger));
+    assert_eq!(sim.seated(far), None);
+}
+
+#[test]
+fn a_seat_is_refused_by_name_with_the_nearest_valid_value() {
+    let (mut sim, car, driver, passenger, far) = scene();
+    // An unknown id: the seats it has.
+    let why = sim
+        .enter(driver, car, Some("pilot"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("\"pilot\"") && why.contains("\"driver\", \"passenger\""),
+        "{why}"
+    );
+    // Taken by the one in it: who, and the free ones.
+    sim.enter(driver, car, Some("driver")).unwrap();
+    let why = sim
+        .enter(passenger, car, Some("driver"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("taken by entity") && why.contains("free seats are \"passenger\""),
+        "{why}"
+    );
+    // Out of reach: the seat, the distance and the reach.
+    let why = sim
+        .enter(far, car, Some("passenger"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("seat \"passenger\"") && why.contains("enter_reach_m"),
+        "{why}"
+    );
+    // Already seated.
+    let why = sim
+        .enter(driver, car, Some("passenger"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("already sits in seat \"driver\"") && why.contains("vehicle.exit"),
+        "{why}"
+    );
+    // Not a vehicle; a vehicle without seats.
+    assert!(matches!(
+        sim.enter(far, passenger, None),
+        Err(gamecraft_sim::SimError::NotAVehicle(_))
+    ));
+    let mut world = sim.world().clone();
+    let bare = seats_car(&mut world, "Bare", [0.0, START_Y, 50.0]);
+    // The same car without seats.
+    world
+        .entity_mut(bare)
+        .unwrap()
+        .set_component(Component::Vehicle(Vehicle::on(vec![
+            Wheel::at([0.8, 0.0, -1.3]),
+            Wheel {
+                drive: true,
+                ..Wheel::at([0.8, 0.0, 1.3])
+            },
+        ])));
+    sim.replace_world(world).unwrap();
+    let why = sim.enter(far, bare, None).unwrap_err().to_string();
+    assert!(
+        why.contains("has no seats") && why.contains("vehicle.set"),
+        "{why}"
+    );
+    // Leaving a seat nobody is in.
+    let why = sim.exit(far).unwrap_err().to_string();
+    assert!(why.contains("sits in no seat"), "{why}");
+}
+
+#[test]
+fn a_driver_drives_with_its_input_which_is_refused_on_foot() {
+    let (mut sim, car, driver, passenger, _) = scene();
+    // On foot: the field is refused.
+    let why = sim
+        .set_input(driver, throttle(0.5))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("sits in no seat") && why.contains("`throttle`"),
+        "{why}"
+    );
+    assert!(sim.input(driver).is_none(), "nothing was stored");
+    // Seated as the driver: out of range is refused by name.
+    sim.enter(driver, car, Some("driver")).unwrap();
+    let why = sim
+        .set_input(
+            driver,
+            Input {
+                steer: 1.5,
+                ..Input::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("`steer`") && why.contains("-1 to 1"), "{why}");
+    // In range: stored, in the state hash, and it drives the car as the vehicle's own input does.
+    let still = sim.state_hash();
+    sim.set_input(driver, throttle(1.0)).unwrap();
+    let going = sim.state_hash();
+    assert_ne!(
+        still, going,
+        "a seated driver's throttle is in the state hash"
+    );
+    // A passenger's throttle drives nothing: refused.
+    sim.enter(passenger, car, Some("passenger")).unwrap();
+    let why = sim
+        .set_input(passenger, throttle(1.0))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("no driver's seat"), "{why}");
+    sim.exit(passenger).unwrap();
+    let (mut reference, reference_car) = reference_car();
+    reference
+        .set_vehicle_input(
+            reference_car,
+            VehicleInput {
+                throttle: 1.0,
+                ..VehicleInput::default()
+            },
+        )
+        .unwrap();
+    for _ in 0..120 {
+        sim.step(1);
+        reference.step(1);
+    }
+    let mine = sim.vehicle(car).unwrap();
+    let theirs = reference.vehicle(reference_car).unwrap();
+    assert!(mine.speed_mps > 2.0, "{mine:?}");
+    assert!(
+        (mine.speed_mps - theirs.speed_mps).abs() < 1e-9,
+        "a driver's throttle is the vehicle's: {mine:?} vs {theirs:?}"
+    );
+    // The throttle goes when the character leaves its seat.
+    sim.exit(driver).unwrap();
+    assert_eq!(sim.input(driver).unwrap().throttle, 0.0);
+}
+
+/// The same car without seats, driven by the vehicle's own input: what a driver's throttle
+/// must match.
+fn reference_car() -> (Sim, EntityId) {
+    let mut world = common::flat_world(GROUND);
+    let car = seats_car(&mut world, "Car", CAR_AT);
+    world
+        .entity_mut(car)
+        .unwrap()
+        .set_component(Component::Vehicle(Vehicle::on(vec![
+            Wheel {
+                steer: true,
+                ..Wheel::at([-0.8, 0.0, -WHEELBASE_M / 2.0])
+            },
+            Wheel {
+                steer: true,
+                ..Wheel::at([0.8, 0.0, -WHEELBASE_M / 2.0])
+            },
+            Wheel {
+                drive: true,
+                ..Wheel::at([-0.8, 0.0, WHEELBASE_M / 2.0])
+            },
+            Wheel {
+                drive: true,
+                ..Wheel::at([0.8, 0.0, WHEELBASE_M / 2.0])
+            },
+        ])));
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    (sim, car)
+}
+
+#[test]
+fn leaving_a_seat_stands_the_character_on_free_ground_or_says_why() {
+    let (mut sim, car, driver, _, _) = scene();
+    sim.enter(driver, car, Some("driver")).unwrap();
+    // The seat's exit point, on the ground.
+    let at = sim.exit(driver).unwrap();
+    assert!((at[0] - DRIVER_EXIT[0]).abs() < 1e-6, "{at:?}");
+    assert!(
+        (at[2] - (CAR_AT[2] + DRIVER_EXIT[2])).abs() < 1e-6,
+        "{at:?}"
+    );
+    assert!((at[1] - GROUND).abs() < 1e-6, "{at:?}");
+    assert_eq!(sim.seated(driver), None);
+    assert_eq!(common::pos(&sim, driver), at);
+    assert_eq!(sim.occupant_of(car, 0), None);
+    let events = sim.take_events();
+    let names: Vec<&str> = events.iter().map(|event| event.kind.name()).collect();
+    assert_eq!(names, ["entered", "exited"]);
+    // It stands there: the ground has it.
+    sim.step(30);
+    assert!((common::pos(&sim, driver)[1] - GROUND).abs() < 1e-3);
+    // Nothing free: a solid over the exit point and the ground around it.
+    let mut world = sim.world().clone();
+    box_in(&mut world, [-3.0, 1.5, 99.5], [3.0, 3.0, 6.0]);
+    sim.replace_world(world).unwrap();
+    sim.enter(driver, car, Some("driver")).unwrap();
+    let why = sim.exit(driver).unwrap_err().to_string();
+    assert!(
+        why.contains("cannot leave seat \"driver\"") && why.contains("no free ground within 2.5 m"),
+        "{why}"
+    );
+    assert!(sim.seated(driver).is_some(), "it stays in its seat");
+    // The solid gone: it leaves.
+    let mut world = sim.world().clone();
+    let the_box = world.entities().find(|e| e.name == "Box").unwrap().id;
+    world.remove_entity(the_box);
+    sim.replace_world(world).unwrap();
+    assert!(sim.exit(driver).is_ok());
+    // A bounded drop: from a platform the exit point lies off, onto the ground below.
+    let mut world = common::flat_world(GROUND);
+    box_in(&mut world, [0.0, 0.5, 100.0], [2.5, 1.0, 8.0]);
+    let high = seats_car(&mut world, "Car", [0.0, 1.0 + START_Y, 100.0]);
+    let who = person(&mut world, "driver", [-1.6, 1.0, 99.5]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(60);
+    sim.enter(who, high, Some("driver")).unwrap();
+    let at = sim.exit(who).unwrap();
+    assert!(
+        (at[1] - GROUND).abs() < 1e-6,
+        "a drop of a metre and a half is taken: {at:?}"
+    );
+}
+
+#[test]
+fn interact_beside_a_vehicle_enters_it_and_interact_while_seated_leaves_it() {
+    let (mut sim, car, driver, _, _) = scene();
+    // Facing the car, a press: the nearest free seat.
+    sim.set_input(
+        driver,
+        Input {
+            interact: true,
+            yaw_deg: 270.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    assert_eq!(
+        sim.seated(driver),
+        Some(Seated {
+            vehicle: car,
+            index: 0
+        })
+    );
+    // Held down: one press, nothing more.
+    sim.step(5);
+    assert!(sim.seated(driver).is_some());
+    // Let go and press again: it leaves.
+    sim.set_input(driver, Input::default()).unwrap();
+    sim.step(1);
+    assert!(sim.seated(driver).is_some());
+    sim.set_input(
+        driver,
+        Input {
+            interact: true,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    assert_eq!(sim.seated(driver), None);
+    let names: Vec<&str> = sim
+        .take_events()
+        .iter()
+        .map(|event| event.kind.name())
+        .collect();
+    assert_eq!(names, ["entered", "exited"]);
+    // Nothing to leave to: the problem says so and the character stays. Let go, and in again.
+    sim.set_input(driver, Input::default()).unwrap();
+    sim.step(1);
+    sim.set_input(
+        driver,
+        Input {
+            interact: true,
+            yaw_deg: 270.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    assert!(sim.seated(driver).is_some(), "it got in");
+    let mut world = sim.world().clone();
+    box_in(&mut world, [-3.0, 1.5, 99.5], [3.0, 3.0, 6.0]);
+    sim.replace_world(world).unwrap();
+    assert!(
+        sim.seated(driver).is_some(),
+        "the solid changed nothing to its seat"
+    );
+    sim.set_input(driver, Input::default()).unwrap();
+    sim.step(1);
+    sim.set_input(
+        driver,
+        Input {
+            interact: true,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    assert!(sim.seated(driver).is_some(), "it cannot leave");
+    let problems: Vec<String> = sim.problems().to_vec();
+    assert!(
+        problems.iter().any(|why| why.contains("cannot leave seat")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn an_order_that_drives_brings_the_vehicle_to_its_point_and_is_refused_by_name() {
+    let (mut sim, car, driver, passenger, _) = scene();
+    // On foot, a passenger, a bad speed, a bad point.
+    let why = sim
+        .set_drive(driver, Some([0.0, 80.0]), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("sits in no seat") && why.contains("vehicle.enter"),
+        "{why}"
+    );
+    sim.enter(driver, car, Some("driver")).unwrap();
+    sim.enter(passenger, car, Some("passenger")).unwrap();
+    let why = sim
+        .set_drive(passenger, Some([0.0, 80.0]), None)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("no driver's seat"), "{why}");
+    let why = sim
+        .set_drive(driver, Some([0.0, 80.0]), Some(-1.0))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("`speed_mps`") && why.contains("0 to 50"),
+        "{why}"
+    );
+    let why = sim
+        .set_drive(driver, Some([f64::NAN, 0.0]), None)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("`to`"), "{why}");
+    assert!(sim.drive(driver).is_none(), "nothing was stored");
+    // Straight ahead: 20 m north at the order's speed. It arrives and stops, within the
+    // tolerance, and the brake stays on.
+    sim.set_drive(driver, Some([0.0, 80.0]), None).unwrap();
+    let mut arrived_at = None;
+    for tick in 1..=60 * 20 {
+        sim.step(1);
+        if sim.drive(driver).unwrap().arrived {
+            arrived_at = Some(tick);
+            break;
+        }
+    }
+    let arrived_at = arrived_at.expect("it arrives within 20 s");
+    // 20 m from a standstill, accelerating: well under the 20 s it may take, well over the
+    // 2.5 s going flat out would be.
+    assert!((60 * 4..60 * 15).contains(&arrived_at), "{arrived_at}");
+    let base = common::pos(&sim, car);
+    let off = ((base[0] - 0.0) * (base[0] - 0.0) + (base[2] - 80.0) * (base[2] - 80.0)).sqrt();
+    assert!(off <= DRIVE_ARRIVE_M, "{off} m off: {base:?}");
+    assert!(sim.vehicle(car).unwrap().speed_mps.abs() <= 0.5);
+    let ask = sim.input(driver).unwrap();
+    assert_eq!((ask.throttle, ask.steer, ask.brake), (0.0, 0.0, 1.0));
+    sim.step(120);
+    assert!(sim.vehicle(car).unwrap().speed_mps.abs() < 0.1, "it stays");
+    // The order ends: `to` left out.
+    sim.set_drive(driver, None, None).unwrap();
+    assert!(sim.drive(driver).is_none());
+    // An input of the driver's own ends the order too.
+    sim.set_drive(driver, Some([0.0, 60.0]), None).unwrap();
+    sim.set_input(driver, throttle(0.0)).unwrap();
+    assert!(sim.drive(driver).is_none());
+    // A turn and a stop: a point off to the side.
+    let before = common::pos(&sim, car);
+    sim.set_drive(
+        driver,
+        Some([before[0] + 12.0, before[2] - 12.0]),
+        Some(6.0),
+    )
+    .unwrap();
+    let mut arrived_at = None;
+    for tick in 1..=60 * 20 {
+        sim.step(1);
+        if sim.drive(driver).unwrap().arrived {
+            arrived_at = Some(tick);
+            break;
+        }
+    }
+    assert!(arrived_at.is_some(), "it turns off to the side and arrives");
+    let base = common::pos(&sim, car);
+    let off = ((base[0] - before[0] - 12.0) * (base[0] - before[0] - 12.0)
+        + (base[2] - before[2] + 12.0) * (base[2] - before[2] + 12.0))
+        .sqrt();
+    assert!(off <= DRIVE_ARRIVE_M, "{off} m off: {base:?}");
+    // The same order twice: the same inputs, tick for tick.
+    let (mut again, again_car, again_driver, _, _) = scene();
+    again
+        .enter(again_driver, again_car, Some("driver"))
+        .unwrap();
+    again
+        .set_drive(again_driver, Some([0.0, 80.0]), None)
+        .unwrap();
+    let (mut first, first_car, first_driver, _, _) = scene();
+    first
+        .enter(first_driver, first_car, Some("driver"))
+        .unwrap();
+    first
+        .set_drive(first_driver, Some([0.0, 80.0]), None)
+        .unwrap();
+    for _ in 0..300 {
+        again.step(1);
+        first.step(1);
+        assert_eq!(
+            again.input(again_driver).unwrap().throttle,
+            first.input(first_driver).unwrap().throttle
+        );
+    }
+    assert_eq!(again.state_hash(), first.state_hash());
+}
+
+#[test]
+fn an_order_that_cannot_be_met_gives_up() {
+    let mut world = common::flat_world(GROUND);
+    // A wall across the way: the car stops at it, 7 m short of the point.
+    box_in(&mut world, [0.0, 1.0, 90.0], [6.0, 2.0, 0.4]);
+    let car = seats_car(&mut world, "Car", CAR_AT);
+    let driver = person(&mut world, "driver", DRIVER_AT);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.enter(driver, car, Some("driver")).unwrap();
+    sim.set_drive(driver, Some([0.0, 80.0]), None).unwrap();
+    let give_up_ticks = (DRIVE_GIVE_UP_S / DT) as u64;
+    let mut gave_up_at = None;
+    for tick in 1..=give_up_ticks + 600 {
+        sim.step(1);
+        if sim.drive(driver).unwrap().gave_up {
+            gave_up_at = Some(tick);
+            break;
+        }
+    }
+    let gave_up_at = gave_up_at.expect("it gives up");
+    assert!(gave_up_at > give_up_ticks, "{gave_up_at}");
+    let ask = sim.input(driver).unwrap();
+    assert_eq!((ask.throttle, ask.brake), (0.0, 1.0), "the brake stays on");
+}
+
+#[test]
+fn a_vehicle_that_goes_takes_its_riders_out_and_so_does_a_seat_changed_under_one() {
+    let (mut sim, car, driver, _, _) = scene();
+    sim.enter(driver, car, Some("driver")).unwrap();
+    let mut next = sim.world().clone();
+    next.remove_entity(car);
+    sim.replace_world(next).unwrap();
+    assert_eq!(sim.seated(driver), None);
+    // It stands where the seat put it, a hand's breadth up: the ground has it.
+    sim.step(60);
+    let at = common::pos(&sim, driver);
+    assert!((at[1] - GROUND).abs() < 1e-3, "{at:?}");
+    // A seat changed under its occupant: it stands where it was.
+    let (mut sim, car, driver, _, _) = scene();
+    sim.enter(driver, car, Some("driver")).unwrap();
+    let mut next = sim.world().clone();
+    let vehicle = next.entity_mut(car).unwrap();
+    let Component::Vehicle(mut component) = vehicle.remove_component("vehicle").unwrap() else {
+        panic!("a vehicle");
+    };
+    component.seats.remove(0);
+    vehicle.set_component(Component::Vehicle(component));
+    sim.replace_world(next).unwrap();
+    assert_eq!(sim.seated(driver), None, "its seat is gone");
+}
+
+#[test]
+fn seats_are_in_the_state_hash_only_while_a_seat_is_in_use() {
+    let plain = || {
+        let (mut sim, _, _, _, _) = scene();
+        sim.step(10);
+        sim.state_hash()
+    };
+    let seated = || {
+        let (mut sim, car, driver, _, _) = scene();
+        sim.enter(driver, car, Some("driver")).unwrap();
+        sim.step(10);
+        sim.state_hash()
+    };
+    assert_eq!(plain(), plain());
+    assert_ne!(plain(), seated(), "who sits where is in the hash");
+    // Seated and out again: the same as a world where the character always stood where it
+    // came out.
+    let (mut sim, car, driver, _, _) = scene();
+    sim.enter(driver, car, Some("driver")).unwrap();
+    let at = sim.exit(driver).unwrap();
+    sim.step(60);
+    let after = sim.state_hash();
+    let (mut always, _, _, _, _) = scene_with(at);
+    always.step(60);
+    assert_eq!(after, always.state_hash(), "nothing of the seat remains");
+}

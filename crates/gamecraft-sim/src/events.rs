@@ -647,6 +647,30 @@ pub enum EventKind {
         /// The health it came back with.
         health: f64,
     },
+    /// The character `who` took the seat `seat` (its id) of the vehicle `target`
+    /// ([`crate::seats`]): by `vehicle.enter`, or by a press of `interact` beside it. A
+    /// trigger waits for it with `{"event": "entered", "who"?, "target"?}`.
+    Entered {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The vehicle (`$target`).
+        target: EntityId,
+        /// The seat's id.
+        seat: String,
+    },
+    /// The character `who` left the seat `seat` of the vehicle `target` and stands at `at`:
+    /// by `vehicle.exit`, or by a press of `interact` while seated. A trigger waits for it
+    /// with `{"event": "exited", "who"?, "target"?}`.
+    Exited {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The vehicle (`$target`).
+        target: EntityId,
+        /// The seat's id.
+        seat: String,
+        /// Where it stands now, world metres.
+        at: [f64; 3],
+    },
 }
 
 /// A slot of a container, as an event names where an item came from.
@@ -706,6 +730,8 @@ impl EventKind {
             EventKind::InventoryFailed { .. } => "inventory_failed",
             EventKind::Died { .. } => "died",
             EventKind::Revived { .. } => "revived",
+            EventKind::Entered { .. } => "entered",
+            EventKind::Exited { .. } => "exited",
         }
     }
 
@@ -735,7 +761,9 @@ impl EventKind {
             | EventKind::ItemDropped { who, .. }
             | EventKind::InventoryFailed { who, .. }
             | EventKind::Died { who, .. }
-            | EventKind::Revived { who, .. } => Some(*who),
+            | EventKind::Revived { who, .. }
+            | EventKind::Entered { who, .. }
+            | EventKind::Exited { who, .. } => Some(*who),
             EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
@@ -776,7 +804,10 @@ impl EventKind {
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }
             | EventKind::InventoryFailed { item, .. } => Some(*item),
-            EventKind::Died { target, .. } | EventKind::Revived { target, .. } => Some(*target),
+            EventKind::Died { target, .. }
+            | EventKind::Revived { target, .. }
+            | EventKind::Entered { target, .. }
+            | EventKind::Exited { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }
@@ -883,6 +914,7 @@ pub(crate) fn may_interact_implicitly(e: &Entity) -> bool {
         || e.container()
             .and_then(|c| c.loot_prompt.as_deref())
             .is_some_and(|p| !p.is_empty())
+        || e.vehicle().is_some_and(|v| !v.seats.is_empty())
 }
 
 /// An entity that is an interactable without the component.
@@ -893,14 +925,18 @@ pub(crate) enum Implicit {
     /// A container others may take from now (a body that is down, a crate): its `loot_prompt`
     /// is shown and `interact` opens it.
     Search,
+    /// A vehicle with seats: its `enter_prompt` is shown and `interact` enters the nearest
+    /// free seat in reach.
+    Vehicle,
 }
 
 /// The implicit interactable `target` is now, when it is one: an item with a `pickup_prompt`
 /// that lies on the ground (in no slot), or a container with a `loot_prompt` that others may
 /// take from now (a down character's, with `lootable` allowing it; a crate that is always
-/// lootable). `None` when it is none. The one rule behind [`interaction_reach_m`], which says
-/// how far it is reached, and [`interaction_prompt`], which says what it shows.
-fn implicit_interactable(world: &World, target: &Entity) -> Option<Implicit> {
+/// lootable), or a vehicle with seats. `None` when it is none. The one rule behind
+/// [`interaction_reach_m`], which says how far it is reached, and [`interaction_prompt`],
+/// which says what it shows.
+pub(crate) fn implicit_interactable(world: &World, target: &Entity) -> Option<Implicit> {
     if !may_interact_implicitly(target) || world.is_stowed(target.id) {
         return None;
     }
@@ -910,6 +946,10 @@ fn implicit_interactable(world: &World, target: &Entity) -> Option<Implicit> {
         .is_some_and(|p| !p.is_empty())
     {
         return Some(Implicit::Pickup);
+    }
+    // A vehicle with seats: `interact` beside it is `vehicle.enter` ([`crate::seats`]).
+    if target.vehicle().is_some_and(|v| !v.seats.is_empty()) {
+        return Some(Implicit::Vehicle);
     }
     let search = target
         .container()
@@ -923,12 +963,24 @@ fn implicit_interactable(world: &World, target: &Entity) -> Option<Implicit> {
     search.then_some(Implicit::Search)
 }
 
+/// Whether `target` is a vehicle with seats now: `interact` beside it is `vehicle.enter`
+/// ([`crate::seats`]).
+pub(crate) fn is_a_seat_holder(world: &World, target: &Entity) -> bool {
+    implicit_interactable(world, target) == Some(Implicit::Vehicle)
+}
+
 /// How far from the eye `target` is interacted with, `None` when it is not an interactable now:
 /// an `interactable`'s own `reach_m`; for an implicit one ([`implicit_interactable`]) the
 /// default reach of an `interactable`.
 pub(crate) fn interaction_reach_m(world: &World, target: &Entity) -> Option<f64> {
     if let Some(interactable) = target.interactable() {
         return Some(interactable.reach_m);
+    }
+    if matches!(
+        implicit_interactable(world, target),
+        Some(Implicit::Vehicle)
+    ) {
+        return Some(target.vehicle().map_or(0.0, |v| v.enter_reach_m));
     }
     implicit_interactable(world, target)?;
     Some(gamecraft_world::Interactable::default().reach_m)
@@ -945,6 +997,7 @@ pub fn interaction_prompt<'a>(world: &World, target: &'a Entity) -> Option<&'a s
     match implicit_interactable(world, target)? {
         Implicit::Pickup => target.item().and_then(|i| i.pickup_prompt.as_deref()),
         Implicit::Search => target.container().and_then(|c| c.loot_prompt.as_deref()),
+        Implicit::Vehicle => target.vehicle().map(|v| v.enter_prompt.as_str()),
     }
 }
 

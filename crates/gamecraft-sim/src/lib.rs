@@ -248,6 +248,7 @@ pub mod clock;
 mod colliders;
 pub mod combat;
 pub mod cover;
+pub mod drive;
 mod events;
 pub mod falls;
 mod incapacity;
@@ -262,6 +263,7 @@ pub mod perception;
 pub mod physics;
 mod queries;
 pub mod ray;
+mod seats;
 mod solid;
 pub mod sound;
 pub mod stance;
@@ -288,6 +290,9 @@ pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
+pub use drive::{
+    DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
+};
 pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use incapacity::{DeathCause, Downed};
@@ -300,6 +305,7 @@ pub use physics::{
     WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
+pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
@@ -662,6 +668,24 @@ pub struct Input {
     /// of the state hash, only while a weapon is down. Default false.
     #[serde(default, skip_serializing_if = "is_off")]
     pub raise_held: bool,
+    /// Of a character seated in a driver's seat of a vehicle ([`seats`]): the share of the
+    /// vehicle's engine force, -1 (reverse) to 1, as the vehicle's own input
+    /// ([`physics::VehicleInput`]). Refused for a character in no driver's seat; it holds
+    /// until replaced and goes when the character leaves the seat. Default 0; part of the
+    /// state hash only while the character is seated.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub throttle: f64,
+    /// Of a seated driver: the share of the steering wheels' lock, -1 (right) to 1 (left).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub steer: f64,
+    /// Of a seated driver: the share of the brakes' force, 0 to 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub brake: f64,
+}
+
+/// Whether a number is 0: only another is written.
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Whether a flag is off: only an on flag is written.
@@ -724,6 +748,9 @@ impl Default for Input {
             weapon_previous: false,
             reload: false,
             raise_held: false,
+            throttle: 0.0,
+            steer: 0.0,
+            brake: 0.0,
         }
     }
 }
@@ -748,6 +775,20 @@ pub struct Body {
     /// foot of the link to the tick the character stands at its landing ([`climb`] docs);
     /// `None` while the character walks, stands, vaults or falls.
     pub climbing: Option<Climb>,
+    /// The seat of a vehicle the character sits in, while it does ([`seats`] docs); `None`
+    /// while it is on foot.
+    pub seated: Option<Seated>,
+}
+
+/// Where a character sits: the vehicle and the place of its seat in the vehicle's list
+/// ([`seats`] docs). State of the simulation, not of the document: a kept world has nobody
+/// seated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Seated {
+    /// The vehicle.
+    pub vehicle: EntityId,
+    /// The index of the seat in the vehicle's `seats`.
+    pub index: usize,
 }
 
 /// The incapacitation a wound counts down to ([`zones`] docs, [`bleed`] docs): a hit left
@@ -1210,6 +1251,9 @@ pub struct Sim {
     /// read by every tick's step, kept from one take-over to the next while the entity is
     /// still a vehicle.
     vehicle_inputs: BTreeMap<EntityId, VehicleInput>,
+    /// The orders that drive, by driver ([`drive`]): read by every tick's step, gone with
+    /// the driver's seat or the driver.
+    drives: BTreeMap<EntityId, drive::DriveOrder>,
     /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
     /// made at every take-over.
     layers: LayerTable,
@@ -1471,6 +1515,7 @@ impl Sim {
             joints: Vec::new(),
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
+            drives: BTreeMap::new(),
             layers: LayerTable::default(),
             touching_before: None,
             statics: Vec::new(),
@@ -2012,6 +2057,9 @@ impl Sim {
                 )));
             }
         }
+        self.check_seat_input(id, &input)?;
+        // An input of a driver's own ends its order to drive ([`drive`]): the input drives.
+        self.drives.remove(&id);
         let (forward, right) = clamp_to_disc(input.forward, input.right);
         self.inputs.insert(
             id,
@@ -4151,6 +4199,7 @@ impl Sim {
             self.count_switches();
             self.count_kits();
             self.think();
+            self.drive_all();
             self.turn_all();
             self.adjust_stances();
             self.adjust_paces();
@@ -4191,6 +4240,15 @@ impl Sim {
                 let Some(character) = entity.character() else {
                     continue;
                 };
+                // A seated character does not walk: its seat moves it, after the vehicles did
+                // ([`Sim::seat_riders`]), and its input drives the vehicle.
+                if self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some())
+                {
+                    continue;
+                }
                 // The bodies the layers keep from this character are no obstacles for its
                 // walk: out of the solids until it stepped.
                 let through =
@@ -5169,9 +5227,24 @@ impl Sim {
             let pressing = self.inputs.get(&id).is_some_and(|i| i.interact);
             if pressing {
                 held.insert(id);
-                if !self.held.contains(&id)
+                let first_press = !self.held.contains(&id);
+                let seated = self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some());
+                let character = self
+                    .world
+                    .entity(id)
+                    .is_some_and(|e| e.character().is_some());
+                if first_press && seated {
+                    // A press while seated is `vehicle.exit` ([`seats`]): it leaves, or the
+                    // problem says why not.
+                    if let Err(why) = self.exit(id) {
+                        self.problem(why.to_string());
+                    }
+                } else if first_press
+                    && character
                     && let Some(who) = self.world.entity(id)
-                    && who.character().is_some()
                     && let Some(target) = events::reached(
                         &self.world,
                         who,
@@ -5179,7 +5252,19 @@ impl Sim {
                         &self.watch.interactables,
                     )
                 {
-                    mine.push((target, 2, EventKind::Interact { who: id, target }));
+                    // A press beside a vehicle with seats is `vehicle.enter`: the nearest free
+                    // seat in reach, or the problem says why not.
+                    let vehicle = self
+                        .world
+                        .entity(target)
+                        .is_some_and(|e| events::is_a_seat_holder(&self.world, e));
+                    if vehicle {
+                        if let Err(why) = self.enter(id, target, None) {
+                            self.problem(why.to_string());
+                        }
+                    } else {
+                        mine.push((target, 2, EventKind::Interact { who: id, target }));
+                    }
                 }
             }
             mine.sort_by_key(|(subject, order, _)| (*subject, *order));
@@ -5840,22 +5925,59 @@ impl Sim {
         }
         let riders = self.place_character_colliders();
         self.physics.step();
-        self.physics.step_vehicles(&self.vehicle_inputs);
+        // What a driver seated in a vehicle asks of it adds itself to the vehicle's own input.
+        let drivers = self.driver_inputs();
+        let merged;
+        let inputs = if drivers.is_empty() {
+            &self.vehicle_inputs
+        } else {
+            merged = self.merged_vehicle_inputs(&drivers);
+            &merged
+        };
+        self.physics.step_vehicles(inputs);
         self.settle_rigids();
         self.carry_characters(&riders);
+        self.seat_riders();
+    }
+
+    /// The vehicle's own input with what its drivers ask added, each share clamped.
+    fn merged_vehicle_inputs(
+        &self,
+        drivers: &BTreeMap<EntityId, VehicleInput>,
+    ) -> BTreeMap<EntityId, VehicleInput> {
+        let mut merged = self.vehicle_inputs.clone();
+        for (vehicle, ask) in drivers {
+            let own = merged.entry(*vehicle).or_insert(VehicleInput::ZERO);
+            *own = VehicleInput {
+                throttle: own.throttle + ask.throttle,
+                steer: own.steer + ask.steer,
+                brake: own.brake + ask.brake,
+            }
+            .clamped();
+        }
+        merged
     }
 
     /// Place the kinematic capsules and record the supports before the bodies move.
     fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
         let world = &self.world;
+        // A seated character has no capsule of its own: it neither collides with its
+        // vehicle nor stands on anything ([`seats`] docs).
         self.physics.retain_characters(|id| {
             world
                 .entity(id)
                 .is_some_and(|entity| entity.character().is_some())
+                && !self
+                    .bodies
+                    .get(&id)
+                    .is_some_and(|body| body.seated.is_some())
         });
         let tests = Cell::new(0);
         let mut riders = BTreeMap::new();
         for (&id, body) in &self.bodies {
+            if body.seated.is_some() {
+                continue;
+            }
             let Some(entity) = self.world.entity(id) else {
                 continue;
             };
@@ -5901,6 +6023,9 @@ impl Sim {
     fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
         let tests = Cell::new(0);
         for (&id, body) in &mut self.bodies {
+            if body.seated.is_some() {
+                continue;
+            }
             let Some((character, position)) = self.world.entity(id).and_then(|entity| {
                 entity
                     .character()
@@ -6044,6 +6169,7 @@ impl Sim {
         self.joints.retain(|joint| *joint != id);
         self.joint_frames.remove(&id);
         self.vehicle_inputs.remove(&id);
+        self.unseat_riders_of(id);
         // A joint joins two bodies: its own joint, and those that held other bodies to it,
         // go with the body, so the running world stays one a document may hold.
         let held_to_it = self.world.jointed_to(&[id]);
@@ -6093,6 +6219,7 @@ impl Sim {
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
         self.sync_vehicles(touched);
+        self.keep_seats(before);
         self.solids.clear_bodies();
         for id in self.physics.dynamic_ids() {
             self.solids.update_body(&self.world, id);
@@ -6324,6 +6451,7 @@ impl Sim {
                 .map(vehicle_spec);
             let Some(spec) = spec else {
                 self.physics.remove_vehicle(id);
+                self.unseat_riders_of(id);
                 continue;
             };
             if let Err(why) = self.physics.sync_vehicle(id, spec) {
@@ -6605,6 +6733,10 @@ impl Sim {
                 hasher.write_f64(input.brake);
             }
         }
+        // Written only while anybody sits in a seat, so a world where nobody does hashes as
+        // before: the vehicle's body is in the bodies' mark.
+        self.hash_seats(&mut hasher);
+        self.hash_drives(&mut hasher);
         // Written only when present, so a world without scenario state hashes as before.
         if !self.inside.is_empty() {
             hasher.write_u64(HASH_MARK_INSIDE);
