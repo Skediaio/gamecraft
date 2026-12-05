@@ -2358,7 +2358,7 @@ mod tests {
         };
         let drawn = |lookup: &dyn Fn(&str) -> Value, lang: &str| -> Vec<String> {
             let texts = (&engine, lang.to_string());
-            evaluate(&profile, ViewKind::First, lookup, &keys, &texts)
+            evaluate(&profile, ViewKind::First, lookup, &keys, &texts, &[])
                 .iter()
                 .filter(|s| s.drawn)
                 .filter_map(|s| s.text.clone())
