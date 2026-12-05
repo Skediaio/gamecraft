@@ -199,7 +199,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `button` | `text`, `act` | One row; a click sends `act` as `ui.act` |
 | `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
 | `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
-| `bindings` | `heading?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}` |
+| `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound" (the Courier example's start menu) |
 | `text` | `text` | A line of words; a click does nothing |
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
