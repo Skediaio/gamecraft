@@ -558,7 +558,7 @@ pub(crate) fn text_at(
     text_capped(painter, text, (x, mid_y), caps, color, max_w, MAX_CHARS)
 }
 
-/// A text wrapped by egui within `max_w` from `(x, top)`, its lines as [`Measure`](crate::menu::Measure) counts them: never cut between glyphs, and clipped at the right edge when one word is wider than `max_w`. The height drawn.
+/// A text wrapped by egui within `max_w` from `(x, top)`, its lines as [`Measure`](crate::menu::Measure) counts them: never cut between glyphs, and clipped at the right edge when one word is wider than `max_w`. The whole text is laid out (the menu's words are bounded by their lines, [`crate::menu`]); the lines past `max_h` are clipped away, as a picture's are past the foot. The height drawn.
 pub(crate) fn text_wrapped(
     painter: &egui::Painter,
     text: &str,
@@ -566,17 +566,18 @@ pub(crate) fn text_wrapped(
     caps: f32,
     color: Color32,
     max_w: f32,
+    max_h: f32,
 ) -> f32 {
-    if max_w <= 0.0 || text.is_empty() {
+    if max_w <= 0.0 || max_h <= 0.0 || text.is_empty() {
         return 0.0;
     }
     let galley = painter.layout(
-        clipped_to(text, MAX_SENTENCE_CHARS),
+        text.to_owned(),
         FontId::proportional(caps * EM_OVER_CAPS),
         color,
         max_w,
     );
-    let height = galley.size().y;
+    let height = galley.size().y.min(max_h);
     let clip = Rect::from_min_size(Pos2::new(x, top), Vec2::new(max_w, height));
     painter
         .with_clip_rect(clip.intersect(painter.clip_rect()))
