@@ -157,6 +157,69 @@ the game does not have). The example games' lines are written to fit one line at
 16:9 or a 16:10 window, and a test lays out every menu of the three games at 100 % and 150 %
 in both languages.
 
+### 2026-12-05: Tumble as a game a person plays: the camera is the third-person rig, the menus open by a variable, the sounds play on the events, and a person's winning playthrough was searched
+
+The same item, the example (`examples/tumble`, its README). Decisions:
+
+- **The camera is the engine's third-person rig**, behind the thrower and above it, turning
+  with it: the stack is in view when it aims. The rig's boom is longer than the room the old
+  yard left behind the thrower (its south wall stood where the camera ends), so the wall moved
+  4 m south rather than the rig shrinking; the thrower stands 1.2 m behind the balls, so every
+  ball is within its reach from the start.
+- **The won and lost menus open by a variable** (`phase`: 0 the start menu, 1 playing, 2 lost,
+  3 won), as Stackfall's do. Play again is the engine's `restart`: the world is rebuilt and the
+  start menu opens again. The pause menu is the engine's own; Tumble ships no second one.
+- **The counts are in the menus and on the HUD, not in the messages.** A message shown by its
+  key takes plain values for its arguments (it is resolved in each player's language), and a
+  trigger's parameters take an expression only at the top level, so the won and lost messages
+  are sentences; the menus' lines bind `var.off` and `var.crates_on`.
+- **The sounds are played by triggers on the events**: `thrown` by the tag `player`, a change
+  of `off`, and inside the `won` and `lost` triggers. The WAVs are made by a script (CC0).
+- **A person's playthrough was searched, not hand-made**: `tools/person.py` plays candidate
+  throws through the game itself (a beam search over aim, pitch and charge) and writes
+  `playthrough-person.json`; two throws win, the first takes nine crates off. It is pinned
+  natively and in wasm as the scenario `tumble-person`, with `sim.input` records only.
+- **The arc was made legible after looking at the stills**: from the thrower's own camera the
+  arc runs away along the line of sight, so its dots were made thicker (0.006 of the frame's
+  height by default, 0.008 in Tumble), redder (the pack's colour) and slower to fade (0.65 of
+  its alpha at the far end).
+- **A rule of a pack's menu is one line.** A `text` item of a menu is cut at its column, not
+  wrapped, so each line of the start menu is short enough in both languages.
+
+### 2026-12-05: A held body stays a dynamic body that meets nothing; the throw reuses `interact` and the primary action; the aim arc is a HUD widget
+
+Roadmap item t114, the engine's *pick up and throw* (`design/physics.md`, *Pick up and throw*):
+a `throw` block on the `character` component, `body.pick_up`, `body.put_down` and `body.throw`,
+the `picked_up`, `put_down` and `thrown` events, `held(who)` in an expression and the HUD's
+`held.body`, `throw.charge` and `throw.arc`. Decisions:
+
+- **A held body stays a dynamic body** of the rigid-body world, with collision groups that
+  meet nothing, teleported to the hand point after each physics step with zero velocity. Chosen
+  over a kinematic body or taking it out of the world for a tick: both need a second notion of
+  "has a rigid body" in `is_dynamic`, `write_state` and `sync_rigids`, and an entity rebuilt
+  while held would have come back as the wrong kind. The cost is a teleport a tick per held
+  body, which is bounded by the number of characters.
+- **No new control actions.** A press of `interact` takes the nearest light body in reach when
+  nothing else is there to act on, and puts a held body down; the primary action, held, charges
+  a throw and lets go of it, and the launcher fires nothing meanwhile (as while it vaults).
+  Chosen over `interact` plus a second button: the brief allows "interact", and every extra
+  action is a key and a pad button that a pack's bindings must find room for.
+- **The throw's numbers are the block's**: mass limit, slowest and fastest speed, charge time
+  and an upward bias of the look (10 degrees by default), so a level aim lobs a little instead
+  of driving the body into the ground at the thrower's feet.
+- **Hashed only while somebody holds something**, under a mark of its own, as seats and actions
+  are: a world in which nobody picks anything up hashes as it did, and every pinned hash
+  outside the Tumble example stayed.
+- **The aim arc is a HUD widget** (`arc`, bound to `throw.arc`), drawn by the renderer among
+  its depth-tested world lines from the points the engine works out, off until a pack's profile
+  has it. Chosen over a field of the `view` settings: it is an aid a pack or a player chooses,
+  it follows the HUD's rules (a profile, a palette, a language, `hud.state`), and a picture
+  from `view.render` has it too. Its maths is the simulation's own `gamecraft_sim::throw::arc`,
+  the same four substeps of semi-implicit Euler a tick, so it lands where the body lands.
+- **Triggers do not run the three commands**: they act on the simulation between two ticks, as
+  `body.impulse` does, and stay with the agent and the journal. A pack plays a sound on the
+  events instead.
+
 ### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
 
 Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;

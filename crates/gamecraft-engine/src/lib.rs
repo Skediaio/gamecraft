@@ -96,6 +96,7 @@ mod steer;
 mod team_cmds;
 mod terrain_bake_cmds;
 mod terrain_cmds;
+mod throw_cmds;
 mod timer_cmds;
 mod triggers;
 pub mod ui_cmds;

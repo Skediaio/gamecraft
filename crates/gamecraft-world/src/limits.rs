@@ -437,6 +437,38 @@ pub const JUMP_GRAVITY_MAX_MPS2: f64 = 200.0;
 /// Smallest gravity of a character's jump, metres per second squared: a moon's (1.6) is
 /// above it, and nothing hangs forever.
 pub const JUMP_GRAVITY_MIN_MPS2: f64 = 0.1;
+/// Heaviest body a character takes in its hands when its `throw` block gives none
+/// (`character.throw.max_mass_kg`), kilograms: a crate, a beam, a sandbag.
+pub const THROW_MAX_MASS_DEFAULT_KG: f64 = 20.0;
+/// Largest `character.throw.max_mass_kg`, kilograms: what a character can push and no more,
+/// so a body in its hands is never one of the heavy ones.
+pub const THROW_MAX_MASS_MAX_KG: f64 = 100.0;
+/// Smallest `character.throw.max_mass_kg`, kilograms.
+pub const THROW_MAX_MASS_MIN_KG: f64 = 0.1;
+/// How fast a tap of the primary action throws when the block gives none
+/// (`character.throw.min_speed_mps`), metres per second: a light underhand toss.
+pub const THROW_MIN_SPEED_DEFAULT_MPS: f64 = 5.0;
+/// How fast a full charge throws when the block gives none (`character.throw.max_speed_mps`),
+/// metres per second.
+pub const THROW_MAX_SPEED_DEFAULT_MPS: f64 = 18.0;
+/// Largest speed a character throws at (`character.throw.min_speed_mps` and
+/// `max_speed_mps`), metres per second: a good throw by hand, and a little over.
+pub const THROW_SPEED_MAX_MPS: f64 = 60.0;
+/// Smallest speed a character throws at, metres per second.
+pub const THROW_SPEED_MIN_MPS: f64 = 0.1;
+/// How long the primary action is held for a full charge when the block gives none
+/// (`character.throw.charge_s`), seconds.
+pub const THROW_CHARGE_DEFAULT_S: f64 = 1.0;
+/// Longest `character.throw.charge_s`, seconds.
+pub const THROW_CHARGE_MAX_S: f64 = 10.0;
+/// Shortest `character.throw.charge_s`, seconds: three ticks, so a charge always has a tick.
+pub const THROW_CHARGE_MIN_S: f64 = 0.05;
+/// How far a throw looks up over the look when the block gives none
+/// (`character.throw.up_bias_deg`), degrees.
+pub const THROW_UP_BIAS_DEFAULT_DEG: f64 = 10.0;
+/// Largest `character.throw.up_bias_deg`, degrees: a throw is never straight up, so it always
+/// leaves the thrower.
+pub const THROW_UP_BIAS_MAX_DEG: f64 = 89.0;
 /// The time a door takes to swing when its component gives none, seconds.
 pub const DOOR_OPEN_S_DEFAULT: f64 = 1.0;
 /// Least time a door takes to swing (`door.open_s`), seconds: a slammed door still takes

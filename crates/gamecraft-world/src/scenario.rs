@@ -428,6 +428,38 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A character took a rigid body in its hands (`docs/design/physics.md`, *Pick up and
+    /// throw*): by a press of `interact` or `body.pick_up`. `who` is the character, `target`
+    /// the body.
+    PickedUp {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this body, or bodies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A body left the hands of a character without a throw: put down by a press of
+    /// `interact` or `body.put_down`, or let go. `who` is the character, `target` the body.
+    PutDown {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this body, or bodies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character threw a rigid body along its look (`docs/design/physics.md`, *Pick up and
+    /// throw*): the primary action let go, or `body.throw`. `who` is the character, `target`
+    /// the body.
+    Thrown {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this body, or bodies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A hit started the clock of a zone with `down_after_s`: the character will go down
     /// when the simulation reaches a later tick, unless it goes down earlier
     /// (`docs/design/ballistics.md`, *Bodies*). `who` is the shooter, `target` the character
@@ -612,6 +644,9 @@ impl When {
             When::Ricochet { .. } => "ricochet",
             When::Fragment { .. } => "fragment",
             When::Vault { .. } => "vault",
+            When::PickedUp { .. } => "picked_up",
+            When::PutDown { .. } => "put_down",
+            When::Thrown { .. } => "thrown",
             When::Wounded { .. } => "wounded",
             When::Bleeding { .. } => "bleeding",
             When::Treated { .. } => "treated",
@@ -648,6 +683,9 @@ impl When {
                 | When::Ricochet { .. }
                 | When::Fragment { .. }
                 | When::Vault { .. }
+                | When::PickedUp { .. }
+                | When::PutDown { .. }
+                | When::Thrown { .. }
                 | When::Wounded { .. }
                 | When::Bleeding { .. }
                 | When::Treated { .. }
@@ -693,6 +731,9 @@ impl When {
             | When::Ricochet { who, target }
             | When::Fragment { who, target }
             | When::Vault { who, target }
+            | When::PickedUp { who, target }
+            | When::PutDown { who, target }
+            | When::Thrown { who, target }
             | When::Wounded { who, target }
             | When::Bleeding { who, target }
             | When::Treated { who, target }

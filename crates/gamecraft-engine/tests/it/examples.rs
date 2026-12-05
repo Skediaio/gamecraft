@@ -61,6 +61,46 @@ fn session_with_body(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a light body within Scout's reach and a `throw` block on it:
+/// the example world's crate has no body and stands 7 m away (giving it one would change the
+/// hash), so they run on the example world with the crate given a body of 5 kg, a metre in
+/// front of Scout, and Scout a `throw` block, added to the document before the session starts,
+/// which is no undo step. `body.put_down` and `body.throw` need it in Scout's hands already.
+const NEEDS_HANDS: [&str; 3] = ["body.pick_up", "body.put_down", "body.throw"];
+
+fn session_with_hands(held: bool) -> Session {
+    let mut world = example().document().clone();
+    let ground = world
+        .build_ground()
+        .unwrap()
+        .unwrap()
+        .field
+        .height_at(0.0, -1.2)
+        .unwrap();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.position = [0.0, ground, -1.2];
+    crate_.set_component(gamecraft_world::Component::Body(gamecraft_world::Body {
+        mass_kg: Some(5.0),
+        ..gamecraft_world::Body::default()
+    }));
+    let scout = world.entity_mut(gamecraft_world::EntityId(3)).unwrap();
+    let mut character = scout.character().unwrap().clone();
+    character.throw = Some(gamecraft_world::Throw::default());
+    scout.set_component(gamecraft_world::Component::Character(character));
+    let mut s = Session::new(world);
+    s.run("sim.start", &serde_json::json!({})).unwrap();
+    s.run("sim.step", &serde_json::json!({"ticks": 30}))
+        .unwrap();
+    if held {
+        s.run(
+            "body.pick_up",
+            &serde_json::json!({"entity": "Crate", "by": "Scout"}),
+        )
+        .unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a joint: as the body commands', and with the crate hinged to
 /// the world about Y at the middle of its bottom edge (`joint.add` replaces that joint,
 /// `joint.set` changes it, `joint.inspect` reads it).
@@ -415,6 +455,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_team(scope == Scope::Play)
     } else if NEEDS_SEATS.contains(&name) {
         session_with_seats(scope == Scope::Play, name != "vehicle.enter")
+    } else if NEEDS_HANDS.contains(&name) {
+        session_with_hands(name != "body.pick_up")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_JOINT) {

@@ -63,6 +63,7 @@ mod suspension;
 mod swim;
 mod take_over;
 mod teams;
+mod throw;
 mod timers;
 mod tourniquet;
 mod vault;

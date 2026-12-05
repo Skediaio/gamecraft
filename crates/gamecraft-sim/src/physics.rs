@@ -267,6 +267,10 @@ impl Groups {
         with: u32::MAX,
     };
 
+    /// On no layer, colliding with nothing: what a body in a character's hands has while it
+    /// is there ([`Physics::hold`]).
+    pub const NONE: Groups = Groups { on: 0, with: 0 };
+
     /// On one layer (`bit`), colliding with the layers of `with`.
     pub const fn on_bit(bit: u32, with: u32) -> Groups {
         Groups { on: 1 << bit, with }
@@ -2486,6 +2490,19 @@ impl Physics {
             }
         }
         Ok(())
+    }
+
+    /// Takes the dynamic body of entity `id` into a character's hands: from now on its
+    /// colliders are on no layer and collide with nothing, so nothing meets it, not the
+    /// ground, not a body, not a query; nothing moves it but [`Physics::teleport`] and
+    /// gravity on its own, and the simulation puts it back in front of its holder every tick
+    /// (`crate::throw` docs). The collision layers it had, to give back with
+    /// [`Physics::set_groups`] when it leaves the hands. [`SimError::NoBody`] without a
+    /// dynamic body.
+    pub fn hold(&mut self, id: EntityId) -> Result<Groups, SimError> {
+        let groups = self.groups(id)?;
+        self.set_groups(id, Groups::NONE)?;
+        Ok(groups)
     }
 
     /// The collision layers of entity `id`'s first collider, as the library holds them.

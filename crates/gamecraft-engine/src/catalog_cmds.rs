@@ -278,6 +278,20 @@ const CHARACTER_FIELDS: &[Field] = &[
          the block existed.",
     ),
     field(
+        "throw",
+        "{max_mass_kg?, min_speed_mps?, max_speed_mps?, charge_s?, up_bias_deg?}|null",
+        None,
+        "That it takes a light rigid body in its hands and throws it (design/physics.md, Pick \
+         up and throw): a press of `interact` takes the nearest dynamic body it reaches and \
+         faces, at most `max_mass_kg` (0.1 to 100; left out: 20), and with a body in its hands \
+         the primary action (`fire`) charges a throw and letting it go throws the body along \
+         the look, raised by `up_bias_deg` (0 to 89; left out: 10), at `min_speed_mps` for a \
+         tap to `max_speed_mps` after `charge_s` of holding (0.1 to 60 m/s; left out: 5 to 18 \
+         over 1 s; at most 10 s). While it holds a body its launcher fires nothing. Left out: \
+         it takes nothing, as every character did before the block existed. Reported as `held` \
+         by sim.state while it holds one.",
+    ),
+    field(
         "reach_m",
         "number|null",
         Some("m"),
@@ -1622,7 +1636,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",

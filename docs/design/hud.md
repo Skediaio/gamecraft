@@ -58,6 +58,7 @@ there.
 | `compass_tape` | a strip of headings with the heading under a mark | `span_deg`, `length`, `labels`, `color`, `role` |
 | `prompt` | the bound key's name in a frame and the bound words | `key_action`, `image` (a key frame image behind the key name), `color`, `role` |
 | `marker` | a hit marker fading over `fade_s` | `image`, `fade_s`, `color`, `role` |
+| `arc` | (since 2026-12-05) a dotted line **in the world** through the points of its binding: where the body in the character's hands would go if it left now, hidden behind whatever stands between it and the eye, as the body would be; its `size` (0.006) is a dot's thickness, its alpha fading to 0.65 of the colour's at the far end; only `throw.arc` feeds it | `color`, `role` |
 | `screen_effect` | `vignette`, `veil`, `desaturate`, `blur`, `flash` over the frame | `effect`, `color`, `role`, `curve` |
 | `notices` | the notices showing for the character, the newest first, at most `lines` of them, each fading out over `fade_s` before it goes; reads no binding | `lines` (1 to 8, 4), `fade_s` (0 to 60 s, 0.5), `color`, `role`, `backing` |
 
@@ -97,8 +98,20 @@ of text.
 | `hit.marker_s` | seconds since a shot of this character hit something |
 | `damage.flash_s` | counts down 0.4 s after the character was hit |
 | `death.killer`, `death.killer_m`, `death.s` | who brought the character down, how far, and seconds since |
+| `held.body`, `throw.charge`, `throw.arc` | (since 2026-12-05) the rigid body in the character's hands (`design/physics.md`, *Pick up and throw*): its name (or `entity <id>`), how far a throw is charged (0 to 1), and the arc the body would fly as a list of points `[[x, y, z], ...]` in metres (the first where it is held, the last where it lands: the same maths as the simulation's step, so a `view.render` shows the body land where the dots end). All three read `null` with empty hands, so their widgets are not drawn |
 | `var.<name>` | (since 2026-12-05) the world variable `name` of `vars` (`design/scenarios.md`): a number, a boolean or a text, as a rule counts into it (`var.set`, a script, a trigger), read from the running world while it plays and from the document otherwise; `null` until it is set and after `var.remove`, and then the widget is not drawn |
 | `weapon.chambered`, `weapon.pouch.full`, `weapon.pouch.partly`, `load.counted_kg`, `held.item`, `held.view` | **read `null` until the mechanisms exist** (chamber, pouch by feel, counted load, held item: items and containers, slice 1 and 5) |
+
+**An aim arc** is a pack's choice, off until its profile has the widget:
+
+```json
+{"kind": "arc", "bind": "throw.arc", "size": 0.008, "color": [1.0, 0.45, 0.15, 0.95]}
+{"kind": "bar", "bind": "throw.charge", "range": [0, 1], "length": 0.2, "anchor": "bottom", "offset": [0, -0.08]}
+```
+
+The line is drawn by the renderer among its world lines (depth-tested), not by egui over the
+frame: a picture from `view.render` has it too. A bar bound to `throw.charge` shows how far the
+throw is charged while the primary action is held.
 
 **A world variable** is read as any binding is, in the document when nothing is played and in the
 running world while it is: a widget bound to `var.score` is not drawn until the variable exists,

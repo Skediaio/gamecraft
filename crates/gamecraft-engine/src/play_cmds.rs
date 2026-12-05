@@ -252,6 +252,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 crate::parts_cmds::put_parts(fields, sim, e.id);
                 crate::plate_cmds::put_plates(fields, sim, e.id);
             }
+            // Only while it holds a body in its hands: what, and how far a throw is charged
+            // (`docs/design/physics.md`, *Pick up and throw*).
+            if let Value::Object(fields) = &mut listed {
+                crate::throw_cmds::put_held(fields, sim, e.id);
+            }
             // Only while a wound's clock runs: it goes when the character is down.
             if let Some(pending) = sim.pending_down(id)
                 && let Value::Object(fields) = &mut listed
@@ -933,7 +938,9 @@ fn input_spec() -> CommandSpec {
                 "interact",
                 T::Boolean,
                 "Held: interacts once, when it turns true, with the nearest interactable \
-                 within reach that the character faces.",
+                 within reach that the character faces; with none in reach, a character with a \
+                 `throw` block takes the nearest light dynamic body it reaches and faces in \
+                 its hands, and with a body in its hands it puts it down.",
             ),
             param(
                 "pitch_deg",
@@ -945,7 +952,9 @@ fn input_spec() -> CommandSpec {
             param(
                 "fire",
                 T::Boolean,
-                "Held: the character's launcher fires every `rate_s` while it has shots.",
+                "Held: the character's launcher fires every `rate_s` while it has shots. With \
+                 a body in its hands (a `throw` block) the hold charges a throw instead, and \
+                 letting it go throws the body along the look.",
             ),
             param(
                 "aiming",

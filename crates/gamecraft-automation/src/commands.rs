@@ -597,7 +597,8 @@ impl Host {
             }
             "sim.stop" | "sim.step" | "sim.input" | "sim.fire" | "sim.release" | "sim.save"
             | "message.show" | "body.set_velocity" | "body.impulse" | "body.teleport"
-            | "plate.set_wear" | "plate.replace"
+            | "body.pick_up" | "body.put_down" | "body.throw" | "plate.set_wear"
+            | "plate.replace"
                 if !playing =>
             {
                 Err("no simulation is running; start one with sim.start".into())

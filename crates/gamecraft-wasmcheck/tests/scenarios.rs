@@ -68,6 +68,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "hollow-bell-playthrough",
             "courier-playthrough",
             "tumble-playthrough",
+            "tumble-person",
             "stackfall-playthrough",
             "skyllop-playthrough",
             "query-aim",
@@ -777,7 +778,7 @@ fn the_skirmish_playthrough_is_won() {
 
 /// The state hash after the Tumble playthrough and 30 s in all, as the CLI test of the
 /// example pins it (`apps/gamecraft-cli/tests/tumble.rs`): both hosts step the same world.
-const TUMBLE_END_HASH: &str = "a02146b404e4b4e6";
+const TUMBLE_END_HASH: &str = "bd4d9db471420654";
 
 #[test]
 fn the_tumble_playthrough_is_won() {
@@ -785,6 +786,24 @@ fn the_tumble_playthrough_is_won() {
     assert_eq!(o.hashes.len(), 30 + 1 + 1, "{:?}", labels(&o));
     assert_eq!(o.hashes[30].0, "tick 1800");
     assert_eq!(o.hashes[30].1, TUMBLE_END_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective clear");
+    assert_eq!(won, "done");
+}
+
+/// The state hash after the person's Tumble playthrough (two balls taken and thrown) and
+/// 30 s in all, as the CLI test of the example pins it.
+const TUMBLE_PERSON_END_HASH: &str = "24f3d7e1fc62b76e";
+
+#[test]
+fn the_tumble_person_playthrough_is_won() {
+    let o = outcome("tumble-person");
+    assert_eq!(o.hashes.len(), 30 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[30].0, "tick 1800");
+    assert_eq!(
+        o.hashes[30].1, TUMBLE_PERSON_END_HASH,
+        "golden hash changed"
+    );
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective clear");
     assert_eq!(won, "done");

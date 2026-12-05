@@ -1,0 +1,28 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "tumble.title": "Tumble",
+    "tumble.rules1": "Knock every crate off the plinth with three heavy balls.",
+    "tumble.rules2": "Walk to a ball, look at it and press E to pick it up.",
+    "tumble.rules3": "Hold the left mouse button to charge.",
+    "tumble.rules4": "Let go to throw. Aim high for the top row.",
+    "tumble.rules5": "Lost when the last ball is gone and a crate is still standing.",
+    "tumble.keys1": "W A S D: walk.  Mouse: look.  E: pick up, put down.",
+    "tumble.keys2": "Esc: pause.",
+    "tumble.again": "Play again",
+    "tumble.won": "Every crate is off the plinth",
+    "tumble.won_score": "{off} bodies came down.",
+    "tumble.lost": "Out of balls",
+    "tumble.lost_crates": "Crates left on the plinth: {left}.",
+    "tumble.hud_balls": "Balls left: {value}",
+    "tumble.hud_crates": "Crates on the plinth: {value}",
+    "tumble.hud_off": "Bodies off: {value}",
+    "tumble.hud_held": "Holding {value}: hold the left mouse button to charge",
+    "tumble.msg_welcome": "Three balls: knock every crate off the plinth.",
+    "tumble.msg_two": "Two balls left.",
+    "tumble.msg_one": "One ball left.",
+    "tumble.msg_won": "Every crate is off the plinth!",
+    "tumble.msg_lost": "Out of balls, and crates are still standing."
+  }
+}

@@ -281,6 +281,7 @@ pub mod stance;
 pub mod steer;
 mod still;
 pub mod teams;
+pub mod throw;
 mod transfer;
 pub mod treat;
 pub mod vault;
@@ -324,6 +325,10 @@ pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
 pub use teams::Overwatch;
+pub use throw::{
+    ARC_MAX_POINTS, ARC_STEP_M, CHARGE_MAX_TICKS, HOLD_AHEAD_M, HOLD_BELOW_EYE_M, HOLD_LOWEST_M,
+    Held, THROW_PITCH_MAX_DEG, Thrown, arc, charge_after, charge_ticks, direction, hand_point,
+};
 pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
@@ -444,6 +449,9 @@ const HASH_MARK_SOUND: u64 = 0x50A1_5D5E_90A7_5E17;
 const HASH_MARK_FLYBY: u64 = 0xF1B7_6B07_F1B7_6B07;
 /// Marks the vaults in progress in the state hash.
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
+/// Marks the bodies in the hands of characters in the state hash: written only while anybody
+/// holds one.
+const HASH_MARK_HOLDING: u64 = 0x401D_401D_5E1D_5E1D;
 /// The ladders being climbed: written only while somebody climbs.
 const HASH_MARK_CLIMB: u64 = 0xC11B_0C11_B0C1_1B0C;
 
@@ -922,6 +930,10 @@ pub enum SimError {
     /// A door does not move as asked ([`Sim::door_move`]): the sentence says why (no door,
     /// out of reach, locked without the key).
     Door(String),
+    /// A body cannot be taken in the hands, put down or thrown ([`throw`] docs): the sentence
+    /// says why and names the mass and the limit, the distance and the reach, or what stands
+    /// in the way.
+    Throw(String),
 }
 
 impl fmt::Display for SimError {
@@ -985,6 +997,7 @@ impl fmt::Display for SimError {
                  command starts would reach no ear; give them with sound.set"
             ),
             Self::Door(why) => f.write_str(why),
+            Self::Throw(why) => f.write_str(why),
         }
     }
 }
@@ -1311,6 +1324,12 @@ pub struct Sim {
     /// The orders that drive, by driver ([`drive`]): read by every tick's step, gone with
     /// the driver's seat or the driver.
     drives: BTreeMap<EntityId, drive::DriveOrder>,
+    /// The rigid body in the hands of each character that holds one, by character
+    /// ([`throw`] docs): part of the state hash while there is any.
+    holding: BTreeMap<EntityId, throw::Holding>,
+    /// The bodies in somebody's hands that a take-over made again, in id order: let go of
+    /// once the physics is brought up to date ([`Sim::take_over`]).
+    unheld: Vec<EntityId>,
     /// The collision layers of the running world by bit ([`gamecraft_world::LayerTable`]),
     /// made at every take-over.
     layers: LayerTable,
@@ -1576,6 +1595,8 @@ impl Sim {
             joint_frames: BTreeMap::new(),
             vehicle_inputs: BTreeMap::new(),
             drives: BTreeMap::new(),
+            holding: BTreeMap::new(),
+            unheld: Vec::new(),
             layers: LayerTable::default(),
             touching_before: None,
             statics: Vec::new(),
@@ -3853,10 +3874,12 @@ impl Sim {
             let spread = self.spread(id) * limbs.spread_share();
             // A body on a vault fires nothing and aims at nothing; nor does one in deep water:
             // it swims, and keeps its weapon up ([`water`] docs, *Swimming*).
+            // With a body in its hands the primary action charges a throw, not a shot.
             let off_hands = self
                 .bodies
                 .get(&id)
-                .is_some_and(|b| b.vaulting.is_some() || b.swimming);
+                .is_some_and(|b| b.vaulting.is_some() || b.swimming)
+                || self.holding.contains_key(&id);
             // A switch under way (a character that carries weapons) fires nothing.
             let switching = keeping != Keeping::Own
                 && self
@@ -4277,6 +4300,8 @@ impl Sim {
             let stepping = self.tick.saturating_add(1);
             // The transfers that land in this tick land first, before anyone fires or moves.
             let transfers = self.finish_transfers(stepping);
+            // What cannot hold a body any longer lets go of it first.
+            let mut let_go = self.keep_holdings();
             let mut downs = self.expire_pending(stepping);
             // Then the characters down and alive whose clock ran out die.
             downs.extend(self.expire_downs(stepping));
@@ -4314,6 +4339,8 @@ impl Sim {
             self.started = 0;
             let tests = Cell::new(0u64);
             let mut vaults: Vec<EventKind> = Vec::new();
+            // The throws of this tick: spent in the loop, said after it.
+            let mut throws: Vec<EventKind> = Vec::new();
             // The lamps the `flashlight` action switched in this tick.
             let mut lamps: Vec<EventKind> = Vec::new();
             // The `weapon` presses of this tick and the fire mode presses of characters that
@@ -4533,6 +4560,13 @@ impl Sim {
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
+                // With a body in its hands, the primary action charges a throw and letting it
+                // go throws the body along the look ([`throw`] docs).
+                if let Some(i) = input.as_ref()
+                    && let Some(kind) = self.hold_tick(id, i.fire)
+                {
+                    throws.push(kind);
+                }
                 // A landing in deep water (the body floats from this tick on) hurts nobody:
                 // the water carried it, not the ground ([`water`], *Swimming*).
                 landings.extend(
@@ -4635,7 +4669,13 @@ impl Sim {
             for kind in treatments {
                 self.push_event(tick, kind);
             }
+            for kind in let_go.drain(..) {
+                self.push_event(tick, kind);
+            }
             for kind in vaults {
+                self.push_event(tick, kind);
+            }
+            for kind in throws {
                 self.push_event(tick, kind);
             }
             for kind in actions {
@@ -5387,6 +5427,15 @@ impl Sim {
                             mine.push((target, 2, EventKind::Interact { who: id, target }));
                         }
                     }
+                } else if first_press && character {
+                    // With nothing to interact with in reach, a press takes the nearest light
+                    // body the character reaches into its hands, or puts the body in them
+                    // down ([`throw`] docs). Nothing in reach does nothing.
+                    if let Some(kind) = self.press_hold(id)
+                        && let Some(subject) = kind.target()
+                    {
+                        mine.push((subject, 2, kind));
+                    }
                 }
             }
             mine.sort_by_key(|(subject, order, _)| (*subject, *order));
@@ -5859,10 +5908,24 @@ impl Sim {
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
         self.move_door_colliders();
+        // A body in somebody's hands that the change made again is where the world puts it
+        // now: it leaves the hands, said as the tick that just ended.
+        for body in std::mem::take(&mut self.unheld) {
+            if let Some(who) = self.holder_of(body) {
+                let event = self.let_go(who);
+                self.push_event(self.tick, event);
+            }
+        }
         // Another table of layers gives every named layer another bit: every collider takes
         // the layers its entity names now.
         if running.physics != self.world.physics {
             self.re_layer();
+            // The bodies in the hands meet nothing, whatever layers were given again.
+            self.rehold();
+        }
+        // What cannot hold any longer lets go.
+        for kind in self.keep_holdings() {
+            self.push_event(self.tick, kind);
         }
         self.takeover_reads = read;
         // What the change did to who treats or is treated (a character removed, one shown
@@ -5987,6 +6050,7 @@ impl Sim {
         velocity_mps: [f64; 3],
         angular_velocity_dps: [f64; 3],
     ) -> Result<(), SimError> {
+        self.check_not_held(id)?;
         self.physics.set_velocity(
             id,
             Velocity {
@@ -6008,6 +6072,7 @@ impl Sim {
         torque_nms: [f64; 3],
         at: Option<[f64; 3]>,
     ) -> Result<(), SimError> {
+        self.check_not_held(id)?;
         self.physics.apply_impulse(
             id,
             Impulse {
@@ -6028,6 +6093,7 @@ impl Sim {
         position: Option<[f64; 3]>,
         orientation: Option<Orientation>,
     ) -> Result<(), SimError> {
+        self.check_not_held(id)?;
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         let position = position.unwrap_or(entity.position);
         let turned = orientation.unwrap_or_else(|| entity.orientation());
@@ -6074,6 +6140,8 @@ impl Sim {
             &merged
         };
         self.physics.step_vehicles(inputs);
+        // The bodies in the hands go back in front of their holders, where they are written.
+        self.place_holdings();
         self.settle_rigids();
         self.carry_characters(&riders);
         self.seat_riders();
@@ -6434,6 +6502,11 @@ impl Sim {
                 Ok(pose) => {
                     self.written.insert(id, pose);
                     kept.push(id);
+                    // A body in somebody's hands that the change made again starts where the
+                    // world puts it: out of the hands, once the take-over is done.
+                    if self.holder_of(id).is_some() {
+                        self.unheld.push(id);
+                    }
                 }
                 // Left out, it stays among the bodies: it is tried again at the next take-over.
                 Err(why) => {
@@ -6896,6 +6969,18 @@ impl Sim {
         // before: the vehicle's body is in the bodies' mark.
         self.hash_seats(&mut hasher);
         self.hash_drives(&mut hasher);
+        // Written only while anybody holds a body in its hands, so a world where nobody does
+        // hashes as it did before the mechanism existed: the body's own pose is in the
+        // bodies' mark.
+        if !self.holding.is_empty() {
+            hasher.write_u64(HASH_MARK_HOLDING);
+            for (who, kept) in &self.holding {
+                hasher.write_u64(who.0);
+                hasher.write_u64(kept.body.0);
+                hasher.write_u64(u64::from(kept.ticks));
+                hasher.write_bool(kept.charging);
+            }
+        }
         // Written only when present, so a world without scenario state hashes as before.
         if !self.inside.is_empty() {
             hasher.write_u64(HASH_MARK_INSIDE);

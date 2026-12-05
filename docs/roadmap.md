@@ -840,6 +840,21 @@ hinge pushed open at its limit, a pendulum on a rope, a chain of three boxes, a 
 while it plays) is pinned natively and compared in wasm; no earlier pinned hash moved. A
 motor-driven hinge matches its closed form to a tenth of a degree. Next are vehicles.
 
+A character takes a body in its hands and throws it, done (2026-12-05), for Tumble, whose
+balls nobody could throw by hand. A `throw` block on a `character` (the heaviest body it takes,
+20 kg by default; 5 to 18 m/s over a second of charge and 10 degrees up over where it looks)
+lets it take the light dynamic body it reaches and faces: a press of `interact` or
+`body.pick_up`, carried in front of it, out of every collision group and brought to its hands
+after every tick; a press of `interact` with something in its hands puts it down; the primary
+action held charges and lets go to throw, as `body.throw` does for a script. What it
+holds and how far the charge is are in the state hash only while it holds something, so no
+world that takes nothing up moves; the events `picked_up`, `put_down` and `thrown` reach the
+triggers, `held(e)` and `id(e)` its conditions. The HUD gains an `arc` widget over
+`throw.arc`: the dotted path of the throw, from the simulation's own maths, drawn depth-tested
+where the body would go (`design/physics.md`, *Pick up and throw*; `design/hud.md`). Oracles: a
+throw leaves at the speed of its charge and lands where ballistics says within a few
+centimetres; `tumble-person` is pinned natively and compared in wasm.
+
 Step 8, vehicles: **the vehicle itself is done (2026-12-05).** A vehicle is a component on an
 entity with a `body`: its wheels are data (a position in the entity's own frame, a radius, a
 spring's rest length, stiffness and damping per kilogram of body, a grip, `drive` and
@@ -1682,10 +1697,10 @@ condition.
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
    **Done 2026-12-05** (`examples/stackfall`).
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
-   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). Built 2026-12-05
-   (`examples/tumble`), but not done: a person cannot throw in the window (only `body.impulse`
-   throws), and it has no menus. In progress: picking up and throwing a body as an engine
-   capability, with aim and power, and Tumble's menus.
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
+   (`examples/tumble`). Playable by a person the same day: the thrower takes a ball and throws
+   it by hand (M4, *takes a body in its hands*), an aim arc, start, won and lost menus in `en`
+   and `nl-BE`, sounds, and `playthrough-person.json` wins with `sim.input` only.
 3. **Courier**, a top-down game: carry parcels across a small town past patrols that
    search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
    **Done 2026-12-05** (`examples/courier`); the end of a shift is a menu since the same day
