@@ -54,7 +54,9 @@ const MIN_FACE_DISTANCE_M: f64 = 1e-9;
 const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg (the same \
     facing as a compass bearing: degrees clockwise from north, 0 to 359), pitch_deg (always 0: a \
     character stands upright), roll_deg (0), velocity, grounded, \
-    water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
+    water_depth_m: number | null (the water it stands in), swimming?: true | false (only while its \
+    `character` has a `swim` block: whether it floats in deep water; `design/water.md`), \
+    health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null, parts?: {cover, bolt, selector} (its launcher's held parts; only while it declares \
     them), stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
@@ -229,6 +231,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
             let Value::Object(fields) = &mut listed else {
                 return Some(listed);
             };
+            // Whether it swims, only while the document gives its character a `swim` block
+            // (`design/water.md`, *Swimming*).
+            if let Some(swimming) = sim.swimming(id) {
+                fields.insert("swimming".to_owned(), json!(swimming));
+            }
             // The settings of its launcher and its breath, only where there is something to
             // say (a launcher without modes has none, a breath at rest is not kept).
             if let Some(mode) = sim.fire_mode(id) {

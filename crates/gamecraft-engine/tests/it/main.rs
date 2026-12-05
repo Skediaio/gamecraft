@@ -79,6 +79,7 @@ mod sound_emit;
 mod spatial_index;
 mod stance_cmds;
 mod steer;
+mod swim;
 mod take_over;
 mod teams;
 mod terrain_bake;
