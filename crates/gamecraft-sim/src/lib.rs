@@ -308,7 +308,7 @@ pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    AntiRollSpec, Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link,
+    AntiRollSpec, Cast, Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link,
     Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity,
     WheelSpec, WheelState, meet, on_layers,
 };
