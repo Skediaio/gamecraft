@@ -944,7 +944,8 @@ pack's, and applying any of them takes time during which the treater is busy.
    under a tourniquet (nothing changes until it comes off), and **a tourniquet taken off**
    gives the zone what remains: its wounds less what the dressing stops. A new wound there
    opens a bleeding wound again, which under the tourniquet it did not. The down tick of what
-   still bleeds is computed again at each change, as a wound computes it.
+   still bleeds is computed again at each change, as a wound computes it, and what was left
+   with no clock at all (everything stopped) gets one again when something bleeds.
 4. **A splint** raises the limb's function to its share; a limb that works at the share already
    keeps what it has (nothing to splint). The bone is not mended: `broken` still names it. But
    a splinted broken leg carries weight again: asked to stand, the body rises, where an
@@ -954,19 +955,21 @@ pack's, and applying any of them takes time during which the treater is busy.
    reached on the tick the numbers say, whatever they are; when anything else moved the health
    meanwhile, a round or a command, it restores from what there is now), up to `up_to` of
    `max` and never beyond `max`; blood never beyond what the character lost. The down tick of
-   its bleeding counts at the rate that remains after the heal. It is done early, with
-   `treated`, when the health is at its cap and no blood is left to give back.
+   its bleeding counts at the rate that remains after the heal, and at the whole rate again
+   when the heal is done. It is done early, with `treated`, when the health is at its cap and
+   no blood is left to give back.
 6. **Interrupted.** At the end of a tick in which the treater moved (its stored input moves,
-   jumps or vaults, or it left the ground), fired, was hit or hurt by a fall, or the treated
-   got out of its reach, the application ends: a `treatment_interrupted` event says why
+   jumps or vaults, or it left the ground), fired, was hit (a round that stopped in it or went
+   through it) or hurt by a fall, or the treated got out of its reach, the application ends: a `treatment_interrupted` event says why
    (`moved`, `fired`, `hit`, `reach`) and **the progress is lost**: nothing is applied, the
    item is not used up, and the next `treat` starts over. A trigger waits for it with
    `{"event": "treatment_interrupted", "who"?, "target"?}`. The treated may be moved: only
    losing it ends the application.
 7. **The state.** `sim.state` lists, while a character keeps a record of blood, its `wounds`
-   (`[{zone, ml_per_min, lost_ml, tourniquet, dressed}]`: what each zone bleeds now, 0 under a
-   tourniquet and the part a dressing leaves under one), its `dressings` (`[zone, ...]`, while
-   it has one), under its `limbs` the `splinted` zones (while any), and `treating` as
+   (`[{zone, ml_per_min, lost_ml, tourniquet, dressed, splinted?}]`: what each zone bleeds
+   now, 0 under a tourniquet and the part a dressing leaves under one, and `splinted: true`
+   while its limb is), its `dressings` (`[zone, ...]`, while it has one), under its `limbs`
+   the `splinted` limbs (while any), and `treating` as
    `{treater, zone, kind, started_tick, done_at_tick, progress}` (`progress` 0 to 1 by the end
    of the last tick; `remove: true` for a tourniquet being taken off), and on the treater
    itself what it applies as `applying` (`{target, ...}` the same). A heal's `zone` is `""`.
@@ -982,9 +985,10 @@ pack's, and applying any of them takes time during which the treater is busy.
    splint of one half done at the start of 1081 raises it to 0.5, the bone still broken, and
    asked to stand the body gets up. A heal: from 40 of 100 health at 10 a second up to three
    quarters reaches exactly 75.0 at the start of tick 811, 210 ticks after it was asked for at
-   601, and is done there (it could have run to 3601); its 100 mL/s gives the thigh's blood
-   back from the first tick, so nothing is lost and the line after it runs from 0. And one
-   does not get beyond the maximum: 95 at 10 a second is 100.0 after 30 ticks and done.
+   601, and is done there (it could have run to 1201); its 100 mL/s gives the thigh's blood
+   back from the first tick (31.777 mL lost by the end of tick 602: the tick's own 0.055
+   again), so the line after it runs from 0. And one does not get beyond the maximum: 95 at
+   10 a second is 100.0 after 30 ticks and done.
 9. **The same inputs give the same events and hashes**; a world where nobody treats writes
    nothing new and hashes as it did (*Determinism, hash and cost*).
 
