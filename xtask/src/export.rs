@@ -825,8 +825,9 @@ fn icon(project: &Path, manifest: &Value) -> Result<Vec<u8>, String> {
 }
 
 /// `AppRun` of a game's AppImage: the window starts the game (it finds the marker beside
-/// `usr/bin`); `cli` runs the command line, and `cli` alone inspects the game's world (the
-/// project's folder is the marker's, `game`).
+/// `usr/bin`); `cli` runs the command line, and `cli` alone inspects the game's world: the
+/// project the marker names, read from the marker (a mod's project lies deeper in the mirror
+/// than a game's own, which is `game` itself).
 fn app_run(game: &bundle::Game, file: &str) -> String {
     format!(
         "#!/bin/sh
@@ -837,13 +838,17 @@ fn app_run(game: &bundle::Game, file: &str) -> String {
 here=\"${{APPDIR-$(dirname \"$0\")}}\"
 if [ \"${{1-}}\" = cli ]; then
   shift
-  if [ $# -eq 0 ]; then set -- info \"$here/{game}\"; fi
+  if [ $# -eq 0 ]; then
+    project=$(sed -n 's/.*\"project\": *\"\\([^\"]*\\)\".*/\\1/p' \"$here/{marker}\")
+    set -- info \"$here/${{project:-{game}}}\"
+  fi
   exec \"$here/usr/bin/gamecraft-cli\" \"$@\"
 fi
 exec \"$here/usr/bin/gamecraft\" \"$@\"
 ",
         name = game.name,
         file = file,
+        marker = bundle::MARKER,
         game = bundle::GAME_DIR,
     )
 }
@@ -1412,7 +1417,10 @@ mod tests {
             run.contains("exec \"$here/usr/bin/gamecraft\" \"$@\""),
             "{run}"
         );
-        assert!(run.contains("set -- info \"$here/game\""), "{run}");
+        assert!(
+            run.contains("set -- info \"$here/${project:-game}\""),
+            "{run}"
+        );
         assert!(run.contains("\"${1-}\" = cli"), "{run}");
         assert!(
             run.contains("here=\"${APPDIR-$(dirname \"$0\")}\""),
@@ -1426,6 +1434,90 @@ mod tests {
             run.contains("#   ./skirmish-0.1.0-x86_64.AppImage cli COMMAND ..."),
             "{run}"
         );
+    }
+
+    #[test]
+    fn cli_alone_opens_the_project_the_marker_names() {
+        // The script runs as the AppImage runs it: beside a marker and two stand-ins for the
+        // programs, which write their arguments down.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xtask-apprun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let here = dir.join("AppImage");
+        std::fs::create_dir_all(here.join("usr/bin")).unwrap();
+        std::fs::write(
+            here.join("usr/bin/gamecraft-cli"),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args.txt\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            here.join("usr/bin/gamecraft"),
+            "#!/bin/sh\nprintf 'window\\n' > \"$PWD/args.txt\"\n",
+        )
+        .unwrap();
+        for program in ["gamecraft-cli", "gamecraft"] {
+            std::fs::set_permissions(
+                here.join("usr/bin").join(program),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let game = bundle::Game {
+            id: "skirmish-night".into(),
+            name: "Skirmish at night".into(),
+            version: "0.1.0".into(),
+        };
+        let run = dir.join("AppRun");
+        std::fs::write(&run, app_run(&game, "skirmish-night-0.1.0-x86_64.AppImage")).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let apprun = |args: &[&str]| {
+            std::process::Command::new(&run)
+                .args(args)
+                .env("APPDIR", &here)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        };
+        let wrote = || std::fs::read_to_string(dir.join("args.txt")).unwrap();
+
+        // A mod's marker: its project lies deeper than the game's own.
+        std::fs::write(
+            here.join(bundle::MARKER),
+            bundle::marker_of_project(&game, "game/skirmish-night-mod", "village"),
+        )
+        .unwrap();
+        let out = apprun(&["cli"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            wrote(),
+            format!("info\n{}\n", here.join("game/skirmish-night-mod").display())
+        );
+        // A game's own marker: the project is `game` itself.
+        std::fs::write(
+            here.join(bundle::MARKER),
+            bundle::marker_of_project(&game, "game", "village"),
+        )
+        .unwrap();
+        let out = apprun(&["cli"]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), format!("info\n{}\n", here.join("game").display()));
+        // A marker that names no project: `game`, as before.
+        std::fs::write(here.join(bundle::MARKER), "{\"gamecraft_game\": 1}\n").unwrap();
+        let out = apprun(&["cli"]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), format!("info\n{}\n", here.join("game").display()));
+        // With a command, it goes to the CLI as it is; without `cli`, the window starts.
+        let out = apprun(&["cli", "asset.credits"]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), "asset.credits\n");
+        let out = apprun(&[]);
+        assert!(out.status.success());
+        assert_eq!(wrote(), "window\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
