@@ -8,7 +8,7 @@ plan to make a vehicle drive like the real thing: springs and dampers with real 
 that hold air and take a landing, grip that comes from slip, a drivetrain with gears and
 differentials, and ground that gives way under a heavy wheel. It is one level: the body stays
 rigid. A body that deforms (a mesh of masses and beams) is a later, separate question
-(*Later*).
+(*Later*, and `soft-body-vehicles.md`).
 
 All of it is clean room (AGENTS.md rule 14): built from the public vehicle-dynamics literature
 (tyre and vehicle dynamics after Pacejka; race-car vehicle dynamics after Milliken and Milliken;
@@ -22,13 +22,20 @@ our own measurements, never from another engine's code, files or numbers.
   code in `gamecraft-sim` (a `vehicle_dynamics` module), which hands Rapier one force and one
   torque per tick at the chassis' centre of mass, or a force at each contact point. Rapier's
   ray-cast vehicle controller is retired once the new model passes every old oracle.
-- **A faster step for the wheels.** The wheels run their own fixed substep inside the tick:
-  `wheel_substeps` per tick, data of the vehicle with a named default (8, so 480 Hz at the
-  engine's 60 Hz) and a range (1 to 32). Springs of tens of thousands of newtons per metre and
-  a tyre's own stiffness are stable at that rate with a semi-implicit integration; the cap of
-  2000 goes. The chassis' pose is held over the substeps (or advanced with its velocity), the
-  forces summed, and Rapier steps the chassis once. Deterministic: fixed counts, `f64`, the
+- **A faster step for the wheels, with the chassis inside it.** The wheels run their own fixed
+  substep inside the tick: `wheel_substeps` per tick, data of the vehicle with a named default
+  (8, so 480 Hz at the engine's 60 Hz; a rate must divide the tick) and a range (1 to 32). A
+  private copy of the chassis' rigid-body state is integrated together with the wheels in every
+  substep (dampers, stops and rims linearly implicit, the suspension and tyre springs
+  symplectic); holding the chassis still over the substeps is unstable against the tyre and stop
+  stiffnesses. After the last substep the mean force and torque go to Rapier, held over its step,
+  and the copy is thrown away. A stability bound per wheel and per corner, checked at the command
+  surface, replaces the caps of 2000 and 100. The scheme, its bounds and the contact geometry are
+  written out in `vehicle-dynamics-research.md`, *For step 1*. Deterministic: fixed counts, `f64`, the
   maths through `gamecraft_math::Portable`, every vehicle stepped in id order.
+- **The research behind it** is `vehicle-dynamics-research.md` (methods, formulas, typical values
+  marked published, derived or estimated, stability, pitfalls, sources). Where the two differ,
+  this document decides.
 - **Everything is data of the `vehicle` component**, with units in the names and SI values:
   a pack describes a jeep, a lorry or a buggy by numbers, and the engine has no kind of vehicle
   in it (AGENTS.md rule 16). Every field has a named default chosen so that a vehicle of today's
@@ -65,15 +72,27 @@ our own measurements, never from another engine's code, files or numbers.
   them, which gives the two natural frequencies a real car has (the body around 1 to 2 Hz, the
   wheel hop around 10 to 15 Hz).
 - **Oracles.**
-  - The static sag of each spring is `m g / k` of its share of the weight, to a millimetre.
-  - The body's bounce on its springs has the frequency `sqrt(k / m) / 2 pi` of its corner, to
-    a few per cent, and decays as the damping ratio says.
-  - The tyre's deflection under a static load matches the pressure model, and doubles roughly
-    when the pressure halves.
+  - On a symmetric vehicle: the spring's static sag is `m_s g / k_w` and the tyre's deflection
+    `(m_s + m_u) g / k_t`, each to a millimetre.
+  - The body's bounce and the wheel hop have the two frequencies of the quarter car with the
+    spring and the tyre in series (not `sqrt(k / m)` of the spring alone, which is about 5 %
+    high), within 2 %, and the bounce decays as the damping ratio says, within 10 %.
+  - The tyre's deflection under a static load matches the pressure model, and the ratio of the
+    stiffnesses at a pressure and at half of it is the model's ratio (about 1.74 for a car tyre,
+    not 2), within 2 %.
+  - At rest a vehicle's state stops changing: no limit cycle of the stops or of the one-sided
+    tyre contact.
   - A drop from 1 m onto flat ground: the peak load on a wheel is bounded by the spring, the
     bump stop and the tyre in series (an energy balance), no number is non-finite, and the body
-    comes to rest within a second or two. The same drop with the tyres at a quarter of their
-    pressure strikes the rims and says so.
+    comes to rest within two seconds. The same drop with the tyres at a quarter of their
+    pressure strikes the rims and says so, if the default vehicle's numbers give a strike
+    (computed before the oracle is pinned).
+- **Decisions for step 1 (2026-12-05).** Step 1 has no slip curve: the new module carries
+  today's drive, brake and side forces in their present form until step 2 replaces them, so the
+  old oracles of `physics.md` still pass. A file that sets none of the tyre fields gets no tyre
+  spring and no wheel mass (the wheel follows the ground and the strut is the only spring), so
+  today's closed forms hold and its text is kept; today's `stiffness` and `damping` map onto the
+  spring and the two damping rates (`vehicle-dynamics-research.md`, *Today's fields*).
   - A single bump at speed: the body's peak acceleration is lower with soft tyres than with
     hard ones.
 
@@ -146,7 +165,7 @@ done of every example (`roadmap.md`, *What done means for an example*).
 
 ## Later
 
-- **Bodies that deform.** A vehicle body as a mesh of masses and beams that bend and break,
+- **Bodies that deform** (`soft-body-vehicles.md`). A vehicle body as a mesh of masses and beams that bend and break,
   stepped at a few kilohertz, with the visible mesh skinned to it. Costly (a few thousand nodes
   per vehicle), and hard in the browser and with many players. First a spike that measures how
   many nodes a tick can afford natively and in wasm; a cheaper middle road is damage that
