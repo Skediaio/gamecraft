@@ -31,6 +31,11 @@
 //! The vault (`vault-wall`) walks the arc of a move over a wall and onto a block through the
 //! commands, hashing every ten ticks.
 //!
+//! The doors (`door-patrol`) swing a door and a locked gate open and closed through the
+//! commands, hashing every ten ticks, the refusals and the events, the door as `door.inspect`
+//! reads it at each end; then a patrol ordered through the gate, round through the door while
+//! it is locked and through it, opened by the patrol, once it is not.
+//!
 //! The actions (`actions-pressed`) step a launcher's fire modes and zeroes by presses, hold a
 //! breath past its limit, switch a flashlight twice and turn a pack's action on and off
 //! (a trigger and an expression read it), hashing after each.
@@ -188,6 +193,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "vault-wall",
         run: scenarios::vault,
+    },
+    Scenario {
+        name: "door-patrol",
+        run: scenarios::door_patrol,
     },
     Scenario {
         name: "hurting-fall",
