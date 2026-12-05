@@ -627,7 +627,7 @@ fn state_spec() -> CommandSpec {
         "{profile, name, lang, missing (keys the language lacked), for (entity id | null), \
          view, widgets: [{index, kind, bind, value, text?, text_key? (the key of the language \
          files the words came from), image?, strength?, key?, lines? ([{text, text_key?, role, \
-         left_s}] for a notices widget), drawn}], notices: [{text, key?, args?, to, role, \
+         left_s}] for a notices widget), drawn}], notices: [{text, key?, args?, to, role?, \
          recipients, shown_at_s, until_s, left_s}]}",
         json!({"for": "Scout"}),
     )

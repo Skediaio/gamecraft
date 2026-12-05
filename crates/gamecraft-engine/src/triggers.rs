@@ -146,8 +146,8 @@ impl Message {
         }
     }
 
-    /// `{text, key?, args?, to, role, recipients, shown_at_s, until_s}`: `to` is an id,
-    /// `"tag:<tag>"` or null (everyone); `role` the role it was shown with or null;
+    /// `{text, key?, args?, to, role?, recipients, shown_at_s, until_s}`: `to` is an id,
+    /// `"tag:<tag>"` or null (everyone); `role` the role it was shown with, when it named one;
     /// `recipients` the characters of `world` it reaches, null for everyone. `characters` are
     /// the ids of the world's characters, in id order. `text` is in the language `texts`
     /// gives.
@@ -171,7 +171,6 @@ impl Message {
             "text": self.words(texts),
             "to": to,
             "recipients": recipients,
-            "role": self.role.map_or(Value::Null, |role| json!(role.name())),
             "shown_at_s": self.shown_at_s,
             "until_s": self.until_s,
         });
@@ -179,6 +178,10 @@ impl Message {
             let args: Map<String, Value> = keyed.args.iter().cloned().collect();
             map.insert("key".into(), json!(keyed.key));
             map.insert("args".into(), Value::Object(args));
+        }
+        // The role, when the message named one: an answer without it stays as it was.
+        if let (Some(role), Value::Object(map)) = (self.role, &mut out) {
+            map.insert("role".into(), json!(role.name()));
         }
         out
     }

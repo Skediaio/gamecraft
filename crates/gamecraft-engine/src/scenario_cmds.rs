@@ -726,8 +726,8 @@ fn message_show_spec() -> CommandSpec {
             .allowed(&gamecraft_project::palette::Role::NAMES),
         ],
         "{text (in the language in use), key?, args? (for a text by key), to (an id, \
-         \"tag:<tag>\" or null for everyone), role (null or its name), recipients (the characters \
-         it reaches now, null for everyone), shown_at_s, until_s}",
+         \"tag:<tag>\" or null for everyone), role? (its name, when given), recipients (the \
+         characters it reaches now, null for everyone), shown_at_s, until_s}",
         json!({"text": "Find the oak.", "to": "Scout", "seconds": 5, "role": "objective"}),
     )
     .play()
