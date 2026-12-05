@@ -1,0 +1,7 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"parcel","name":"Parcel","position":[-27.0,0.0,-14.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.6,0.5,0.6],"color":[0.78,0.52,0.2],"solid":false},{"type":"interactable","reach_m":2.0,"prompt":"Pick up the parcel"}]},
+    {"id":"marker","name":"Marker","position":[-27.0,0.0,-14.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"cylinder","size":[2.8,0.04,2.8],"color":[1.0,0.85,0.1],"solid":false},{"type":"light","color":[1.0,0.85,0.1],"intensity_cd":300.0,"range_m":6.0,"on":true}]}
+  ]
+}

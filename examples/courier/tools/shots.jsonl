@@ -1,0 +1,218 @@
+{"id": 1, "method": "engine.execute", "params": {"command": "ui.open", "params": {"menu": "start"}}}
+{"id": 2, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/start.png", "width": 960, "height": 540, "ui": "start"}}}
+{"id": 3, "method": "engine.execute", "params": {"command": "ui.state", "params": {}}}
+{"id": 4, "method": "engine.execute", "params": {"command": "ui.close", "params": {}}}
+{"id": 5, "method": "engine.execute", "params": {"command": "sim.start", "params": {}}}
+{"id": 6, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 7, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 8, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 9, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 10, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 11, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 12, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 13, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 85}}}
+{"id": 14, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 15, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 200}}}
+{"id": 16, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 17, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 18, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-28.25, 1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 19, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 92}}}
+{"id": 20, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 21, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 118}}}
+{"id": 22, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 8.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 23, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 172}}}
+{"id": 24, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 25, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 272}}}
+{"id": 26, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 27, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 28, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 29, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 30, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 31, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 32, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 33, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 34, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/hiding.png", "width": 960, "height": 540, "hud": "courier"}}}
+{"id": 35, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 36, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1440}}}
+{"id": 37, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 38, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 39, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 40, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 41, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-8.5, -1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 42, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 431}}}
+{"id": 43, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 44, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 45, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 46, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 47, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-14.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 48, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 181}}}
+{"id": 49, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 50, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 295}}}
+{"id": 51, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 52, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 120}}}
+{"id": 53, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 54, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 55, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 56, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 57, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 58, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 59, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-27.0, -14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 60, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 174}}}
+{"id": 61, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 62, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 63, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 64, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 65, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-16.2, -14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 66, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 67, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-14.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 68, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 358}}}
+{"id": 69, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-8.5, -1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 70, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 153}}}
+{"id": 71, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-4.25, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 72, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 71}}}
+{"id": 73, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-4.25, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 74, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 200}}}
+{"id": 75, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [4.25, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 76, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 236}}}
+{"id": 77, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 78, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 79, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [4.25, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 80, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 200}}}
+{"id": 81, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 82, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 83, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [0.0, 1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 84, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 153}}}
+{"id": 85, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 86, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 87, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 88, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 89, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 90, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 180}}}
+{"id": 91, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-8.5, -1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 92, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 254}}}
+{"id": 93, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-14.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 94, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 181}}}
+{"id": 95, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 96, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 295}}}
+{"id": 97, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 8.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 98, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 272}}}
+{"id": 99, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-27.0, 16.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 100, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 237}}}
+{"id": 101, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 102, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 103, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 104, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 105, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 8.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 106, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 237}}}
+{"id": 107, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 108, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 172}}}
+{"id": 109, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-28.25, 1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 110, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 118}}}
+{"id": 111, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 112, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 113, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 114, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 115, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 116, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 118}}}
+{"id": 117, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 8.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 118, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 172}}}
+{"id": 119, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-27.0, 16.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 120, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 237}}}
+{"id": 121, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 122, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 123, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 124, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 125, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, 8.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 126, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 237}}}
+{"id": 127, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-24.0, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 128, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 472}}}
+{"id": 129, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-27.0, -14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 130, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 174}}}
+{"id": 131, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-16.2, -14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 132, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 133, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-14.0, -16.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 134, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 74}}}
+{"id": 135, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-15.7, -10.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 136, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 160}}}
+{"id": 137, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 138, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 139, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 140, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 141, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-14.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 142, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 246}}}
+{"id": 143, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-4.25, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 144, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 271}}}
+{"id": 145, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [0.0, 1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 146, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 92}}}
+{"id": 147, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 148, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 149, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-4.25, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 150, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 118}}}
+{"id": 151, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-4.25, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 152, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 180}}}
+{"id": 153, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [4.25, -9.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 154, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 236}}}
+{"id": 155, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 156, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 180}}}
+{"id": 157, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [4.25, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 158, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 200}}}
+{"id": 159, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 160, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 60}}}
+{"id": 161, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [-4.25, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 162, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 256}}}
+{"id": 163, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [0.0, 1.7], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 164, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 118}}}
+{"id": 165, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [4.25, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 166, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 153}}}
+{"id": 167, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 168, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 300}}}
+{"id": 169, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [14.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 170, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 289}}}
+{"id": 171, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [15.7, 10.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 172, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 246}}}
+{"id": 173, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [14.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 174, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 72}}}
+{"id": 175, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [24.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 176, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 167}}}
+{"id": 177, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [27.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 178, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 50}}}
+{"id": 179, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 180, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 181, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 182, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 183, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [14.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 184, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 217}}}
+{"id": 185, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [15.7, 10.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 186, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 72}}}
+{"id": 187, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 188, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 189, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 190, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 191, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [14.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 192, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 72}}}
+{"id": 193, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [27.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 194, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 361}}}
+{"id": 195, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 196, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 197, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 198, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 199, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 200, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 180}}}
+{"id": 201, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [24.0, 14.5], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 202, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 83}}}
+{"id": 203, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [24.0, 8.0], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 204, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 181}}}
+{"id": 205, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0}}}
+{"id": 206, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 180}}}
+{"id": 207, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [24.0, 1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 208, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 172}}}
+{"id": 209, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [14.0, -1.8], "forward": 1, "run": false, "pace": 1.0, "stance": "crouch", "interact": false}}}
+{"id": 210, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 295}}}
+{"id": 211, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "face": [15.7, -10.5], "forward": 1, "run": false, "pace": 1.0, "stance": "stand", "interact": false}}}
+{"id": 212, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 148}}}
+{"id": 213, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "forward": 0, "right": 0, "interact": true}}}
+{"id": 214, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 215, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Player", "interact": false}}}
+{"id": 216, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+{"id": 217, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/won.png", "width": 960, "height": 540, "hud": "courier"}}}
+{"id": 218, "method": "engine.execute", "params": {"command": "sim.state", "params": {}}}

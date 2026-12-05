@@ -43,6 +43,14 @@ const HOLLOW_BELL_PLAYTHROUGH: &str =
 /// 48 s; the tide comes at 600 s).
 const HOLLOW_BELL_END_S: u64 = 50;
 
+/// The Courier example, as committed.
+const COURIER_WORLD: &str = include_str!("../../../examples/courier/world.gamecraft");
+/// The playthrough that wins the Courier example.
+const COURIER_PLAYTHROUGH: &str = include_str!("../../../examples/courier/playthrough.json");
+/// The Courier example is played to 280 s (its playthrough wins at 277 s; the shift lasts
+/// 360 s): five patrols on the navigation mesh for that long, the same natively and as wasm.
+const COURIER_END_S: u64 = 280;
+
 /// The Tumble example, as committed.
 const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
 /// The playthrough that wins Tumble: three balls thrown at the stack.
@@ -265,6 +273,18 @@ pub fn hollow_bell(hashes: &mut Hashes) -> Result<(), String> {
         HOLLOW_BELL_PLAYTHROUGH,
         HOLLOW_BELL_END_S,
         "escape",
+    )
+}
+
+/// The Courier example won by its playthrough: six parcels at their doors, the watch never
+/// catching the courier, five patrols walking the navigation mesh for 280 s.
+pub fn courier(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        COURIER_WORLD,
+        COURIER_PLAYTHROUGH,
+        COURIER_END_S,
+        "parcels",
     )
 }
 

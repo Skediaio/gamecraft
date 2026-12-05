@@ -192,8 +192,13 @@ pub enum Kind {
         /// Its words; `None`: the key `menu.volume.<bus>`, else the bus's name.
         text: Option<Words>,
     },
-    /// The key bindings: every action of the controls with what is bound to it.
-    Bindings,
+    /// The key bindings: every action of the controls with what is bound to it, or with
+    /// `bound_only` only those that have a binding (a game that binds six of the engine's
+    /// actions does not show the other ten as "not bound").
+    Bindings {
+        /// Leave out the actions without a binding.
+        bound_only: bool,
+    },
     /// A line of words by key.
     Text {
         /// Its words.
@@ -208,7 +213,7 @@ impl Kind {
             Kind::Button { .. } => "button",
             Kind::Choice { .. } => "choice",
             Kind::Slider { .. } => "slider",
-            Kind::Bindings => "bindings",
+            Kind::Bindings { .. } => "bindings",
             Kind::Text { .. } => "text",
         }
     }
@@ -217,7 +222,7 @@ impl Kind {
     /// bindings, or a choice with a row per profile or language.
     pub fn is_list(&self) -> bool {
         match self {
-            Kind::Bindings => true,
+            Kind::Bindings { .. } => true,
             Kind::Choice { setting, .. } => setting.is_list(),
             Kind::Button { .. } | Kind::Slider { .. } | Kind::Text { .. } => false,
         }
@@ -254,7 +259,11 @@ impl Item {
                     map.insert("text".into(), text.to_value());
                 }
             }
-            Kind::Bindings => {}
+            Kind::Bindings { bound_only } => {
+                if *bound_only {
+                    map.insert("bound_only".into(), json!(true));
+                }
+            }
             Kind::Text { text } => {
                 map.insert("text".into(), text.to_value());
             }
@@ -542,7 +551,9 @@ impl Menu {
                     Kind::Slider {
                         text: Some(text), ..
                     } => add(text),
-                    Kind::Choice { .. } | Kind::Bindings | Kind::Slider { text: None, .. } => {}
+                    Kind::Choice { .. }
+                    | Kind::Bindings { .. }
+                    | Kind::Slider { text: None, .. } => {}
                 }
             }
         }
@@ -735,12 +746,13 @@ impl Menu {
                     act: element.act.clone(),
                 }];
             }
-            Kind::Bindings => {
+            Kind::Bindings { bound_only } => {
                 element.kind = ElementKind::Bindings;
                 let waiting = values.rebinding.as_deref();
                 element.rows = actions
                     .map(|rows| {
                         rows.iter()
+                            .filter(|action| !bound_only || !action.keys.is_empty())
                             .map(|action| ElementRow {
                                 id: action.id.clone(),
                                 text: action.label_in(&values.words),
@@ -1233,7 +1245,7 @@ fn parse_item(
             .filter(|id| is_plain_name(id))
             .map(str::to_string)
             .unwrap_or_else(|| default_id(kind, index.saturating_sub(1))),
-        kind: Kind::Bindings,
+        kind: Kind::Bindings { bound_only: false },
         heading: None,
         space: None,
     };
@@ -1243,7 +1255,7 @@ fn parse_item(
             "id", "kind", "setting", "heading", "space", "max_rows", "min_rows",
         ],
         "slider" => &["id", "kind", "bus", "text", "heading", "space"],
-        "bindings" => &["id", "kind", "heading", "space"],
+        "bindings" => &["id", "kind", "heading", "space", "bound_only"],
         "text" => &["id", "kind", "text", "heading", "space"],
         other => {
             return Err(at.fail(
@@ -1399,7 +1411,20 @@ fn parse_item(
             };
             item.kind = Kind::Slider { bus, text };
         }
-        "bindings" => item.kind = Kind::Bindings,
+        "bindings" => {
+            // `bound_only` is a flag: true or false, left out for false.
+            let bound_only = match map.get("bound_only") {
+                None => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(given) => {
+                    return Err(at.fail(
+                        &format!("{path}.bound_only"),
+                        format!("is {}; it is true or false", shown(given)),
+                    ));
+                }
+            };
+            item.kind = Kind::Bindings { bound_only };
+        }
         "text" => {
             let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
             item.kind = Kind::Text { text };
@@ -2514,6 +2539,65 @@ mod tests {
             catalog.keys().contains("menu.quit"),
             "the engine's keys count too"
         );
+    }
+
+    #[test]
+    fn a_bindings_item_with_bound_only_lists_the_actions_that_have_a_key() {
+        let text = r#"{"gamecraft_menu": 1, "id": "start", "screens": [{"id": "start",
+            "title": {"key": "courier.title"}, "columns": [{"width": 1.0, "items": [
+                {"kind": "bindings", "id": "controls", "bound_only": true,
+                 "heading": {"key": "menu.controls"}}]}]}]}"#;
+        let menu = Menu::parse(text, "menus/start.json").unwrap();
+        assert_eq!(
+            menu.to_json()["screens"][0]["columns"][0]["items"][0]["bound_only"],
+            json!(true),
+            "the flag is written back"
+        );
+        let actions = vec![
+            ActionRow {
+                id: "move_forward".into(),
+                label: "Walk forward".into(),
+                label_key: Some("action.move_forward".into()),
+                group: "movement".into(),
+                keys: vec!["W".into(), "S".into()],
+            },
+            ActionRow {
+                id: "jump".into(),
+                label: "Jump".into(),
+                label_key: Some("action.jump".into()),
+                group: "movement".into(),
+                keys: vec![],
+            },
+            ActionRow {
+                id: "crouch".into(),
+                label: "Crouch".into(),
+                label_key: None,
+                group: "movement".into(),
+                keys: vec!["KeyC".into()],
+            },
+        ];
+        let v = values();
+        let screen = menu.screen(None).unwrap();
+        let view = menu.view(screen, &v, Some(&actions), &Words_);
+        let rows: Vec<&str> = view
+            .element("controls")
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(rows, ["move_forward", "crouch"], "jump has no key");
+        // Without the flag every action is a row, the unbound ones too.
+        let all = Menu::parse(&text.replace(", \"bound_only\": true", ""), "m.json").unwrap();
+        let view = all.view(all.screen(None).unwrap(), &v, Some(&actions), &Words_);
+        assert_eq!(view.element("controls").unwrap().rows.len(), 3);
+        // The flag is true or false; the error names the field.
+        let bad = Menu::parse(
+            &text.replace("\"bound_only\": true", "\"bound_only\": \"yes\""),
+            "m.json",
+        )
+        .unwrap_err();
+        assert!(bad.to_string().contains("items[0].bound_only"), "{bad}");
     }
 
     #[test]

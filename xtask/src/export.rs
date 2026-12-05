@@ -409,6 +409,9 @@ fn cargo_run(cargo: &str, args: &[&str]) -> Result<(), String> {
 struct Opened {
     /// `project.open`'s answer.
     opened: Value,
+    /// What the packs give beside the world ([`pack_content`]): the menus, the HUD profiles
+    /// and the languages, each with the pack that gives it.
+    content: Value,
     /// `asset.credits`' answer.
     credits: Value,
     /// The project's document, as `project.export` wrote it.
@@ -449,9 +452,17 @@ fn open(
             json!({"path": engine_out.join(WORLD).display().to_string(), "overwrite": true, "with_assets": true}),
         ));
     }
-    let answers = cli.ask(read_root, engine_out, &asked)?;
+    // What the packs give beside the world, asked after the open: compared with the bundle's
+    // by `check`, since a menu, a profile or a language file that is not copied shows there
+    // and nowhere else (the document is the world's).
+    let mut pack_content_asked = asked.clone();
+    for command in CONTENT_COMMANDS {
+        pack_content_asked.push((command, json!({})));
+    }
+    let answers = cli.ask(read_root, engine_out, &pack_content_asked)?;
     let opened = answers.first().cloned().unwrap_or(Value::Null);
     let credits = answers.get(1).cloned().unwrap_or(Value::Null);
+    let content = pack_content(answers.get(asked.len()..).unwrap_or(&[]));
     let text = std::fs::read(engine_out.join(SOURCE))
         .map_err(|e| format!("project.export wrote no document to read: {e}"))?;
     let exported = if web {
@@ -471,10 +482,71 @@ fn open(
     };
     Ok(Opened {
         opened,
+        content,
         credits,
         text,
         exported,
     })
+}
+
+/// The commands whose answers say what the packs give beside the world, in the order
+/// [`pack_content`] reads them.
+const CONTENT_COMMANDS: [&str; 3] = ["menu.list", "hud.list", "locale.list"];
+
+/// What the packs give beside the world, from the answers of [`CONTENT_COMMANDS`]: the menus
+/// and the HUD profiles as `id@pack` (the engine's own: `id@engine`), the languages as
+/// `lang:keys`, each list sorted. Two openings of one project give the same value wherever its
+/// files are; a file of a pack that is not copied changes it.
+fn pack_content(answers: &[Value]) -> Value {
+    // The answer at `index`, or null when the engine gave fewer.
+    let at = |index: usize| answers.get(index).cloned().unwrap_or(Value::Null);
+    let of = |answer: &Value| {
+        answer
+            .get("result")
+            .cloned()
+            .unwrap_or_else(|| answer.clone())
+    };
+    let list = |answer: &Value, list: &str| -> Vec<String> {
+        let mut out: Vec<String> = of(answer)
+            .get(list)
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| match row.get("pack").and_then(Value::as_str) {
+                        Some(pack) => format!(
+                            "{}@{pack}",
+                            row.get("id").and_then(Value::as_str).unwrap_or("?")
+                        ),
+                        None => format!(
+                            "{}@engine",
+                            row.get("id").and_then(Value::as_str).unwrap_or("?")
+                        ),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    };
+    let menus = list(&at(0), "menus");
+    let profiles = list(&at(1), "profiles");
+    let mut languages: Vec<String> = of(&at(2))
+        .get("languages")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    format!(
+                        "{}:{}",
+                        row.get("lang").and_then(Value::as_str).unwrap_or("?"),
+                        row.get("keys").and_then(Value::as_u64).unwrap_or(0)
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    languages.sort();
+    json!({"menus": menus, "profiles": profiles, "languages": languages})
 }
 
 /// The packs of the project in `project` as the export walks them (`select::packs`), checked
@@ -902,7 +974,8 @@ fn refuse_existing(path: &Path) -> Result<(), String> {
 }
 
 /// Opens the bundle again with the engine and compares its world with the project's: the
-/// packs, the world, the entity count, and the document byte for byte.
+/// packs, the world, the entity count, the document byte for byte, and what the packs give
+/// beside the world ([`pack_content`]).
 fn check(
     options: &Options,
     world: &str,
@@ -944,7 +1017,7 @@ fn check(
                 .ok_or_else(|| format!("`{marker}` has no folder"))?;
             let project = marker_folder.join(text_of("project")?);
             let read_root = bundled;
-            let asked: Vec<(&str, Value)> = vec![
+            let mut asked: Vec<(&str, Value)> = vec![
                 (
                     "project.open",
                     json!({"path": project.display().to_string(), "world": world}),
@@ -954,6 +1027,9 @@ fn check(
                     json!({"path": engine_out.join("bundled.gamecraft").display().to_string(), "overwrite": true}),
                 ),
             ];
+            for command in CONTENT_COMMANDS {
+                asked.push((command, json!({})));
+            }
             let answers = cli.ask(read_root, engine_out, &asked)?;
             let again = answers.first().cloned().unwrap_or(Value::Null);
             let (a, b) = (fields(opened)?, fields(&again)?);
@@ -961,6 +1037,15 @@ fn check(
                 return Err(format!(
                     "the bundled game is not the project: the project opened as {a:?} and the \
                      bundle as {b:?}; nothing was exported"
+                ));
+            }
+            let bundled_content = pack_content(answers.get(2..).unwrap_or(&[]));
+            if bundled_content != source.content {
+                return Err(format!(
+                    "the bundled game does not give what the project's packs give: the project \
+                     has {} and the bundle {}; a menu, a HUD profile or a language file of a \
+                     pack was not copied",
+                    source.content, bundled_content
                 ));
             }
             let bundled_text = std::fs::read(engine_out.join("bundled.gamecraft"))
@@ -1070,6 +1155,38 @@ fn megabytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pack_content_names_each_menu_profile_and_language_with_its_pack() {
+        let answer = |result: Value| json!({"ok": true, "result": result});
+        let menus = answer(json!({"menus": [
+            {"id": "pause", "pack": null}, {"id": "start", "pack": "courier"}
+        ]}));
+        let hud = answer(json!({"profiles": [
+            {"id": "builtin", "pack": null}, {"id": "courier", "pack": "courier"}
+        ]}));
+        let locale = answer(
+            json!({"languages": [{"lang": "nl-BE", "keys": 40}, {"lang": "en", "keys": 44}]}),
+        );
+        let full = super::pack_content(&[menus.clone(), hud.clone(), locale.clone()]);
+        assert_eq!(
+            full,
+            json!({
+                "menus": ["pause@engine", "start@courier"],
+                "profiles": ["builtin@engine", "courier@courier"],
+                "languages": ["en:44", "nl-BE:40"],
+            })
+        );
+        // The bundle without the pack's files: the engine's start menu stands in for the
+        // pack's, and the language is gone.
+        let bare = super::pack_content(&[
+            answer(
+                json!({"menus": [{"id": "pause", "pack": null}, {"id": "start", "pack": null}]}),
+            ),
+            answer(json!({"profiles": [{"id": "builtin", "pack": null}]})),
+            answer(json!({"languages": [{"lang": "en", "keys": 44}]})),
+        ]);
+        assert_ne!(full, bare);
+    }
     use super::*;
 
     fn cli(args: &[&str]) -> Result<Options, String> {

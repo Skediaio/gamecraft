@@ -129,8 +129,9 @@ wraps it:
   It lies where that search finds it: the AppImage's root, above `usr/bin`; the zip's `game/`,
   beside `gamecraft.exe`; the page's folder.
 - the game itself, only what the world uses: the project's packs in load order, each where it
-  was relative to the others (so a mod's `../skirmish/project` still resolves), without the
-  caches (`terrain/cache`, `far-levels/cache`), and every asset with its licence record. A
+  was relative to the others (so a mod's `../skirmish/project` still resolves), with their
+  language files, menus and graphs, without the caches (`terrain/cache`, `far-levels/cache`),
+  and every asset with its licence record. A
   licence record that is missing, or a pack that fails a project open, is an error that names
   the file: the project is opened with the release `gamecraft-cli` first, with the checks of
   `project.open`, and nothing is copied before it passes.

@@ -20,6 +20,12 @@
       "targets": ["web", "linux", "windows"]
     },
     {
+      "id": "courier",
+      "project": "examples/courier/project",
+      "world": "town",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
       "id": "stackfall",
       "project": "examples/stackfall/project",
       "world": "well",

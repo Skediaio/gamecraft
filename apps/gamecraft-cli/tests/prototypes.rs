@@ -261,6 +261,48 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
     }
 }
 
+/// The state hash after the Courier playthrough and 290 s in all (it ends at 277 s). A change
+/// means the simulation, the triggers or the example changed. The project folder numbers its
+/// entities by layer (a project's entities have string ids), so it has a hash of its own
+/// (`tests/projects.rs`).
+const COURIER_HASH: &str = "7e4e2abb3a90e1a3";
+
+#[test]
+fn courier_world_is_what_its_build_script_builds() {
+    assert_build_matches("courier", r#"{"name": "Courier", "seed": 5}"#);
+}
+
+#[test]
+fn courier_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("courier").join("playthrough.json"));
+    let first = play("courier", Some(&script), "290");
+    for id in ["shift", "parcels"] {
+        assert_eq!(status(&first, id), "done", "{id}: {first}");
+    }
+    assert_eq!(first["trigger_errors"], json!([]));
+    assert!(
+        !first["messages"].to_string().contains("caught"),
+        "the watch never caught the courier: {}",
+        first["messages"]
+    );
+    assert_eq!(first["hash"], COURIER_HASH, "golden hash changed");
+    let second = play("courier", Some(&script), "290");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn courier_is_lost_by_standing_in_the_street_until_caught_three_times() {
+    let script = text(&game("courier").join("lose.json"));
+    let state = play("courier", Some(&script), "120");
+    assert_eq!(status(&state, "shift"), "failed", "{state}");
+    assert_eq!(status(&state, "parcels"), "failed", "{state}");
+    assert_eq!(state["hash"], COURIER_LOST_HASH, "golden hash changed");
+}
+
+/// The state hash after Courier's losing script and 120 s in all (the watch has caught the
+/// courier three times by 37 s).
+const COURIER_LOST_HASH: &str = "b6af6f420842bedd";
+
 /// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
 /// 6 s). A change means the simulation, the scripts or the example changed.
 const STACKFALL_HASH: &str = "55b18497a7b429ce";

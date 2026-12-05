@@ -1,0 +1,15 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"house-cs-r1","name":"House cs r1","position":[-8.5,0.0,5.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[6.0,4.2,5.0],"color":[0.86,0.7,0.6],"solid":true}]},
+    {"id":"house-cs-r2","name":"House cs r2","position":[0.0,0.0,5.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[6.0,5.2,5.0],"color":[0.45,0.52,0.6],"solid":true}]},
+    {"id":"house-cs-r3","name":"House cs r3","position":[8.5,0.0,5.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[6.0,4.2,5.0],"color":[0.7,0.4,0.3],"solid":true}]},
+    {"id":"house-cs-o1","name":"House cs o1","position":[-8.5,0.0,27.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[6.0,4.7,5.0],"color":[0.8,0.66,0.45],"solid":true}]},
+    {"id":"house-cs-o2","name":"House cs o2","position":[0.0,0.0,27.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[6.0,4.7,5.0],"color":[0.55,0.42,0.36],"solid":true}]},
+    {"id":"house-cs-o3","name":"House cs o3","position":[8.5,0.0,27.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[6.0,4.2,5.0],"color":[0.85,0.82,0.74],"solid":true}]},
+    {"id":"house-cs-c1","name":"House cs c1","position":[9.5,0.0,10.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[5.0,4.7,6.0],"color":[0.6,0.64,0.5],"solid":true}]},
+    {"id":"house-cs-c2","name":"House cs c2","position":[9.5,0.0,18.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[5.0,4.7,6.0],"color":[0.76,0.6,0.5],"solid":true}]},
+    {"id":"house-cs-w1","name":"House cs w1","position":[-9.0,0.0,10.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[5.0,4.2,6.0],"color":[0.86,0.7,0.6],"solid":true}]},
+    {"id":"house-cs-w2","name":"House cs w2","position":[-9.0,0.0,16.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[5.0,4.2,6.0],"color":[0.45,0.52,0.6],"solid":true}]}
+  ]
+}

@@ -133,6 +133,7 @@ fn open(world: World) -> Game {
         world,
         &Start {
             view: Some(ViewMode::FirstPerson),
+            menu: false,
             ..Start::default()
         },
     )

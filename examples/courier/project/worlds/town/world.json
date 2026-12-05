@@ -1,0 +1,509 @@
+{
+  "gamecraft_world": 1,
+  "name": "Courier",
+  "seed": 5,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 2.0,
+    "layers": [
+      {
+        "color": [
+          0.46,
+          0.43,
+          0.39
+        ],
+        "name": "cobble",
+        "roughness": 0.95
+      }
+    ],
+    "size_m": 120.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.3,
+    "day_of_year": 140,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 10.5,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 1.5
+  },
+  "view": {
+    "camera": {
+      "height_m": 26.0,
+      "mode": "top_down",
+      "projection": "orthographic",
+      "target": "Player"
+    },
+    "crosshair": false
+  },
+  "sound": {},
+  "vars": {
+    "caught_flash": 0.0,
+    "caught_go": 0.0,
+    "deliver_go": 0.0,
+    "delivered": 0.0,
+    "fetch_go": 0.0,
+    "lives": 3.0,
+    "lost": 0.0,
+    "lost_go": 0.0,
+    "parcel": 1.0,
+    "parcel_left_s": 75.0,
+    "result": 0.0,
+    "run_left_s": 360.0,
+    "score": 0.0,
+    "stage": 1.0,
+    "target_bearing": 0.0,
+    "target_m": 0.0,
+    "time_up_go": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "shift",
+      "status": "open",
+      "title": "Deliver the six parcels before the watch catches you three times"
+    },
+    {
+      "hidden": false,
+      "id": "parcels",
+      "status": "open",
+      "title": "Carry every parcel to its door in time"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 10,
+            "text": {
+              "key": "courier.intro"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "start",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "fetch_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "fetch",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "stage"
+      },
+      "once": false,
+      "when": {
+        "event": "interact",
+        "target": "Parcel",
+        "who": "tag:player"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "deliver-bakery",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "stage"
+          },
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "parcel"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Doorstep Bakery"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "deliver-forge",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "stage"
+          },
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "parcel"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Doorstep Forge"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "deliver-mill",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "stage"
+          },
+          {
+            "op": "==",
+            "value": 3.0,
+            "var": "parcel"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Doorstep Mill"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "deliver-inn",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "stage"
+          },
+          {
+            "op": "==",
+            "value": 4.0,
+            "var": "parcel"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Doorstep Inn"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "deliver-school",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "stage"
+          },
+          {
+            "op": "==",
+            "value": 5.0,
+            "var": "parcel"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Doorstep School"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "deliver-chandlery",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 2.0,
+            "var": "stage"
+          },
+          {
+            "op": "==",
+            "value": 6.0,
+            "var": "parcel"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Doorstep Chandlery"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "catch-patrol-west",
+      "if": {
+        "op": "==",
+        "value": 0.0,
+        "var": "result"
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Patrol West"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "catch-patrol-east",
+      "if": {
+        "op": "==",
+        "value": 0.0,
+        "var": "result"
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Patrol East"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "catch-patrol-main",
+      "if": {
+        "op": "==",
+        "value": 0.0,
+        "var": "result"
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Patrol Main"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "catch-patrol-mill",
+      "if": {
+        "op": "==",
+        "value": 0.0,
+        "var": "result"
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Patrol Mill"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "catch-patrol-inn",
+      "if": {
+        "op": "==",
+        "value": 0.0,
+        "var": "result"
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "tag:player",
+        "zone": "Patrol Inn"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "clock",
+      "source": "if variable(\"result\") == 0 {\n    let run = variable(\"run_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"run_left_s\", value: max(run, 0.0)});\n    if run <= 0.0 { emit(\"var.set\", #{name: \"time_up_go\", add: 1}); }\n}\nif variable(\"stage\") == 2 {\n    let left = variable(\"parcel_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"parcel_left_s\", value: max(left, 0.0)});\n    if left <= 0.0 { emit(\"var.set\", #{name: \"lost_go\", add: 1}); }\n}\nif variable(\"caught_flash\") > 0.0 {\n    let flash = variable(\"caught_flash\") - 0.1;\n    emit(\"var.set\", #{name: \"caught_flash\", value: max(flash, 0.0)});\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "compass",
+      "source": "if variable(\"result\") == 0 {\n    let p = position(\"Player\");\n    let m = position(\"Marker\");\n    let dx = m[0] - p[0];\n    let dz = m[2] - p[2];\n    let far = round(hypot(dx, dz));\n    if far != variable(\"target_m\") { emit(\"var.set\", #{name: \"target_m\", value: far}); }\n    let bearing = to_degrees(atan2(dx, 0.0 - dz));\n    if bearing < 0.0 { bearing += 360.0; }\n    let sector = floor((bearing + 22.5) / 45.0) % 8;\n    if sector != variable(\"target_bearing\") { emit(\"var.set\", #{name: \"target_bearing\", value: sector}); }\n}\n",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      }
+    },
+    {
+      "id": "on-fetch",
+      "source": "if variable(\"stage\") != 1 { return; }\nlet tx = -8.5;\nif variable(\"parcel\") == 2.0 { tx = 0.0; }\nif variable(\"parcel\") == 3.0 { tx = -28.25; }\nif variable(\"parcel\") == 4.0 { tx = -15.7; }\nif variable(\"parcel\") == 5.0 { tx = 15.7; }\nif variable(\"parcel\") == 6.0 { tx = 15.7; }\nlet tz = -1.7;\nif variable(\"parcel\") == 2.0 { tz = 1.7; }\nif variable(\"parcel\") == 3.0 { tz = 1.7; }\nif variable(\"parcel\") == 4.0 { tz = -10.5; }\nif variable(\"parcel\") == 5.0 { tz = 10.5; }\nif variable(\"parcel\") == 6.0 { tz = -10.5; }\nlet door = \"Bakery\";\nif variable(\"parcel\") == 2.0 { door = \"Forge\"; }\nif variable(\"parcel\") == 3.0 { door = \"Mill\"; }\nif variable(\"parcel\") == 4.0 { door = \"Inn\"; }\nif variable(\"parcel\") == 5.0 { door = \"School\"; }\nif variable(\"parcel\") == 6.0 { door = \"Chandlery\"; }\nemit(\"entity.remove\", #{id: \"Parcel\"});\nemit(\"entity.set\", #{id: \"Marker\", position: [tx, 0.0, tz]});\nemit(\"var.set\", #{name: \"stage\", value: 2});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 50, event: \"parcel.pick\"});\nemit(\"message.show\", #{text: #{key: \"courier.picked\", args: #{door: door}}, seconds: 5});\n",
+      "when": {
+        "event": "var",
+        "name": "fetch_go"
+      }
+    },
+    {
+      "id": "on-deliver",
+      "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = -27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = 27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -14.5;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 14.5; }\nif variable(\"parcel\") == 5.0 { nz = 14.5; }\nif variable(\"parcel\") == 6.0 { nz = -14.5; }\nlet bonus = round(variable(\"parcel_left_s\")) * 2.0;\nemit(\"var.set\", #{name: \"score\", add: 100.0 + bonus});\nemit(\"var.set\", #{name: \"delivered\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 56, event: \"parcel.drop\"});\nlet n = variable(\"parcel\") + 1.0;\nif n > 6.0 {\n    emit(\"var.set\", #{name: \"score\", add: round(variable(\"run_left_s\"))});\n    emit(\"var.set\", #{name: \"result\", value: 1});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"done\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"done\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 70, event: \"courier.win\"});\n    emit(\"message.show\", #{text: #{key: \"courier.won\"}, seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 75.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: #{key: \"courier.delivered\"}, seconds: 6});\n",
+      "when": {
+        "event": "var",
+        "name": "deliver_go"
+      }
+    },
+    {
+      "id": "on-lost",
+      "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = -27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = 27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -14.5;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 14.5; }\nif variable(\"parcel\") == 5.0 { nz = 14.5; }\nif variable(\"parcel\") == 6.0 { nz = -14.5; }\nemit(\"var.set\", #{name: \"lost\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 50, event: \"parcel.lost\"});\nlet n = variable(\"parcel\") + 1.0;\nif n > 6.0 {\n    emit(\"var.set\", #{name: \"result\", value: 3});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 60, event: \"courier.lose\"});\n    emit(\"message.show\", #{text: #{key: \"courier.last_lost\"}, seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 75.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: #{key: \"courier.lost_one\"}, seconds: 6});\n",
+      "when": {
+        "event": "var",
+        "name": "lost_go"
+      }
+    },
+    {
+      "id": "on-caught",
+      "source": "if variable(\"result\") != 0 { return; }\nlet lives = variable(\"lives\") - 1.0;\nemit(\"var.set\", #{name: \"lives\", value: lives});\nemit(\"var.set\", #{name: \"caught_flash\", value: 2.5});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 90, event: \"caught\"});\nif variable(\"stage\") == 2 {\n    let p = position(\"Player\");\n    emit(\"entity.add\", #{name: \"Parcel\", position: p, components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\n    emit(\"entity.set\", #{id: \"Marker\", position: p});\n    emit(\"var.set\", #{name: \"stage\", value: 1});\n}\nemit(\"entity.set\", #{id: \"Player\", position: [-27.0, 0.0, -13.1]});\nif lives <= 0.0 {\n    emit(\"var.set\", #{name: \"result\", value: 2});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 60, event: \"courier.lose\"});\n    emit(\"message.show\", #{text: #{key: \"courier.caught_three\"}, seconds: 60});\n    return;\n}\nemit(\"message.show\", #{text: #{key: \"courier.caught\"}, seconds: 6});\n",
+      "when": {
+        "event": "var",
+        "name": "caught_go"
+      }
+    },
+    {
+      "id": "on-time-up",
+      "source": "if variable(\"result\") != 0 { return; }\nemit(\"var.set\", #{name: \"result\", value: 3});\nemit(\"var.set\", #{name: \"stage\", value: 0});\nemit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\nemit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\nemit(\"entity.remove\", #{id: \"Marker\"});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 60, event: \"courier.lose\"});\nemit(\"message.show\", #{text: #{key: \"courier.time_up\"}, seconds: 60});\n",
+      "when": {
+        "event": "var",
+        "name": "time_up_go"
+      }
+    }
+  ],
+  "timers": [],
+  "audio": {
+    "buses": [
+      {
+        "name": "ambience",
+        "parent": "music",
+        "volume_db": -4.0
+      }
+    ]
+  }
+}

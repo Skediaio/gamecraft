@@ -1,0 +1,16 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"depot-pad","name":"Depot pad","position":[-27.0,0.0,-14.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"cylinder","size":[2.4,0.06,2.4],"color":[0.2,0.5,0.9],"solid":false},{"type":"tags","tags":["pickup"]}]},
+    {"id":"depot-counter","name":"Depot counter","position":[-27.9,0.0,-16.7],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.8,1.1,0.7],"color":[0.5,0.35,0.2],"solid":true}]},
+    {"id":"market-pad","name":"Market pad","position":[27.0,0.0,14.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"cylinder","size":[2.4,0.06,2.4],"color":[0.9,0.5,0.1],"solid":false},{"type":"tags","tags":["pickup"]}]},
+    {"id":"market-counter","name":"Market counter","position":[26.1,0.0,12.3],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.8,1.1,0.7],"color":[0.5,0.35,0.2],"solid":true}]},
+    {"id":"well-pad","name":"Well pad","position":[-27.0,0.0,16.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"cylinder","size":[2.4,0.06,2.4],"color":[0.3,0.7,0.9],"solid":false},{"type":"tags","tags":["pickup"]}]},
+    {"id":"well-counter","name":"Well counter","position":[-27.9,0.0,13.8],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[1.8,1.1,0.7],"color":[0.5,0.35,0.2],"solid":true}]},
+    {"id":"depot-post","name":"Depot post","position":[-29.35,0.0,-16.85],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.3,3.2,0.3],"color":[0.35,0.25,0.15],"solid":true}]},
+    {"id":"depot-post-2","name":"Depot post","position":[-24.95,0.0,-16.85],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.3,3.2,0.3],"color":[0.35,0.25,0.15],"solid":true}]},
+    {"id":"depot-post-3","name":"Depot post","position":[-29.35,0.0,-12.45],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.3,3.2,0.3],"color":[0.35,0.25,0.15],"solid":true}]},
+    {"id":"depot-post-4","name":"Depot post","position":[-24.95,0.0,-12.45],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[0.3,3.2,0.3],"color":[0.35,0.25,0.15],"solid":true}]},
+    {"id":"depot-roof","name":"Depot roof","position":[-27.0,3.2,-14.5],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"shape","kind":"box","size":[5.2,0.2,5.2],"color":[0.32,0.22,0.18],"solid":true}]}
+  ]
+}

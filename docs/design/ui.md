@@ -212,7 +212,7 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `button` | `text`, `act` | One row; a click sends `act` as `ui.act` |
 | `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
 | `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
-| `bindings` | `heading?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}` |
+| `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound" (the Courier example's start menu) |
 | `text` | `text` | A line of words; a click does nothing |
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
@@ -286,6 +286,17 @@ with that menu over it, open or not; `menu.list` says of each menu whether it pa
 **The engine's menus.** `start`: Play (`resume`), Settings (`open settings`) and Quit. `pause`:
 the pause menu below, at its screen `pause`. `settings`: the pause menu's settings column and
 Back.
+
+## The start menu
+
+Built 2026-12-05: a window opens a game **on the start menu**, over the world shown from its
+starting view, and the simulation waits for **Play** (`resume`: the menu closes and the
+simulation starts). While nothing plays, Escape and the keys of the inventory screen and the
+map leave the start menu where it is (a game that does not play has no other screen), the
+title does not say the game stopped, and **F5 plays** too. Settings opens from it and comes
+back to it; Quit closes the window. `gamecraft --play` (and the page's `?play=`) starts at
+once, over the menu: what tests and automation ask for. A pack replaces the menu with its own
+`menus/start.json` (the title, the rows and their words), as any menu.
 
 ## The pause menu
 

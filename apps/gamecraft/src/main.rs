@@ -40,6 +40,7 @@ fn main() -> std::process::ExitCode {
         fov: args.fov,
         volume: args.volume,
         muted: args.mute,
+        menu: !args.play,
     };
     // A bundled game (`src/bundled.rs`): without a world, the game an export put beside the
     // program, named by its marker.

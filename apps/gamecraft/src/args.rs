@@ -1,9 +1,10 @@
 //! The native command line:
 //! `gamecraft [world.gamecraft] [--stdin] [--control PATH] [--quality low|medium|high]
 //! [--shadow-filter F] [--view first|third] [--follow NAME] [--fov DEG] [--volume V] [--mute]
-//! [--lang TAG] [--ui-scale S] [--palette P] [--reduce-motion]`.
+//! [--lang TAG] [--ui-scale S] [--palette P] [--reduce-motion] [--play]`.
 //! [`parse_fov`] also reads the browser's `?fov=`; the settings flags have `?lang=`,
-//! `?ui_scale=`, `?palette=` and `?reduce_motion=` there (`docs/design/locale.md`).
+//! `?ui_scale=`, `?palette=` and `?reduce_motion=` there (`docs/design/locale.md`), and
+//! `?play=` skips the start menu as `--play` does.
 
 use gamecraft_project::{Settings, lang_parse, palette_parse, reduce_motion_parse, ui_scale_parse};
 use gamecraft_render::{Quality, ShadowFilter};
@@ -17,7 +18,7 @@ Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quali
                   [--view first|third] [--follow NAME] [--fov DEG] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
                   [--volume 0..1] [--mute] [--lang TAG] [--ui-scale S] [--palette P]
-                  [--reduce-motion]
+                  [--reduce-motion] [--play]
 
 Opens a window in which you walk a character of the world: the first character (by id), or the
 one --follow names. The window starts in the view the world names (its `view` setting), or in
@@ -58,6 +59,7 @@ Exporting a game), else the engine's example valley.
   --palette <p>      the colours of the interface: default, deuteranopia, protanopia,
                      tritanopia or high_contrast
   --reduce-motion    no camera kick for effect; --no-reduce-motion turns it off
+  --play             start playing at once, over the start menu (which waits for Play)
   --help             print this
   --version          print the version and stop, before a window opens
 
@@ -68,7 +70,7 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 19] = [
+const FLAGS: [&str; 20] = [
     "--stdin",
     "--control",
     "--quality",
@@ -86,6 +88,7 @@ const FLAGS: [&str; 19] = [
     "--shadow-radius",
     "--volume",
     "--mute",
+    "--play",
     "--help",
     "--version",
 ];
@@ -132,6 +135,8 @@ pub struct Args {
     pub volume: Option<f32>,
     /// Start muted.
     pub mute: bool,
+    /// Play at once, over the start menu (`--play`).
+    pub play: bool,
     /// Print the usage and stop.
     pub help: bool,
     /// Print the version and stop, before a window opens (`--version` or `-V`).
@@ -158,6 +163,7 @@ impl Default for Args {
             reduce_motion: None,
             volume: None,
             mute: false,
+            play: false,
             help: false,
             version: false,
         }
@@ -175,6 +181,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--stdin" => out.stdin = true,
             "--invert-look" => out.invert_look = true,
             "--mute" => out.mute = true,
+            "--play" => out.play = true,
             "--volume" => {
                 let value = args.next().ok_or_else(|| {
                     "--volume needs a value: 0 to 1, like --volume 0.5".to_string()
@@ -542,6 +549,9 @@ mod tests {
     fn the_sound_flags_are_read_and_refused_when_wrong() {
         let args = parse(["--mute", "--volume", "0.25"].map(str::to_owned)).unwrap();
         assert!(args.mute);
+        assert!(!args.play, "the start menu waits for Play by default");
+        let play = parse(["--play"].map(str::to_owned)).unwrap();
+        assert!(play.play);
         assert_eq!(args.volume, Some(0.25));
         let args = parse(Vec::new()).unwrap();
         assert_eq!(args.volume, None);

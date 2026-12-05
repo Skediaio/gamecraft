@@ -29,6 +29,14 @@ const CACHES: [[&str; 2]; 2] = [["terrain", "cache"], ["far-levels", "cache"]];
 /// (`docs/design/projects.md`).
 const PACK_FILES: [&str; 3] = ["ammo.json", "controls.json", "ui/inventory.json"];
 
+/// The folders of a pack that hold its JSON files by name: the language files
+/// (`lang/<bcp47>.json`, `docs/design/locale.md`), the menus (`menus/<id>.json`,
+/// `docs/design/ui.md`) and the state machine graphs (`graphs/<id>.json`,
+/// `docs/design/state-machines.md`). Until 2026-12-05 an export left them home, so a bundled
+/// game opened on the engine's start menu with the keys of its words for text (the Courier
+/// example).
+const PACK_DIRS: [&str; 3] = ["lang", "menus", "graphs"];
+
 /// One pack of a project: its id, its folder and its manifest.
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -295,6 +303,7 @@ pub fn wanted(world: Option<&str>, named: &BTreeSet<String>, path: &str) -> bool
             !CACHES.iter().any(|cache| rest.starts_with(cache))
         }
         _ if PACK_FILES.contains(&path) => true,
+        [dir, file] if PACK_DIRS.contains(dir) => file.ends_with(".json"),
         _ => named.contains(path),
     }
 }
@@ -508,6 +517,10 @@ mod tests {
             "worlds/village/terrain/heightmap/tile_0_0.bin",
             "worlds/village/bake.json",
             "worlds/village/terrain/other.json",
+            "lang/en.json",
+            "lang/nl-BE.json",
+            "menus/start.json",
+            "graphs/look.json",
         ] {
             assert!(wanted(world, &named, path), "{path} is not copied");
         }
@@ -525,6 +538,10 @@ mod tests {
             "worlds/village/terrain/cache/.gitignore",
             "worlds/village/far-levels/cache/cell_0_0.bin",
             "worlds.txt",
+            "lang/notes.txt",
+            "lang/nested/en.json",
+            "menus/notes.txt",
+            "graphs/loop.txt",
         ] {
             assert!(!wanted(world, &named, path), "{path} is copied");
         }

@@ -1,0 +1,8 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"main-street","name":"Main street","position":[-40.0,0.0,0.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"road","points":[[0.0,0.0],[80.0,0.0]],"width_m":5.0,"widths_m":[],"color":[0.28,0.27,0.25],"lift_m":0.03,"tier":0,"ends":"flat"}]},
+    {"id":"west-street","name":"West street","position":[-14.0,0.0,-30.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"road","points":[[0.0,0.0],[0.0,60.0]],"width_m":5.0,"widths_m":[],"color":[0.28,0.27,0.25],"lift_m":0.03,"tier":1,"ends":"flat"}]},
+    {"id":"east-street","name":"East street","position":[14.0,0.0,-30.0],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"road","points":[[0.0,0.0],[0.0,60.0]],"width_m":5.0,"widths_m":[],"color":[0.28,0.27,0.25],"lift_m":0.03,"tier":1,"ends":"flat"}]}
+  ]
+}

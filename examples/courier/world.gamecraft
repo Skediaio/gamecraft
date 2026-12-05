@@ -1,0 +1,4133 @@
+{
+  "gamecraft": 1,
+  "name": "Courier",
+  "seed": 5,
+  "terrain": {
+    "size_m": 120.0,
+    "cell_m": 2.0,
+    "source": {
+      "kind": "flat",
+      "height_m": 0.0
+    },
+    "layers": [
+      {
+        "name": "cobble",
+        "color": [
+          0.46,
+          0.43,
+          0.39
+        ],
+        "roughness": 0.95
+      }
+    ]
+  },
+  "environment": {
+    "time_of_day_h": 10.5,
+    "day_of_year": 140,
+    "latitude_deg": 50.85,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 1.5,
+    "cloud_cover": 0.3,
+    "mist": 0.0,
+    "rain": 0.0
+  },
+  "view": {
+    "crosshair": false,
+    "camera": {
+      "mode": "top_down",
+      "projection": "orthographic",
+      "height_m": 26.0,
+      "target": 103
+    }
+  },
+  "next_entity_id": 111,
+  "entities": [
+    {
+      "id": 1,
+      "name": "North wall",
+      "position": [
+        0.0,
+        0.0,
+        -30.3
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "walls",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            81.2,
+            4.0,
+            0.6
+          ],
+          "color": [
+            0.52,
+            0.49,
+            0.44
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "South wall",
+      "position": [
+        0.0,
+        0.0,
+        30.3
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "walls",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            81.2,
+            4.0,
+            0.6
+          ],
+          "color": [
+            0.52,
+            0.49,
+            0.44
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "West wall",
+      "position": [
+        -40.3,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "walls",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.6,
+            4.0,
+            60.0
+          ],
+          "color": [
+            0.52,
+            0.49,
+            0.44
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "East wall",
+      "position": [
+        40.3,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "walls",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.6,
+            4.0,
+            60.0
+          ],
+          "color": [
+            0.52,
+            0.49,
+            0.44
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Main street",
+      "position": [
+        -40.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "streets",
+      "components": [
+        {
+          "type": "road",
+          "points": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              80.0,
+              0.0
+            ]
+          ],
+          "width_m": 5.0,
+          "widths_m": [],
+          "color": [
+            0.28,
+            0.27,
+            0.25
+          ],
+          "lift_m": 0.03,
+          "tier": 0,
+          "ends": "flat"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "West street",
+      "position": [
+        -14.0,
+        0.0,
+        -30.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "streets",
+      "components": [
+        {
+          "type": "road",
+          "points": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              60.0
+            ]
+          ],
+          "width_m": 5.0,
+          "widths_m": [],
+          "color": [
+            0.28,
+            0.27,
+            0.25
+          ],
+          "lift_m": 0.03,
+          "tier": 1,
+          "ends": "flat"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "East street",
+      "position": [
+        14.0,
+        0.0,
+        -30.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "streets",
+      "components": [
+        {
+          "type": "road",
+          "points": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              60.0
+            ]
+          ],
+          "width_m": 5.0,
+          "widths_m": [],
+          "color": [
+            0.28,
+            0.27,
+            0.25
+          ],
+          "lift_m": 0.03,
+          "tier": 1,
+          "ends": "flat"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "House wn r1",
+      "position": [
+        -36.75,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "House wn r2",
+      "position": [
+        -28.25,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Door wn r2",
+      "position": [
+        -28.95,
+        -2.53,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "House wn r3",
+      "position": [
+        -19.75,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Door wn r3",
+      "position": [
+        -20.45,
+        -2.53,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "House wn o1",
+      "position": [
+        -36.75,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "House wn o2",
+      "position": [
+        -28.25,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "House wn o3",
+      "position": [
+        -19.75,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "House wn c1",
+      "position": [
+        -19.0,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Door Inn",
+      "position": [
+        -16.53,
+        -11.2,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.12,
+            2.3,
+            1.4
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Doorstep Inn",
+      "position": [
+        -15.7,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "zone",
+          "shape": "box",
+          "radius_m": 2.0,
+          "size": [
+            1.4,
+            2.2
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            0.04,
+            2.2
+          ],
+          "color": [
+            0.62,
+            0.58,
+            0.5
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "doorstep"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "House wn c2",
+      "position": [
+        -19.0,
+        0.0,
+        -18.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.7,
+            6.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "House wn w1",
+      "position": [
+        -37.5,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "House wn w2",
+      "position": [
+        -37.5,
+        0.0,
+        -16.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-wn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "House cn r1",
+      "position": [
+        8.5,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "House cn r2",
+      "position": [
+        0.0,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "Door cn r2",
+      "position": [
+        -0.7,
+        -2.53,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "House cn r3",
+      "position": [
+        -8.5,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Door Bakery",
+      "position": [
+        -9.2,
+        -2.53,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Doorstep Bakery",
+      "position": [
+        -8.5,
+        0.0,
+        -1.7
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "zone",
+          "shape": "box",
+          "radius_m": 2.0,
+          "size": [
+            2.2,
+            1.4
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            2.2,
+            0.04,
+            1.4
+          ],
+          "color": [
+            0.62,
+            0.58,
+            0.5
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "doorstep"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "House cn o1",
+      "position": [
+        8.5,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "House cn o2",
+      "position": [
+        0.0,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "House cn o3",
+      "position": [
+        -8.5,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "House cn c1",
+      "position": [
+        -9.5,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.7,
+            6.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "name": "Door cn c1",
+      "position": [
+        -12.09,
+        -11.2,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.12,
+            2.3,
+            1.4
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "name": "House cn c2",
+      "position": [
+        -9.5,
+        0.0,
+        -18.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "name": "House cn w1",
+      "position": [
+        9.0,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.7,
+            6.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "name": "House cn w2",
+      "position": [
+        9.0,
+        0.0,
+        -16.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cn",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "name": "House en r1",
+      "position": [
+        36.75,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "name": "House en r2",
+      "position": [
+        28.25,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "name": "Door en r2",
+      "position": [
+        27.55,
+        -2.53,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "name": "House en r3",
+      "position": [
+        19.75,
+        0.0,
+        -5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "name": "Door en r3",
+      "position": [
+        19.05,
+        -2.53,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "name": "House en o1",
+      "position": [
+        36.75,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "name": "House en o2",
+      "position": [
+        28.25,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "name": "House en o3",
+      "position": [
+        19.75,
+        0.0,
+        -27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 44,
+      "name": "House en c1",
+      "position": [
+        19.0,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "name": "Door Chandlery",
+      "position": [
+        16.41,
+        -11.2,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.12,
+            2.3,
+            1.4
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "name": "Doorstep Chandlery",
+      "position": [
+        15.7,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "zone",
+          "shape": "box",
+          "radius_m": 2.0,
+          "size": [
+            1.4,
+            2.2
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            0.04,
+            2.2
+          ],
+          "color": [
+            0.62,
+            0.58,
+            0.5
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "doorstep"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "name": "House en c2",
+      "position": [
+        19.0,
+        0.0,
+        -18.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "name": "House en w1",
+      "position": [
+        37.5,
+        0.0,
+        -10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "name": "House en w2",
+      "position": [
+        37.5,
+        0.0,
+        -16.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-en",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "name": "House ws r1",
+      "position": [
+        -36.75,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "name": "House ws r2",
+      "position": [
+        -28.25,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "name": "Door Mill",
+      "position": [
+        -28.95,
+        2.41,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "name": "Doorstep Mill",
+      "position": [
+        -28.25,
+        0.0,
+        1.7
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "zone",
+          "shape": "box",
+          "radius_m": 2.0,
+          "size": [
+            2.2,
+            1.4
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            2.2,
+            0.04,
+            1.4
+          ],
+          "color": [
+            0.62,
+            0.58,
+            0.5
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "doorstep"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 54,
+      "name": "House ws r3",
+      "position": [
+        -19.75,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 55,
+      "name": "Door ws r3",
+      "position": [
+        -20.45,
+        2.41,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "name": "House ws o1",
+      "position": [
+        -36.75,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 57,
+      "name": "House ws o2",
+      "position": [
+        -28.25,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "name": "House ws o3",
+      "position": [
+        -19.75,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 59,
+      "name": "House ws c1",
+      "position": [
+        -19.0,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "name": "Door ws c1",
+      "position": [
+        -16.53,
+        9.8,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.12,
+            2.3,
+            1.4
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 61,
+      "name": "House ws c2",
+      "position": [
+        -19.0,
+        0.0,
+        18.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 62,
+      "name": "House ws w1",
+      "position": [
+        -37.5,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 63,
+      "name": "House ws w2",
+      "position": [
+        -37.5,
+        0.0,
+        16.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-ws",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "House cs r1",
+      "position": [
+        -8.5,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 65,
+      "name": "House cs r2",
+      "position": [
+        0.0,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "name": "Door Forge",
+      "position": [
+        -0.7,
+        2.41,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 67,
+      "name": "Doorstep Forge",
+      "position": [
+        0.0,
+        0.0,
+        1.7
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "zone",
+          "shape": "box",
+          "radius_m": 2.0,
+          "size": [
+            2.2,
+            1.4
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            2.2,
+            0.04,
+            1.4
+          ],
+          "color": [
+            0.62,
+            0.58,
+            0.5
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "doorstep"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 68,
+      "name": "House cs r3",
+      "position": [
+        8.5,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 69,
+      "name": "Door cs r3",
+      "position": [
+        7.8,
+        2.41,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 70,
+      "name": "House cs o1",
+      "position": [
+        -8.5,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 71,
+      "name": "House cs o2",
+      "position": [
+        0.0,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 72,
+      "name": "House cs o3",
+      "position": [
+        8.5,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 73,
+      "name": "House cs c1",
+      "position": [
+        9.5,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.7,
+            6.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 74,
+      "name": "Door cs c1",
+      "position": [
+        11.97,
+        9.8,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.12,
+            2.3,
+            1.4
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 75,
+      "name": "House cs c2",
+      "position": [
+        9.5,
+        0.0,
+        18.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.7,
+            6.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 76,
+      "name": "House cs w1",
+      "position": [
+        -9.0,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 77,
+      "name": "House cs w2",
+      "position": [
+        -9.0,
+        0.0,
+        16.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-cs",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "name": "House es r1",
+      "position": [
+        36.75,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 79,
+      "name": "House es r2",
+      "position": [
+        28.25,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.2,
+            5.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 80,
+      "name": "Door es r2",
+      "position": [
+        27.55,
+        2.41,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 81,
+      "name": "House es r3",
+      "position": [
+        19.75,
+        0.0,
+        5.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.55,
+            0.42,
+            0.36
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 82,
+      "name": "Door es r3",
+      "position": [
+        19.05,
+        2.41,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            2.3,
+            0.12
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 83,
+      "name": "House es o1",
+      "position": [
+        36.75,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            4.7,
+            5.0
+          ],
+          "color": [
+            0.85,
+            0.82,
+            0.74
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 84,
+      "name": "House es o2",
+      "position": [
+        28.25,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.6,
+            0.64,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 85,
+      "name": "House es o3",
+      "position": [
+        19.75,
+        0.0,
+        27.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            6.0,
+            5.2,
+            5.0
+          ],
+          "color": [
+            0.76,
+            0.6,
+            0.5
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 86,
+      "name": "House es c1",
+      "position": [
+        19.0,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            4.2,
+            6.0
+          ],
+          "color": [
+            0.86,
+            0.7,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 87,
+      "name": "Door School",
+      "position": [
+        16.41,
+        9.8,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.12,
+            2.3,
+            1.4
+          ],
+          "color": [
+            0.14,
+            0.09,
+            0.05
+          ],
+          "solid": false
+        }
+      ]
+    },
+    {
+      "id": 88,
+      "name": "Doorstep School",
+      "position": [
+        15.7,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "doors",
+      "components": [
+        {
+          "type": "zone",
+          "shape": "box",
+          "radius_m": 2.0,
+          "size": [
+            1.4,
+            2.2
+          ],
+          "height_m": 2.5
+        },
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.4,
+            0.04,
+            2.2
+          ],
+          "color": [
+            0.62,
+            0.58,
+            0.5
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "doorstep"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 89,
+      "name": "House es c2",
+      "position": [
+        19.0,
+        0.0,
+        18.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.45,
+            0.52,
+            0.6
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 90,
+      "name": "House es w1",
+      "position": [
+        37.5,
+        0.0,
+        10.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.7,
+            0.4,
+            0.3
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 91,
+      "name": "House es w2",
+      "position": [
+        37.5,
+        0.0,
+        16.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "block-es",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.0,
+            5.2,
+            6.0
+          ],
+          "color": [
+            0.8,
+            0.66,
+            0.45
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 92,
+      "name": "Depot pad",
+      "position": [
+        -27.0,
+        0.0,
+        -14.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            2.4,
+            0.06,
+            2.4
+          ],
+          "color": [
+            0.2,
+            0.5,
+            0.9
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "pickup"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 93,
+      "name": "Depot counter",
+      "position": [
+        -27.9,
+        0.0,
+        -16.7
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.8,
+            1.1,
+            0.7
+          ],
+          "color": [
+            0.5,
+            0.35,
+            0.2
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 94,
+      "name": "Market pad",
+      "position": [
+        27.0,
+        0.0,
+        14.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            2.4,
+            0.06,
+            2.4
+          ],
+          "color": [
+            0.9,
+            0.5,
+            0.1
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "pickup"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 95,
+      "name": "Market counter",
+      "position": [
+        26.1,
+        0.0,
+        12.3
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.8,
+            1.1,
+            0.7
+          ],
+          "color": [
+            0.5,
+            0.35,
+            0.2
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "name": "Well pad",
+      "position": [
+        -27.0,
+        0.0,
+        16.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            2.4,
+            0.06,
+            2.4
+          ],
+          "color": [
+            0.3,
+            0.7,
+            0.9
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "pickup"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 97,
+      "name": "Well counter",
+      "position": [
+        -27.9,
+        0.0,
+        13.8
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            1.8,
+            1.1,
+            0.7
+          ],
+          "color": [
+            0.5,
+            0.35,
+            0.2
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 98,
+      "name": "Depot post",
+      "position": [
+        -29.35,
+        0.0,
+        -16.85
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.3,
+            3.2,
+            0.3
+          ],
+          "color": [
+            0.35,
+            0.25,
+            0.15
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 99,
+      "name": "Depot post",
+      "position": [
+        -24.95,
+        0.0,
+        -16.85
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.3,
+            3.2,
+            0.3
+          ],
+          "color": [
+            0.35,
+            0.25,
+            0.15
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 100,
+      "name": "Depot post",
+      "position": [
+        -29.35,
+        0.0,
+        -12.45
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.3,
+            3.2,
+            0.3
+          ],
+          "color": [
+            0.35,
+            0.25,
+            0.15
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "name": "Depot post",
+      "position": [
+        -24.95,
+        0.0,
+        -12.45
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.3,
+            3.2,
+            0.3
+          ],
+          "color": [
+            0.35,
+            0.25,
+            0.15
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "name": "Depot roof",
+      "position": [
+        -27.0,
+        3.2,
+        -14.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "depots",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            5.2,
+            0.2,
+            5.2
+          ],
+          "color": [
+            0.32,
+            0.22,
+            0.18
+          ],
+          "solid": true
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "name": "Player",
+      "position": [
+        -27.0,
+        0.0,
+        -13.1
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 3.6,
+          "run_speed_mps": 5.6,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.2,
+            0.06,
+            1.2
+          ],
+          "color": [
+            0.1,
+            0.75,
+            0.2
+          ],
+          "solid": false
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "player",
+            "team:couriers"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "name": "Patrol West",
+      "position": [
+        -14.0,
+        0.0,
+        26.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "watch",
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.5,
+          "run_speed_mps": 4.6,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.4,
+            0.06,
+            1.4
+          ],
+          "color": [
+            0.85,
+            0.08,
+            0.08
+          ],
+          "solid": false
+        },
+        {
+          "type": "behaviour",
+          "mode": "patrol",
+          "route": [
+            [
+              -14.0,
+              26.0
+            ],
+            [
+              -14.0,
+              -26.0
+            ]
+          ],
+          "path": "nav",
+          "team": "watch",
+          "view_range_m": 9.0,
+          "fov_deg": 100.0,
+          "engage_range_m": 1.0,
+          "aim_error_mrad": 3.0,
+          "reaction_s": 0.5,
+          "search_s": 5.0,
+          "spot_time_s": 0.4,
+          "calm_s": 3.0
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 1.3,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "patrol",
+            "team:watch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "name": "Patrol East",
+      "position": [
+        14.0,
+        0.0,
+        26.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "watch",
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.5,
+          "run_speed_mps": 4.6,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.4,
+            0.06,
+            1.4
+          ],
+          "color": [
+            0.85,
+            0.08,
+            0.08
+          ],
+          "solid": false
+        },
+        {
+          "type": "behaviour",
+          "mode": "patrol",
+          "route": [
+            [
+              14.0,
+              26.0
+            ],
+            [
+              14.0,
+              -26.0
+            ]
+          ],
+          "path": "nav",
+          "team": "watch",
+          "view_range_m": 9.0,
+          "fov_deg": 100.0,
+          "engage_range_m": 1.0,
+          "aim_error_mrad": 3.0,
+          "reaction_s": 0.5,
+          "search_s": 5.0,
+          "spot_time_s": 0.4,
+          "calm_s": 3.0
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 1.3,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "patrol",
+            "team:watch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "name": "Patrol Main",
+      "position": [
+        36.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "watch",
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.5,
+          "run_speed_mps": 4.6,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.4,
+            0.06,
+            1.4
+          ],
+          "color": [
+            0.85,
+            0.08,
+            0.08
+          ],
+          "solid": false
+        },
+        {
+          "type": "behaviour",
+          "mode": "patrol",
+          "route": [
+            [
+              36.0,
+              0.0
+            ],
+            [
+              -36.0,
+              0.0
+            ]
+          ],
+          "path": "nav",
+          "team": "watch",
+          "view_range_m": 9.0,
+          "fov_deg": 100.0,
+          "engage_range_m": 1.0,
+          "aim_error_mrad": 3.0,
+          "reaction_s": 0.5,
+          "search_s": 5.0,
+          "spot_time_s": 0.4,
+          "calm_s": 3.0
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 1.3,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "patrol",
+            "team:watch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "name": "Patrol Mill",
+      "position": [
+        -14.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "watch",
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.5,
+          "run_speed_mps": 4.6,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.4,
+            0.06,
+            1.4
+          ],
+          "color": [
+            0.85,
+            0.08,
+            0.08
+          ],
+          "solid": false
+        },
+        {
+          "type": "behaviour",
+          "mode": "patrol",
+          "route": [
+            [
+              -14.0,
+              0.0
+            ],
+            [
+              -14.0,
+              26.0
+            ],
+            [
+              -14.0,
+              0.0
+            ],
+            [
+              -36.0,
+              0.0
+            ]
+          ],
+          "path": "nav",
+          "team": "watch",
+          "view_range_m": 9.0,
+          "fov_deg": 100.0,
+          "engage_range_m": 1.0,
+          "aim_error_mrad": 3.0,
+          "reaction_s": 0.5,
+          "search_s": 5.0,
+          "spot_time_s": 0.4,
+          "calm_s": 3.0
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 1.3,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "patrol",
+            "team:watch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 108,
+      "name": "Patrol Inn",
+      "position": [
+        14.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "watch",
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.5,
+          "run_speed_mps": 4.6,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            1.4,
+            0.06,
+            1.4
+          ],
+          "color": [
+            0.85,
+            0.08,
+            0.08
+          ],
+          "solid": false
+        },
+        {
+          "type": "behaviour",
+          "mode": "patrol",
+          "route": [
+            [
+              14.0,
+              0.0
+            ],
+            [
+              36.0,
+              0.0
+            ]
+          ],
+          "path": "nav",
+          "team": "watch",
+          "view_range_m": 9.0,
+          "fov_deg": 100.0,
+          "engage_range_m": 1.0,
+          "aim_error_mrad": 3.0,
+          "reaction_s": 0.5,
+          "search_s": 5.0,
+          "spot_time_s": 0.4,
+          "calm_s": 3.0
+        },
+        {
+          "type": "zone",
+          "shape": "circle",
+          "radius_m": 1.3,
+          "size": [
+            4.0,
+            4.0
+          ],
+          "height_m": 2.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "patrol",
+            "team:watch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 109,
+      "name": "Parcel",
+      "position": [
+        -27.0,
+        0.0,
+        -14.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "game",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            0.6,
+            0.5,
+            0.6
+          ],
+          "color": [
+            0.78,
+            0.52,
+            0.2
+          ],
+          "solid": false
+        },
+        {
+          "type": "interactable",
+          "reach_m": 2.0,
+          "prompt": "Pick up the parcel"
+        }
+      ]
+    },
+    {
+      "id": 110,
+      "name": "Marker",
+      "position": [
+        -27.0,
+        0.0,
+        -14.5
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "layer": "game",
+      "components": [
+        {
+          "type": "shape",
+          "kind": "cylinder",
+          "size": [
+            2.8,
+            0.04,
+            2.8
+          ],
+          "color": [
+            1.0,
+            0.85,
+            0.1
+          ],
+          "solid": false
+        },
+        {
+          "type": "light",
+          "color": [
+            1.0,
+            0.85,
+            0.1
+          ],
+          "intensity_cd": 300.0,
+          "range_m": 6.0,
+          "on": true
+        }
+      ]
+    }
+  ],
+  "vars": {
+    "caught_flash": 0.0,
+    "caught_go": 0.0,
+    "deliver_go": 0.0,
+    "delivered": 0.0,
+    "fetch_go": 0.0,
+    "lives": 3.0,
+    "lost": 0.0,
+    "lost_go": 0.0,
+    "parcel": 1.0,
+    "parcel_left_s": 75.0,
+    "result": 0.0,
+    "run_left_s": 360.0,
+    "score": 0.0,
+    "stage": 1.0,
+    "target_bearing": 0.0,
+    "target_m": 0.0,
+    "time_up_go": 0.0
+  },
+  "objectives": [
+    {
+      "id": "shift",
+      "title": "Deliver the six parcels before the watch catches you three times",
+      "status": "open",
+      "hidden": false
+    },
+    {
+      "id": "parcels",
+      "title": "Carry every parcel to its door in time",
+      "status": "open",
+      "hidden": false
+    }
+  ],
+  "triggers": [
+    {
+      "id": "start",
+      "when": {
+        "event": "start"
+      },
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "seconds": 10,
+            "text": {
+              "key": "courier.intro"
+            }
+          }
+        }
+      ],
+      "once": true,
+      "enabled": true
+    },
+    {
+      "id": "fetch",
+      "when": {
+        "event": "interact",
+        "target": "Parcel",
+        "who": "tag:player"
+      },
+      "if": {
+        "var": "stage",
+        "op": "==",
+        "value": 1.0
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "fetch_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "deliver-bakery",
+      "when": {
+        "event": "enter",
+        "zone": "Doorstep Bakery",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "stage",
+            "op": "==",
+            "value": 2.0
+          },
+          {
+            "var": "parcel",
+            "op": "==",
+            "value": 1.0
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "deliver-forge",
+      "when": {
+        "event": "enter",
+        "zone": "Doorstep Forge",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "stage",
+            "op": "==",
+            "value": 2.0
+          },
+          {
+            "var": "parcel",
+            "op": "==",
+            "value": 2.0
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "deliver-mill",
+      "when": {
+        "event": "enter",
+        "zone": "Doorstep Mill",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "stage",
+            "op": "==",
+            "value": 2.0
+          },
+          {
+            "var": "parcel",
+            "op": "==",
+            "value": 3.0
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "deliver-inn",
+      "when": {
+        "event": "enter",
+        "zone": "Doorstep Inn",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "stage",
+            "op": "==",
+            "value": 2.0
+          },
+          {
+            "var": "parcel",
+            "op": "==",
+            "value": 4.0
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "deliver-school",
+      "when": {
+        "event": "enter",
+        "zone": "Doorstep School",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "stage",
+            "op": "==",
+            "value": 2.0
+          },
+          {
+            "var": "parcel",
+            "op": "==",
+            "value": 5.0
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "deliver-chandlery",
+      "when": {
+        "event": "enter",
+        "zone": "Doorstep Chandlery",
+        "who": "tag:player"
+      },
+      "if": {
+        "all": [
+          {
+            "var": "stage",
+            "op": "==",
+            "value": 2.0
+          },
+          {
+            "var": "parcel",
+            "op": "==",
+            "value": 6.0
+          }
+        ]
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "deliver_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "catch-patrol-west",
+      "when": {
+        "event": "enter",
+        "zone": "Patrol West",
+        "who": "tag:player"
+      },
+      "if": {
+        "var": "result",
+        "op": "==",
+        "value": 0.0
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "catch-patrol-east",
+      "when": {
+        "event": "enter",
+        "zone": "Patrol East",
+        "who": "tag:player"
+      },
+      "if": {
+        "var": "result",
+        "op": "==",
+        "value": 0.0
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "catch-patrol-main",
+      "when": {
+        "event": "enter",
+        "zone": "Patrol Main",
+        "who": "tag:player"
+      },
+      "if": {
+        "var": "result",
+        "op": "==",
+        "value": 0.0
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "catch-patrol-mill",
+      "when": {
+        "event": "enter",
+        "zone": "Patrol Mill",
+        "who": "tag:player"
+      },
+      "if": {
+        "var": "result",
+        "op": "==",
+        "value": 0.0
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    },
+    {
+      "id": "catch-patrol-inn",
+      "when": {
+        "event": "enter",
+        "zone": "Patrol Inn",
+        "who": "tag:player"
+      },
+      "if": {
+        "var": "result",
+        "op": "==",
+        "value": 0.0
+      },
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "caught_go"
+          }
+        }
+      ],
+      "once": false,
+      "enabled": true
+    }
+  ],
+  "scripts": [
+    {
+      "id": "clock",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      },
+      "source": "if variable(\"result\") == 0 {\n    let run = variable(\"run_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"run_left_s\", value: max(run, 0.0)});\n    if run <= 0.0 { emit(\"var.set\", #{name: \"time_up_go\", add: 1}); }\n}\nif variable(\"stage\") == 2 {\n    let left = variable(\"parcel_left_s\") - 0.1;\n    emit(\"var.set\", #{name: \"parcel_left_s\", value: max(left, 0.0)});\n    if left <= 0.0 { emit(\"var.set\", #{name: \"lost_go\", add: 1}); }\n}\nif variable(\"caught_flash\") > 0.0 {\n    let flash = variable(\"caught_flash\") - 0.1;\n    emit(\"var.set\", #{name: \"caught_flash\", value: max(flash, 0.0)});\n}\n"
+    },
+    {
+      "id": "compass",
+      "when": {
+        "event": "tick",
+        "period_ticks": 6
+      },
+      "source": "if variable(\"result\") == 0 {\n    let p = position(\"Player\");\n    let m = position(\"Marker\");\n    let dx = m[0] - p[0];\n    let dz = m[2] - p[2];\n    let far = round(hypot(dx, dz));\n    if far != variable(\"target_m\") { emit(\"var.set\", #{name: \"target_m\", value: far}); }\n    let bearing = to_degrees(atan2(dx, 0.0 - dz));\n    if bearing < 0.0 { bearing += 360.0; }\n    let sector = floor((bearing + 22.5) / 45.0) % 8;\n    if sector != variable(\"target_bearing\") { emit(\"var.set\", #{name: \"target_bearing\", value: sector}); }\n}\n"
+    },
+    {
+      "id": "on-fetch",
+      "when": {
+        "event": "var",
+        "name": "fetch_go"
+      },
+      "source": "if variable(\"stage\") != 1 { return; }\nlet tx = -8.5;\nif variable(\"parcel\") == 2.0 { tx = 0.0; }\nif variable(\"parcel\") == 3.0 { tx = -28.25; }\nif variable(\"parcel\") == 4.0 { tx = -15.7; }\nif variable(\"parcel\") == 5.0 { tx = 15.7; }\nif variable(\"parcel\") == 6.0 { tx = 15.7; }\nlet tz = -1.7;\nif variable(\"parcel\") == 2.0 { tz = 1.7; }\nif variable(\"parcel\") == 3.0 { tz = 1.7; }\nif variable(\"parcel\") == 4.0 { tz = -10.5; }\nif variable(\"parcel\") == 5.0 { tz = 10.5; }\nif variable(\"parcel\") == 6.0 { tz = -10.5; }\nlet door = \"Bakery\";\nif variable(\"parcel\") == 2.0 { door = \"Forge\"; }\nif variable(\"parcel\") == 3.0 { door = \"Mill\"; }\nif variable(\"parcel\") == 4.0 { door = \"Inn\"; }\nif variable(\"parcel\") == 5.0 { door = \"School\"; }\nif variable(\"parcel\") == 6.0 { door = \"Chandlery\"; }\nemit(\"entity.remove\", #{id: \"Parcel\"});\nemit(\"entity.set\", #{id: \"Marker\", position: [tx, 0.0, tz]});\nemit(\"var.set\", #{name: \"stage\", value: 2});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 50, event: \"parcel.pick\"});\nemit(\"message.show\", #{text: #{key: \"courier.picked\", args: #{door: door}}, seconds: 5});\n"
+    },
+    {
+      "id": "on-deliver",
+      "when": {
+        "event": "var",
+        "name": "deliver_go"
+      },
+      "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = -27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = 27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -14.5;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 14.5; }\nif variable(\"parcel\") == 5.0 { nz = 14.5; }\nif variable(\"parcel\") == 6.0 { nz = -14.5; }\nlet bonus = round(variable(\"parcel_left_s\")) * 2.0;\nemit(\"var.set\", #{name: \"score\", add: 100.0 + bonus});\nemit(\"var.set\", #{name: \"delivered\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 56, event: \"parcel.drop\"});\nlet n = variable(\"parcel\") + 1.0;\nif n > 6.0 {\n    emit(\"var.set\", #{name: \"score\", add: round(variable(\"run_left_s\"))});\n    emit(\"var.set\", #{name: \"result\", value: 1});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"done\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"done\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 70, event: \"courier.win\"});\n    emit(\"message.show\", #{text: #{key: \"courier.won\"}, seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 75.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: #{key: \"courier.delivered\"}, seconds: 6});\n"
+    },
+    {
+      "id": "on-lost",
+      "when": {
+        "event": "var",
+        "name": "lost_go"
+      },
+      "source": "if variable(\"stage\") != 2 { return; }\nlet nx = -27.0;\nif variable(\"parcel\") == 2.0 { nx = -27.0; }\nif variable(\"parcel\") == 3.0 { nx = -27.0; }\nif variable(\"parcel\") == 4.0 { nx = 27.0; }\nif variable(\"parcel\") == 5.0 { nx = 27.0; }\nif variable(\"parcel\") == 6.0 { nx = -27.0; }\nlet nz = -14.5;\nif variable(\"parcel\") == 2.0 { nz = 16.0; }\nif variable(\"parcel\") == 3.0 { nz = 16.0; }\nif variable(\"parcel\") == 4.0 { nz = 14.5; }\nif variable(\"parcel\") == 5.0 { nz = 14.5; }\nif variable(\"parcel\") == 6.0 { nz = -14.5; }\nemit(\"var.set\", #{name: \"lost\", add: 1});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 50, event: \"parcel.lost\"});\nlet n = variable(\"parcel\") + 1.0;\nif n > 6.0 {\n    emit(\"var.set\", #{name: \"result\", value: 3});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 60, event: \"courier.lose\"});\n    emit(\"message.show\", #{text: #{key: \"courier.last_lost\"}, seconds: 60});\n    return;\n}\nemit(\"var.set\", #{name: \"parcel\", value: n});\nemit(\"var.set\", #{name: \"parcel_left_s\", value: 75.0});\nemit(\"var.set\", #{name: \"stage\", value: 1});\nemit(\"entity.add\", #{name: \"Parcel\", position: [nx, 0.0, nz], components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\nemit(\"entity.set\", #{id: \"Marker\", position: [nx, 0.0, nz]});\nemit(\"message.show\", #{text: #{key: \"courier.lost_one\"}, seconds: 6});\n"
+    },
+    {
+      "id": "on-caught",
+      "when": {
+        "event": "var",
+        "name": "caught_go"
+      },
+      "source": "if variable(\"result\") != 0 { return; }\nlet lives = variable(\"lives\") - 1.0;\nemit(\"var.set\", #{name: \"lives\", value: lives});\nemit(\"var.set\", #{name: \"caught_flash\", value: 2.5});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 90, event: \"caught\"});\nif variable(\"stage\") == 2 {\n    let p = position(\"Player\");\n    emit(\"entity.add\", #{name: \"Parcel\", position: p, components: [\n    #{type: \"shape\", kind: \"box\", size: [0.6, 0.5, 0.6], color: [0.78, 0.52, 0.2], solid: false},\n    #{type: \"interactable\", reach_m: 2.0, prompt: \"Pick up the parcel\"}]});\n    emit(\"entity.set\", #{id: \"Marker\", position: p});\n    emit(\"var.set\", #{name: \"stage\", value: 1});\n}\nemit(\"entity.set\", #{id: \"Player\", position: [-27.0, 0.0, -13.1]});\nif lives <= 0.0 {\n    emit(\"var.set\", #{name: \"result\", value: 2});\n    emit(\"var.set\", #{name: \"stage\", value: 0});\n    emit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\n    emit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\n    emit(\"entity.remove\", #{id: \"Marker\"});\n    emit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 60, event: \"courier.lose\"});\n    emit(\"message.show\", #{text: #{key: \"courier.caught_three\"}, seconds: 60});\n    return;\n}\nemit(\"message.show\", #{text: #{key: \"courier.caught\"}, seconds: 6});\n"
+    },
+    {
+      "id": "on-time-up",
+      "when": {
+        "event": "var",
+        "name": "time_up_go"
+      },
+      "source": "if variable(\"result\") != 0 { return; }\nemit(\"var.set\", #{name: \"result\", value: 3});\nemit(\"var.set\", #{name: \"stage\", value: 0});\nemit(\"objective.set\", #{id: \"shift\", status: \"failed\"});\nemit(\"objective.set\", #{id: \"parcels\", status: \"failed\"});\nemit(\"entity.remove\", #{id: \"Marker\"});\nemit(\"sound.emit\", #{entity: \"Player\", height_m: 1.2, level_db: 60, event: \"courier.lose\"});\nemit(\"message.show\", #{text: #{key: \"courier.time_up\"}, seconds: 60});\n"
+    }
+  ],
+  "sound": {},
+  "audio": {
+    "buses": [
+      {
+        "name": "ambience",
+        "parent": "music",
+        "volume_db": -4.0
+      }
+    ]
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "gamecraft_pack": 1,
+  "id": "courier",
+  "name": "Courier",
+  "version": "0.1.0",
+  "worlds": [
+    "town"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/courier.json"
+    ],
+    "default": "courier"
+  },
+  "sounds": {
+    "step": "assets/audio/step-cobble.wav",
+    "events": {
+      "parcel.pick": {
+        "loudness_db": 50.0,
+        "layers": [
+          {
+            "name": "rustle",
+            "files": [
+              "assets/audio/parcel-pick.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              6,
+              12
+            ]
+          }
+        ]
+      },
+      "parcel.drop": {
+        "loudness_db": 56.0,
+        "layers": [
+          {
+            "name": "knock",
+            "files": [
+              "assets/audio/parcel-drop.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              10,
+              20
+            ]
+          }
+        ]
+      },
+      "parcel.lost": {
+        "loudness_db": 50.0,
+        "layers": [
+          {
+            "name": "sigh",
+            "files": [
+              "assets/audio/parcel-lost.wav"
+            ],
+            "distance_m": [
+              0,
+              0,
+              6,
+              12
+            ]
+          }
+        ]
+      },
+      "caught": {
+        "loudness_db": 90.0,
+        "layers": [
+          {
+            "name": "whistle",
+            "files": [
+              "assets/audio/caught.wav"
+            ],
+            "bus": "ui",
+            "distance_m": [
+              0,
+              0,
+              160,
+              300
+            ]
+          }
+        ]
+      },
+      "courier.win": {
+        "loudness_db": 70.0,
+        "layers": [
+          {
+            "name": "chime",
+            "files": [
+              "assets/audio/win.wav"
+            ],
+            "bus": "ui",
+            "distance_m": [
+              0,
+              0,
+              60,
+              120
+            ]
+          }
+        ]
+      },
+      "courier.lose": {
+        "loudness_db": 60.0,
+        "layers": [
+          {
+            "name": "drone",
+            "files": [
+              "assets/audio/lose.wav"
+            ],
+            "bus": "ui",
+            "distance_m": [
+              0,
+              0,
+              60,
+              120
+            ]
+          }
+        ]
+      }
+    },
+    "ambience": [
+      {
+        "name": "town",
+        "files": [
+          "assets/audio/amb-town.wav"
+        ],
+        "volume_db": -12,
+        "bus": "ambience",
+        "fade_s": 2
+      }
+    ]
+  }
+}
