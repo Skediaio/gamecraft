@@ -477,8 +477,11 @@ example, a test of what it does, a test that bad parameters name the parameter a
   wakes.
 - `joint.add {a, b, type: fixed | revolute | prismatic | spherical | rope, anchors?, limits_deg?,
   motor?: {target, max_force}}`, `joint.set`, `joint.remove {id}`.
-- `vehicle.add {id, wheels: [{position, radius_m, suspension_m, drive, steer}]}` with
-  `steer` and `throttle` as fields of `sim.input` for the character that drives (rule 5).
+- `vehicle.add {entity, wheels: [{position, radius_m?, suspension_m?, stiffness?, damping?,
+  friction_slip?, drive?, steer?}], max_steer_deg?, engine_force_n?, brake_force_n?,
+  rolling_resistance?, drag?}`, `vehicle.set`, `vehicle.remove {entity}`, `vehicle.inspect
+  {entity}`; `throttle`, `steer` and `brake` as fields of `sim.input` given by the vehicle's own
+  id (rule 5). **As built (2026-12-05):** *Vehicles* below.
 - `query.shape_cast {from, to, shape}` and `query.contacts {id}` beside `query.raycast`, all
   reaching bodies at the pose of the tick; `sim.state` lists each body's pose, velocity and
   sleeping flag, and what touches it. **As built (2026-11-29):** `sim.start`, `sim.step` and
@@ -627,6 +630,87 @@ measures and carries. Angles in degrees at the commands, radians in the adapter.
   zero where the bodies then stand. A document-level reference pose (or writing the derived
   frames into the document at `sim.stop {keep}`) is a decision for the orchestrator.
 
+### Vehicles (2026-12-05)
+
+A vehicle is a component on an entity with a `body`, document data like the joint:
+`{"type": "vehicle", "wheels": [...]}`; the entity's shape or model is its chassis. A wheel is
+data: its `position` in the entity's own frame, `radius_m`, `suspension_m` (the spring's rest
+length), `stiffness` (newtons per kilogram of body per metre of compression), `damping` (per
+metre per second), `friction_slip`, `drive` and `steer`. The vehicle has `max_steer_deg`,
+`engine_force_n`, `brake_force_n`, `rolling_resistance` and `drag`. `vehicle.add`, `vehicle.set`
+and `vehicle.remove` edit the document (and the running world, from the next tick);
+`vehicle.inspect` reads what the last step left; `sim.state` lists the `vehicles`. Driving is
+input: `sim.input {entity, throttle, steer, brake}` names the vehicle itself.
+
+- **The controller.** The library's ray-cast vehicle controller, one per vehicle, made by the
+  adapter at the first take-over and again when the body or the component changes. A wheel is a
+  ray from its position along the entity's -y, of the rest length plus the radius; a wheel on
+  the ground pushes the body at the contact point with its spring (`stiffness x compression`,
+  per kilogram of the body: every vehicle sags `g / (wheels x stiffness)`) and its damper, as an
+  impulse each tick. The axle is the entity's +x, so a wheel rolls towards the facing (-z) and a
+  positive steer turns left, as a positive yaw. The rays leave the chassis's own collider out.
+  Each driven wheel gets `throttle x engine_force_n / driven`; each wheel's brake is a cap of
+  `brake x brake_force_n / wheels x dt` on the impulse it may give (the library's brake is an
+  impulse, the document's a force); the side friction stiffness is 1, the travel the rest length
+  each way, the most a spring may push 1e4 N per kilogram of body.
+- **The order of a tick.** After the library's step of the tick the controller is fed, reads its
+  rays and applies its impulses; they move the body in the next step. Vehicles step in id order,
+  f64, on no thread: the same bits natively and in wasm.
+- **The gravity kick.** The controller reads the chassis's velocity at the end of the step,
+  which carries the whole tick's gravity, while the body moved with the mean of the step (the
+  library adds gravity before each of its four substeps moves the body). The adapter hands the
+  controller, and the resistance below, that mean (the velocity less `(S - 1) / 2S` of the
+  tick's gravity, S the substeps) and takes it off again after. Without it a resting vehicle
+  sagged 12 % past the closed form (its damper saw gravity, not motion) and was pushed down by
+  its own rolling resistance; with it a resting vehicle sags by exactly `g / (wheels x
+  stiffness)`: 8.2 cm with the default 30 and four wheels.
+- **What the controller has not.** The rolling resistance (`rolling_resistance x m g` along the
+  facing, while a wheel is on the ground) and the drag (`drag x speed^2` against the motion),
+  as one impulse each tick at the centre of mass, never more than what stops that motion. The
+  steady speed is `sqrt((F - c m g) / drag)`: 9.78 m/s for 4000 N, 0.015, 1200 kg and 40.
+- **Awake.** A body on its springs is held up by an impulse every tick; asleep, the impulses
+  would pile up in its velocity until something woke it, and it would jump. A vehicle is kept
+  awake while a wheel touches anything or its input asks something.
+- **The hash.** A vehicle is text of the document and moves through its body's pose; its input is
+  hashed under a mark of its own, only while a vehicle has one, so a world without vehicles
+  hashes as before: every pinned hash stayed. The scene `vehicles-straight-turn-stop` of
+  `gamecraft-wasmcheck` (a car settling, driving straight, turning at half lock, its lock
+  narrowed with `vehicle.set` while it plays, braking to a standstill, its vehicle taken off)
+  is the oracle that vehicles give the same bits natively and in wasm.
+- **What is read back.** `vehicle.inspect` and `sim.state`: `speed_mps` along the facing
+  (negative in reverse), `yaw_rate_dps`, `sleeping`, `input`, and each wheel's `contact`, `on`
+  (the entity it stands on, null for the terrain), `point`, `normal`, `suspension_m` (the rest
+  length less the sag), `steer_deg`, `force_n`, `slip_mps` (sideways along the axle), `spin_deg`,
+  and the impulses of the last step along the rolling direction and along the axle.
+- **Closed forms, as tests.** The sag; the speed after a second (`v_inf tanh(drag v_inf t / m)`,
+  within 10 %) and the steady speed (within 5 %); `a = F / m` without resistance; the bicycle
+  radius `L / tan(steer)` at 5 m/s and 20 degrees (within 12 %); the braking distance `m v^2 /
+  (2 F)` within a tick's travel; a change while playing equal to the whole take-over, to the bit;
+  two runs equal.
+- **What the controller does to a car.** Its tyre is a spring along the axle, not a slip curve:
+  at full lock and speed the wheels' rolling direction is so far from the body's motion that
+  the side impulses stop the car within a second (a real car would turn over first: at 10 m/s
+  a half-track of 0.8 m and a centre of mass 0.57 m up give way above about 10 m/s^2). A car
+  held on its brakes creeps a few centimetres while the nose dive of the stop recovers: the
+  braked wheels pin their contact points, and the body pitching about its centre of mass drags
+  them. Give a lock and a speed that go together, as the scenario does (half of 45 degrees at
+  7 m/s).
+- **Validation.** The entity needs a `body`; 1 to 32 wheels; `radius_m` and `suspension_m` 0.01
+  to 50; `stiffness` above 0 to 2000; `damping` 0 to 100; `friction_slip` above 0.1 to 100;
+  `max_steer_deg` 0 to 90; the forces 0 to 1e8 N; `rolling_resistance` 0 to 1; `drag` 0 to
+  1e4. Each refused by name (a wheel's as `vehicle.wheels[i].field`) with the nearest valid
+  value; the adapter checks the same at its fence. The stiffness and the damping were capped
+  at 2000 and 100: above, the impulse scheme rings. A body lost takes its vehicle and its input
+  along; an entity that goes takes its vehicle along.
+- **Decision: the input by the vehicle's id.** `sim.input` names the vehicle itself. It is the
+  simplest that keeps driving data (rule 5) and needs no seat; a character given `throttle`,
+  `steer` or `brake`, or a vehicle given a character's field, is refused saying which is whose.
+  Seats, a sitting character and getting in and out are a later step (`roadmap.md`).
+- **Open.** The wheels are not drawn: no wheel meshes yet (`spin_deg` and `steer_deg` are
+  there for a pack that draws them). No handbrake turns (no slip curve). Two vehicles on one
+  another's wheels are untested (the rays see the other chassis, a dynamic body, and the
+  library resolves against it). A vehicle on a character's capsule pushes it as a body does.
+
 ### Never crash
 
 The library is not written under the golden rules: lookups by handle panic on a stale handle,
@@ -710,8 +794,11 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
 6. **Queries.** `query.shape_cast` and `query.contacts`; `query.raycast` reaches bodies.
 7. **Joints.** The `joint` component and its commands; a door that stops at its limit, a
    pendulum with the period of its length, a drawer that slides.
-8. **Vehicles.** The `vehicle` component, `steer` and `throttle` in `sim.input`; a straight
-   line at a known speed, a turn of a computed radius, a stop.
+8. **Vehicles: done 2026-12-05.** The `vehicle` component with its wheels as data and its
+   commands, `throttle`, `steer` and `brake` in `sim.input` by the vehicle's id; a straight
+   line at the closed-form speed, a turn of the bicycle radius, a stop within the predicted
+   distance, the sag of its springs, all as tests; the `vehicles-straight-turn-stop` scenario
+   hashes a drive, a turn, a narrowing and a removal natively and in wasm (*Vehicles*).
 9. **Performance and limits.** Count the work of a tick (awake bodies, contact pairs, the
    step's time next to the rest) as `Sim::solid_tests` counts pushes; set the budget from the
    table (for a start: 1,000 awake boxes at 60 ticks a second headlessly on the build server,

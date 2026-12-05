@@ -8,6 +8,41 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: A vehicle is driven by its own id, its resistance is data, and the springs see the velocity the body moved with
+
+Roadmap M4 step 8 (`design/physics.md`, *Vehicles*): the `vehicle` component, the library's
+ray-cast controller behind the physics adapter, and `vehicle.add`, `vehicle.set`,
+`vehicle.remove` and `vehicle.inspect`. Decisions:
+
+- **The input names the vehicle, not a seat.** `sim.input {entity, throttle, steer, brake}` is
+  given for the entity with the `vehicle` component, by its own id, and holds until replaced as
+  a character's does (rule 5: anything can be driven by data). Chosen over a sitting character
+  because it is the simplest that drives at all: no seat, no getting in and out, no second
+  record to hash. Those are a later step when a pack needs them. A character given one of the
+  three, or a vehicle given a character's field, is refused saying which is whose.
+- **The library's controller, stepped after the library's step.** One ray-cast vehicle
+  controller per vehicle, made at the first take-over and again when the body or the component
+  changes; its impulses of a tick move the body in the next. The controller has no rolling
+  resistance and no drag, so the component carries them as data (`rolling_resistance` as a
+  share of the weight, `drag` in newtons per (m/s)^2) and the adapter applies them: the steady
+  speed is a closed form a test can check. The brake of the document is a force; the library's
+  is an impulse cap, so the adapter gives each wheel `F dt / wheels`.
+- **The damper sees the mean velocity of the step.** The controller reads the chassis's velocity
+  at the end of the step, which carries the whole tick's gravity while the body moved with the
+  mean of the step. Handed that mean (the velocity less `(S - 1) / 2S` of the tick's gravity),
+  the springs sag by exactly `g / (wheels x stiffness)` and a resting vehicle is not pushed
+  down by its own rolling resistance. Without it the sag was 12 % past the closed form and the
+  resistance acted on gravity.
+- **The stiffness and the damping are per kilogram of body**, as the library multiplies them by
+  the chassis's mass, so one default spring fits every vehicle; capped at 2000 and 100 because
+  the impulse scheme rings above.
+- **The wheels are not drawn yet.** `vehicle.inspect` gives each wheel's `steer_deg` and
+  `spin_deg` for a pack that draws them; the engine draws the chassis alone. No slip curve, so
+  no handbrake turn: the tyre is a spring along the axle, as in the library.
+- **A world without vehicles hashes as before.** The inputs are hashed under a mark of their
+  own, only while a vehicle has one; every pinned hash stayed, and
+  `vehicles-straight-turn-stop` is the wasmcheck oracle for the vehicle itself.
+
 ### 2026-12-05: Treatment is an item's data; an application takes time, needs a still treater within reach, and is interrupted
 
 Roadmap M5, *Healing and treatment* (`design/ballistics.md`, *Treatment and healing*). The
