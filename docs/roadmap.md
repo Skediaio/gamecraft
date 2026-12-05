@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground (2026-12-05) | the rest of step 8 (seats, a vehicle's camera, AI orders, a slope, the glTF conventions, wheels drawn), the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground (2026-12-05) | the rest of step 8 (seats, a vehicle's camera, AI orders, a slope, the glTF conventions, wheels drawn), vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming (2026-12-05) built | doors |
@@ -101,6 +101,13 @@ found these gaps, now part of the milestones named:
   as a static folder, the AppImage of the game or a zip with `gamecraft.exe`. Open under M11:
   the Windows target on a build machine with its linker (the pool has none), and an export of
   every example in the release workflow.
+- **Vehicle dynamics** (M4, the developer, 2026-12-05): vehicles that drive like real ones,
+  with the body still rigid. Our own wheel model at a faster substep inside the tick, so springs
+  and dampers take real numbers (bump and rebound, bump stops, anti-roll bars); tyres that hold
+  air, deflect under a landing and strike the rim when soft; tyre forces from slip ratio and slip
+  angle with grip per surface; an engine, a clutch, gears, differentials that lock and four-wheel
+  drive; soft ground in which a wheel sinks, leaves ruts and gets stuck. Five steps, the last an
+  example game: `design/vehicle-dynamics.md`. Bodies that deform are a later question there.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
