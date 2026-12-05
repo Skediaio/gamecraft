@@ -2,8 +2,13 @@
 //! checks of the component and of the entity that carries it (it needs a body); and an
 //! entity that is not a body cannot be a vehicle.
 
-use crate::limits::{VEHICLE_WHEELS_MAX, WHEEL_RADIUS_DEFAULT_M};
-use crate::{Body, Component, EntityDraft, EntityId, Shape, Vehicle, Wheel, World};
+use crate::limits::{
+    MAX_TEXT_CHARS, SEAT_ROLE_MAX_CHARS, VEHICLE_SEATS_MAX, VEHICLE_WHEELS_MAX,
+    WHEEL_RADIUS_DEFAULT_M,
+};
+use crate::{
+    Body, Component, EntityDraft, EntityId, Seat, Shape, Vehicle, Wheel, World, WorldCamera,
+};
 
 fn shape() -> Component {
     Component::Shape(Shape::default())
@@ -82,6 +87,7 @@ fn a_vehicle_is_read_and_written_like_every_component() {
             },
             Wheel::at([0.8, 0.0, 1.2]),
         ],
+        ..Vehicle::default()
     });
     let text = r#"{"type":"vehicle","wheels":[{"position":[-0.8,0.0,-1.2],"radius_m":0.4,"suspension_m":0.25,"stiffness":40.0,"damping":4.0,"friction_slip":8.0,"drive":true,"steer":true},{"position":[0.8,0.0,1.2]}],"max_steer_deg":35.0,"engine_force_n":6000.0,"brake_force_n":9000.0,"rolling_resistance":0.0,"drag":40.0}"#;
     assert_eq!(serde_json::to_string(&component).unwrap(), text);
@@ -115,6 +121,8 @@ fn a_vehicle_is_read_and_written_like_every_component() {
 
 /// A change of one wheel.
 type WheelChange = fn(&mut Wheel);
+/// A change of one seat.
+type SeatChange = fn(&mut Seat);
 /// A change of the vehicle's own numbers.
 type VehicleChange = fn(&mut Vehicle);
 
@@ -246,4 +254,190 @@ fn unknown_fields_and_wrong_types_are_refused() {
     let document = r#"{"gamecraft":1,"name":"w","seed":1,"next_entity_id":2,"entities":[{"id":1,"name":"Car","position":[0,0.66,0],"components":[{"type":"shape","kind":"box","size":[1.8,0.6,4]},{"type":"body","mass_kg":1200},{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3],"radius_m":0}]}]}]}"#;
     let e = World::from_json(document).unwrap_err().to_string();
     assert!(e.contains("vehicle.wheels[0].radius_m"), "{e}");
+}
+
+/// A car with two seats: a driver's before on the left, a passenger's behind it, each left
+/// beside its place.
+fn seated_car() -> Vehicle {
+    let mut vehicle = car();
+    vehicle.seats = vec![
+        Seat {
+            role: "driver".into(),
+            ..Seat::at("driver", [-0.4, 0.1, -0.5], [-1.5, 0.0, -0.5])
+        },
+        Seat::at("passenger", [0.4, 0.1, 0.8], [1.5, 0.0, 0.8]),
+    ];
+    vehicle
+}
+
+#[test]
+fn seats_are_read_and_written_like_the_rest_of_the_component() {
+    let json = serde_json::to_string(&Component::Vehicle(seated_car())).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"vehicle","wheels":[{"position":[-0.8,0.0,-1.3],"steer":true},{"position":[0.8,0.0,-1.3],"steer":true},{"position":[-0.8,0.0,1.3],"drive":true},{"position":[0.8,0.0,1.3],"drive":true}],"seats":[{"id":"driver","role":"driver","position":[-0.4,0.1,-0.5],"exit":[-1.5,0.0,-0.5]},{"id":"passenger","position":[0.4,0.1,0.8],"exit":[1.5,0.0,0.8]}]}"#
+    );
+    // A vehicle without seats writes no `seats`, no reach and no prompt: a world that never
+    // had one keeps its text.
+    let plain = serde_json::to_string(&Component::Vehicle(car())).unwrap();
+    assert!(
+        !plain.contains("seats") && !plain.contains("enter_"),
+        "{plain}"
+    );
+    // A seat with everything, and its camera: a fixed one, looking forward from above the
+    // roof; the yaw and the reach are written when they are not the default.
+    let mut vehicle = seated_car();
+    vehicle.enter_reach_m = 2.5;
+    vehicle.enter_prompt = "Board".into();
+    vehicle.seats[1].yaw_deg = 180.0;
+    vehicle.seats[1].camera = Some(WorldCamera {
+        mode: crate::CameraMode::Fixed,
+        position: Some([0.0, 2.0, 3.0]),
+        look_at: Some([0.0, 0.5, -8.0]),
+        fov_deg: Some(80.0),
+        ..WorldCamera::default()
+    });
+    let text = serde_json::to_string(&Component::Vehicle(vehicle.clone())).unwrap();
+    assert_eq!(
+        text,
+        r#"{"type":"vehicle","wheels":[{"position":[-0.8,0.0,-1.3],"steer":true},{"position":[0.8,0.0,-1.3],"steer":true},{"position":[-0.8,0.0,1.3],"drive":true},{"position":[0.8,0.0,1.3],"drive":true}],"seats":[{"id":"driver","role":"driver","position":[-0.4,0.1,-0.5],"exit":[-1.5,0.0,-0.5]},{"id":"passenger","position":[0.4,0.1,0.8],"exit":[1.5,0.0,0.8],"yaw_deg":180.0,"camera":{"mode":"fixed","fov_deg":80.0,"position":[0.0,2.0,3.0],"look_at":[0.0,0.5,-8.0]}}],"enter_reach_m":2.5,"enter_prompt":"Board"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Component>(&text).unwrap(),
+        Component::Vehicle(vehicle)
+    );
+    // The same seat read from a file with the camera's fields in another order.
+    let read = serde_json::from_str::<Component>(
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":"gunner","camera":{"look_at":[0,1,-6],"position":[0,1.5,0],"mode":"fixed"}}]}"#,
+    )
+    .unwrap();
+    let Component::Vehicle(read) = read else {
+        panic!("a vehicle");
+    };
+    let seat = read.seat("gunner").map(|(_, seat)| seat).unwrap();
+    assert_eq!(seat.role, "passenger");
+    assert_eq!(
+        seat.camera.as_ref().map(|c| c.position()),
+        Some([0.0, 1.5, 0.0])
+    );
+    assert!(!seat.is_driver());
+    assert!(seated_car().seats[0].is_driver());
+}
+
+#[test]
+fn seats_are_checked_by_name_with_the_nearest_valid_value() {
+    let (w, car_id, _) = world_with_car();
+    // A seat without an id, one named twice, too many seats.
+    let e = refused(&w, car_id, |v| {
+        v.seats = vec![Seat::at("", [0.0; 3], [1.0, 0.0, 0.0])];
+    });
+    assert!(
+        e.contains("vehicle.seats[0].id") && e.contains("lowercase"),
+        "{e}"
+    );
+    let e = refused(&w, car_id, |v| {
+        v.seats = vec![
+            Seat::at("driver", [0.0; 3], [1.0, 0.0, 0.0]),
+            Seat::at("driver", [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]),
+        ];
+    });
+    assert!(
+        e.contains("vehicle.seats[1].id") && e.contains("seats[0]"),
+        "{e}"
+    );
+    let e = refused(&w, car_id, |v| {
+        v.seats = (0..VEHICLE_SEATS_MAX + 1)
+            .map(|n| Seat::at(&format!("seat_{n}"), [0.0; 3], [1.0, 0.0, 0.0]))
+            .collect();
+    });
+    assert!(
+        e.contains("vehicle.seats") && e.contains(&format!("{VEHICLE_SEATS_MAX} seats")),
+        "{e}"
+    );
+    // Each field of a seat.
+    let changes: [(SeatChange, &str, &str); 7] = [
+        (|s| s.role = "  ".into(), "vehicle.seats[1].role", "driver"),
+        (
+            |s| s.role = "x".repeat(SEAT_ROLE_MAX_CHARS + 1),
+            "vehicle.seats[1].role",
+            "32",
+        ),
+        (
+            |s| s.position[2] = f64::NAN,
+            "vehicle.seats[1].position[2]",
+            "finite",
+        ),
+        (|s| s.exit[0] = 1e7, "vehicle.seats[1].exit[0]", "1000000"),
+        (|s| s.yaw_deg = 181.0, "vehicle.seats[1].yaw_deg", "180"),
+        (
+            |s| {
+                s.camera = Some(WorldCamera {
+                    mode: crate::CameraMode::Follow,
+                    ..WorldCamera::default()
+                })
+            },
+            "vehicle.seats[1].camera.mode",
+            "fixed",
+        ),
+        (
+            |s| {
+                s.camera = Some(WorldCamera {
+                    mode: crate::CameraMode::Fixed,
+                    fov_deg: Some(200.0),
+                    ..WorldCamera::default()
+                })
+            },
+            "vehicle.seats[1].camera.fov_deg",
+            "150",
+        ),
+    ];
+    for (change, field, needle) in changes {
+        let e = refused(&w, car_id, |v| {
+            v.seats = seated_car().seats;
+            change(&mut v.seats[1]);
+        });
+        assert!(e.contains(field) && e.contains(needle), "{field}: {e}");
+    }
+    // The reach and the prompt.
+    let e = refused(&w, car_id, |v| v.enter_reach_m = 0.0);
+    assert!(
+        e.contains("vehicle.enter_reach_m") && e.contains("at least 0.5"),
+        "{e}"
+    );
+    let e = refused(&w, car_id, |v| v.enter_reach_m = 101.0);
+    assert!(
+        e.contains("vehicle.enter_reach_m") && e.contains("100"),
+        "{e}"
+    );
+    let e = refused(&w, car_id, |v| {
+        v.enter_prompt = "p".repeat(MAX_TEXT_CHARS + 1)
+    });
+    assert!(e.contains("vehicle.enter_prompt"), "{e}");
+    // A vehicle with seats and none of the rest is well-formed.
+    let (mut w, _, _) = world_with_car();
+    w.entity_mut(car_id)
+        .unwrap()
+        .set_component(Component::Vehicle(seated_car()));
+    w.validate().unwrap();
+    assert_eq!(VEHICLE_SEATS_MAX, 16);
+}
+
+#[test]
+fn a_seat_with_an_unknown_field_or_a_wrong_type_is_refused() {
+    for bad in [
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":"driver","position":[0,0,0],"exit":[1,0,0],"seet":1}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":"driver","position":[0,0],"exit":[1,0,0]}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":3,"position":[0,0,0],"exit":[1,0,0]}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":"driver","position":[0,0,0],"exit":[1,0,0],"camera":{"mode":"fixed","lens":2}}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"enter_reach":"far"}"#,
+    ] {
+        let e = serde_json::from_str::<Component>(bad).unwrap_err();
+        assert!(
+            e.to_string().contains("unknown")
+                || e.to_string().contains("invalid type")
+                || e.to_string().contains("invalid length")
+                || e.to_string().contains("camera"),
+            "{bad}: {e}"
+        );
+    }
 }
