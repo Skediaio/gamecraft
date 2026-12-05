@@ -1,13 +1,17 @@
 [
   ["sim.start", {}],
-  ["sim.input", {"entity": "Shooter", "fire": true}],
+  ["hud.state", {"for": "Shooter", "profile": "sparse"}],
+  ["sim.input", {"entity": "Shooter", "fire": true, "pitch_deg": -45}],
   ["sim.step", {"ticks": 3, "hash": false}],
-  ["sim.input", {"entity": "Shooter", "fire": false}],
+  ["sim.input", {"entity": "Shooter", "fire": false, "pitch_deg": 0}],
   ["sim.step", {"ticks": 10, "hash": false}],
   ["hud.state", {"for": "Shooter", "profile": "sparse"}],
   ["hud.state", {"for": "Shooter", "profile": "assisted"}],
   ["view.render", {"width": 1280, "height": 720, "hud": "sparse", "follow": {"entity": "Shooter", "view": "first_person"}}],
   ["view.render", {"width": 1280, "height": 720, "hud": "assisted", "follow": {"entity": "Shooter", "view": "first_person"}}],
   ["view.render", {"width": 1280, "height": 720, "hud": "builtin", "follow": {"entity": "Shooter", "view": "first_person"}}],
-  ["view.render", {"width": 1280, "height": 720, "follow": {"entity": "Shooter", "view": "first_person"}}]
+  ["view.render", {"width": 1280, "height": 720, "follow": {"entity": "Shooter", "view": "first_person"}}],
+  ["message.show", {"text": "The far crates are targets.", "seconds": 4, "role": "warning"}],
+  ["hud.state", {"for": "Shooter", "profile": "sparse"}],
+  ["view.render", {"width": 1280, "height": 720, "hud": "assisted", "follow": {"entity": "Shooter", "view": "first_person"}}]
 ]

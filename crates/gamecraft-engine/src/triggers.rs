@@ -28,6 +28,7 @@ use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
 use crate::spec::Scope;
 use gamecraft_project::locale::Translate;
+use gamecraft_project::palette::Role;
 use gamecraft_sim::{Event, EventKind, Sim};
 use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
@@ -113,6 +114,9 @@ pub(crate) struct Message {
     pub(crate) by_key: Option<Keyed>,
     /// Who it is for; everyone when `None`.
     pub(crate) to: Option<Recipient>,
+    /// What it is for, which colours it on the HUD (`message.show`'s `role`); `None`: the HUD's
+    /// own colour.
+    pub(crate) role: Option<Role>,
     pub(crate) shown_at_s: f64,
     pub(crate) until_s: f64,
     /// Shown while the tick is below this.
@@ -142,10 +146,11 @@ impl Message {
         }
     }
 
-    /// `{text, key?, args?, to, recipients, shown_at_s, until_s}`: `to` is an id,
-    /// `"tag:<tag>"` or null (everyone); `recipients` the characters of `world` it reaches,
-    /// null for everyone. `characters` are the ids of the world's characters, in id order.
-    /// `text` is in the language `texts` gives.
+    /// `{text, key?, args?, to, role?, recipients, shown_at_s, until_s}`: `to` is an id,
+    /// `"tag:<tag>"` or null (everyone); `role` the role it was shown with, when it named one;
+    /// `recipients` the characters of `world` it reaches, null for everyone. `characters` are
+    /// the ids of the world's characters, in id order. `text` is in the language `texts`
+    /// gives.
     pub(crate) fn to_json(
         &self,
         world: &World,
@@ -173,6 +178,10 @@ impl Message {
             let args: Map<String, Value> = keyed.args.iter().cloned().collect();
             map.insert("key".into(), json!(keyed.key));
             map.insert("args".into(), Value::Object(args));
+        }
+        // The role, when the message named one: an answer without it stays as it was.
+        if let (Some(role), Value::Object(map)) = (self.role, &mut out) {
+            map.insert("role".into(), json!(role.name()));
         }
         out
     }

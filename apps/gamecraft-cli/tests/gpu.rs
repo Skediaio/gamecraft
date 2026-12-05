@@ -715,6 +715,120 @@ fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
     assert!(s.finish());
 }
 
+/// Whether the widget of `kind` bound to `bind` is drawn in a `hud.state` answer.
+fn drawn(state: &Value, kind: &str, bind: &str) -> bool {
+    state["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == kind && w["bind"] == bind)
+        .is_some_and(|w| w["drawn"] == json!(true))
+}
+
+#[test]
+fn view_render_draws_a_score_and_a_notice_from_scripts() {
+    let dir = Temp::new("hud-scripts");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-write-root",
+            &root,
+            "--automation-read-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    // The HUD demo pack: its scripts count the hits in a variable and show a notice at the
+    // start (`examples/hud-demo/README.md`).
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-demo");
+    copy_tree(&demo, &dir.path("hud-demo"));
+    s.ok("project.open", json!({"path": "hud-demo"}));
+    let state = |s: &mut Server| s.ok("hud.state", json!({"for": "Shooter", "profile": "sparse"}));
+    // Nothing played: the score is null (not drawn) and no notice shows.
+    let before = state(&mut s);
+    assert_eq!(before["notices"], json!([]), "{before}");
+    assert!(!drawn(&before, "text", "var.hits"), "{before}");
+    // The start shows the welcome notice in the objective colour; the shots that hit the crate
+    // (aimed down at it) are counted by the `count-hits` script.
+    s.ok("sim.start", json!({}));
+    let started = state(&mut s);
+    assert_eq!(
+        started["notices"][0]["text"],
+        json!("Search the supply crate ahead of you.")
+    );
+    assert_eq!(started["notices"][0]["role"], json!("objective"));
+    assert!(!drawn(&started, "text", "var.hits"), "{started}");
+    s.ok(
+        "sim.input",
+        json!({"entity": "Shooter", "fire": true, "pitch_deg": -45}),
+    );
+    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
+    s.ok(
+        "sim.input",
+        json!({"entity": "Shooter", "fire": false, "pitch_deg": 0}),
+    );
+    s.ok("sim.step", json!({"ticks": 10, "hash": false}));
+    let played = state(&mut s);
+    let score = played["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == "var.hits")
+        .unwrap_or_else(|| panic!("no score widget in {played}"));
+    assert!(score["value"].as_f64().unwrap() >= 1.0, "{score}");
+    assert_eq!(
+        score["text"],
+        json!(format!("HITS {}", score["value"].as_f64().unwrap() as u64))
+    );
+    assert!(drawn(&played, "text", "var.hits"), "{played}");
+    let notices = played["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == "notices")
+        .unwrap();
+    assert_eq!(notices["drawn"], json!(true), "{notices}");
+    assert_eq!(
+        notices["lines"][0]["text"],
+        json!("Search the supply crate ahead of you.")
+    );
+    let params = |hud: Option<&str>, file: &str| {
+        let mut p = json!({"width": 1280, "height": 720, "path": file,
+                           "follow": {"entity": "Shooter", "view": "first_person"}});
+        if let Some(hud) = hud {
+            p["hud"] = json!(hud);
+        }
+        p
+    };
+    let plain = s.reply("view.render", params(None, "plain.png"));
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    let with = s.reply("view.render", params(Some("sparse"), "with.png"));
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (plain, with) = (pic("plain.png"), pic("with.png"));
+    // The score at the top left and the notice at the top centre are drawn over the world.
+    assert!(
+        differing(&plain, &with, (20, 15, 220, 45)) > 50,
+        "the score"
+    );
+    assert!(
+        differing(&plain, &with, (300, 62, 980, 95)) > 200,
+        "the notice"
+    );
+    // The still, for a person to look at.
+    if let Some(out) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::copy(dir.path("with.png"), out.join("hud-scripts.png")).unwrap();
+    }
+    assert!(s.finish());
+}
+
 #[test]
 fn view_render_draws_the_inventory_screen_over_the_picture() {
     let dir = Temp::new("inventory-screen");

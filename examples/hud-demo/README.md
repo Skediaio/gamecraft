@@ -11,10 +11,24 @@ two far crates. The pack ships two HUD profiles (`docs/design/hud.md`), generic 
 | `assets/ui/hud/*.png` | The icons (CC0, with licence records), drawn by `tools/make_icons.py` (standard library only) |
 | `assets/models/crate.glb` | The crate of `../assets-demo` |
 
+The world has two scripts and a trigger, so the interface reads what they do
+(`docs/design/hud.md`, *Bindings* and *Notices*; `docs/design/scenarios.md`, *Scripts*):
+
+- `welcome` runs at the start and shows a notice, "Search the supply crate ahead of you.", for
+  six seconds in the objective colour (`message.show` with `role: "objective"`);
+- `count-hits` adds 1 to the variable `hits` each time a shot of the shooter hits something
+  (aim down at the crate to hit it: `sim.input {entity: "Shooter", pitch_deg: -45, fire: true}`);
+- the trigger `crate-searched` counts the searches of the crate in `searches` and tells whoever
+  searched it, as a warning, that the crate is empty.
+
+Both profiles show `hits` and `searches` (widgets bound to `var.hits` and `var.searches`: null,
+so not drawn, until a script sets them) and the notices (a `notices` widget, top centre).
+
 ```sh
 gamecraft-cli run examples/hud-demo --cmd hud.list
 gamecraft-cli run examples/hud-demo --cmd sim.start --cmd hud.state --params '{"profile": "assisted"}'
 gamecraft-cli render examples/hud-demo --out range.png --size 1280x720   # without a HUD
+gamecraft-cli run examples/hud-demo --cmd sim.start --cmd hud.state         # the welcome notice
 ```
 
 The `view.render` command draws a profile over a picture (`{"hud": "assisted", "follow":

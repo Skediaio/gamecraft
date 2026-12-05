@@ -6,6 +6,7 @@
     {"kind":"screen_effect","effect":"vignette","color":[0.745,0,0,1],"role":"health","bind":"damage.flash_s","curve":[[0,0],[0.4,0.588]],"when":{"bind":"health.down","op":"!=","value":true}},
     {"kind":"screen_effect","effect":"veil","color":[0.118,0.012,0.012,1],"role":"health","bind":"death.s","curve":[[0,0],[1.2,0.82]]},
     {"kind":"screen_effect","effect":"vignette","color":[0.549,0,0,1],"role":"health","bind":"death.s","curve":[[0,0],[1.2,0.667]]},
+    {"kind":"notices","anchor":"top","offset":[0,0.07],"size":0.026,"lines":4,"color":[0.94,0.88,0.86,1],"backing":[0,0,0,0.41]},
     {"kind":"text","anchor":"center","offset":[0,-0.07],"size":0.1,"color":[0.92,0.196,0.157,1],"role":"health","format":{"key":"hud.dead"},"when":{"bind":"health.down","op":"==","value":true}},
     {"kind":"text","anchor":"center","offset":[0,0.03],"size":0.033,"color":[0.94,0.88,0.86,1],"role":"health","format":{"key":"hud.killed_by"},"bind":"death.killer","when":{"bind":"health.down","op":"==","value":true}},
     {"kind":"text","anchor":"center","offset":[0,0.075],"size":0.033,"color":[0.94,0.88,0.86,1],"role":"health","format":{"key":"hud.metres_away"},"bind":"death.killer_m","when":{"bind":"health.down","op":"==","value":true}},

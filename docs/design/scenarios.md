@@ -48,10 +48,13 @@ name no theme (AGENTS.md rule 16):
     `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`, ...), and
     `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
     caused the event and the entity it was about.
-- **Messages**: `message.show {text, to?, seconds?}` puts a line on the players' screens and in
-  `sim.state`; it is how a scenario and a game master talk to players. A screen is one player's:
-  the window that follows a character shows only the messages addressed to it (to it, to a tag
-  it has, or to everyone), as `sim.state {for}` lists them.
+- **Messages**: `message.show {text, to?, seconds?, role?}` puts a line on the players' screens
+  (a notice of the HUD, `design/hud.md`, *Notices*) and in `sim.state`; it is how a scenario, a
+  script and a game master talk to players. `role` (`objective`, `warning`, `friend`, `foe`,
+  `health`) colours the line on the HUD. A screen is one player's: the window that follows a
+  character shows only the messages addressed to it (to it, to a tag it has, or to everyone), as
+  `sim.state {for}` and `hud.state {for}` list them. A message is presentation, kept by the
+  session while it plays: never in the world or the state hash.
 
 Because a trigger's actions are commands, there is one way to change a world: what a trigger
 can do, an agent can do, and the other way round (rules 1 and 6).
@@ -136,6 +139,14 @@ Scripts can use local variables, statements and loops. They read the event and t
 world through the same read-only functions as expressions. The `event` map has the same
 fields as the event in the command response. Locals last for one invocation.
 Use a world variable through `var.set` to carry state into the next invocation.
+
+**The interface reads what a script does.** A world variable is not only for the next
+invocation: a HUD widget may be bound to `var.<name>` (`design/hud.md`, *Bindings*) and shows
+the number, the boolean or the text the script left there, so a pack's script counts its game's
+score (`emit("var.set", #{name: "score", add: 1})`) and the HUD shows it, with no counter of its
+own. And a script talks to the players with `emit("message.show", #{text: "Level 2.", seconds:
+3, role: "objective"})`: a notice on their HUD, listed by `hud.state` for its duration, never in
+the state hash.
 
 ```json
 {"id": "pulse", "when": {"event": "tick", "period_ticks": 3},

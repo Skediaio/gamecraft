@@ -110,7 +110,9 @@ A widget's colour may name its **role** beside its raw colour (`"role": "foe"`):
 `warning`, `objective` or `health`. Under the default palette every colour is the pack's own;
 under another, the palette's colour for the role replaces it (with the pack's alpha), so a
 player who cannot tell red from green still tells friend from foe. The built-in profile names
-the roles of its widgets.
+the roles of its widgets. A notice shown with a `role` (`message.show`, `design/hud.md`,
+*Notices*) takes the palette's colour for the role under every palette, the default's too: a
+warning is orange whatever the profile's own words are.
 
 The palettes are chosen so that friend and foe, and warning and health, keep a contrast of at
 least 3:1 (WCAG's, on the sRGB colours) under the colour-blindness each is made for, simulated
