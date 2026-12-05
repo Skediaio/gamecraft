@@ -224,9 +224,10 @@ fn a_vehicle_without_a_body_is_refused_and_its_fields_are_checked_by_name() {
 
 #[test]
 fn unknown_fields_and_wrong_types_are_refused() {
+    // A vehicle given without wheels is well-formed (a document may add it and give the
+    // wheels after) and refused by the validation, above.
+    assert!(serde_json::from_str::<Component>(r#"{"type":"vehicle"}"#).is_ok());
     for bad in [
-        r#"{"type":"vehicle"}"#,
-        r#"{"type":"vehicle","wheels":[]}"#,
         r#"{"type":"vehicle","wheels":[{"radius_m":0.3}]}"#,
         r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3],"radiuss":0.3}]}"#,
         r#"{"type":"vehicle","wheels":[{"position":[0.8,"up",-1.3]}],"max_steer":30}"#,
@@ -242,7 +243,7 @@ fn unknown_fields_and_wrong_types_are_refused() {
         );
     }
     // A document that says so is refused with the sentence of the component.
-    let document = r#"{"gamecraft":1,"name":"w","seed":1,"next_entity_id":2,"entities":[{"id":1,"name":"Car","position":[0,0.66,0],"components":[{"type":"shape"},{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3],"radius_m":0}]}]}]}"#;
+    let document = r#"{"gamecraft":1,"name":"w","seed":1,"next_entity_id":2,"entities":[{"id":1,"name":"Car","position":[0,0.66,0],"components":[{"type":"shape","kind":"box","size":[1.8,0.6,4]},{"type":"body","mass_kg":1200},{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3],"radius_m":0}]}]}]}"#;
     let e = World::from_json(document).unwrap_err().to_string();
     assert!(e.contains("vehicle.wheels[0].radius_m"), "{e}");
 }
