@@ -63,6 +63,7 @@ binary_id(=gamecraft::offscreen) |
 binary_id(=gamecraft-cli::attachment_textures) |
 binary_id(=gamecraft-cli::debug_draw) |
 binary_id(=gamecraft-cli::gpu) |
+binary_id(=gamecraft-cli::geodata_picture) |
 binary_id(=gamecraft-cli::guide) |
 binary_id(=gamecraft-cli::reimport) |
 binary_id(=gamecraft-cli::sights) |
