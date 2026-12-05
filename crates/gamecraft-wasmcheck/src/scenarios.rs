@@ -53,8 +53,13 @@ const COURIER_END_S: u64 = 280;
 
 /// The Tumble example, as committed.
 const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraft");
-/// The playthrough that wins Tumble: three balls thrown at the stack.
+/// The playthrough that wins Tumble: three balls thrown at the stack by the agent's
+/// `body.impulse`.
 const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
+/// The playthrough that wins Tumble as a person plays it: two balls taken with `interact` and
+/// thrown with the primary action, `sim.input` only.
+const TUMBLE_PERSON_PLAYTHROUGH: &str =
+    include_str!("../../../examples/tumble/playthrough-person.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
 /// The Stackfall example, as committed.
@@ -300,6 +305,19 @@ pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
         hashes,
         TUMBLE_WORLD,
         TUMBLE_PLAYTHROUGH,
+        TUMBLE_END_S,
+        "clear",
+    )
+}
+
+/// Tumble won as a person plays it: a body carried in a character's hands (out of the
+/// collision groups, teleported to them after every step), charged and thrown; the state
+/// hash covers the held body, natively and as wasm alike.
+pub fn tumble_person(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        TUMBLE_WORLD,
+        TUMBLE_PERSON_PLAYTHROUGH,
         TUMBLE_END_S,
         "clear",
     )

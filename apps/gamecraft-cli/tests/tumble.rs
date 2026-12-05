@@ -1,7 +1,9 @@
 //! Tumble, the physics puzzle of `examples/tumble`, through the built binary: the level is
-//! what its `build.json` builds, its `playthrough.json` wins it with a pinned state hash that a
-//! second run repeats, three wasted balls lose it, and its HUD profile reads the game's
-//! variables through the pack.
+//! what its `build.json` builds, its `playthrough.json` (three `body.impulse` throws) wins it
+//! with a pinned state hash that a second run repeats, `playthrough-person.json` wins it as a
+//! person plays (`sim.input` only: `interact` takes a ball, the primary action charges and
+//! throws), three wasted balls lose it, and its HUD profile reads the game's variables, what
+//! the thrower holds and its aim arc through the pack.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -96,10 +98,14 @@ fn tumble_world_is_what_its_build_script_builds() {
 
 /// The state hash after the Tumble playthrough (three throws, the last at 11 s) and 30 s in
 /// all. A change means the simulation, the triggers or the world of the example changed.
-const TUMBLE_HASH: &str = "a02146b404e4b4e6";
+const TUMBLE_HASH: &str = "bd4d9db471420654";
 
 /// The state hash after three balls lobbed at the foot of the plinth and 30 s in all.
-const TUMBLE_LOST_HASH: &str = "266e16708cfcbce3";
+const TUMBLE_LOST_HASH: &str = "d80ddfc154e97718";
+
+/// The state hash after the person's playthrough (`playthrough-person.json`: two balls taken
+/// and thrown, the second clears the plinth) and 30 s in all.
+const TUMBLE_PERSON_HASH: &str = "24f3d7e1fc62b76e";
 
 #[test]
 fn tumble_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
@@ -109,6 +115,29 @@ fn tumble_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
     assert_eq!(first["trigger_errors"], json!([]));
     assert_eq!(first["problems"], json!([]));
     assert_eq!(first["hash"], TUMBLE_HASH, "golden hash changed");
+    let second = play(&script, "30");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+/// A person wins: the thrower takes each ball with `interact`, aims with `face` and
+/// `pitch_deg`, charges with the primary action and lets it go; the second throw clears the
+/// plinth, the third ball is never needed. `sim.input` and `sim.step` only.
+#[test]
+fn tumble_is_won_by_a_person_who_picks_the_balls_up_and_throws_them() {
+    let script = text(&game().join("playthrough-person.json"));
+    let lines: Vec<(String, Value)> =
+        serde_json::from_str(&std::fs::read_to_string(&script).unwrap()).unwrap();
+    assert!(
+        lines
+            .iter()
+            .all(|(c, _)| c == "sim.input" || c == "sim.step"),
+        "a person plays with input only: {lines:?}"
+    );
+    let first = play(&script, "30");
+    assert_eq!(status(&first, "clear"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]));
+    assert_eq!(first["problems"], json!([]));
+    assert_eq!(first["hash"], TUMBLE_PERSON_HASH, "golden hash changed");
     let second = play(&script, "30");
     assert_eq!(first["hash"], second["hash"]);
 }
@@ -166,7 +195,7 @@ fn widget(state: &Value, bind: &str) -> (Value, String) {
 }
 
 #[test]
-fn tumble_hud_shows_the_balls_and_the_crates_that_are_left() {
+fn tumble_hud_shows_the_counts_while_playing_and_what_the_thrower_holds() {
     let dir = Temp::new("tumble-hud");
     let root = dir.0.display().to_string();
     let mut s = Server::start(
@@ -181,7 +210,8 @@ fn tumble_hud_shows_the_balls_and_the_crates_that_are_left() {
     );
     copy_tree(&game(), &dir.path("tumble"));
     s.ok("project.open", json!({"path": "tumble"}));
-    // Before the first throw the profile reads the document's variables.
+    // The profile reads the document's variables; the start menu is open (`phase` is 0), so
+    // nothing of the game is drawn over it.
     let before = s.ok("hud.state", json!({"profile": "tumble"}));
     assert_eq!(
         widget(&before, "var.balls_left"),
@@ -198,38 +228,105 @@ fn tumble_hud_shows_the_balls_and_the_crates_that_are_left() {
         (json!(0.0), "Bodies off: 0".to_owned()),
         "{before}"
     );
-    // The playthrough, command by command.
-    s.ok("sim.start", json!({}));
-    let script: Value =
-        serde_json::from_str(&std::fs::read_to_string(game().join("playthrough.json")).unwrap())
-            .unwrap();
-    for step in script.as_array().unwrap() {
-        s.ok(step[0].as_str().unwrap(), step[1].clone());
-    }
-    s.ok("sim.step", json!({"seconds": 1}));
-    let after = s.ok("hud.state", json!({"profile": "tumble"}));
-    assert_eq!(
-        widget(&after, "var.balls_left"),
-        (json!(0.0), "Balls left: 0".to_owned()),
-        "{after}"
-    );
-    assert_eq!(
-        widget(&after, "var.crates_on"),
-        (json!(0.0), "Crates on the plinth: 0".to_owned()),
-        "{after}"
-    );
-    assert_eq!(
-        widget(&after, "var.off"),
-        (json!(13.0), "Bodies off: 13".to_owned()),
-        "{after}"
-    );
-    assert!(
-        after["widgets"]
+    let drawn = |state: &Value, bind: &str| {
+        state["widgets"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|w| w["drawn"] == true),
-        "{after}"
+            .find(|w| w["bind"] == bind)
+            .map(|w| w["drawn"].as_bool().unwrap())
+            .unwrap_or_else(|| panic!("no widget bound to {bind}: {state}"))
+    };
+    for bind in [
+        "var.balls_left",
+        "var.crates_on",
+        "var.off",
+        "held.body",
+        "throw.charge",
+    ] {
+        assert!(
+            !drawn(&before, bind),
+            "{bind} drawn over the start menu: {before}"
+        );
+    }
+    // Play: the counters show; what it holds shows while it holds a body.
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    let playing = s.ok("hud.state", json!({"profile": "tumble"}));
+    for bind in ["var.balls_left", "var.crates_on", "var.off"] {
+        assert!(drawn(&playing, bind), "{bind} not drawn in play: {playing}");
+    }
+    assert!(
+        !drawn(&playing, "held.body")
+            && !drawn(&playing, "throw.charge")
+            && !drawn(&playing, "throw.arc"),
+        "nothing held yet: {playing}"
     );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 60}));
+    // The ball straight ahead: the nearest one it reaches and faces.
+    let at = s.ok("entity.get", json!({"id": "Ball 2"}))["position"].clone();
+    s.ok(
+        "sim.input",
+        json!({"entity": "Thrower", "face": [at[0], at[2]]}),
+    );
+    s.ok("sim.step", json!({"ticks": 6}));
+    s.ok("sim.input", json!({"entity": "Thrower", "interact": true}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    s.ok("sim.input", json!({"entity": "Thrower", "interact": false}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    let held = s.ok("hud.state", json!({"profile": "tumble"}));
+    let (value, text) = widget(&held, "held.body");
+    assert_eq!(value, "Ball 2", "{held}");
+    assert_eq!(
+        text, "Holding Ball 2: hold the left mouse button to charge",
+        "{held}"
+    );
+    assert!(
+        drawn(&held, "held.body") && drawn(&held, "throw.arc"),
+        "{held}"
+    );
+    let arc = held["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == "throw.arc")
+        .unwrap();
+    let points = arc["points"].as_array().unwrap();
+    assert!(points.len() >= 3, "{arc}");
+    assert!(
+        (points[0][1].as_f64().unwrap() - 1.25).abs() < 1e-9,
+        "{points:?}"
+    );
+    assert_eq!(widget(&held, "throw.charge").0, 0.0, "{held}");
+    // The charge climbs with the primary action held, and the arc reaches further.
+    s.ok(
+        "sim.input",
+        json!({"entity": "Thrower", "face": [-0.6, 0.2], "pitch_deg": 10, "fire": true}),
+    );
+    s.ok("sim.step", json!({"ticks": 30}));
+    let charged = s.ok("hud.state", json!({"profile": "tumble"}));
+    assert!(
+        (widget(&charged, "throw.charge").0.as_f64().unwrap() - 0.5).abs() < 1e-9,
+        "{charged}"
+    );
+    let far = charged["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["bind"] == "throw.arc")
+        .unwrap()["points"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(
+        far > points.len(),
+        "{far} points half charged against {points:?}"
+    );
+    // Let go: the ball is gone from the hands and the widgets with it.
+    s.ok("sim.input", json!({"entity": "Thrower", "fire": false}));
+    s.ok("sim.step", json!({"ticks": 2}));
+    let thrown = s.ok("hud.state", json!({"profile": "tumble"}));
+    assert!(!drawn(&thrown, "held.body"), "{thrown}");
+    assert!(!drawn(&thrown, "throw.arc"), "{thrown}");
     assert!(s.finish());
 }
