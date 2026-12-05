@@ -54,6 +54,7 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     };
     world.view = strict.clone();
@@ -119,8 +120,7 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     assert!(
         e.contains("unknown field `thrird_person`")
             && e.contains(
-                "the keys are `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles` \
-                 and `fov_y_deg`"
+                "the keys are `start`, `third_person`, `crosshair`, `game_master`, `hud_profiles`, `fov_y_deg` and `camera`"
             ),
         "{e}"
     );
@@ -328,4 +328,60 @@ fn a_view_is_read_as_a_command_line_spells_it_and_named_in_a_sentence() {
     assert_eq!(ViewMode::ThirdPerson.to_string(), "third person");
     assert_eq!(ViewMode::FirstPerson.toggled(), ViewMode::ThirdPerson);
     assert_eq!(ViewMode::ThirdPerson.toggled(), ViewMode::FirstPerson);
+}
+
+#[test]
+fn a_world_camera_round_trips_with_only_the_written_fields() {
+    let camera = r#""view": {"camera": {"mode": "top_down", "projection": "orthographic", "height_m": 12.0, "target": "1"}}"#;
+    let world = World::from_json(&with_view(camera)).unwrap();
+    let written = world.to_json().unwrap();
+    let root: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        root["view"]["camera"],
+        serde_json::json!({"mode": "top_down", "projection": "orthographic", "height_m": 12.0, "target": "1"})
+    );
+    assert_eq!(World::from_json(&written).unwrap(), world);
+    let absent = World::from_json(&with_view(r#""view": {"camera": null}"#)).unwrap();
+    assert_eq!(absent.to_json().unwrap(), EXAMPLE_PRETTY);
+}
+
+#[test]
+fn a_world_camera_names_invalid_fields() {
+    for (camera, field) in [
+        (r#"{"mode": "free"}"#, "camera.mode"),
+        (r#"{"mode": "follow"}"#, "camera.target"),
+        (
+            r#"{"mode": "fixed", "position": [0,5,10], "look_at": [0,5,10]}"#,
+            "camera.look_at",
+        ),
+        (
+            r#"{"projection": "orthographic", "height_m": "wide"}"#,
+            "camera.height_m",
+        ),
+    ] {
+        let doc = with_view(&format!(r#""view": {{"camera": {camera}}}"#));
+        let error = World::from_json(&doc).unwrap_err().to_string();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn a_numeric_world_camera_target_does_not_fall_back_to_an_entity_name() {
+    use crate::{EntityDraft, EntityId, WorldCamera};
+    use serde_json::json;
+
+    let mut world = example_world();
+    let target = world
+        .add_entity(EntityDraft {
+            name: "1".into(),
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let by_id = WorldCamera::read(&json!({"mode": "follow", "target": 1})).unwrap();
+    let by_reference = WorldCamera::read(&json!({"mode": "follow", "target": "1"})).unwrap();
+    assert_eq!(by_id.resolve_target(&world).unwrap().id, EntityId(1));
+    assert_eq!(by_reference.resolve_target(&world).unwrap().id, EntityId(1));
+    world.remove_entity(EntityId(1)).unwrap();
+    assert!(by_id.resolve_target(&world).is_none());
+    assert_eq!(by_reference.resolve_target(&world).unwrap().id, target);
 }

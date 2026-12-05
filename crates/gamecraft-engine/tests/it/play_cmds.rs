@@ -380,6 +380,8 @@ fn every_world_command_acts_on_the_running_world() {
                 &serde_json::json!({"entity": "Crate", "kind": "fixed"}),
             )
             .unwrap();
+        } else if name == "camera.clear" {
+            s.run("camera.set", &json!({"mode": "fixed"})).unwrap();
         }
         let doc = s.document().clone();
         let running = s.live().unwrap().world().clone();

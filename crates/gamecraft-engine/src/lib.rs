@@ -45,6 +45,7 @@ mod ambience_cmds;
 mod attachment_cmds;
 mod audio_cmds;
 mod body_cmds;
+mod camera_cmds;
 mod catalog_cmds;
 mod clock_cmds;
 mod combat_cmds;

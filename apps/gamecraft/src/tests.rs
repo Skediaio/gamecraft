@@ -3514,6 +3514,7 @@ fn strict() -> View {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     }
 }
@@ -5383,6 +5384,126 @@ fn the_wheel_scrolls_the_list_of_the_pane_under_the_pointer_and_no_further_than_
     assert_eq!(acted["scroll"]["other"], json!(24), "{acted}");
     assert_eq!(acted["sent"], json!([]), "{acted}");
 }
+
+#[test]
+fn a_fixed_camera_draws_without_a_player() {
+    let mut game = Game::new(World::new("camera", 0));
+    let reply = game.control(
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "camera.set", "params": {"mode": "fixed", "position": [1, 8, 3], "look_at": [0, 0, 0]}}}"#,
+    ).unwrap();
+    assert!(reply.contains("\"ok\":true"), "{reply}");
+    let camera = game.camera(16.0 / 9.0);
+    assert_eq!(camera.position, [1.0, 8.0, 3.0]);
+    assert_eq!(camera.target, [0.0, 0.0, 0.0]);
+    assert_eq!(game.hidden_character(), None);
+}
+
+#[test]
+fn the_window_can_switch_player_rigs_and_keeps_fixed_cameras_in_place() {
+    let mut game = Game::new(patrol(View::default()));
+    let set_camera = |game: &mut Game, params: Value| {
+        let reply = game
+            .control(
+                &json!({
+                    "id": 1, "method": "engine.execute",
+                    "params": {"command": "camera.set", "params": params}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        frames(game, 1);
+    };
+    set_camera(&mut game, json!({"mode": "first_person"}));
+    assert!(game.first_person_view());
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    game.key(Key::ToggleView, false);
+    set_camera(
+        &mut game,
+        json!({
+            "mode": "fixed", "position": [1, 8, 3], "look_at": [0, 0, 0]
+        }),
+    );
+    game.key(Key::ToggleView, true);
+    let camera = game.camera(1.0);
+    assert_eq!(camera.position, [1.0, 8.0, 3.0]);
+    assert!(matches!(
+        game.follows(),
+        crate::game::Follows::Configured { .. }
+    ));
+}
+
+#[test]
+fn the_window_fov_override_applies_only_to_player_perspective_cameras() {
+    use gamecraft_world::WorldCamera;
+
+    let mut game = Game::new(patrol(View {
+        fov_y_deg: 90.0,
+        camera: Some(
+            WorldCamera::read(&json!({
+                "mode": "fixed", "fov_deg": 40
+            }))
+            .unwrap(),
+        ),
+        ..View::default()
+    }));
+    game.set_fov(Some(crate::args::parse_fov("100").unwrap()));
+    assert_eq!(game.camera(1.0).fov_y_deg, 40.0, "fixed keeps its FOV");
+
+    let set = |game: &mut Game, params: Value| {
+        game.session_mut().run("camera.set", &params).unwrap();
+    };
+    set(&mut game, json!({"mode": "third_person", "fov_deg": 45}));
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        100.0,
+        "the flag wins for a player rig"
+    );
+    game.set_fov(None);
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        45.0,
+        "the player rig has a FOV of its own"
+    );
+    set(&mut game, json!({"mode": "third_person"}));
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        90.0,
+        "the player rig inherits the world FOV"
+    );
+
+    game.set_fov(Some(100.0));
+    set(
+        &mut game,
+        json!({"mode": "third_person", "projection": "orthographic"}),
+    );
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        90.0,
+        "orthographic view keeps the world settings"
+    );
+}
+
+#[test]
+fn a_perspective_follow_camera_inherits_the_world_fov() {
+    use gamecraft_world::WorldCamera;
+
+    let mut game = Game::new(patrol(View {
+        fov_y_deg: 85.0,
+        camera: Some(
+            WorldCamera::read(&json!({
+                "mode": "follow", "target": "Scout"
+            }))
+            .unwrap(),
+        ),
+        ..View::default()
+    }));
+    game.set_fov(Some(100.0));
+    assert_eq!(game.camera(1.0).fov_y_deg, 85.0);
+}
+
+// ---- the pause menu (`game/pause.rs`) ---------------------------------------------------------------
 
 // ---- a menu over the window (`game/menu.rs`) ---------------------------------------------------------------
 
