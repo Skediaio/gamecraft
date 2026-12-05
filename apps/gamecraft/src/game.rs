@@ -1381,23 +1381,33 @@ impl Game {
     /// (`music.state`), which the window follows with its voices
     /// (`design/sound.md`, *Music and the mixer*). Nothing of it is in any state hash.
     pub fn mix_from_session(&mut self) {
-        let session = self.host.session();
-        let buses = session.buses();
-        let music = session.music();
-        let player: Vec<(String, f32)> = buses
-            .get("buses")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|bus| {
-                        let name = bus.get("name")?.as_str()?;
-                        Some((name.to_owned(), session.player_volume(name) as f32))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Where the listener is, and in what environment (the window's zones, on their grid:
+        // a frame never walks the world's entities), come first: they ask the session, which
+        // is borrowed after.
+        let at = self.listener().map(|l| l.position);
+        let environment = at.map(|p| self.zones().environment_at(p).to_owned());
+        let (buses, music, player): (Value, Value, Vec<(String, f32)>) = {
+            let session = self.host.session();
+            let player = session
+                .buses()
+                .get("buses")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|bus| {
+                            let name = bus.get("name")?.as_str()?;
+                            Some((name.to_owned(), session.player_volume(name) as f32))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (session.buses(), session.music(), player)
+        };
+        let ambience = self.host.session_mut().ambience(at, environment.as_deref());
         self.audio.set_buses(&buses);
-        self.audio.music_follow(&music, session.current_world());
+        self.audio
+            .music_follow(&music, self.host.session().current_world());
+        self.audio.ambience_follow(&ambience);
         for (bus, volume) in player {
             self.audio.set_player_volume(&bus, volume);
         }
@@ -2240,6 +2250,9 @@ impl Game {
         for problem in self.audio.take_problems() {
             self.told.push(problem);
         }
+        // The pack's ambience layers are the session's to report from now on.
+        let layers: Vec<gamecraft_project::AmbienceLayer> = self.audio.bank().ambience().to_vec();
+        self.host.session_mut().set_ambience(layers);
         self.audio_from_world();
     }
 
@@ -2446,6 +2459,7 @@ impl Game {
                 source_environment,
                 shooter,
                 material,
+                surface: None,
                 event: Some(event.clone()),
                 own_shot: None,
             });
@@ -2471,6 +2485,7 @@ impl Game {
                 source_environment: Some(here),
                 shooter: Some(shooter),
                 material: None,
+                surface: None,
                 event: None,
                 own_shot: Some(OwnShot {
                     point: shot.point,

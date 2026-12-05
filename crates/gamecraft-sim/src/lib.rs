@@ -367,6 +367,9 @@ const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 /// Marks how far each character has gone since its last step in the state hash (a world with
 /// `sound` settings only).
 const HASH_MARK_SOUND: u64 = 0x50A1_5D5E_90A7_5E17;
+/// Marks the flybys rounds raised for characters in the state hash (a world with `sound`
+/// settings, where a round passed near a character, only).
+const HASH_MARK_FLYBY: u64 = 0xF1B7_6B07_F1B7_6B07;
 /// Marks the vaults in progress in the state hash.
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
 /// The ladders being climbed: written only while somebody climbs.
@@ -1033,9 +1036,10 @@ pub struct Sim {
     /// How far each character on the ground has gone since its last step, metres, in a world
     /// with `sound` settings ([`sound`]); empty otherwise.
     strides: BTreeMap<EntityId, f64>,
-    /// The sounds of the last [`sound::AUDIBLE_TICKS`] ([`Sim::audible`]), in the order they
-    /// started. Not in the state hash: they follow from what was started, which a journal
-    /// replays.
+    /// The sounds [`Sim::audible`] lists, in the order they started: each until it has reached
+    /// every ear that could hear it and a second passed ([`sound::audible_until`]), at most
+    /// [`sound::MAX_AUDIBLE_SOUNDS`] of them. Not in the state hash: they follow from what was
+    /// started, which a journal replays.
     recent: Vec<SoundSource>,
     /// Sounds started since the last tick began: the cap of [`sound::MAX_SOURCES_PER_TICK`].
     started: usize,
@@ -1049,9 +1053,16 @@ pub struct Sim {
     /// Where the host listens, an ear without a body ([`Sim::listen`]): it hears as a character
     /// does, in `heard` events without a `who`. Not in the state hash: it is nobody's.
     ear: Option<[f64; 3]>,
-    /// The stretches of flight of the tick being stepped, whose cracks are heard once the
-    /// tick ended ([`Sim::hear_cracks`]): filled by [`Sim::fly`], emptied every tick.
-    cracks: Vec<CrackStretch>,
+    /// The stretches of flight of the tick being stepped, whose cracks and flybys are heard
+    /// once the tick ended ([`Sim::hear_passes`]): filled by [`Sim::fly`], emptied every tick.
+    cracks: Vec<FlightStretch>,
+    /// The flybys raised, by round, with the characters that heard each: once per round and
+    /// listener. Part of the state hash only while any is there, so a world where no round
+    /// passed near a character hashes as it did; emptied as its rounds are gone.
+    flybys: BTreeMap<u64, BTreeSet<EntityId>>,
+    /// The rounds whose flyby the host's ear heard: once per round. Not in the state hash:
+    /// the ear is nobody's ([`Sim::listen`]).
+    ear_flybys: BTreeSet<u64>,
     /// Sounds left out because more than [`sound::MAX_SOURCES_PER_TICK`] started in a tick.
     sounds_dropped: u64,
     /// The shooters a shot reveals ([`perception::REVEAL_S`]), each until the first tick it no
@@ -1113,12 +1124,14 @@ pub struct Sim {
     problems_dropped: u64,
 }
 
-/// The stretch of a round's flight during one tick, for the crack it may give
-/// ([`Sim::hear_cracks`]).
+/// The stretch of a round's flight during one tick, for the crack and the flyby it may give
+/// ([`Sim::hear_passes`]).
 #[derive(Clone, Copy, Debug)]
-struct CrackStretch {
+struct FlightStretch {
     /// Who fired it.
     shooter: EntityId,
+    /// The round's number ([`crate::Projectile::id`]): its flyby is raised once per listener.
+    round: u64,
     /// Where it was at the start of the tick, and where it came: where it hit, else where it
     /// was at the end of the tick.
     from: [f64; 3],
@@ -1137,7 +1150,7 @@ struct CrackStretch {
 /// it (`None`: the host's ear), whose own entity is not a solid in the way.
 fn crack_event(
     field: &combat::Field<'_>,
-    stretch: &CrackStretch,
+    stretch: &FlightStretch,
     at: [f64; 3],
     who: Option<EntityId>,
     calibre_mm: f64,
@@ -1172,6 +1185,57 @@ fn crack_event(
             distance_band: None,
             miss_m: Some(crack.miss_m),
             round: None,
+            speed_mps: None,
+            surface: None,
+        },
+    ))
+}
+
+/// The `heard` event of the flyby of the round of `stretch` at the ear `at`, with when it
+/// reaches it, when the round passed within the world's `flyby_m` of the ear in this stretch
+/// and its level there is above the threshold ([`sound::flyby_on_segment`]); `None` otherwise.
+/// `who` is the character that hears it (`None`: the host's ear), whose own entity is not a
+/// solid in the way.
+fn flyby_event(
+    field: &combat::Field<'_>,
+    stretch: &FlightStretch,
+    at: [f64; 3],
+    who: Option<EntityId>,
+    calibre_mm: f64,
+    sound: &gamecraft_world::Sound,
+) -> Option<(Arrival, EventKind)> {
+    let flyby = sound::flyby_on_segment(
+        at,
+        stretch.from,
+        stretch.to,
+        stretch.t_from_s,
+        stretch.t_from_s + DT,
+        sound.flyby_m,
+    )?;
+    let (level_db, _) = sound::flyby_at_ear(field, &flyby, calibre_mm, sound, at, |other| {
+        Some(other) == who
+    });
+    if level_db <= sound.threshold_db {
+        return None;
+    }
+    let arrival = Arrival::at_time(flyby.at_s)?;
+    Some((
+        arrival,
+        EventKind::Heard {
+            who,
+            target: stretch.shooter,
+            point: flyby.point,
+            kind: Some(SoundKind::Flyby),
+            level_db: Some(level_db),
+            arrive_tick: Some(arrival.tick),
+            arrive_offset_s: Some(arrival.offset_s),
+            distance_m: Some(flyby.miss_m),
+            direction_deg: yaw_of(flyby.point[0] - at[0], flyby.point[2] - at[2]),
+            distance_band: None,
+            miss_m: Some(flyby.miss_m),
+            round: None,
+            speed_mps: Some(flyby.speed_mps),
+            surface: None,
         },
     ))
 }
@@ -1268,6 +1332,8 @@ impl Sim {
             pending_count: 0,
             ear: None,
             cracks: Vec::new(),
+            flybys: BTreeMap::new(),
+            ear_flybys: BTreeSet::new(),
             sounds_dropped: 0,
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
@@ -2726,10 +2792,28 @@ impl Sim {
     /// ([`sound`]). Empty in a world without `sound` settings, which hears shots by
     /// `sound_range_m` only, and before anything sounded.
     pub fn audible(&self, at: [f64; 3], radius_m: Option<f64>) -> Vec<Audible> {
+        self.audible_in(at, radius_m, None)
+    }
+
+    /// [`Sim::audible`], and with `window` the sounds that reach `at` within it, in the order
+    /// they arrive, from all it keeps ([`sound::audible_until`]): what arrives around a tick,
+    /// not only what started in the last second.
+    pub fn audible_in(
+        &self,
+        at: [f64; 3],
+        radius_m: Option<f64>,
+        window: Option<(u64, u64)>,
+    ) -> Vec<Audible> {
         match self.world.sound.as_ref() {
-            Some(settings) if !self.recent.is_empty() => {
-                sound::audible_at(&self.field(), settings, &self.recent, at, radius_m)
-            }
+            Some(settings) if !self.recent.is_empty() => sound::audible_at(
+                &self.field(),
+                settings,
+                &self.recent,
+                at,
+                radius_m,
+                self.tick,
+                window.map(|(from_tick, to_tick)| sound::ArrivalWindow { from_tick, to_tick }),
+            ),
             _ => Vec::new(),
         }
     }
@@ -2923,7 +3007,11 @@ impl Sim {
             point,
             level_db: sound::shot_level_db(entity, launcher),
             tick: self.tick,
+            // Heard from the start of the tick it was fired in, when the round starts flying.
+            start_tick: self.tick,
+            until_tick: 0,
             round: round.map(str::to_owned),
+            surface: None,
         })
     }
 
@@ -2942,7 +3030,7 @@ impl Sim {
         tick: u64,
         round: Option<&str>,
     ) -> Vec<EventKind> {
-        let Some(source) = source else {
+        let Some(mut source) = source else {
             let Some(shooter) = shooter else {
                 return Vec::new();
             };
@@ -2960,10 +3048,16 @@ impl Sim {
             return Vec::new();
         }
         self.started += 1;
-        self.recent.push(source.clone());
         let Some(settings) = self.world.sound.as_ref() else {
             return Vec::new();
         };
+        // How long it stays listed: until it reached every ear that could hear it.
+        source.until_tick = sound::audible_until(source.level_db, settings, tick);
+        self.recent.push(source.clone());
+        if self.recent.len() > sound::MAX_AUDIBLE_SOUNDS {
+            let oldest = self.recent.len() - sound::MAX_AUDIBLE_SOUNDS;
+            self.recent.drain(..oldest);
+        }
         let ear = self.ear;
         for (arrival, kind) in sound::heard(&self.field(), &source, settings, tick, ear) {
             self.arrive(arrival, kind);
@@ -3052,9 +3146,9 @@ impl Sim {
             && self.brains.contains_key(who)
             && self.sounds.len() < MAX_PENDING_EVENTS
             && match kind {
-                // An impact and a crack are the shot's consequence: the blast was heard or
-                // was not.
-                Some(SoundKind::Impact | SoundKind::Crack) => false,
+                // An impact, a crack and a flyby are the shot's consequence: the blast was
+                // heard or was not.
+                Some(SoundKind::Impact | SoundKind::Crack | SoundKind::Flyby) => false,
                 Some(SoundKind::Footstep) => !self.same_team(*who, *target),
                 _ => true,
             }
@@ -3532,8 +3626,9 @@ impl Sim {
                     EventKind::Hit { point, .. } => Some(*point),
                     _ => None,
                 });
-                stretches.push(CrackStretch {
+                stretches.push(FlightStretch {
                     shooter: p.shooter,
+                    round: p.id,
                     from,
                     to: hit.unwrap_or(p.position),
                     t_from_s,
@@ -4047,11 +4142,11 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             self.feel(&cracks);
-            self.hear_cracks(cracks);
+            self.hear_passes(cracks);
             // What reached the ears in this tick, after everything else that happened in it.
             self.flush_arrivals();
-            self.recent
-                .retain(|s| s.tick.saturating_add(sound::AUDIBLE_TICKS) > self.tick);
+            // What reached every ear that could hear it, and a second passed, is not listed.
+            self.recent.retain(|s| s.until_tick > self.tick);
         }
     }
 
@@ -4102,6 +4197,8 @@ impl Sim {
             } else {
                 0.0
             };
+            // The surface under the foot, before the step is kept.
+            let surface = self.surface_under(id, entity.position);
             self.strides.insert(id, left);
             out.push(SoundSource {
                 kind: SoundKind::Footstep,
@@ -4109,7 +4206,11 @@ impl Sim {
                 point: entity.position,
                 level_db,
                 tick,
+                // Heard with the tick's sounds, from the start of the tick.
+                start_tick: tick.saturating_sub(1),
+                until_tick: 0,
                 round: None,
+                surface,
             });
         }
         out
@@ -4142,7 +4243,10 @@ impl Sim {
                     point: ray::along(*point, *normal, sound::IMPACT_OFF_SURFACE_M),
                     level_db: settings.impact_db,
                     tick,
+                    start_tick: tick.saturating_sub(1),
+                    until_tick: 0,
                     round: None,
+                    surface: None,
                 }),
                 _ => None,
             };
@@ -4173,7 +4277,7 @@ impl Sim {
     /// whether or not a round flew. Then the alertness is derived again, so it also follows a
     /// near miss for a character an agent drives, whose behaviour decides nothing. Nothing for
     /// a behaviour that sets none of the skill numbers, nor for a character that is down.
-    fn feel(&mut self, stretches: &[CrackStretch]) {
+    fn feel(&mut self, stretches: &[FlightStretch]) {
         for (id, brain) in &mut self.brains {
             let state = brain.state;
             let Some(ai) = brain.ai.as_mut() else {
@@ -4239,56 +4343,124 @@ impl Sim {
         }
     }
 
-    /// The cracks of the rounds that flew the tick that just ended, in a world with `sound`
-    /// settings ([`sound::crack_on_segment`]): for every character of the running world but
-    /// the shooter, not down, and for the host's ear, whose ear a round's shock wave swept in
-    /// this tick's stretch of its flight, the `heard` event of the crack, put on its way to
-    /// the tick it reaches that ear. `stretches` say, per round, where it was at the start of
-    /// the tick and where it came (where it hit), with the simulation's time at the start: the
-    /// tick's stretch of its flight, in the timeline a sound starts in. A round whose shooter
-    /// is gone from the world cracks with the calibre of its mass.
-    fn hear_cracks(&mut self, stretches: Vec<CrackStretch>) {
-        let Some(settings) = self.world.sound.clone() else {
-            return;
+    /// The surface under the feet of the character `id` at `position`: the material of what
+    /// a projectile would strike coming down from within its own capsule
+    /// ([`sound::SURFACE_PROBE_UP_M`] above its feet) to [`sound::SURFACE_PROBE_DOWN_M`]
+    /// below them, as the impacts name it: the terrain's, a road's (the terrain's), the
+    /// `material` of an entity's shape or of the part of a model's collider it stands on.
+    /// `None` when nothing is under it within that, or the surface names no material. The
+    /// character's own entity is not a surface.
+    pub fn surface_under(&self, id: EntityId, position: [f64; 3]) -> Option<String> {
+        let origin = [
+            position[0],
+            position[1] + sound::SURFACE_PROBE_UP_M,
+            position[2],
+        ];
+        if !origin.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        ray::strike_in(
+            &self.world,
+            self.heights.as_deref(),
+            Some(&self.index),
+            origin,
+            [0.0, -1.0, 0.0],
+            sound::SURFACE_PROBE_UP_M + sound::SURFACE_PROBE_DOWN_M,
+            |other| other == id,
+        )
+        .and_then(|struck| struck.material.map(str::to_owned))
+    }
+
+    /// Whether the round `round` raised its flyby for the ear `who` (`None`: the host's ear).
+    fn flyby_raised(&self, round: u64, who: Option<EntityId>) -> bool {
+        match who {
+            Some(who) => self
+                .flybys
+                .get(&round)
+                .is_some_and(|listeners| listeners.contains(&who)),
+            None => self.ear_flybys.contains(&round),
+        }
+    }
+
+    /// Notes that the round `round` raised its flyby for the ear `who` (`None`: the host's).
+    fn raise_flyby(&mut self, round: u64, who: Option<EntityId>) {
+        match who {
+            Some(who) => self.flybys.entry(round).or_default().insert(who),
+            None => self.ear_flybys.insert(round),
         };
+    }
+
+    /// The cracks and the flybys of the rounds that flew the tick that just ended, in a world
+    /// with `sound` settings ([`sound::crack_on_segment`], [`sound::flyby_on_segment`]): for
+    /// every character of the running world but the shooter, not down, and for the host's
+    /// ear, whose ear a round's shock wave swept in this tick's stretch of its flight, the
+    /// `heard` event of the crack; and where a round passed within the world's `flyby_m` of
+    /// an ear, the `heard` event of its flyby, once per round and listener ([`Sim::flybys`]).
+    /// Each is put on its way to the tick it reaches that ear. `stretches` say, per round,
+    /// where it was at the start of the tick and where it came (where it hit), with the
+    /// simulation's time at the start: the tick's stretch of its flight, in the timeline a
+    /// sound starts in. A round whose shooter is gone from the world cracks with the calibre
+    /// of its mass. The flybys of rounds that are gone are forgotten.
+    fn hear_passes(&mut self, stretches: Vec<FlightStretch>) {
         if stretches.is_empty() {
             return;
         }
+        let Some(settings) = self.world.sound.clone() else {
+            return;
+        };
         let ear = self.ear;
         let field = self.field();
+        // The ears: every character's (not down), then the host's.
+        let mut ears: Vec<(Option<EntityId>, [f64; 3])> = Vec::new();
+        for &id in &self.characters {
+            let Some(e) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(c) = e.character() else {
+                continue;
+            };
+            if e.is_down() {
+                continue;
+            }
+            let [x, _, z] = e.position;
+            let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
+            ears.push((Some(id), [x, eye_y, z]));
+        }
+        if let Some(at) = ear {
+            ears.push((None, at));
+        }
         let mut out = Vec::new();
+        let mut raised: Vec<(u64, Option<EntityId>)> = Vec::new();
         for stretch in &stretches {
             let calibre = match self.launcher_of(stretch.shooter) {
                 Some(launcher) => sound::calibre_mm(launcher),
                 None => sound::CALIBRE_PER_CBRT_MASS * stretch.mass_kg.pcbrt(),
             };
-            for &id in &self.characters {
-                let Some(e) = self.world.entity(id) else {
-                    continue;
-                };
-                let Some(c) = e.character() else {
-                    continue;
-                };
-                if e.id == stretch.shooter || e.is_down() {
+            for &(who, at) in &ears {
+                if who == Some(stretch.shooter) {
                     continue;
                 }
-                let [x, _, z] = e.position;
-                let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
-                let at = [x, eye_y, z];
-                if let Some(reached) =
-                    crack_event(&field, stretch, at, Some(e.id), calibre, &settings)
+                if let Some(reached) = crack_event(&field, stretch, at, who, calibre, &settings) {
+                    out.push(reached);
+                }
+                if !self.flyby_raised(stretch.round, who)
+                    && let Some(reached) = flyby_event(&field, stretch, at, who, calibre, &settings)
                 {
+                    raised.push((stretch.round, who));
                     out.push(reached);
                 }
             }
-            if let Some(at) = ear
-                && let Some(reached) = crack_event(&field, stretch, at, None, calibre, &settings)
-            {
-                out.push(reached);
-            }
+        }
+        for (round, who) in raised {
+            self.raise_flyby(round, who);
         }
         for (arrival, kind) in out {
             self.arrive(arrival, kind);
+        }
+        if !self.flybys.is_empty() || !self.ear_flybys.is_empty() {
+            let flying = |round: u64| self.projectiles.iter().any(|p| p.id == round);
+            self.flybys.retain(|round, _| flying(*round));
+            self.ear_flybys.retain(|round| flying(*round));
         }
     }
 
@@ -4932,9 +5104,13 @@ impl Sim {
         // steps, and for the characters it still has.
         if world.sound.is_none() {
             self.strides.clear();
-            // Nothing is on its way to an ear in a world that does not hear by level.
+            // Nothing is on its way to an ear in a world that does not hear by level, and
+            // nothing is listed or raised.
             self.pending.clear();
             self.pending_count = 0;
+            self.recent.clear();
+            self.flybys.clear();
+            self.ear_flybys.clear();
         }
         self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
@@ -6117,6 +6293,20 @@ impl Sim {
         for (id, gone) in &self.strides {
             hasher.write_u64(id.0);
             hasher.write_f64(*gone);
+        }
+        // The flybys raised for characters, by round then listener, only while any is: a
+        // world where no round passed near a character hashes as it did before them. The
+        // host's ear's are nobody's and are not hashed.
+        if !self.flybys.is_empty() {
+            hasher.write_u64(HASH_MARK_FLYBY);
+            hasher.write_u64(self.flybys.len() as u64);
+            for (round, listeners) in &self.flybys {
+                hasher.write_u64(*round);
+                hasher.write_u64(listeners.len() as u64);
+                for id in listeners {
+                    hasher.write_u64(id.0);
+                }
+            }
         }
     }
 

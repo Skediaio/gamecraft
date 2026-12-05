@@ -723,6 +723,8 @@ pub(crate) fn heard_within(
                 distance_band: None,
                 miss_m: None,
                 round: round.clone(),
+                speed_mps: None,
+                surface: None,
             });
         }
     }

@@ -2,6 +2,7 @@ mod actions;
 mod ai_cmds;
 mod aim;
 mod aiming;
+mod ambience;
 mod attachments;
 mod audio_mixer;
 mod bleed_out;

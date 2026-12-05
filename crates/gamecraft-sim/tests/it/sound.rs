@@ -14,13 +14,15 @@ use crate::common;
 
 use common::{add_shape, settle};
 use gamecraft_math::{Portable, rad_to_deg};
-use gamecraft_sim::sound::{MAX_SOURCES_PER_TICK, SOUND_SPEED_MPS, crack_level_db, level_db_at};
+use gamecraft_sim::sound::{
+    MAX_SOURCES_PER_TICK, SOUND_SPEED_MPS, crack_level_db, flyby_level_db, level_db_at,
+};
 use gamecraft_sim::{
     BrainState, DT, DistanceBand, Event, EventKind, Input, Sim, SoundKind, Stance,
 };
 use gamecraft_world::{
-    Attachment, Behaviour, BehaviourMode, Component, EntityDraft, EntityId, Launcher, Model, Sound,
-    Terrain, TerrainSource, World,
+    Attachment, Behaviour, BehaviourMode, Component, EntityDraft, EntityId, Launcher, MadeOf,
+    Material, Model, ShapeKind, Sound, Terrain, TerrainSource, World,
 };
 
 /// A flat world `size_m` square with `sound` settings (the defaults unless `sound` says
@@ -167,7 +169,18 @@ fn downrange(
     off_x: &[f64],
     ear: Option<[f64; 3]>,
 ) -> (Sim, EntityId, Vec<EntityId>) {
-    let mut w = sounding(2048.0, Sound::default());
+    downrange_with(launcher, off_x, ear, Sound::default())
+}
+
+/// [`downrange`] with the sound settings `sound`.
+fn downrange_with(
+    launcher: Launcher,
+    off_x: &[f64],
+    ear: Option<[f64; 3]>,
+    sound: Sound,
+) -> (Sim, EntityId, Vec<EntityId>) {
+    let mut w = sounding(2048.0, sound);
+    let speed = launcher.muzzle_velocity_mps;
     let gun = add_gun(&mut w, [0.0, 0.0, 0.0], launcher);
     let listeners = off_x
         .iter()
@@ -176,9 +189,10 @@ fn downrange(
     let mut sim = Sim::new(w).unwrap();
     settle(&mut sim);
     sim.take_events();
-    // The bore is 1.5 m up, the eyes 1.65: over 600 m the round drops 2.18 m in 2/3 s, so
-    // the shot is raised by (2.18 + 0.15) m over 600 m.
-    let flight = 600.0f64 / 900.0;
+    // The bore is 1.5 m up, the eyes 1.65: over 600 m a round of 900 m/s drops 2.18 m in
+    // 2/3 s, so the shot is raised by (2.18 + 0.15) m over 600 m; a slower round drops
+    // more over its longer flight and is raised for its own.
+    let flight = 600.0 / speed;
     let rise = 0.5 * 9.81 * flight * flight + 0.15;
     let pitch = rad_to_deg((rise / 600.0).patan());
     sim.listen(ear).unwrap();
@@ -938,10 +952,10 @@ fn a_supersonic_round_cracks_before_its_blast() {
     let events = listen(&mut sim, 200);
     assert_eq!(
         heard_kinds(&events, listener),
-        vec![SoundKind::Crack, SoundKind::Blast],
-        "the crack, then the blast"
+        vec![SoundKind::Crack, SoundKind::Flyby, SoundKind::Blast],
+        "the crack, then the flyby, then the blast"
     );
-    let (crack, blast) = (&events[0], &events[1]);
+    let (crack, blast) = (&events[0], &events[2]);
     assert_eq!(crack.tick, shot_tick + 41, "as the round passes, 0.68 s");
     assert_eq!(blast.tick, shot_tick + 105, "600 m of air, 1.75 s");
     assert!(crack.tick < blast.tick);
@@ -986,7 +1000,7 @@ fn a_supersonic_round_cracks_before_its_blast() {
 }
 
 #[test]
-fn a_subsonic_round_gives_no_crack() {
+fn a_subsonic_round_gives_no_crack_but_a_flyby() {
     let slow = Launcher {
         muzzle_velocity_mps: 300.0,
         max_flight_s: 4.0,
@@ -994,10 +1008,122 @@ fn a_subsonic_round_gives_no_crack() {
     };
     let (mut sim, _gun, listeners) = downrange(slow, &[5.0], None);
     let events = listen(&mut sim, 400);
+    // No crack below the speed of sound, but the hiss of its going by: after the blast,
+    // as a round slower than sound is outrun by its own muzzle report, and before the
+    // impact of the round, which falls to the ground beyond.
     assert_eq!(
         heard_kinds(&events, listeners[0]),
-        vec![SoundKind::Blast],
-        "only the blast"
+        vec![SoundKind::Blast, SoundKind::Flyby, SoundKind::Impact]
+    );
+    let EventKind::Heard {
+        kind: Some(SoundKind::Flyby),
+        speed_mps,
+        miss_m,
+        ..
+    } = &events[1].kind
+    else {
+        panic!("a flyby");
+    };
+    assert!((speed_mps.unwrap() - 300.0).abs() < 1.0, "{speed_mps:?}");
+    assert!((miss_m.unwrap() - 5.0).abs() < 0.01, "{miss_m:?}");
+}
+
+/// The flyby a listener heard, if any.
+fn flyby_of(events: &[Event], listener: EntityId) -> Option<Event> {
+    events
+        .iter()
+        .find(|e| matches!(e.kind, EventKind::Heard { who: Some(who), kind: Some(SoundKind::Flyby), .. } if who == listener))
+        .cloned()
+}
+
+#[test]
+fn a_round_passing_3_m_away_raises_one_flyby_and_one_at_30_m_none() {
+    let (mut sim, gun, listeners) = downrange(fast_round(), &[3.0, 30.0], None);
+    let shot_tick = sim.tick();
+    let events = listen(&mut sim, 200);
+    // Within the 10 m of the settings: the crack, the flyby, the blast, once each.
+    let near = listeners[0];
+    assert_eq!(
+        heard_kinds(&events, near),
+        vec![SoundKind::Crack, SoundKind::Flyby, SoundKind::Blast]
+    );
+    let Some(Event {
+        kind:
+            EventKind::Heard {
+                point,
+                miss_m,
+                speed_mps,
+                level_db,
+                distance_m,
+                ..
+            },
+        tick,
+    }) = flyby_of(&events, near)
+    else {
+        panic!("a flyby for the listener 3 m from the path");
+    };
+    // The closed form: a straight path along x = 0, the ear 3 m east of it.
+    assert!((miss_m.unwrap() - 3.0).abs() < 0.01, "{}", miss_m.unwrap());
+    assert!((distance_m.unwrap() - 3.0).abs() < 0.01);
+    // Nearest where the ear is, 600 m downrange, at the tick the round passes it.
+    assert!((point[2] + 600.0).abs() < 0.02, "{point:?}");
+    assert_eq!(tick, shot_tick + 41);
+    assert!((speed_mps.unwrap() - 899.0).abs() < 1.0, "{speed_mps:?}");
+    // 100 dB at 1 m for the reference round, 10 less at 3 m, and 0.02 for the speed.
+    let expected = flyby_level_db(5.56, speed_mps.unwrap()) - 10.0 * 3.0.plog10();
+    assert!(
+        (level_db.unwrap() - expected).abs() < 0.1,
+        "{level_db:?} vs {expected}"
+    );
+    // At 30 m the crack is still heard (within its 50 m), but no flyby.
+    assert_eq!(
+        heard_kinds(&events, listeners[1]),
+        vec![SoundKind::Crack, SoundKind::Blast],
+        "beyond the flyby distance"
+    );
+    // The shooter hears nothing of its own round.
+    assert!(heard_of(&events, gun).is_none());
+}
+
+#[test]
+fn a_flyby_is_in_the_hash_only_while_its_round_flies_on() {
+    // The same play twice, with the flyby distance set to 0 at the same tick: once before
+    // the round passes the listener (no flyby) and once after it (the flyby was raised). The
+    // hashes are the same until then, differ while the round flies on with the flyby it
+    // raised, and are the same again once the round is gone and the flyby is forgotten.
+    let hashes = |off_at: u32| {
+        let (mut sim, _, _) = downrange_with(fast_round(), &[3.0], None, Sound::default());
+        let mut out = Vec::new();
+        for tick in 1..=200 {
+            if tick == off_at {
+                let mut world = sim.world().clone();
+                world.sound.as_mut().unwrap().flyby_m = 0.0;
+                sim.replace_world_whole(world).unwrap();
+            }
+            listen(&mut sim, 1);
+            if [19u32, 47, 200].contains(&tick) {
+                out.push(sim.state_hash());
+            }
+        }
+        out
+    };
+    let (none, raised) = (hashes(20), hashes(46));
+    assert_eq!(none[0], raised[0], "before the round passed");
+    assert_ne!(
+        none[1], raised[1],
+        "the flyby raised for the listener is hashed"
+    );
+    assert_eq!(none[2], raised[2], "the round is gone, and so is its flyby");
+    // The host's ear's flyby is nobody's: an ear where the listener stands moves no hash.
+    let hashes = |ear: Option<[f64; 3]>| {
+        let (mut sim, _, _) = downrange_with(fast_round(), &[], ear, Sound::default());
+        listen(&mut sim, 47);
+        sim.state_hash()
+    };
+    assert_eq!(
+        hashes(Some([3.0, 1.65, -600.0])),
+        hashes(None),
+        "the ear is in no state hash"
     );
 }
 
@@ -1071,7 +1197,14 @@ fn the_hosts_ear_hears_what_a_character_there_would() {
             heard.push(*kind);
         }
     }
-    assert_eq!(heard, vec![Some(SoundKind::Crack), Some(SoundKind::Blast)]);
+    assert_eq!(
+        heard,
+        vec![
+            Some(SoundKind::Crack),
+            Some(SoundKind::Flyby),
+            Some(SoundKind::Blast)
+        ]
+    );
     // Taken away, it hears nothing more; a point that is not one is refused.
     sim.listen(None).unwrap();
     sim.listen(Some([f64::NAN, 0.0, 0.0])).unwrap_err();
@@ -1142,8 +1275,11 @@ fn the_same_shot_is_heard_the_same_twice() {
     assert_eq!(hash_a, hash_b);
     assert!(a[0].contains("\"kind\":\"crack\""), "{}", a[0]);
     assert!(a[0].contains("\"miss_m\""), "{}", a[0]);
-    assert!(!a[1].contains("\"miss_m\""), "{}", a[1]);
-    assert!(a[1].contains("\"distance_band\":\"far\""), "{}", a[1]);
+    assert!(a[1].contains("\"kind\":\"flyby\""), "{}", a[1]);
+    assert!(a[1].contains("\"speed_mps\""), "{}", a[1]);
+    assert!(a[1].contains("\"miss_m\""), "{}", a[1]);
+    assert!(!a[2].contains("\"miss_m\""), "{}", a[2]);
+    assert!(a[2].contains("\"distance_band\":\"far\""), "{}", a[2]);
 }
 
 /// The steps of a walker going `pace` of its walking speed, in the stance `stance`, as a
@@ -1227,4 +1363,107 @@ fn quarter_pace_steps_twelve_decibels_softer() {
 #[test]
 fn three_quarters_pace_steps_two_and_a_half_decibels_softer() {
     check_steps_at_pace(0.75, Stance::Stand, 60.0);
+}
+
+/// A material of `resistance_mpa` that does nothing else.
+fn soft_material(resistance_mpa: f64) -> Material {
+    Material {
+        resistance_mpa,
+        hard: false,
+        ricochet_deg: 0.0,
+        deflect_mrad_per_m: 0.0,
+        density_kg_m3: None,
+        wear: None,
+    }
+}
+
+#[test]
+fn a_step_names_the_surface_under_the_foot() {
+    // A walker goes north over grass, onto a stone pavement 4 m deep, and off it again; a
+    // listener beside the way hears its steps, each with the surface under the foot.
+    let mut w = sounding(256.0, Sound::default());
+    w.materials.insert("grass".into(), soft_material(100.0));
+    w.materials.insert("stone".into(), soft_material(450.0));
+    w.terrain.as_mut().unwrap().material = Some("grass".into());
+    let slab = add_shape(
+        &mut w,
+        ShapeKind::Box,
+        [4.0, 0.1, 4.0],
+        [0.0, 0.05, -4.0],
+        0.0,
+        true,
+    );
+    w.entity_mut(slab)
+        .unwrap()
+        .set_component(Component::Material(MadeOf {
+            material: "stone".into(),
+        }));
+    let walker = add_soldier(&mut w, "walker", [0.0, 0.0, 0.0], vec![]);
+    let listener = add_soldier(&mut w, "listener", [2.5, 0.0, -4.0], vec![]);
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    sim.set_input(
+        walker,
+        Input {
+            forward: 1.0,
+            yaw_deg: 0.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.take_events();
+    let mut steps: Vec<([f64; 3], Option<String>)> = Vec::new();
+    for _ in 0..260 {
+        sim.step(1);
+        for e in sim.take_events() {
+            if let EventKind::Heard {
+                who: Some(who),
+                kind: Some(SoundKind::Footstep),
+                point,
+                surface,
+                ..
+            } = e.kind
+                && who == listener
+            {
+                steps.push((point, surface));
+            }
+        }
+    }
+    // The pavement lies from 2 m to 6 m along the way (z from -2 to -6): every step before
+    // it is on grass, those on it on stone, and the change is at its edge.
+    assert!(steps.len() >= 8, "{steps:?}");
+    let on_stone = |p: [f64; 3]| p[2] <= -2.0 && p[2] >= -6.0;
+    for (point, surface) in &steps {
+        let want = if on_stone(*point) { "stone" } else { "grass" };
+        assert_eq!(
+            surface.as_deref(),
+            Some(want),
+            "a step at {point:?} is on {want}: {steps:?}"
+        );
+    }
+    let stones = steps.iter().filter(|(p, _)| on_stone(*p)).count();
+    assert!(
+        (3..=6).contains(&stones),
+        "{stones} steps on the pavement: {steps:?}"
+    );
+    // The surface is only on a step's events, and only where the surface names a material:
+    // a world without materials names none.
+    let mut plain = sounding(256.0, Sound::default());
+    let walker = add_soldier(&mut plain, "walker", [0.0, 0.0, 0.0], vec![]);
+    let mut sim = Sim::new(plain).unwrap();
+    settle(&mut sim);
+    sim.set_input(
+        walker,
+        Input {
+            forward: 1.0,
+            yaw_deg: 0.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.take_events();
+    assert!(
+        sim.surface_under(walker, [0.0, 0.0, 0.0]).is_none(),
+        "the ground names no material"
+    );
 }

@@ -419,8 +419,8 @@ pub enum EventKind {
         damage: f64,
     },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
-    /// with `sound` settings) a step of the character that made it or the impact of the
-    /// shooter's projectile ([`crate::sound`]). In a world without settings the event is given
+    /// with `sound` settings) a step of the character that made it, the impact of the
+    /// shooter's projectile, the crack of a round passing or its flyby ([`crate::sound`]). In a world without settings the event is given
     /// out with the shot, as it always was; in a world with them it is given out when the
     /// sound reaches the ear, and says when it arrived, from how far and from where. `who` is
     /// absent for the host's ear, a listener without a body ([`crate::Sim::listen`]): its
@@ -468,6 +468,13 @@ pub enum EventKind {
         /// or a blast only (`design/ballistics.md`, *The round in the shot*).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         round: Option<String>,
+        /// How fast the round went where it passed, metres per second: a flyby only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed_mps: Option<f64>,
+        /// The material of the surface under the foot, as the surface names it: a footstep
+        /// only, while it names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
     },
     /// The character `who` started a vault over or onto the solid `target`: the entity the
     /// obstacle it found is on. The move ends when the character lands.
