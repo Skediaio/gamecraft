@@ -1181,11 +1181,17 @@ impl GeoFrame {
     pub fn extent(&self) -> [f64; 4] {
         let half = self.spacing_m / 2.0;
         let [x0, z0] = self.to_world(self.first[0], self.first[1]);
+        // The last sample lies east and south of the first, so at a larger x and z.
         let [x1, z1] = self.to_world(
             self.first[0] + f64::from(self.cols.saturating_sub(1)) * self.spacing_m,
             self.first[1] - f64::from(self.rows.saturating_sub(1)) * self.spacing_m,
         );
-        [x0 - half, x1 + half, z1 - half, z0 + half]
+        [
+            x0.min(x1) - half,
+            x0.max(x1) + half,
+            z0.min(z1) - half,
+            z0.max(z1) + half,
+        ]
     }
 
     /// Whether a world position `[x, z]` lies over the window.

@@ -328,50 +328,36 @@ pub fn parse_metres(text: &str) -> Option<f64> {
 }
 
 /// The height of a building from its tags: `height` (metres) wins, then `building:levels`
-/// times the level height; a tag that says nothing usable counts as `default` and is named
-/// in a warning. The result lies within the importer's limits.
+/// times the level height, then the default; a tag that says nothing usable counts as
+/// `default` and is named in a warning. The result lies within the importer's limits.
 fn building_height(
     tags: &[(String, String)],
     rules: &ImportRules,
 ) -> (f64, &'static str, Option<String>) {
+    let clamp = |h: f64| h.clamp(BUILDING_HEIGHT_MIN_M, BUILDING_HEIGHT_MAX_M);
+    let mut problem = None;
     if let Some(text) = tag(tags, "height") {
         match parse_metres(text) {
-            Some(h) => {
-                return (
-                    h.clamp(BUILDING_HEIGHT_MIN_M, BUILDING_HEIGHT_MAX_M),
-                    "height",
-                    None,
-                );
-            }
-            None => {
-                return (
-                    rules.building_default_height_m,
-                    "default",
-                    Some(format!("`height` is {text:?}, not a number of metres")),
-                );
-            }
+            Some(h) => return (clamp(h), "height", None),
+            None => problem = Some(format!("`height` is {text:?}, not a number of metres")),
         }
     }
     if let Some(text) = tag(tags, "building:levels") {
         match text.trim().parse::<f64>() {
             Ok(levels) if levels.is_finite() && levels > 0.0 => {
                 return (
-                    (levels * rules.building_level_height_m)
-                        .clamp(BUILDING_HEIGHT_MIN_M, BUILDING_HEIGHT_MAX_M),
+                    clamp(levels * rules.building_level_height_m),
                     "levels",
-                    None,
+                    problem,
                 );
             }
-            _ => {
-                return (
-                    rules.building_default_height_m,
-                    "default",
-                    Some(format!("`building:levels` is {text:?}, not a number")),
-                );
+            _ if problem.is_none() => {
+                problem = Some(format!("`building:levels` is {text:?}, not a number"));
             }
+            _ => {}
         }
     }
-    (rules.building_default_height_m, "default", None)
+    (rules.building_default_height_m, "default", problem)
 }
 
 /// The width of a road from its tags and class: the `width` tag when it is a number of
@@ -846,4 +832,324 @@ pub fn plan(osm: &OsmData, frame: &GeoFrame, rules: &ImportRules, ground: Ground
     };
     planner.run(osm);
     planner.plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geotiff::GeoFrame;
+    use gamecraft_math::utm::WGS84;
+
+    /// A frame around a point of Belgium: 9 samples of 10 m, so 80 m across, centred on the
+    /// origin, which lies at the UTM position of 3 degrees east, 51 degrees north.
+    fn frame() -> GeoFrame {
+        let zone = gamecraft_math::utm::UtmZone::new(31, false).unwrap();
+        let (e, n) = WGS84.forward(zone, 3.0, 51.0).unwrap();
+        GeoFrame {
+            zone,
+            origin: [e, n],
+            first: [e - 40.0, n + 40.0],
+            spacing_m: 10.0,
+            cols: 9,
+            rows: 9,
+        }
+    }
+
+    /// A file of features around the origin: at 51 degrees north a 0.0001 of a degree of
+    /// latitude is 11 m and of longitude 7 m. A road 28 m east along the origin's latitude, a
+    /// building of 10 m by 10 m south of it, a lake north-east, a road far outside, an open
+    /// way tagged as a building, an area, a way with `width`.
+    fn file() -> OsmData {
+        let text = "<osm>\
+            <node id=\"1\" lat=\"51.0\" lon=\"3.0\"/>\
+            <node id=\"2\" lat=\"51.0\" lon=\"3.0002\"/>\
+            <node id=\"3\" lat=\"51.0\" lon=\"3.0004\"/>\
+            <way id=\"100\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"secondary\"/></way>\
+            <node id=\"10\" lat=\"50.99991\" lon=\"3.0001\"/>\
+            <node id=\"11\" lat=\"50.99991\" lon=\"3.000243\"/>\
+            <node id=\"12\" lat=\"51.0\" lon=\"3.000243\"/>\
+            <node id=\"13\" lat=\"51.0\" lon=\"3.0001\"/>\
+            <way id=\"101\"><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/>\
+              <tag k=\"building\" v=\"yes\"/><tag k=\"building:levels\" v=\"2.5\"/></way>\
+            <node id=\"20\" lat=\"51.000135\" lon=\"3.000286\"/>\
+            <node id=\"21\" lat=\"51.000135\" lon=\"3.000429\"/>\
+            <node id=\"22\" lat=\"51.000045\" lon=\"3.000429\"/>\
+            <node id=\"23\" lat=\"51.000045\" lon=\"3.000286\"/>\
+            <way id=\"102\"><nd ref=\"20\"/><nd ref=\"21\"/><nd ref=\"22\"/><nd ref=\"23\"/><nd ref=\"20\"/><tag k=\"natural\" v=\"water\"/></way>\
+            <node id=\"30\" lat=\"52.0\" lon=\"3.0\"/>\
+            <node id=\"31\" lat=\"52.0\" lon=\"3.001\"/>\
+            <way id=\"103\"><nd ref=\"30\"/><nd ref=\"31\"/><tag k=\"highway\" v=\"residential\"/></way>\
+            <way id=\"104\"><nd ref=\"20\"/><nd ref=\"21\"/><tag k=\"building\" v=\"house\"/></way>\
+            <way id=\"105\"><nd ref=\"1\"/><nd ref=\"2\"/><tag k=\"landuse\" v=\"grass\"/><tag k=\"name\" v=\"Park\"/></way>\
+            <way id=\"106\"><nd ref=\"1\"/><nd ref=\"2\"/><tag k=\"highway\" v=\"pedestrian\"/><tag k=\"area\" v=\"yes\"/></way>\
+            <way id=\"107\"><nd ref=\"2\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"service\"/><tag k=\"width\" v=\"4 m\"/></way>\
+        </osm>";
+        osm::read_osm(text.as_bytes(), "test.osm", &osm::OsmLimits::default()).unwrap()
+    }
+
+    #[test]
+    fn tags_decide_what_an_element_becomes() {
+        let t = |tags: &[(&str, &str)]| {
+            tags.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            classify(&t(&[("highway", "residential"), ("name", "x")])),
+            Decision::Road {
+                class: "residential".into()
+            }
+        );
+        assert_eq!(classify(&t(&[("building", "yes")])), Decision::Building);
+        assert_eq!(
+            classify(&t(&[("building", "no"), ("amenity", "school")])),
+            Decision::Skip("amenity".into())
+        );
+        assert_eq!(classify(&t(&[("natural", "water")])), Decision::Water);
+        assert_eq!(classify(&t(&[("waterway", "riverbank")])), Decision::Water);
+        assert_eq!(classify(&t(&[("water", "pond")])), Decision::Water);
+        assert_eq!(
+            classify(&t(&[("highway", "bus_stop")])),
+            Decision::Skip("highway".into())
+        );
+        assert_eq!(
+            classify(&t(&[("highway", "footway"), ("area", "yes")])),
+            Decision::Skip("highway".into())
+        );
+        assert_eq!(
+            classify(&t(&[
+                ("landuse", "grass"),
+                ("name", "Park"),
+                ("leisure", "park")
+            ])),
+            Decision::Skip("landuse".into())
+        );
+        assert_eq!(
+            classify(&t(&[("name", "only a name")])),
+            Decision::Skip("name".into())
+        );
+        assert_eq!(classify(&t(&[])), Decision::Skip("(no tags)".into()));
+    }
+
+    #[test]
+    fn lengths_are_read_as_osm_writes_them() {
+        assert_eq!(parse_metres("12"), Some(12.0));
+        assert_eq!(parse_metres("12.5 m"), Some(12.5));
+        assert_eq!(parse_metres(" 3.0 metres "), Some(3.0));
+        assert_eq!(parse_metres("0"), None);
+        assert_eq!(parse_metres("high"), None);
+        assert_eq!(parse_metres("-4"), None);
+        assert_eq!(parse_metres("nan"), None);
+        let rules = ImportRules::default();
+        assert_eq!(rules.road_width_m("motorway"), 13.5);
+        assert_eq!(rules.road_width_m("service"), 3.5);
+        assert_eq!(
+            rules.road_width_m("no_such_class"),
+            rules.default_road_width_m
+        );
+    }
+
+    #[test]
+    fn the_plan_puts_a_road_a_box_and_water_where_the_file_has_them() {
+        let frame = frame();
+        let flat = |_: f64, _: f64| Some(5.0);
+        let data = file();
+        let plan = plan(&data, &frame, &ImportRules::default(), &flat);
+        // Ways 100 and 107 are roads; 103 lies far outside the frame; 106 is an area.
+        assert_eq!(plan.roads.len(), 2, "{:?}", plan.counts);
+        let road = &plan.roads[0];
+        assert_eq!(road.id, 100);
+        assert_eq!(road.class, "secondary");
+        assert_eq!(road.width_m, 9.5);
+        assert_eq!(road.points.len(), 3);
+        // The first point is the origin itself, on the flat ground.
+        assert!(
+            (road.position[0]).abs() < 1e-6 && (road.position[2]).abs() < 1e-6,
+            "{:?}",
+            road.position
+        );
+        assert_eq!(road.position[1], 5.0);
+        assert!(
+            road.points[1][0] > 13.0 && road.points[1][0] < 15.0,
+            "{:?}",
+            road.points
+        );
+        assert_eq!(plan.roads[1].width_m, 4.0, "the `width` tag wins");
+        assert_eq!(plan.counts.get("roads_outside_frame"), Some(&1));
+        // One building: 2.5 levels of 3 m, a box around the 10 m by 10 m footprint.
+        assert_eq!(
+            plan.buildings.len(),
+            1,
+            "{:?} {:?}",
+            plan.counts,
+            plan.warnings
+        );
+        let building = &plan.buildings[0];
+        assert_eq!(building.id, 101);
+        assert_eq!(building.size_m[1], 7.5);
+        assert!(
+            (building.size_m[0] - 10.0).abs() < 1.0 && (building.size_m[2] - 10.0).abs() < 1.0,
+            "{:?}",
+            building.size_m
+        );
+        assert_eq!(building.position[1], 5.0);
+        // The footprint's edges lie nearly along x and z (a square of latitude and
+        // longitude is not exactly a square of metres): the yaw is a multiple of 90 degrees
+        // to a hundredth of a degree.
+        let yaw = building.rotation_y_deg % 90.0;
+        assert!(
+            yaw < 0.01 || (90.0 - yaw) < 0.01,
+            "{}",
+            building.rotation_y_deg
+        );
+        assert_eq!(plan.counts.get("building_height_levels"), Some(&1));
+        assert_eq!(plan.counts.get("open_ways"), Some(&1));
+        // The lake: at the flat ground's level, with few enough points.
+        assert_eq!(plan.water.len(), 1);
+        let lake = &plan.water[0];
+        assert_eq!(lake.id, 102);
+        assert_eq!(lake.position[1], 5.0);
+        assert!((3..=MAX_OUTLINE_POINTS).contains(&lake.outline.len()));
+        // What was skipped, by key.
+        assert_eq!(plan.skipped.get("landuse"), Some(&1));
+        assert_eq!(plan.skipped.get("highway"), Some(&1));
+        assert_eq!(plan.skipped.get("building"), Some(&1));
+        assert_eq!(plan.warnings, Vec::<String>::new());
+        // The same file gives the same plan again.
+        let again = super::plan(&data, &frame, &ImportRules::default(), &flat);
+        assert_eq!(plan, again);
+    }
+
+    #[test]
+    fn a_multipolygon_is_one_building_over_its_outer_ring() {
+        let frame = frame();
+        let flat = |_: f64, _: f64| Some(2.0);
+        let text = "<osm>\
+            <node id=\"1\" lat=\"50.99988\" lon=\"3.0000\"/><node id=\"2\" lat=\"50.99988\" lon=\"3.0003\"/>\
+            <node id=\"3\" lat=\"51.0000\" lon=\"3.0003\"/><node id=\"4\" lat=\"51.0000\" lon=\"3.0000\"/>\
+            <node id=\"10\" lat=\"50.99994\" lon=\"3.0001\"/><node id=\"11\" lat=\"50.99994\" lon=\"3.0002\"/>\
+            <node id=\"12\" lat=\"50.99997\" lon=\"3.0002\"/><node id=\"13\" lat=\"50.99997\" lon=\"3.0001\"/>\
+            <way id=\"110\"><nd ref=\"1\"/><nd ref=\"2\"/></way>\
+            <way id=\"111\"><nd ref=\"2\"/><nd ref=\"3\"/><nd ref=\"4\"/><nd ref=\"1\"/></way>\
+            <way id=\"112\"><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/></way>\
+            <relation id=\"200\"><member type=\"way\" ref=\"110\" role=\"outer\"/><member type=\"way\" ref=\"111\" role=\"outer\"/>\
+              <member type=\"way\" ref=\"112\" role=\"inner\"/><tag k=\"type\" v=\"multipolygon\"/><tag k=\"building\" v=\"yes\"/><tag k=\"height\" v=\"20\"/></relation>\
+        </osm>";
+        let data = osm::read_osm(text.as_bytes(), "test.osm", &osm::OsmLimits::default()).unwrap();
+        let plan = plan(&data, &frame, &ImportRules::default(), &flat);
+        assert_eq!(
+            plan.buildings.len(),
+            1,
+            "{:?} {:?}",
+            plan.counts,
+            plan.warnings
+        );
+        assert_eq!(plan.buildings[0].id, 200);
+        assert_eq!(plan.buildings[0].size_m[1], 20.0);
+        let (long, short) = (
+            plan.buildings[0].size_m[0].max(plan.buildings[0].size_m[2]),
+            plan.buildings[0].size_m[0].min(plan.buildings[0].size_m[2]),
+        );
+        // The outer ring is about 21 m (east) by 13 m (north) on the ground.
+        assert!(
+            (long - 21.0).abs() < 1.5 && (short - 13.3).abs() < 1.5,
+            "{:?}",
+            plan.buildings[0].size_m
+        );
+        assert_eq!(plan.counts.get("building_holes_dropped"), Some(&1));
+        assert_eq!(plan.counts.get("ways_in_relations"), Some(&3));
+        assert_eq!(plan.counts.get("relations_buildings"), Some(&1));
+    }
+
+    #[test]
+    fn a_relation_that_does_not_close_is_skipped_with_a_warning() {
+        let frame = frame();
+        let flat = |_: f64, _: f64| Some(0.0);
+        let text = "<osm>\
+            <node id=\"1\" lat=\"51.0000\" lon=\"3.0000\"/><node id=\"2\" lat=\"51.0000\" lon=\"3.0020\"/>\
+            <way id=\"110\"><nd ref=\"1\"/><nd ref=\"2\"/></way>\
+            <relation id=\"200\"><member type=\"way\" ref=\"110\" role=\"outer\"/><tag k=\"type\" v=\"multipolygon\"/><tag k=\"natural\" v=\"water\"/></relation>\
+        </osm>";
+        let data = osm::read_osm(text.as_bytes(), "test.osm", &osm::OsmLimits::default()).unwrap();
+        let plan = plan(&data, &frame, &ImportRules::default(), &flat);
+        assert!(plan.water.is_empty());
+        assert_eq!(plan.counts.get("relations_unusable"), Some(&1));
+        assert!(
+            plan.warnings[0].contains("relation 200")
+                && plan.warnings[0].contains("1 ways left open"),
+            "{:?}",
+            plan.warnings
+        );
+    }
+
+    #[test]
+    fn heights_that_say_nothing_take_the_default_and_are_counted() {
+        let tags = |items: &[(&str, &str)]| {
+            items
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let rules = ImportRules::default();
+        assert_eq!(
+            building_height(&tags(&[("height", "12.5 m")]), &rules),
+            (12.5, "height", None)
+        );
+        assert_eq!(
+            building_height(&tags(&[("building:levels", "3")]), &rules),
+            (9.0, "levels", None)
+        );
+        assert_eq!(
+            building_height(
+                &tags(&[("height", "tall"), ("building:levels", "3")]),
+                &rules
+            ),
+            (
+                9.0,
+                "levels",
+                Some("`height` is \"tall\", not a number of metres".into())
+            )
+        );
+        assert_eq!(
+            building_height(&tags(&[("height", "tall")]), &rules),
+            (
+                7.0,
+                "default",
+                Some("`height` is \"tall\", not a number of metres".into())
+            )
+        );
+        assert_eq!(building_height(&tags(&[]), &rules), (7.0, "default", None));
+        assert_eq!(
+            building_height(&tags(&[("height", "5000")]), &rules).0,
+            BUILDING_HEIGHT_MAX_M
+        );
+    }
+
+    #[test]
+    fn a_road_longer_than_one_entity_is_split() {
+        let frame = frame();
+        let flat = |_: f64, _: f64| Some(0.0);
+        // A road of 5000 points, back and forth along 30 m: more than one road may hold.
+        let mut text = String::from("<osm>");
+        for i in 0..5000 {
+            let lon = 3.0 + (i % 10) as f64 * 0.00005;
+            text.push_str(&format!("<node id=\"{i}\" lat=\"51.0\" lon=\"{lon:.7}\"/>"));
+        }
+        text.push_str("<way id=\"100\">");
+        for i in 0..5000 {
+            text.push_str(&format!("<nd ref=\"{i}\"/>"));
+        }
+        text.push_str("<tag k=\"highway\" v=\"residential\"/></way></osm>");
+        let data = osm::read_osm(text.as_bytes(), "test.osm", &osm::OsmLimits::default()).unwrap();
+        let plan = plan(&data, &frame, &ImportRules::default(), &flat);
+        assert_eq!(
+            plan.roads.len(),
+            2,
+            "{} {:?}",
+            plan.roads.len(),
+            plan.counts
+        );
+        assert_eq!(plan.counts.get("roads_split"), Some(&1));
+        assert!(plan.roads[0].points.len() <= gamecraft_world::limits::ROAD_POINTS_MAX);
+    }
 }

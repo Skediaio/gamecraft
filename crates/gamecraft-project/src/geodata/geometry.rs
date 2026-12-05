@@ -355,6 +355,9 @@ pub fn point_in_ring(p: Point, ring: &[Point]) -> bool {
 
 /// A square of the plane: `[x_min, x_max, z_min, z_max]`.
 pub type Square = [f64; 4];
+/// The least distance between two points of a clipped line, metres: the engine refuses a
+/// road whose points lie closer than a centimetre.
+const CLIPPED_POINT_GAP_M: f64 = 0.01;
 
 /// Clips an open line to a square: the pieces inside it, each with at least two points, in
 /// order. A segment that crosses an edge contributes the point where it crosses. A square
@@ -450,7 +453,7 @@ pub fn clip_line(points: &[Point], square: Square) -> Vec<Vec<Point>> {
     // The engine refuses two road points closer than a centimetre.
     pieces
         .into_iter()
-        .map(|piece| dedupe(&piece, false))
+        .map(|piece| thin_gaps(&piece, CLIPPED_POINT_GAP_M, false))
         .filter(|piece| piece.len() >= 2)
         .collect()
 }
@@ -509,15 +512,20 @@ mod tests {
     fn the_least_rectangle_is_turned_with_its_polygon() {
         // A long thin polygon along the line z = x.
         let h = hull(&[[0.0, 0.0], [10.0, 10.0], [10.5, 9.5], [0.5, -0.5]]);
-        let r = min_area_rect(&h).unwrap();
         let d = 2.0f64.sqrt();
-        assert!(close(r.axis[0], d) && close(r.axis[1], d), "{:?}", r.axis);
-        assert!(close(r.length_m, 10.0 * d));
-        assert!(close(r.width_m, d));
+        let r = min_area_rect(&h).unwrap();
+        // The strip is 10 x sqrt(2) long and sqrt(2) / 2 wide; which side the axis runs
+        // along is not fixed (a tie goes to the first edge), and it may point either way.
+        let (short, long) = (r.length_m.min(r.width_m), r.length_m.max(r.width_m));
         assert!(
-            close(r.centre[0], 5.25) && close(r.centre[1], 4.75),
+            close(short, d / 2.0) && close(long, 10.0 * d),
+            "{short} {long}"
+        );
+        assert!(close(r.area_m2(), 10.0));
+        assert!(
+            (close(r.axis[0].abs(), d / 2.0) && close(r.axis[1].abs(), d / 2.0)),
             "{:?}",
-            r.centre
+            r.axis
         );
         // Its corners lie on the polygon's.
         for c in r.corners() {

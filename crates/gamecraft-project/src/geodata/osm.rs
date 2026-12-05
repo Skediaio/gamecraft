@@ -910,7 +910,7 @@ fn decode_entities(raw: &[u8], line: usize) -> Result<String, String> {
             }
             _ => {
                 return Err(format!(
-                    "line {line}: `&{}` is not an entity XML defines",
+                    "line {line}: `&{};` is not an entity XML defines",
                     String::from_utf8_lossy(name)
                 ));
             }
@@ -920,4 +920,295 @@ fn decode_entities(raw: &[u8], line: usize) -> Result<String, String> {
     }
     out.extend_from_slice(rest);
     text(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small hand-written extract: a road, a building with its levels, a multipolygon with
+    /// a hole, a lake, a way with a missing node.
+    const SAMPLE: &str = "<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE osm [ <!ENTITY e \"x\"> ]>
+<osm version=\"0.6\" generator=\"hand\" timestamp=\"2026-12-05T00:00:00Z\">
+  <!-- a comment with > and < inside -->
+  <bounds minlat=\"51.0\" minlon=\"3.0\" maxlat=\"51.01\" maxlon=\"3.01\"/>
+  <node id=\"1\" lat=\"51.000\" lon=\"3.000\"/>
+  <node id=\"2\" lat=\"51.000\" lon=\"3.005\" version='1' user=\"a > b\"/>
+  <node id=\"3\" lat=\"51.005\" lon=\"3.005\"/>
+  <node id=\"4\" lat=\"51.005\" lon=\"3.000\"/>
+  <node id=\"10\" lat=\"51.001\" lon=\"3.001\"/>
+  <node id=\"11\" lat=\"51.001\" lon=\"3.002\"/>
+  <node id=\"12\" lat=\"51.002\" lon=\"3.002\"/>
+  <node id=\"13\" lat=\"51.002\" lon=\"3.001\"/>
+  <node id=\"20\" lat=\"51.003\" lon=\"3.003\"><tag k=\"amenity\" v=\"bench\"/></node>
+  <?processing instruction?>
+  <way id=\"100\">
+    <nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/>
+    <tag k=\"highway\" v=\"primary\"/>
+    <tag k=\"name\" v=\"Hoofdstraat &amp; co\"/>
+  </way>
+  <way id=\"101\">
+    <nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/>
+    <tag k=\"building\" v=\"yes\"/><tag k=\"building:levels\" v=\"3\"/>
+  </way>
+  <way id=\"102\"><nd ref=\"1\"/><nd ref=\"99\"/><nd ref=\"3\"/><tag k=\"highway\" v=\"track\"/></way>
+  <way id=\"103\"><nd ref=\"1\"/><nd ref=\"2\"/><tag k=\"highway\" v=\"path\"/><tag k=\"name\" v=\"A &quot;quoted&quot; &#x27;name&#x27;\"/></way>
+  <way id=\"110\"><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/><tag k=\"building\" v=\"yes\"/></way>
+  <way id=\"111\"><nd ref=\"12\"/><nd ref=\"13\"/><nd ref=\"10\"/><nd ref=\"11\"/><nd ref=\"12\"/></way>
+  <way id=\"104\"><nd ref=\"20\"/></way>
+  <relation id=\"200\">
+    <member type=\"way\" ref=\"110\" role=\"outer\"/>
+    <member type=\"node\" ref=\"20\" role=\"label\"/>
+    <member type=\"way\" ref=\"111\" role=\"inner\"/>
+    <tag k=\"type\" v=\"multipolygon\"/><tag k=\"building\" v=\"yes\"/><tag k=\"height\" v=\"12.5 m\"/>
+  </relation>
+  <relation id=\"201\"><member type=\"way\" ref=\"999\" role=\"outer\"/><member type=\"relation\" ref=\"200\" role=\"subarea\"/><tag k=\"type\" v=\"multipolygon\"/><tag k=\"natural\" v=\"water\"/></relation>
+</osm>
+";
+
+    fn read(text: &str, limits: &OsmLimits) -> Result<OsmData, String> {
+        read_osm(text.as_bytes(), "extract.osm", limits)
+    }
+
+    fn way<'a>(data: &'a OsmData, id: i64) -> &'a OsmWay {
+        data.ways.iter().find(|w| w.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_file_is_read_with_its_nodes_ways_and_relations() {
+        let data = read(SAMPLE, &OsmLimits::default()).unwrap();
+        assert_eq!(data.generator.as_deref(), Some("hand"));
+        assert_eq!(data.bounds, Some([51.0, 3.0, 51.01, 3.01]));
+        assert_eq!(data.nodes.len(), 9);
+        assert_eq!(data.nodes[0], [3.0, 51.0]);
+        assert_eq!(data.nodes[8], [3.003, 51.003]);
+        assert_eq!(data.ways.len(), 7);
+        assert_eq!(data.relations.len(), 2);
+        assert_eq!(data.bytes, SAMPLE.len() as u64);
+        assert_ne!(data.content, 0);
+        // The road: its three nodes in order, its tags decoded.
+        let road = way(&data, 100);
+        assert_eq!(road.nodes, vec![0, 1, 2]);
+        assert_eq!(road.tag("highway"), Some("primary"));
+        assert_eq!(road.tag("name"), Some("Hoofdstraat & co"));
+        assert_eq!(way(&data, 103).tag("name"), Some("A \"quoted\" 'name'"));
+        // A closed way is an area.
+        assert!(way(&data, 101).is_closed());
+        assert!(!road.is_closed());
+        // The multipolygon: two way members resolved by index, the node member left out.
+        let relation = &data.relations[0];
+        assert_eq!(relation.id, 200);
+        assert_eq!(relation.members.len(), 2);
+        assert_eq!(relation.members[0].role, "outer");
+        assert_eq!(relation.members[0].index, Some(4));
+        assert_eq!(relation.members[1].index, Some(5));
+        assert_eq!(relation.tag("type"), Some("multipolygon"));
+        assert_eq!(relation.tag("height"), Some("12.5 m"));
+        // What was dropped, counted: a way with a missing node and a way of one node, a
+        // relation with a missing way, and the relation's node member.
+        assert_eq!(
+            data.dropped,
+            OsmDropped {
+                without_id: 0,
+                duplicate_ids: 0,
+                ways_unusable: 2,
+                relations_unusable: 1,
+                node_members: 1,
+            }
+        );
+        assert!(way(&data, 102).nodes.is_empty());
+        assert!(data.relations[1].members.is_empty());
+    }
+
+    #[test]
+    fn elements_without_an_id_or_twice_are_dropped_and_counted() {
+        let text = "<osm><node id=\"1\" lat=\"1\" lon=\"2\"/><node lat=\"1\" lon=\"2\"/><node id=\"1\" lat=\"3\" lon=\"4\"/>\
+            <way id=\"7\"><nd ref=\"1\"/><nd ref=\"1\"/></way><way><nd ref=\"1\"/></way>\
+            <relation id=\"8\"><tag k=\"type\" v=\"multipolygon\"/></relation><relation><member type=\"way\" ref=\"7\"/></relation></osm>";
+        let data = read(text, &OsmLimits::default()).unwrap();
+        assert_eq!(data.nodes.len(), 1);
+        assert_eq!(data.ways.len(), 1);
+        assert_eq!(data.relations.len(), 1);
+        assert_eq!(
+            data.dropped,
+            OsmDropped {
+                without_id: 3,
+                duplicate_ids: 1,
+                ways_unusable: 0,
+                relations_unusable: 0,
+                node_members: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_truncated_file_names_the_line_it_ends_at() {
+        let cut = SAMPLE.split("</way>").next().unwrap();
+        let error = read(cut, &OsmLimits::default()).unwrap_err();
+        assert!(error.starts_with("extract.osm: line"), "{error}");
+        assert!(error.contains("ends inside <way> of line"), "{error}");
+        let cut = SAMPLE.split("<way id=\"101\">").next().unwrap();
+        let error = read(cut, &OsmLimits::default()).unwrap_err();
+        assert!(error.contains("ends inside <osm> of line"), "{error}");
+        let error = read(
+            "<osm><node id=\"1\" lat=\"1\" lon=\"2\"></osm>",
+            &OsmLimits::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("</osm> closes <node>"), "{error}");
+        let error = read("", &OsmLimits::default()).unwrap_err();
+        assert!(error.contains("empty"), "{error}");
+    }
+
+    #[test]
+    fn a_coordinate_that_is_not_a_number_is_an_error_naming_the_node() {
+        let limits = OsmLimits::default();
+        let error = read("<osm><node id=\"5\" lat=\"NaN\" lon=\"3\"/></osm>", &limits).unwrap_err();
+        assert!(
+            error.contains("extract.osm: line 1") && error.contains("node id=\"5\""),
+            "{error}"
+        );
+        assert!(
+            error.contains("lat \"NaN\", not a finite number"),
+            "{error}"
+        );
+        let error = read("<osm><node id=\"5\" lat=\"inf\" lon=\"3\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("not a finite number"), "{error}");
+        let error = read("<osm><node id=\"5\" lat=\"abc\" lon=\"3\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("lat \"abc\", not a number"), "{error}");
+        let error = read("<osm><node id=\"5\" lat=\"91\" lon=\"3\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("latitude 91, outside -90 to 90"), "{error}");
+        let error = read(
+            "<osm><node id=\"5\" lat=\"1\" lon=\"-180.5\"/></osm>",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("longitude -180.5, outside -180 to 180"),
+            "{error}"
+        );
+        let error = read("<osm><node id=\"5\" lon=\"3\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("states no `lat`"), "{error}");
+        let error = read("<osm><node lat=\"1\" lon=\"2\" lat=\"3\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("gives `lat` twice"), "{error}");
+        // A missing node reference is not an error: the way is dropped and counted.
+        let data = read("<osm><node id=\"1\" lat=\"1\" lon=\"2\"/><way id=\"7\"><nd ref=\"1\"/><nd ref=\"2\"/></way></osm>", &limits).unwrap();
+        assert_eq!(data.dropped.ways_unusable, 1);
+        let error = read("<osm><way id=\"7\"><nd ref=\"x\"/></way></osm>", &limits).unwrap_err();
+        assert!(
+            error.contains("`ref` is \"x\", not a whole number"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_pbf_file_is_refused_with_the_way_to_convert_it() {
+        let error = read_osm(
+            &[0u8, 0, 0, 20, b'O', b'S', b'M'][..],
+            "extract.osm",
+            &OsmLimits::default(),
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("extract.osm: this is not an .osm file in XML"),
+            "{error}"
+        );
+        assert!(error.contains("PBF") && error.contains("osmium"), "{error}");
+    }
+
+    #[test]
+    fn every_cap_stops_the_file_with_the_place() {
+        let limits = OsmLimits {
+            nodes: 3,
+            ways: 1,
+            relations: 1,
+            way_nodes: 2,
+            tags: 1,
+            members: 1,
+            attributes: 5,
+            depth: 2,
+            name_bytes: 16,
+            value_bytes: 32,
+        };
+        let error = read(SAMPLE, &limits).unwrap_err();
+        assert!(error.contains("more than 3 nodes"), "{error}");
+        let error = read(
+            "<osm><node id=\"1\" lat=\"1\" lon=\"2\" version=\"1\" changeset=\"2\" \
+             timestamp=\"2020\" user=\"x\"/></osm>",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(error.contains("more than 5 attributes"), "{error}");
+        let error = read(
+            "<osm><node id=\"1\" lat=\"1\" lon=\"2\" user=\"averyveryverylongname\"/></osm>",
+            &OsmLimits {
+                value_bytes: 8,
+                ..limits
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("longer than 8 bytes"), "{error}");
+        let error = read(
+            "<osm><node id=\"1\" lat=\"1\" lon=\"2\"/></osm>",
+            &OsmLimits {
+                name_bytes: 3,
+                ..limits
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("name is longer than 3 bytes"), "{error}");
+        let error = read("<osm><node id=\"1\" lat=\"1\" lon=\"2\"><tag k=\"a\" v=\"b\"/><tag k=\"c\" v=\"d\"/></node></osm>", &limits).unwrap_err();
+        assert!(error.contains("more than 1 tags"), "{error}");
+        let error = read(
+            "<osm><way id=\"7\"><nd ref=\"1\"/><nd ref=\"1\"/><nd ref=\"1\"/></way></osm>",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(error.contains("more than 2 node references"), "{error}");
+        let error = read("<osm><relation id=\"8\"><member type=\"way\" ref=\"1\"/><member type=\"way\" ref=\"2\"/></relation></osm>", &limits).unwrap_err();
+        assert!(error.contains("more than 1 members"), "{error}");
+        let error = read("<osm><node id=\"1\" lat=\"1\" lon=\"2\"/><way id=\"7\"><nd ref=\"1\"/></way><way id=\"8\"><nd ref=\"1\"/></way></osm>", &limits).unwrap_err();
+        assert!(error.contains("more than 1 ways"), "{error}");
+        let error = read("<osm><a><b><c/></b></a></osm>", &limits).unwrap_err();
+        assert!(error.contains("more than 2 elements deep"), "{error}");
+    }
+
+    #[test]
+    fn broken_markup_is_an_error_naming_the_line() {
+        let limits = OsmLimits::default();
+        let error = read("<osm><node id=\"1\" lat=\"1\" lon=2\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("does not start with a quote"), "{error}");
+        let error = read("<osm><tag k=\"name\" v=\"&foo;\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("`&foo;` is not an entity"), "{error}");
+        let error = read("<osm><tag k=\"name\" v=\"&#x110000;\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("is not a character"), "{error}");
+        let error = read("<osm><way id=\"7\"><nd/></way></osm>", &limits).unwrap_err();
+        assert!(error.contains("`ref` is missing"), "{error}");
+        // A way without node references is not broken: it is dropped and counted.
+        let data = read(
+            "<osm><way id=\"7\"><tag k=\"a\" v=\"b\"/></way></osm>",
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(data.dropped.ways_unusable, 1);
+        let error = read(
+            "<osm><node id=\"1\" lat=\"1\" lon=\"2\"></way></osm>",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(error.contains("</way> closes <node>"), "{error}");
+        let error = read("<osm><!-- never closed", &limits).unwrap_err();
+        assert!(error.contains("ends inside a construct"), "{error}");
+        let error = read("<osm><![notcdata[x]]></osm>", &limits).unwrap_err();
+        assert!(error.contains("is not CDATA"), "{error}");
+        let error = read("<osm><member type=\"way\" ref=\"1\"/></osm>", &limits).unwrap_err();
+        assert!(error.contains("<member> outside a relation"), "{error}");
+        let error = read(
+            "<osm><relation id=\"1\"><member type=\"blob\" ref=\"1\"/></relation></osm>",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(error.contains("type \"blob\""), "{error}");
+    }
 }
