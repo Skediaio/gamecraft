@@ -275,6 +275,8 @@ def build(seed):
     add(cmd("environment.set", {"time_of_day_h": 10.5, "day_of_year": 140, "wind_speed_mps": 1.5,
                                 "cloud_cover": 0.3, "mist": 0.0}))
     add(cmd("sound.set", {}))
+    # The town's air has a bus of its own under the music (the pack's ambience).
+    add(cmd("audio.bus.add", {"name": "ambience", "parent": "music", "volume_db": -4}))
     add(cmd("view.set", {"start": "third_person", "third_person": True, "crosshair": False,
                          "game_master": False}))
 
@@ -402,8 +404,7 @@ def build(seed):
     add(cmd("objective.add", {"id": "parcels", "title": "Carry every parcel to its door in time"}))
     add(cmd("trigger.add", {"id": "start", "when": {"event": "start"}, "do": [
         {"command": "message.show", "params": {
-            "text": "Courier: fetch the parcel at the yellow marker and carry it to its door before its timer runs out. The red watch comes for what it sees, and for what it hears running.",
-            "seconds": 10}}]}))
+            "text": {"key": "courier.intro"}, "seconds": 10}}]}))
     add(cmd("trigger.add", {"id": "fetch", "once": False,
                             "when": {"event": "interact", "target": "Parcel", "who": "tag:player"},
                             "if": {"var": "stage", "op": "==", "value": 1}, "do": [
@@ -502,7 +503,7 @@ emit("entity.remove", #{{id: "Parcel"}});
 emit("entity.set", #{{id: "Marker", position: [tx, 0.0, tz]}});
 emit("var.set", #{{name: "stage", value: 2}});
 emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: {PICK_DB}, event: "parcel.pick"}});
-emit("message.show", #{{text: "Picked up. Take it to the " + door + " before its timer runs out.", seconds: 5}});
+emit("message.show", #{{text: #{{key: "courier.picked", args: #{{door: door}}}}, seconds: 5}});
 """
     on_deliver = f"""
 if variable("stage") != 2 {{ return; }}
@@ -520,7 +521,8 @@ if n > {PARCEL_COUNT}.0 {{
     emit("objective.set", #{{id: "shift", status: "done"}});
     emit("objective.set", #{{id: "parcels", status: "done"}});
     emit("entity.remove", #{{id: "Marker"}});
-    emit("message.show", #{{text: "Every parcel delivered. You win. Press F5 to run again.", seconds: 60}});
+    emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: 70, event: "courier.win"}});
+    emit("message.show", #{{text: #{{key: "courier.won"}}, seconds: 60}});
     return;
 }}
 emit("var.set", #{{name: "parcel", value: n}});
@@ -528,7 +530,7 @@ emit("var.set", #{{name: "parcel_left_s", value: {PARCEL_S}}});
 emit("var.set", #{{name: "stage", value: 1}});
 {parcel_add}
 emit("entity.set", #{{id: "Marker", position: [nx, 0.0, nz]}});
-emit("message.show", #{{text: "Delivered. The next parcel waits at the marker.", seconds: 6}});
+emit("message.show", #{{text: #{{key: "courier.delivered"}}, seconds: 6}});
 """
     on_lost = f"""
 if variable("stage") != 2 {{ return; }}
@@ -543,7 +545,8 @@ if n > {PARCEL_COUNT}.0 {{
     emit("objective.set", #{{id: "shift", status: "failed"}});
     emit("objective.set", #{{id: "parcels", status: "failed"}});
     emit("entity.remove", #{{id: "Marker"}});
-    emit("message.show", #{{text: "The last parcel is lost: the shift is over. Press F5 to run again.", seconds: 60}});
+    emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: 60, event: "courier.lose"}});
+    emit("message.show", #{{text: #{{key: "courier.last_lost"}}, seconds: 60}});
     return;
 }}
 emit("var.set", #{{name: "parcel", value: n}});
@@ -551,7 +554,7 @@ emit("var.set", #{{name: "parcel_left_s", value: {PARCEL_S}}});
 emit("var.set", #{{name: "stage", value: 1}});
 {parcel_add}
 emit("entity.set", #{{id: "Marker", position: [nx, 0.0, nz]}});
-emit("message.show", #{{text: "Too late: the parcel is lost. The next one waits at the marker.", seconds: 6}});
+emit("message.show", #{{text: #{{key: "courier.lost_one"}}, seconds: 6}});
 """
     on_caught = f"""
 if variable("result") != 0 {{ return; }}
@@ -572,10 +575,11 @@ if lives <= 0.0 {{
     emit("objective.set", #{{id: "shift", status: "failed"}});
     emit("objective.set", #{{id: "parcels", status: "failed"}});
     emit("entity.remove", #{{id: "Marker"}});
-    emit("message.show", #{{text: "Caught three times: the shift is over. Press F5 to run again.", seconds: 60}});
+    emit("sound.emit", #{{entity: "Player", height_m: 1.2, level_db: 60, event: "courier.lose"}});
+    emit("message.show", #{{text: #{{key: "courier.caught_three"}}, seconds: 60}});
     return;
 }}
-emit("message.show", #{{text: "Caught! The watch brings you back to the depot.", seconds: 6}});
+emit("message.show", #{{text: #{{key: "courier.caught"}}, seconds: 6}});
 """
     on_time_up = """
 if variable("result") != 0 { return; }
@@ -584,7 +588,8 @@ emit("var.set", #{name: "stage", value: 0});
 emit("objective.set", #{id: "shift", status: "failed"});
 emit("objective.set", #{id: "parcels", status: "failed"});
 emit("entity.remove", #{id: "Marker"});
-emit("message.show", #{text: "The shift is over. Press F5 to run again.", seconds: 60});
+emit("sound.emit", #{entity: "Player", height_m: 1.2, level_db: 60, event: "courier.lose"});
+emit("message.show", #{text: #{key: "courier.time_up"}, seconds: 60});
 """
     return [
         ("clock", {"event": "tick", "period_ticks": 6}, dedent(clock)),

@@ -1,0 +1,170 @@
+{
+  "gamecraft_hud": 1,
+  "id": "courier",
+  "name": {
+    "key": "courier.hud_name"
+  },
+  "inventory_rounds": false,
+  "widgets": [
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.02,
+        0.03
+      ],
+      "size": 0.03,
+      "bind": "var.score",
+      "format": {
+        "key": "hud.score"
+      },
+      "color": [
+        0.96,
+        0.93,
+        0.8,
+        0.95
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.02,
+        0.03
+      ],
+      "size": 0.03,
+      "bind": "var.lives",
+      "format": {
+        "key": "hud.lives"
+      },
+      "role": "health"
+    },
+    {
+      "kind": "text",
+      "anchor": "top",
+      "offset": [
+        0,
+        0.03
+      ],
+      "size": 0.026,
+      "bind": "var.run_left_s",
+      "format": {
+        "key": "hud.shift"
+      },
+      "color": [
+        0.9,
+        0.9,
+        0.86,
+        0.85
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top",
+      "offset": [
+        0,
+        0.075
+      ],
+      "size": 0.036,
+      "bind": "var.parcel_left_s",
+      "format": {
+        "key": "hud.parcel_timer"
+      },
+      "role": "warning",
+      "when": {
+        "bind": "var.stage",
+        "op": "==",
+        "value": 2
+      }
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.02,
+        -0.04
+      ],
+      "size": 0.024,
+      "bind": "var.parcel",
+      "format": {
+        "key": "hud.carrying"
+      },
+      "when": {
+        "bind": "var.stage",
+        "op": "==",
+        "value": 2
+      },
+      "color": [
+        0.95,
+        0.87,
+        0.6,
+        0.95
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_left",
+      "offset": [
+        0.02,
+        -0.04
+      ],
+      "size": 0.024,
+      "bind": "var.parcel",
+      "format": {
+        "key": "hud.fetching"
+      },
+      "when": {
+        "bind": "var.stage",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.8,
+        0.86,
+        0.95,
+        0.9
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom_right",
+      "offset": [
+        -0.02,
+        -0.04
+      ],
+      "size": 0.024,
+      "bind": "stance",
+      "format": {
+        "key": "hud.crouched"
+      },
+      "when": {
+        "bind": "stance",
+        "op": "==",
+        "value": "crouch"
+      },
+      "color": [
+        0.8,
+        0.86,
+        0.95,
+        0.9
+      ]
+    },
+    {
+      "kind": "prompt",
+      "anchor": "center",
+      "offset": [
+        0,
+        0.1
+      ],
+      "size": 0.026,
+      "bind": "interact.prompt",
+      "key_action": "interact",
+      "color": [
+        0.95,
+        0.87,
+        0.6,
+        0.95
+      ]
+    }
+  ]
+}

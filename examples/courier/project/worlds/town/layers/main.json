@@ -1,0 +1,6 @@
+{
+  "gamecraft_layer": 1,
+  "entities": [
+    {"id":"player","name":"Player","position":[-27.0,0.0,-13.1],"rotation_y_deg":0.0,"scale":1.0,"components":[{"type":"character","height_m":1.8,"radius_m":0.3,"eye_height_m":1.65,"walk_speed_mps":3.6,"run_speed_mps":5.6,"jump_speed_mps":4.5,"max_slope_deg":45.0},{"type":"shape","kind":"cylinder","size":[1.2,0.06,1.2],"color":[0.1,0.75,0.2],"solid":false},{"type":"tags","tags":["player","team:couriers"]}]}
+  ]
+}

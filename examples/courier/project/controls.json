@@ -1,0 +1,22 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [],
+  "bindings": {
+    "crouch": [
+      {
+        "input": "KeyC",
+        "trigger": "toggle"
+      },
+      {
+        "input": "PadNorth",
+        "trigger": "toggle"
+      }
+    ],
+    "jump": [],
+    "vault": [],
+    "prone": [],
+    "stance_cycle": [],
+    "stance_adjust": [],
+    "pace_adjust": []
+  }
+}

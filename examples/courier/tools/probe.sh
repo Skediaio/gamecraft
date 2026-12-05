@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Plays the Courier's world on a build host and summarises the final state: a development
-# probe. Run through remote-build from the root of the repository:
+# probe. Run on a build machine from the root of the repository:
 #
-#   remote-build --pool --pull examples/courier/.scratch/ env GAMECRAFT_CLI=target/release/gamecraft-cli \
-#       bash examples/courier/tools/probe.sh [SCRIPT.json] [SECONDS] [TAG]
+#   GAMECRAFT_CLI=target/debug/gamecraft-cli bash examples/courier/tools/probe.sh [SCRIPT.json] [SECONDS] [TAG]
 #
 # Writes examples/courier/.scratch/<tag>.json (the state) and prints its summary
 # (tools/summarize.py) with every character. Without a script the courier stands still.

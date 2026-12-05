@@ -1,0 +1,88 @@
+{
+  "gamecraft_menu": 1,
+  "id": "start",
+  "screens": [
+    {
+      "id": "start",
+      "title": {
+        "key": "courier.title"
+      },
+      "columns": [
+        {
+          "width": 0.55,
+          "items": [
+            {
+              "kind": "text",
+              "id": "how",
+              "text": {
+                "key": "courier.how.1"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "how2",
+              "text": {
+                "key": "courier.how.2"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "how3",
+              "text": {
+                "key": "courier.how.3"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "play",
+              "text": {
+                "key": "menu.play"
+              },
+              "act": {
+                "op": "resume"
+              }
+            },
+            {
+              "kind": "button",
+              "id": "settings",
+              "text": {
+                "key": "menu.settings"
+              },
+              "act": {
+                "op": "open",
+                "menu": "settings"
+              }
+            }
+          ]
+        },
+        {
+          "width": 0.45,
+          "items": [
+            {
+              "kind": "bindings",
+              "id": "controls",
+              "heading": {
+                "key": "menu.controls"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
