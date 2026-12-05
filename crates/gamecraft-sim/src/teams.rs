@@ -209,12 +209,12 @@ impl TeamMind {
     }
 }
 
-/// Whether the member's behaviour is in contact: it reacts to an enemy (alert, engaging) or
-/// knows one well enough to react to it, seen or told.
+/// Whether the member's behaviour is in contact: it reacts to an enemy (alert, engaging, or
+/// searching for one it lost) or knows one well enough to react to it, seen or told.
 fn in_contact(brain: &Brain) -> bool {
     matches!(
         brain.state,
-        BrainState::Alert { .. } | BrainState::Engage { .. }
+        BrainState::Alert { .. } | BrainState::Engage { .. } | BrainState::Search { .. }
     ) || brain
         .ai
         .as_ref()
