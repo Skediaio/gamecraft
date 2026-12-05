@@ -1,14 +1,18 @@
 //! The session's mixer (`docs/design/sound.md`, *Music and the mixer*): what music plays and
-//! how far, the crossfade under way, and the fades of the buses in progress. Session state
-//! like the HUD's choice and the debug annotations: outside the world, the state hash and the
+//! how far, the crossfade under way, the fades of the buses in progress, and the ambience:
+//! which layers of the pack's `sounds.ambience` sound at what share, by the world's weather
+//! and the listener's audio zone, crossfaded as they change (*Ambience*). Session state like
+//! the HUD's choice and the debug annotations: outside the world, the state hash and the
 //! journal, because a listener's ears are not the world (decision of 2026-12-04).
 //!
 //! The clock is the session's: a host hands over the time while nobody plays
 //! ([`crate::Session::advance_debug_wall_time`]) and a running simulation's ticks move it
-//! otherwise. The commands are in `audio_cmds` and `music_cmds`.
+//! otherwise. The commands are in `audio_cmds`, `music_cmds` and `ambience_cmds`.
 
+use gamecraft_project::AmbienceLayer;
 use gamecraft_sim::DT;
 use gamecraft_world::World;
+use gamecraft_world::audio::{environment_at, environment_outside_zones};
 use gamecraft_world::mixer::{Audio, crossfade, fade_db};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -38,6 +42,38 @@ pub(crate) struct Mixer {
     player: BTreeMap<String, f64>,
     /// How many times a player's volume was set: the window keeps the settings when it moves.
     player_revision: u64,
+    /// The ambience layers the host handed over, each with its crossfade.
+    ambience: Vec<Ambience>,
+}
+
+/// An ambience layer the host handed over, and how far it sounds: its share moves from `from`
+/// to `target` over the layer's `fade_s` from `started_s` on the clock.
+#[derive(Clone, Debug, PartialEq)]
+struct Ambience {
+    layer: AmbienceLayer,
+    /// The share now, 0 to 1.
+    gain: f64,
+    /// The share it goes to: what the weather and the place let it ([`AmbienceLayer::share`]).
+    target: f64,
+    /// Where the crossfade under way started from, and when on the clock; `fading` says
+    /// whether one is.
+    from: f64,
+    started_s: f64,
+    fading: bool,
+}
+
+impl Ambience {
+    /// The layer, silent.
+    fn silent(layer: AmbienceLayer) -> Ambience {
+        Ambience {
+            layer,
+            gain: 0.0,
+            target: 0.0,
+            from: 0.0,
+            started_s: 0.0,
+            fading: false,
+        }
+    }
 }
 
 /// The buses the pause menu has a slider for (`gamecraft_project::pause_ui::MIXER`), as
@@ -219,12 +255,93 @@ impl Mixer {
     }
 
     /// Nothing plays and every fade ends: the document was replaced. The player's own
-    /// volumes stay: they are the player's, not the document's.
+    /// volumes and the ambience stay: they are the player's and the pack's, not the
+    /// document's.
     pub(crate) fn reset(&mut self) {
         self.music = None;
         self.outgoing = None;
         self.crossfade = None;
         self.bus_fades.clear();
+    }
+
+    /// The ambience layers the host's pack names (`sounds.ambience`): what
+    /// `audio.ambience.state` reports from now on. A layer that stays by name keeps its
+    /// crossfade; one that comes starts silent and fades in.
+    pub(crate) fn set_ambience(&mut self, layers: Vec<AmbienceLayer>) {
+        let before = std::mem::take(&mut self.ambience);
+        self.ambience = layers
+            .into_iter()
+            .map(
+                |layer| match before.iter().find(|a| a.layer.name == layer.name) {
+                    Some(a) => Ambience { layer, ..a.clone() },
+                    None => Ambience::silent(layer),
+                },
+            )
+            .collect();
+    }
+
+    /// `audio.ambience.state`: each layer's share now and where it goes, by the weather of
+    /// `world` and the environment at `at` (outside every zone when `None`). A share that
+    /// changed since this was last asked starts a crossfade from where it was: the window
+    /// asks every frame, so a fade starts the frame the weather or the zone changes. What is
+    /// remembered is the listener's ears' (a crossfade under way), never the world's.
+    pub(crate) fn ambience_json(&mut self, world: &World, at: Option<[f64; 3]>) -> Value {
+        let now = self.now();
+        let at = at.filter(|p| p.iter().all(|c| c.is_finite()));
+        let environment = at.map_or_else(
+            || environment_outside_zones(world).to_owned(),
+            |p| environment_at(world, p).to_owned(),
+        );
+        let weather = &world.environment;
+        let mut layers = Vec::with_capacity(self.ambience.len());
+        for a in &mut self.ambience {
+            let target = a.layer.share(weather, &environment);
+            // Where the layer is now, by the crossfade it was in; a new target starts one
+            // from there, now.
+            let gain = if a.fading {
+                a.from + (a.target - a.from) * progress(a.started_s, a.layer.fade_or_default(), now)
+            } else {
+                a.target
+            };
+            if target != a.target {
+                a.from = gain;
+                a.started_s = now;
+                a.target = target;
+                a.fading = true;
+            }
+            let fade_s = a.layer.fade_or_default();
+            let u = progress(a.started_s, fade_s, now);
+            a.fading &= u < 1.0;
+            a.gain = if a.fading {
+                a.from + (a.target - a.from) * u
+            } else {
+                a.target
+            };
+            layers.push(json!({
+                "name": a.layer.name,
+                "gain": round(a.gain),
+                "target": round(a.target),
+                "bus": a.layer.bus_or_default(),
+                "volume_db": a.layer.volume_db,
+                "fade_s": fade_s,
+                "fade": if a.fading {
+                    fade_json(a.started_s, fade_s, now)
+                } else {
+                    Value::Null
+                },
+            }));
+        }
+        json!({
+            "time_s": round(now),
+            "at": at.map_or(Value::Null, |p| json!(p)),
+            "environment": environment,
+            "weather": {
+                "rain": weather.rain,
+                "wind_speed_mps": weather.wind_speed_mps,
+                "time_of_day_h": weather.time_of_day_h,
+            },
+            "layers": layers,
+        })
     }
 
     /// The bus `bus` moves from `from_db` to `to_db` in `fade_s`: what the document now says

@@ -667,6 +667,15 @@ impl Audio {
         self.music.follow(state, world, &mut *self.backend);
     }
 
+    /// The ambience, following `audio.ambience.state`: a layer whose share is above 0 is a
+    /// voice looping the pack's files on its bus, at the layer's volume times its share. The
+    /// layers are the bank's (`sounds.ambience` of the pack). Nothing of it is in any state
+    /// hash.
+    pub fn ambience_follow(&mut self, state: &Value) {
+        self.music
+            .follow_ambience(state, self.bank.ambience(), &mut *self.backend);
+    }
+
     /// What music sounds now: the tracks, their positions and their gains.
     pub fn music_sounding(&self) -> Vec<music::Sounding> {
         self.music.sounding(self.backend.now_s())
@@ -1785,6 +1794,110 @@ mod tests {
             ["step.wav"],
             "a surface that is no name switches nothing"
         );
+    }
+
+    /// A pack with two ambience layers: rain at -6 dB on the bus `ambience`, and birds on
+    /// `effects` with a crossfade of a second.
+    fn ambience_bank() -> Bank {
+        let sounds = Manifest::parse(
+            r#"{"id": "range", "worlds": ["range"], "sounds": {"ambience": [
+              {"name": "rain", "files": ["assets/s/amb_rain.wav"], "volume_db": -6,
+               "bus": "ambience"},
+              {"name": "birds", "files": ["assets/s/amb_birds.wav"], "fade_s": 1}
+            ]}}"#,
+            "pack.json",
+        )
+        .unwrap()
+        .sounds;
+        bank_of(&sounds, |_path| {
+            Ok(sample::test_wav(8000, &[(0.5, 0.5), (0.25, 0.25)]))
+        })
+    }
+
+    #[test]
+    fn an_ambience_layer_is_a_bed_following_the_state() {
+        let mut audio = Audio::silent(ambience_bank());
+        assert_eq!(
+            audio.bank().ambience().len(),
+            2,
+            "the pack's layers, kept by the bank"
+        );
+        // The rain reads; the birds' file does not.
+        audio.set_music_loader(Box::new(|path: &str| {
+            if path.contains("birds") {
+                Err("it cannot be read".to_owned())
+            } else {
+                Ok(sample::test_wav(8000, &[(0.5, 0.5)]))
+            }
+        }));
+        audio.sync(0.0);
+        let state =
+            |layers: Value| json!({"at": [0.0, 1.5, 0.0], "environment": "open", "layers": layers});
+        let rain = |gain: f64, target: f64| {
+            json!({"name": "rain", "gain": gain, "target": target, "bus": "ambience",
+                   "volume_db": -6.0, "fade_s": 2.0, "fade": null})
+        };
+        let birds = |gain: f64, target: f64| {
+            json!({"name": "birds", "gain": gain, "target": target, "bus": "effects",
+                   "volume_db": 0.0, "fade_s": 1.0, "fade": null})
+        };
+        // A layer on its way up is a voice looping its files on its bus, silent until its
+        // share rises; a layer at 0 and going nowhere is none.
+        audio.ambience_follow(&state(json!([rain(0.0, 1.0), birds(0.0, 0.0)])));
+        let sounding = audio.music_sounding();
+        assert_eq!(sounding.len(), 1, "{sounding:?}");
+        assert_eq!(sounding[0].track, "rain");
+        assert_eq!(sounding[0].bus, "ambience");
+        assert!(sounding[0].loop_, "a bed starts again at its end");
+        assert_eq!(sounding[0].gain, 0.0);
+        // Its gain is the layer's volume times the share: -6 dB, half way; whole, whole.
+        audio.ambience_follow(&state(json!([rain(0.5, 1.0)])));
+        let half = gamecraft_world::mixer::gain_of_db(-6.0) as f32 * 0.5;
+        assert!(
+            (audio.music_sounding()[0].gain - half).abs() < 1e-6,
+            "{} against {half}",
+            audio.music_sounding()[0].gain
+        );
+        audio.ambience_follow(&state(json!([rain(1.0, 1.0)])));
+        assert!(
+            (audio.music_sounding()[0].gain - gamecraft_world::mixer::gain_of_db(-6.0) as f32)
+                .abs()
+                < 1e-6
+        );
+        // The same voice goes on (no second start), and comes down as the share falls; at 0
+        // and going nowhere it stops.
+        let id_count = |audio: &Audio| audio.music_sounding().len();
+        audio.ambience_follow(&state(json!([rain(0.25, 0.0)])));
+        assert_eq!(id_count(&audio), 1);
+        assert!((audio.music_sounding()[0].gain - half / 2.0).abs() < 1e-6);
+        audio.ambience_follow(&state(json!([rain(0.0, 0.0)])));
+        assert!(audio.music_sounding().is_empty(), "gone with its fade");
+        // A layer whose file cannot be read is a problem, told once, and no voice.
+        audio.ambience_follow(&state(json!([birds(1.0, 1.0)])));
+        assert!(audio.music_sounding().is_empty());
+        audio.ambience_follow(&state(json!([birds(1.0, 1.0)])));
+        let problems = audio.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0]
+                .contains("the ambience of the layer \"birds\" cannot play: it cannot be read"),
+            "{problems:?}"
+        );
+        // A layer the pack has not is a problem too.
+        audio.ambience_follow(&state(
+            json!([{"name": "snow", "gain": 0.5, "target": 0.5}]),
+        ));
+        let problems = audio.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("snow"), "{problems:?}");
+        assert!(audio.music_sounding().is_empty());
+        // A layer the state leaves out stops: both up, then only the rain.
+        audio.ambience_follow(&state(json!([rain(1.0, 1.0)])));
+        assert_eq!(id_count(&audio), 1);
+        audio.ambience_follow(&state(json!([rain(1.0, 1.0), birds(1.0, 1.0)])));
+        assert_eq!(id_count(&audio), 1, "the birds still cannot be read");
+        audio.ambience_follow(&state(json!([])));
+        assert!(audio.music_sounding().is_empty());
     }
 
     impl backend::Played {
