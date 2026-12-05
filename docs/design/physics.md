@@ -768,13 +768,16 @@ itself.
   its own fields, and the vehicle's own input stays as it was.
 - **A slope (2026-12-05).** The closed form of what the oracle car climbs, from a standing
   start at full throttle on a ramp of `theta`. Along the ramp the engine's force `F` pushes,
-  cut to what the tyres of the driven wheels hold: the library halves a wheel's forward
-  impulse before it compares it with its friction circle of `mu` (`friction_slip`) times the
-  suspension impulse, so a driven wheel holds `2 mu N`, `N` its load; on the ramp the rear
-  axle carries `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the
-  contact points and `L` the axle base. What holds the car is the share of its weight along
-  the ramp, `m g sin theta`, and the rolling resistance `c m g` (the weight, in this model,
-  not the load on the slope); the drag is nothing at a standing start. So it climbs while
+  cut to what the tyres of the driven wheels hold: the grip the wheel model keeps from the
+  library's controller weighs half of a wheel's forward impulse (`FORWARD_SHARE`) before it
+  compares it with the friction circle of `mu` (`friction_slip`) times the wheel's load over
+  the tick, and applies the whole, so a driven wheel holds `2 mu N`, `N` its load, now the
+  wheel model's mean normal force of the tick (`force_n`: the static load at a standing
+  start, where the controller took its suspension force); on the ramp the rear axle carries
+  `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the contact points
+  and `L` the axle base. What holds the car is the share of its weight along the ramp,
+  `m g sin theta`, and the rolling resistance `c m g` (the weight, in this model, not the
+  load on the slope); the drag is nothing at a standing start. So it climbs while
 
   ```text
       min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
@@ -783,15 +786,19 @@ itself.
   Two roots come out and the limit is the smaller: the engine's force gives `sin theta = F /
   (m g) - c`, the grip gives `acos(c / r) + phi` with `r = sqrt(mu^2 + (2 mu h / L - 1)^2)`
   and `phi = atan2(2 mu h / L - 1, mu)`, which with the default grip of 10.5 lies past the
-  vertical (the tyres hold over 100 kN against the engine's 4 kN). The limit of the oracle
-  car is 18.96 degrees; a probe of the scene agrees to the half degree (it climbs 18.5 and
-  stands at 19). The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on
-  a terrain ramp cut on a 2 m grid, facing up it, held on its brakes for a second (under the
+  vertical (115 degrees: the tyres hold over 100 kN against the engine's 4 kN). The limit of
+  the oracle car is 18.95 degrees (`sin theta` = 4000 / (1200 x 9.81) - 0.015 = 0.32479);
+  a probe of the scene on the wheel model of step 1 agrees to the half degree (it moves
+  4.6 m up an 18.5-degree ramp in twelve seconds and stands on one of 19.0), as the
+  controller's did: the halved forward impulse is kept, and would not move the limit if it
+  were not. The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on a
+  terrain ramp cut on a 2 m grid, facing up it, held on its brakes for a second (under the
   brakes it creeps a few centimetres while the springs settle) and then at full throttle for
   twelve: on 12 degrees it reaches the plateau at the top (its base 4 m past the edge at
-  tick 600) and rests on it; on 25 degrees it never comes within 4 m of the edge and slides
-  back to the foot. Each reading is asserted, each checkpoint pinned natively and compared
-  in wasm.
+  tick 600; on the wheel model within the twelve seconds up to 14 degrees) and rests on it;
+  on 25 degrees it never comes within 4 m of the edge and slides back to the foot. Each
+  reading is asserted, each checkpoint pinned natively and compared in wasm; the pins moved
+  once, when the scene came onto the wheel model (`decisions.md`).
 - **The model of a vehicle (2026-12-05).** The vehicle models are the game's; what the engine
   asks of the file, whatever tool made it, is a few names, as M6 asks a skeleton's:
   - **Wheels.** Wheel `i` of the component's `wheels` (from 0, in the document's order) is

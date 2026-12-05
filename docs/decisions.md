@@ -337,7 +337,11 @@ wheel model, the tyre fields, the substeps, the anti-roll bars, the fence and th
 - **Hashes.** The 18 checkpoints of `vehicles-straight-turn-stop` and the 19 of `vehicle-seats`
   moved on purpose: their cars are stepped by the wheel model and hold still at rest. Re-pinned
   natively and equal in wasm (45 scenarios, 1284 hashes). The new scene `vehicle-suspension-drop`
-  pins 21. No hash of a world without a vehicle moved.
+  pins 21. No hash of a world without a vehicle moved. On 2026-12-05 the branch came onto
+  `integration/s57` with the slope oracle of `vehicle-rest`: the 30 checkpoints of
+  `vehicle-slope` moved for the same reason (its car is the wheel model's now) and were
+  re-pinned; its closed form is unchanged at 18.95 degrees, since the model keeps the
+  controller's grip and the engine's force is the limit (`design/physics.md`, *A slope*).
 
 ### 2026-12-04: A passing round is heard going by, a step names its surface, `sound.audible` tells arrivals, and ambience follows weather and place
 

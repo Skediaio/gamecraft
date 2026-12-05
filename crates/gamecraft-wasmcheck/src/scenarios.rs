@@ -6837,7 +6837,8 @@ pub fn behaviour_graph(hashes: &mut Hashes) -> Result<(), String> {
 /// The seed of the slope scenes.
 const SLOPE_SEED: u64 = 0x5be0_cd19_1f37_a6c4;
 /// The angle the car climbs, degrees: the closed-form limit of the vehicles scene's car is
-/// 18.96 degrees ([`slope_limit_deg`]), so this is 7 degrees under it.
+/// 18.95 degrees ([`slope_limit_deg`]), so this is 7 degrees under it, and the car reaches
+/// the plateau at the top within its twelve seconds.
 const SLOPE_CLIMB_DEG: f64 = 12.0;
 /// The angle it does not climb, degrees: 6 degrees over the limit.
 const SLOPE_FAIL_DEG: f64 = 25.0;
@@ -6869,34 +6870,45 @@ const SLOPE_COM_HEIGHT_M: f64 = 0.3
     + gamecraft_world::limits::WHEEL_RADIUS_DEFAULT_M
     + gamecraft_sim::GRAVITY_MPS2 / (4.0 * gamecraft_world::limits::WHEEL_STIFFNESS_DEFAULT);
 /// The ticks the car is held on its brakes to settle, then the ticks it drives (twelve
-/// seconds: the car on the 12-degree ramp reaches the plateau at about nine).
+/// seconds: the car on the 12-degree ramp reaches the plateau at ten; with the wheel model
+/// of step 1 it gets there within twelve up to 14 degrees).
 const SLOPE_SETTLE_TICKS: u64 = 60;
 const SLOPE_DRIVE_TICKS: u64 = 720;
 
 /// The steepest ramp the oracle car climbs from a standing start, in closed form, degrees.
 ///
 /// Along the ramp, at a standing start, what pushes the car up is its engine force `F`, cut
-/// to what the tyres of its two driven wheels hold. The library compares a wheel's forward
-/// impulse, halved (`fwd_factor` 0.5), with its friction circle of `mu` (`friction_slip`)
-/// times its suspension impulse, so one driven wheel holds `2 mu N` newtons, `N` the load
-/// on it. On a ramp of `theta` the load of the rear axle is `m g (cos theta / 2 + sin theta
-/// h / L)`, the centre of mass `h` over the contact points and `L` the axle base, so the
-/// two hold `2 mu m g (cos theta / 2 + sin theta h / L)` together. What holds the car back
-/// is the share of its weight along the ramp, `m g sin theta`, and the rolling resistance,
-/// `c m g` (the weight, not the load on the slope, in this model); the drag is nothing at a
-/// standing start. It climbs while
+/// to what the tyres of its two driven wheels hold. The wheel model of step 1
+/// (`gamecraft_sim::vehicle_dynamics`) keeps the grip of the library's ray-cast controller
+/// as it was, until the second step gives the tyre its own forces: it weighs half of a
+/// wheel's forward impulse (`FORWARD_SHARE`, 0.5) when it compares it with the friction
+/// circle of `mu` (`friction_slip`) times the wheel's load over the tick, and applies the
+/// whole impulse, so one driven wheel holds `2 mu N` newtons, `N` its load. Where the
+/// controller took its suspension force for the load, the model takes the wheel's mean
+/// normal force of the tick (`WheelState::force_n`: its spring's, stop's, bar's and damper's
+/// share), the static load at a standing start. On a ramp of `theta` the load of the rear
+/// axle is `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the contact
+/// points and `L` the axle base, so the two hold `2 mu m g (cos theta / 2 + sin theta h / L)`
+/// together. What holds the car back is the share of its weight along the ramp, `m g sin
+/// theta`, and the rolling resistance, `c m g` (the weight, not the load on the slope, in
+/// this model); the drag is nothing at a standing start. It climbs while
 ///
 /// ```text
 ///     min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
 /// ```
 ///
 /// Two closed forms come out, and the limit is the smaller. The engine's force meets the
-/// weight and the rolling resistance where `sin theta = F / (m g) - c`. The grip meets them
+/// weight and the rolling resistance where `sin theta = F / (m g) - c`: with 4000 N, 1200 kg,
+/// g 9.81 and `c` 0.015 that is `sin theta` 0.32479, 18.95 degrees. The grip meets them
 /// where `mu cos theta + (2 mu h / L - 1) sin theta = c`: a cosine of amplitude
 /// `r = sqrt(mu^2 + (2 mu h / L - 1)^2)` and phase `phi = atan2(2 mu h / L - 1, mu)` equals
-/// `c`, whose upper root is `theta = acos(c / r) - phi`. With the default grip of 10.5 that
-/// root lies past the vertical (over 100 degrees: the tyres hold over 100 kN against the
-/// engine's 4 kN), so the engine's force is the limit: 18.96 degrees.
+/// `c`, whose upper root is `theta = acos(c / r) + phi`. With the default grip of 10.5,
+/// `h` 0.73 m and `L` 2.6 m that root lies past the vertical (115 degrees: the tyres hold
+/// over 100 kN against the engine's 4 kN), so the engine's force is the limit, as it was
+/// for the controller: the halved forward impulse is kept, and would not matter if it were
+/// not. A probe of the scene with the wheel model (2026-12-05) agrees to the half degree:
+/// on 18.5 degrees the car moves 4.6 m up the ramp in its twelve seconds, on 19.0 it stands
+/// where the brakes left it.
 pub fn slope_limit_deg() -> f64 {
     let m = SLOPE_MASS_KG;
     let g = gamecraft_sim::GRAVITY_MPS2;
@@ -6961,7 +6973,7 @@ fn slope(name: &str, deg: f64, hashes: &mut Hashes) -> Result<SlopeReadings, Str
     play.step(SLOPE_SETTLE_TICKS)?;
     let standing = speed(&mut play)?;
     // Held on its brakes it creeps a few centimetres while the springs settle (the design's
-    // *What the controller does to a car*): a standing start all the same.
+    // *What today's tyre forces do to a car*): a standing start all the same.
     if standing.abs() > 0.1 {
         return Err(format!(
             "the car did not stand on the {deg}-degree ramp under its brakes: {standing} m/s"
@@ -7120,7 +7132,7 @@ fn slope_world(deg: f64) -> Result<(World, EntityId), String> {
 /// up the ramp, its place, height and speed at the end, and the problems are recorded in
 /// thousandths at the end of each.
 ///
-/// This is the oracle that a vehicle's climb is the same bits on every target: the rays
+/// This is the oracle that a vehicle's climb is the same bits on every target: the casts
 /// meet the ramp at the same places and the impulses are the same sums. `cargo xtask
 /// wasm-hash` and CI compare these hashes natively and in wasm; the native ones are pinned
 /// by the test of this crate.

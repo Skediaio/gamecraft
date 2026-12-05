@@ -1523,38 +1523,43 @@ fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
 /// the twelve seconds it drives (the climb, then the fail). They move only when the Rapier
 /// version moves (the root `Cargo.toml`) or when vehicles, the terrain's height field, the
 /// tick or the commands change on purpose: re-pin them then, natively and in CI's
-/// `wasm-hash` job.
+/// `wasm-hash` job. Re-pinned on 2026-12-05, when the scene came onto the wheel model of
+/// step 1 (`feat/vd1-suspension`, merged onto `integration/s57`): its car is stepped by the
+/// wheel model instead of the ray-cast controller. The closed form is the same (the model
+/// keeps the controller's grip, the halved forward impulse and all, and the engine's force
+/// is the limit either way: 18.95 degrees), and the car still climbs the 12-degree ramp
+/// and stands on the 25-degree one.
 const SLOPE_HASHES: [&str; 30] = [
-    "f3b4b5b38bdeaffc",
-    "7b2521d4905c2e2c",
-    "3e1eaa0778b6076c",
-    "01203be463b6a2a3",
-    "936fcf40b0fff2de",
-    "ccf228a05e3d1b94",
-    "109dbaaa59167c27",
-    "40d9ee40926660c5",
-    "68058a1d589c7e5d",
-    "7d3aa9d89728edb3",
-    "af0763d4e57cd4dd",
-    "0b7a19cbe3ca4d9a",
-    "c2b9f3fd7409c411",
-    "179768de3afd34b6",
-    "2ad541e1059f1e25",
-    "56e19241f92dd22a",
-    "e6d156b1a1f8c8bd",
-    "be75ea5f8b9747fd",
-    "bce1e8dd9e0bb959",
-    "8eec0c964720ba59",
-    "128c35f019cc6c38",
-    "31bf9cc2f7a8cd27",
-    "c00b70af5781d694",
-    "48be741da0f8ab95",
-    "88538108073a216f",
-    "2a656df72cbfbeb3",
-    "752c2f5adf540863",
-    "a50a5f095fab8d6e",
-    "d5c1f2ca84e05bb5",
-    "8c3fc059fdceae65",
+    "099a47c18e58a734",
+    "c22a22ea167b67bf",
+    "72298ba932ea10ff",
+    "8aff94be87efa5c4",
+    "dfef708a7dea6f16",
+    "fa27f7060c1ad8e6",
+    "3d2941de89f2e3ec",
+    "e06701f9c25081c6",
+    "ac124ff2d81f8d48",
+    "ba04da7baab332d1",
+    "d8d13ea48cc693e8",
+    "b6d4ad3929ce46c2",
+    "1c5bffd78bc2e72d",
+    "a4d782cf0d6571d8",
+    "b85449167421b3f9",
+    "aa848522aab1e042",
+    "cb082cf194691420",
+    "17f44aafc206b160",
+    "a11bba4eb4a9d943",
+    "939d759f0764af21",
+    "285be8de237ccf21",
+    "a6399ff1085210b5",
+    "f9cd6363ea216995",
+    "76385922f39f4b5e",
+    "4cc980c0b53dade5",
+    "a57834d46ab6b326",
+    "3cbee99477cb1716",
+    "2972ff8bda8adf5a",
+    "36c768a2af88ac1c",
+    "fc25eeea879a8607",
 ];
 
 /// The slope scene (`vehicle-slope`) hashes each car's settle, the throttle and twelve
@@ -1615,8 +1620,9 @@ fn the_slope_scene_hashes_are_pinned_and_the_car_climbed_the_one_and_not_the_oth
         .collect();
     assert_eq!(got, SLOPE_HASHES, "golden hash changed: {got:#?}");
     // The limit in closed form: the engine's 4000 N against 1200 kg, g, the rolling
-    // resistance 0.015 and the grip 10.5, which is no limit here (18.96 degrees); the two
-    // ramps are 12 and 25 degrees.
+    // resistance 0.015 and the grip 10.5, which is no limit here (18.95 degrees: `sin
+    // theta` = 4000 / (1200 x 9.81) - 0.015 = 0.32479); the two ramps are 12 and 25
+    // degrees.
     let limit = gamecraft_wasmcheck::slope_limit_deg();
     assert!((18.9..=19.0).contains(&limit), "{limit}");
     let climb: i64 = o.hashes[30].1.parse().unwrap();
