@@ -19,6 +19,7 @@ use crate::ProjectError;
 use crate::model::{folder_of, references_with_fields, resolve_uri};
 use crate::pack::PackSource;
 use crate::textures::is_texture;
+use gamecraft_world::format::Format;
 use gamecraft_world::{is_asset_path, is_image_path, is_model_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,10 +151,28 @@ fn is_license_id(id: &str) -> bool {
         }
 }
 
+/// The key that holds the format version of a licence record.
+pub const RECORD_KEY: &str = "gamecraft_asset_record";
+/// The version of the licence record's format this engine reads and writes
+/// (`gamecraft_asset_record`).
+pub const RECORD_VERSION: u32 = 1;
+
+/// The licence record's format: its version key, the version this engine writes
+/// ([`RECORD_VERSION`]) and the steps from older versions. Every file ever written is version
+/// 1, so there are no steps; a file without the key is version 1 too (`docs/design/formats.md`).
+pub const RECORD_FORMAT: Format = Format {
+    kind: "a licence record",
+    key: RECORD_KEY,
+    current: RECORD_VERSION,
+    steps: &[],
+};
+
 /// The licence record of an asset (`assets/<path>.license.json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetRecord {
+    /// The format version, [`RECORD_VERSION`]; written first.
+    pub gamecraft_asset_record: u32,
     /// The asset’s licence.
     pub license: License,
     /// Who made it, as they want to be credited.
@@ -172,10 +191,17 @@ pub struct AssetRecord {
 }
 
 impl AssetRecord {
-    /// Reads a record; `file` names it in errors.
+    /// Reads a record; `file` names it in errors. The format version is read first
+    /// ([`RECORD_FORMAT`]): a file without the key is version 1, and a newer one is refused
+    /// whole, naming both versions and the engine, before anything else of it is read.
     pub fn parse(text: &str, file: &str) -> Result<AssetRecord, ProjectError> {
-        let value: serde_json::Value = serde_json::from_str(text)
+        let mut value: serde_json::Value = serde_json::from_str(text)
             .map_err(|e| ProjectError::in_file(file, format!("not valid JSON: {e}")))?;
+        if let serde_json::Value::Object(map) = &mut value {
+            RECORD_FORMAT
+                .read(map)
+                .map_err(|e| ProjectError::in_file(file, e))?;
+        }
         if let Some(license) = value.get("license").and_then(|l| l.as_str()) {
             License::parse(license)
                 .map_err(|e| ProjectError::in_file(file, format!("`license`: {e}")))?;

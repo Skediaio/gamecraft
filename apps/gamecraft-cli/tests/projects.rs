@@ -10,7 +10,7 @@
 
 mod common;
 use common::*;
-use gamecraft_world::{Prefab, Spawn, World};
+use gamecraft_world::{Spawn, World};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,25 @@ fn exported(project: &Path, temp: &Temp) -> World {
     let out = temp.path("export.gamecraft");
     json_of(&["project", "export", &text(project), "--out", &text(&out)]);
     World::from_json(&std::fs::read_to_string(&out).unwrap()).unwrap()
+}
+
+/// A pack's folder as the host hands it to the project crate: its files by relative path.
+fn pack_of(dir: &Path) -> gamecraft_project::PackSource {
+    gamecraft_project::PackSource {
+        location: text(dir),
+        files: files(dir)
+            .into_iter()
+            .map(|(p, t)| {
+                let rel = p
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (rel, t)
+            })
+            .collect(),
+        assets: BTreeMap::new(),
+    }
 }
 
 /// `w` without layers and with its prefabs sorted by id.
@@ -141,11 +160,21 @@ fn the_night_mod_changes_exactly_what_it_says() {
     expected.environment.time_of_day_h = 23.0;
     expected.environment.mist = 0.5;
     expected.environment.cloud_cover = 0.6;
-    let lit: Prefab = serde_json::from_str(
-        &std::fs::read_to_string(examples().join("skirmish-night-mod/prefabs/enemy-soldier.json"))
-            .unwrap(),
-    )
-    .unwrap();
+    // The mod's prefab as the engine reads its file: a prefab file says the format version,
+    // which is the file's, not the prefab's, so the text of the file is not a `Prefab` alone.
+    let packs = BTreeMap::from([
+        (
+            "skirmish".to_string(),
+            pack_of(&examples().join("skirmish/project")),
+        ),
+        (
+            "skirmish-night".to_string(),
+            pack_of(&examples().join("skirmish-night-mod")),
+        ),
+    ]);
+    let (_, mod_world) =
+        gamecraft_project::Project::load("skirmish-night", &packs, Some("village")).unwrap();
+    let lit = mod_world.prefab("enemy-soldier").unwrap().clone();
     assert!(lit.component("light").is_some());
     expected.put_prefab(lit).unwrap();
     expected

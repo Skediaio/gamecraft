@@ -1142,6 +1142,7 @@ impl Host {
         let license = License::parse(p.required_str("license").map_err(strip_owner)?)
             .map_err(|e| format!("`license`: {e}"))?;
         let record = AssetRecord {
+            gamecraft_asset_record: gamecraft_project::RECORD_VERSION,
             license,
             author: p.required_str("author").map_err(strip_owner)?.to_string(),
             source_url: p
@@ -1180,6 +1181,7 @@ impl Host {
         )
         .map_err(strip_owner)?;
         let texture_record = AssetRecord {
+            gamecraft_asset_record: gamecraft_project::RECORD_VERSION,
             license: match t.str("license").map_err(strip_owner)? {
                 Some(id) => License::parse(id).map_err(|e| format!("`textures.license`: {e}"))?,
                 None => record.license.clone(),

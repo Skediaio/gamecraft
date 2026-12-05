@@ -500,7 +500,15 @@ impl MapSheet {
                 "vector exceeds the {MAX_MAP_VECTOR_BYTES}-byte cap"
             ));
         }
-        let value = serde_json::from_str(text).map_err(|e| format!("vector: {e}"))?;
+        let mut value: Value = serde_json::from_str(text).map_err(|e| format!("vector: {e}"))?;
+        // The format version first ([`VECTOR_FORMAT`]): a file of another version is refused
+        // as such, never as a field that is not known; then the layer, without the key.
+        if let Some(map) = value.as_object_mut() {
+            VECTOR_FORMAT
+                .read(map)
+                .map_err(|e| format!("vector: {e}"))?;
+            map.remove(VECTOR_FORMAT.key);
+        }
         *loaded = Some(VectorLayer::from_at(&value, "vector")?);
         self.apply_vector_extent();
         self.validate()
@@ -903,6 +911,18 @@ pub fn distance_m(from: [f64; 2], to: [f64; 2]) -> f64 {
 pub const NOTES_FORMAT: Format = Format {
     kind: "a sheet's notes",
     key: "gamecraft_map_notes",
+    current: 1,
+    steps: &[],
+};
+
+/// The format of the file a sheet's `vector` names (`gamecraft_map_vector`): its version key,
+/// the version this engine reads, and the steps from older versions (there are none). A file
+/// without the key is version 1. The engine never writes the file: a pack brings it, and a
+/// sheet's own vector, inside the manifest, has no key of its own (the manifest's version is
+/// its version).
+pub const VECTOR_FORMAT: Format = Format {
+    kind: "a vector map layer",
+    key: "gamecraft_map_vector",
     current: 1,
     steps: &[],
 };
