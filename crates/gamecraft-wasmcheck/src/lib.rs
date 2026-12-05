@@ -187,6 +187,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::vehicles,
     },
     Scenario {
+        name: "vehicle-suspension",
+        run: scenarios::suspension,
+    },
+    Scenario {
         name: "vehicle-seats",
         run: scenarios::vehicle_seats,
     },

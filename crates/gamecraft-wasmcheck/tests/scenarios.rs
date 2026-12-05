@@ -85,6 +85,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "bodies-600-ticks",
             "joints-hinge-rope-chain",
             "vehicles-straight-turn-stop",
+            "vehicle-suspension",
             "vehicle-seats",
             "character-body-lanes",
             "vault-wall",
@@ -1093,53 +1094,55 @@ fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
 /// The vehicles scene's checkpoints, every 60 ticks for twelve seconds and after each command.
 /// They move only when the Rapier version moves (the root `Cargo.toml`) or when vehicles, the
 /// tick or the commands change on purpose: re-pin them then, natively and in CI's `wasm-hash`
-/// job.
+/// job. Last re-pinned 2026-12-05 for the wheel model of step 1 (`docs/design/vehicle-dynamics.md`):
+/// the ray-cast controller was retired and a car at rest holds still.
 const VEHICLES_HASHES: [&str; 18] = [
-    "eebfa2c4005f1673",
-    "19cf0ad7307948f3",
-    "46530dfadff9be67",
-    "246a47c1bfff0c9a",
-    "200c986c7225aab1",
-    "35f9e7400a657c61",
-    "1d6c114b3c99639d",
-    "44f53960805779ac",
-    "dea687f93e03cab2",
-    "52c699e3f953de84",
-    "e12e084a633a7f78",
-    "94510ace6c41f44f",
-    "1d034a34a03a78c1",
-    "17b53a54b64995e8",
-    "a7b2b6a6797f23d3",
-    "92abd33d9adec3ad",
-    "e56180fc8027bf0c",
-    "a02c1f0bc546487f",
+    "e7c6913f7383102b",
+    "5de5c128bf1df7db",
+    "2aba04a278e7ee1f",
+    "36f84e4b065f1e3b",
+    "120c4efef52dd2c1",
+    "170f202e968c3845",
+    "c7d779af931c54f9",
+    "2ca9cfa2d5f14d6a",
+    "a423cb1cc533a2f4",
+    "cbd249401d7e390b",
+    "efeba792e1f7af87",
+    "61e4ee3bc0406afc",
+    "8385777d573bd2aa",
+    "a1e1bc6d041dbf1d",
+    "1c4a0afd31c37b91",
+    "19e2a4838dd6c6e5",
+    "bc8dc88e002be767",
+    "c3a981d161c9d519",
 ];
 
 /// The seats scene's checkpoints: tick 0 and tick 60, the commands, every 60 until the order
 /// arrives (tick 660), the exit, and two seconds more.
 /// They move only when the Rapier version moves (the root `Cargo.toml`) or when seats, the
 /// order that drives, the tick or the commands change on purpose: re-pin them then, natively
-/// and in CI's `wasm-hash` job.
+/// and in CI's `wasm-hash` job. Last re-pinned 2026-12-05 with the wheel model of step 1: the
+/// order drives a vehicle, whose wheels are the wheel model's now.
 const SEATS_HASHES: [&str; 19] = [
-    "468b0af5010b8b0d",
-    "839375cbecbd7efd",
-    "7c99fe32c732a6b5",
-    "ff501327f598e816",
-    "3a6ad39b239bb8b5",
-    "78898b24283aba20",
-    "3309928743c0118b",
-    "89a14eada6beb263",
-    "f28731740de3bae4",
-    "b78313766447c324",
-    "ffb35d70eb93f0c5",
-    "f75004ccc29e0fe3",
-    "f1f97f60d2319098",
-    "f97d08ca08e48cda",
-    "88f421f0d072da37",
-    "75f609916db6c88d",
-    "df137dedd182c66f",
-    "2dc9fabd0ad2e2c4",
-    "7619d5f6f826bc46",
+    "6dda04bc2072a955",
+    "2bd4690dcd2762fd",
+    "96ad353c00c90853",
+    "d3683da14a3b2b7a",
+    "614f9eb220443069",
+    "9f522a04ecc5a5f5",
+    "fa92a7ec58d703e7",
+    "0b8d6dc3bbed4a33",
+    "6aca36d7f2365574",
+    "7cac567db3079d8c",
+    "007a9730a71f4bcd",
+    "ce6fd71bb0e91a56",
+    "ad576d98fd4b8104",
+    "0c21f105ffc98211",
+    "063d33da2fc39db0",
+    "05ff6d4ce01f92d2",
+    "de13d1ed7f0561e4",
+    "fd85295cd383a118",
+    "e6c995c24791e5b2",
 ];
 
 #[test]
@@ -1198,6 +1201,106 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
     assert!(left <= 2_000, "{left}");
     let exit_err: i64 = o.hashes[SEATS_HASHES.len() + 4].1.parse().unwrap();
     assert!(exit_err <= 50, "{exit_err}");
+}
+
+/// The suspension scene's checkpoints: tick 0 and every 60 for fourteen seconds, and after each
+/// command. They move only when the Rapier version moves (the root `Cargo.toml`) or when the
+/// wheel model, the tick or the commands change on purpose: re-pin them then, natively and in
+/// CI's `wasm-hash` job.
+const SUSPENSION_HASHES: [&str; 21] = [
+    "8f5de10715f9449a",
+    "d2df0f3e450519ad",
+    "d39001345d4efc83",
+    "bcec470d5f92094f",
+    "10f66288bc9ad9c8",
+    "0c9786003ef7904f",
+    "a1a62c0039be7b86",
+    "3a8330896d7d7b64",
+    "ccc398d8e5795aa4",
+    "d6652c4c3fd5658e",
+    "49c0d13abb55d3cb",
+    "8701b4448357452d",
+    "75110ef381c62bc5",
+    "7bb9d5a67b53d618",
+    "f7f8213b79dae8fa",
+    "0da0fb0588086f11",
+    "0161654aed831b2d",
+    "ec7b5f1d59f41577",
+    "9374b77c3aeea49b",
+    "5f097321ca7e4ac4",
+    "fe345df00fb81a60",
+];
+
+#[test]
+fn the_suspension_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
+    let o = outcome("vehicle-suspension");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(21),
+        [
+            "first spring's compression at rest, thousandths of a metre",
+            "first tyre's squash at rest at 220 kPa, thousandths of a metre",
+            "first tyre's squash at rest at 55 kPa, thousandths of a metre",
+            "rim strikes of the first wheel after the softer tyres took the load at rest",
+            "rim strikes of the first wheel after a metre's drop at 55 kPa",
+            "first wheel on its rim after that drop (1) or not (0)",
+            "first spring's compression a second after the pressure came back, thousandths of a metre",
+            "speed after three seconds, thousandths of a metre per second",
+            "speed at the end of the braking, thousandths of a metre per second",
+            "problems",
+        ],
+        "{labels:?}"
+    );
+    assert_eq!(
+        labels,
+        [
+            "tick 0",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "quarter pressure",
+            "tick 240",
+            "lifted",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "pressure back",
+            "tick 480",
+            "full throttle",
+            "tick 540",
+            "tick 600",
+            "tick 660",
+            "steering",
+            "tick 720",
+            "braking",
+            "tick 780",
+            "tick 840",
+        ],
+        "{labels:?}"
+    );
+    let got: Vec<&str> = o.hashes[..21].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, SUSPENSION_HASHES, "golden hash changed");
+    // The springs carry the car (a quarter of 1200 kg on 36000 newtons per metre: 82 mm), the
+    // tyres their load, nearly three times as much at a quarter of the pressure and no rim
+    // strike for it; the metre's drop at that pressure strikes the rim once and the wheel is
+    // off it again at rest; the pressure coming back leaves the spring where it was; the car
+    // drives at the speed its forces predict and stops.
+    let compression: i64 = o.hashes[21].1.parse().unwrap();
+    assert!((81..=84).contains(&compression), "{compression}");
+    let squash: i64 = o.hashes[22].1.parse().unwrap();
+    assert!((13..=15).contains(&squash), "{squash}");
+    let soft: i64 = o.hashes[23].1.parse().unwrap();
+    assert!((36..=42).contains(&soft), "{soft}");
+    assert_eq!(o.hashes[24].1, "0", "{:?}", o.hashes[24]);
+    assert_eq!(o.hashes[25].1, "1", "{:?}", o.hashes[25]);
+    assert_eq!(o.hashes[26].1, "0", "{:?}", o.hashes[26]);
+    let back: i64 = o.hashes[27].1.parse().unwrap();
+    assert!((back - compression).abs() <= 3, "{back} vs {compression}");
+    let speed: i64 = o.hashes[28].1.parse().unwrap();
+    assert!((7_000..=7_700).contains(&speed), "{speed}");
+    let stopped: i64 = o.hashes[29].1.parse().unwrap();
+    assert!(stopped.abs() <= 50, "{stopped}");
+    assert_eq!(o.hashes[30].1, "", "{:?}", o.hashes[30]);
 }
 
 #[test]

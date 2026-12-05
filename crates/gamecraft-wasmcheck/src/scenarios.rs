@@ -5505,6 +5505,246 @@ pub fn vehicles(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the suspension scene.
+const SUSPENSION_SEED: u64 = 0x5a31_7c0d_9e2f_4b66;
+/// Ticks of the suspension scene: fourteen seconds.
+const SUSPENSION_TICKS: u64 = 840;
+
+/// The suspension scene (`docs/design/vehicle-dynamics.md`, *Step 1*): the car of the vehicles
+/// scene on tyres, 220 kPa and a wheel of 35 kg at each corner, started a metre above its
+/// rest. It lands and settles (three seconds); `vehicle.set` gives its tyres a quarter of
+/// their pressure while it stands, and the softer tyres take up the load (one second);
+/// `body.teleport` lifts it a metre and it drops onto its rims at that pressure (three
+/// seconds); `vehicle.set` gives the pressure back (one second); it drives straight at full
+/// throttle for three, turns left at half lock for one and brakes for two. The state hash is
+/// recorded every 60 ticks and after each command; the springs and tyres are read with
+/// `vehicle.inspect` at every stop and recorded in thousandths at the end, with the problems.
+///
+/// This is the oracle that the wheel model gives the same bits on every target: the cylinder
+/// casts, the springs, the dampers, the stops and the pneumatic springs are stepped in a
+/// fixed order at the vehicle's substeps. `cargo xtask wasm-hash` and CI compare these hashes
+/// natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("suspension", SUSPENSION_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        tyre_pressure_kpa: Some(220.0),
+        wheel_mass_kg: Some(35.0),
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 1.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the suspension scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let read =
+        |play: &mut Play<'_>, command: &str, params: &Value, field: &str| -> Result<f64, String> {
+            let answer = run(&mut play.session, command, params)?;
+            // A flag is read as 1 or 0.
+            let number = |value: &Value| value.as_f64().or_else(|| value.as_bool().map(f64::from));
+            let value = answer
+                .get("wheels")
+                .and_then(Value::as_array)
+                .and_then(|wheels| wheels.first())
+                .and_then(|wheel| wheel.get(field))
+                .and_then(number)
+                .or_else(|| answer.get(field).and_then(number));
+            value.ok_or_else(|| format!("`{command}` does not say `{field}`: {answer}"))
+        };
+    let wheels_at = |kpa: f64| {
+        json!([
+            {"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0},
+            {"position": [0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0},
+            {"position": [-0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0},
+            {"position": [0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": kpa, "wheel_mass_kg": 35.0}
+        ])
+    };
+    let inspect = json!({"entity": car});
+    play.step(180)?;
+    let settled_compression_m = read(&mut play, "vehicle.inspect", &inspect, "compression_m")?;
+    let settled_deflection_m = read(&mut play, "vehicle.inspect", &inspect, "tyre_deflection_m")?;
+    run(
+        &mut play.session,
+        "vehicle.set",
+        &json!({"entity": car, "wheels": wheels_at(55.0)}),
+    )?;
+    play.mark("quarter pressure")?;
+    play.step(60)?;
+    let soft_deflection_m = read(&mut play, "vehicle.inspect", &inspect, "tyre_deflection_m")?;
+    let strikes_standing = read(&mut play, "vehicle.inspect", &inspect, "rim_strikes")?;
+    let lifted = {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let body = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .ok_or_else(|| format!("the car is not a body of the state: {state}"))?;
+        let height = body
+            .get("position")
+            .and_then(|position| position.get(1))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no height: {body}"))?;
+        json!({"entity": car, "position": [0.0, height + 1.0, 100.0]})
+    };
+    run(&mut play.session, "body.teleport", &lifted)?;
+    play.mark("lifted")?;
+    play.step(180)?;
+    let strikes_dropped = read(&mut play, "vehicle.inspect", &inspect, "rim_strikes")?;
+    let on_rim = read(&mut play, "vehicle.inspect", &inspect, "on_rim")?;
+    run(
+        &mut play.session,
+        "vehicle.set",
+        &json!({"entity": car, "wheels": wheels_at(220.0)}),
+    )?;
+    play.mark("pressure back")?;
+    play.step(60)?;
+    let back_compression_m = read(&mut play, "vehicle.inspect", &inspect, "compression_m")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 1.0}),
+    )?;
+    play.mark("full throttle")?;
+    play.step(180)?;
+    let straight_mps = read(&mut play, "vehicle.inspect", &inspect, "speed_mps")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.3, "steer": 0.5}),
+    )?;
+    play.mark("steering")?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": car, "throttle": 0.0, "steer": 0.0, "brake": 1.0}),
+    )?;
+    play.mark("braking")?;
+    play.play_to(SUSPENSION_TICKS)?;
+    let stopped_mps = read(&mut play, "vehicle.inspect", &inspect, "speed_mps")?;
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "first spring's compression at rest, thousandths of a metre".to_owned(),
+        thousandths(settled_compression_m),
+    ));
+    hashes.push((
+        "first tyre's squash at rest at 220 kPa, thousandths of a metre".to_owned(),
+        thousandths(settled_deflection_m),
+    ));
+    hashes.push((
+        "first tyre's squash at rest at 55 kPa, thousandths of a metre".to_owned(),
+        thousandths(soft_deflection_m),
+    ));
+    hashes.push((
+        "rim strikes of the first wheel after the softer tyres took the load at rest".to_owned(),
+        format!("{:.0}", strikes_standing),
+    ));
+    hashes.push((
+        "rim strikes of the first wheel after a metre's drop at 55 kPa".to_owned(),
+        format!("{:.0}", strikes_dropped),
+    ));
+    hashes.push((
+        "first wheel on its rim after that drop (1) or not (0)".to_owned(),
+        format!("{:.0}", on_rim),
+    ));
+    hashes.push((
+        "first spring's compression a second after the pressure came back, thousandths of a metre"
+            .to_owned(),
+        thousandths(back_compression_m),
+    ));
+    hashes.push((
+        "speed after three seconds, thousandths of a metre per second".to_owned(),
+        thousandths(straight_mps),
+    ));
+    hashes.push((
+        "speed at the end of the braking, thousandths of a metre per second".to_owned(),
+        thousandths(stopped_mps),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing: the springs carry the body and the
+    // tyres their load; a quarter of the pressure squashes the tyre further, by more than
+    // twice as much but without a rim strike as it stands; a metre's drop at that pressure
+    // strikes the rim and the wheel is off it again at rest; the pressure coming back leaves
+    // the springs where they were, near enough; the car drives, turns and stops.
+    if !(0.06..=0.10).contains(&settled_compression_m) {
+        return Err(format!(
+            "the spring does not carry its share of the car: {settled_compression_m}"
+        ));
+    }
+    if soft_deflection_m < 2.0 * settled_deflection_m
+        || soft_deflection_m > 4.0 * settled_deflection_m
+    {
+        return Err(format!(
+            "the softer tyre did not squash as its pressure says: {settled_deflection_m} to {soft_deflection_m}"
+        ));
+    }
+    if strikes_standing != 0.0 || on_rim != 0.0 {
+        return Err(format!(
+            "the softer tyres struck the rim standing ({strikes_standing}) or are on it at rest ({on_rim})"
+        ));
+    }
+    if strikes_dropped < 1.0 {
+        return Err(format!(
+            "a metre's drop at a quarter of the pressure did not strike the rim: {strikes_dropped}"
+        ));
+    }
+    if (back_compression_m - settled_compression_m).abs() > 0.005 {
+        return Err(format!(
+            "the spring's travel did not survive the pressure coming back: {settled_compression_m} to {back_compression_m}"
+        ));
+    }
+    if !(6.5..=8.0).contains(&straight_mps) {
+        return Err(format!(
+            "the car did not reach the speed its forces predict: {straight_mps}"
+        ));
+    }
+    if stopped_mps.abs() > 0.05 {
+        return Err(format!("the car did not stop: {stopped_mps}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the suspension scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
 /// The seed of the seats scene.
 const SEATS_SEED: u64 = 0x3a7f_2c51_9e4b_6d08;
 /// The ticks the seats scene runs on after the order arrived: two seconds.
