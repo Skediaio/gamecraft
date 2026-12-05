@@ -450,22 +450,33 @@ impl Graphs {
         self.packs = packs;
     }
 
-    /// The ids there are, the engine's own first.
+    /// The ids there are, the engine's own first, each once.
     pub fn ids(&self) -> Vec<&str> {
-        std::iter::once(GRAPH_ID)
-            .chain(self.packs.iter().map(|(id, _)| id.as_str()))
-            .collect()
+        let mut ids: Vec<&str> = vec![GRAPH_ID];
+        for (id, _) in &self.packs {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// The run a behaviour naming `graph` starts with, in the state that does `doing` (or the
+    /// machine's start): what a host shows for a behaviour while nobody plays yet
+    /// ([`GraphRun::refused`] says why it would run the engine's own).
+    pub fn run(&self, graph: &str, doing: Doing) -> GraphRun {
+        GraphRun::start(self, graph, doing)
     }
 
     /// The machine a behaviour's `graph` names, and whether it is the engine's own (empty,
     /// or [`GRAPH_ID`], when no pack replaced it). A graph that is not there, or that a
     /// behaviour cannot decide with ([`check_graph`]), is an error saying so, naming the
-    /// graphs there are.
+    /// graphs there are and the one nearest to what was asked.
     pub fn resolve(&self, graph: &str) -> Result<(Arc<Machine>, bool), String> {
         let id = if graph.is_empty() { GRAPH_ID } else { graph };
         match self.packs.iter().find(|(g, _)| g == id) {
             Some((_, machine)) => {
-                let own = Arc::ptr_eq(machine, &builtin_graph()) || **machine == *builtin_graph();
+                let own = **machine == *builtin_graph();
                 if own {
                     return Ok((builtin_graph(), true));
                 }
@@ -474,10 +485,16 @@ impl Graphs {
                     .map_err(|problems| format!("graph `{id}`: {}", problems.join("; ")))
             }
             None if id == GRAPH_ID => Ok((builtin_graph(), true)),
-            None => Err(format!(
-                "no graph of that name; the graphs are: {}",
-                self.ids().join(", ")
-            )),
+            None => {
+                let ids = self.ids();
+                Err(match statemachine::nearest(id, &ids) {
+                    Some(near) => format!(
+                        "no graph of that name; the nearest is `{near}`; the graphs are: {}",
+                        ids.join(", ")
+                    ),
+                    None => format!("no graph of that name; the graphs are: {}", ids.join(", ")),
+                })
+            }
         }
     }
 }

@@ -1024,6 +1024,13 @@ pub struct Sim {
     /// The behaviour machines a pack gave, by id, beside the engine's own
     /// ([`Sim::set_behaviour_graphs`]): what a behaviour's `graph` may name.
     graphs: behaviour::Graphs,
+    /// Whether the graphs were handed over ([`Sim::set_behaviour_graphs`]): until then a
+    /// behaviour that names one that is not there is not said (the engine hands them over
+    /// before the first step).
+    graphs_handed: bool,
+    /// Whether what a behaviour names and cannot run was said for a simulation nobody handed
+    /// graphs ([`Sim::step`], once).
+    refusals_said: bool,
     /// What the simulation keeps of every team of the running world with a member that acts
     /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
     teams: BTreeMap<EntityId, teams::TeamMind>,
@@ -1335,6 +1342,8 @@ impl Sim {
             slotted: Vec::new(),
             brains: BTreeMap::new(),
             graphs: behaviour::Graphs::default(),
+            graphs_handed: false,
+            refusals_said: false,
             teams: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
@@ -2753,8 +2762,10 @@ impl Sim {
     /// state that does what it was doing. A behaviour that names a graph that is not there,
     /// or that a behaviour cannot decide with (a state naming a doing the engine has not, a
     /// cycle without conditions), keeps the engine's own; each is said in [`Sim::problems`],
-    /// and all of them together are the error here, for a start that refuses them
-    /// (`docs/design/state-machines.md`, *A behaviour's graph*).
+    /// and all of them together are the error here, for a host that refuses them (the engine
+    /// does not: it says them and the world plays; `docs/design/state-machines.md`, *A
+    /// behaviour's graph*). From then on a behaviour that names one it cannot run is said
+    /// when the running world changes too.
     pub fn set_behaviour_graphs(
         &mut self,
         packs: Vec<(String, Arc<Machine>)>,
@@ -2772,10 +2783,20 @@ impl Sim {
                 said.push(why.clone());
             }
         }
+        self.graphs_handed = true;
+        self.refusals_said = true;
+        self.say_graphs_refused(&said);
         if said.is_empty() {
             Ok(())
         } else {
             Err(said.join("; "))
+        }
+    }
+
+    /// Keeps each refusal of a graph as a problem sentence, once each.
+    fn say_graphs_refused(&mut self, said: &[String]) {
+        for why in said {
+            self.problem(why.clone());
         }
     }
 
@@ -3867,6 +3888,17 @@ impl Sim {
     /// Advances `ticks` fixed steps (at most [`MAX_STEP_TICKS`]). Never fails and never writes
     /// a non-finite number into the world.
     pub fn step(&mut self, ticks: u32) {
+        if !self.refusals_said {
+            // A simulation nobody handed graphs (the engine does, before the first step): a
+            // behaviour naming a graph that is not there is said once, here.
+            self.refusals_said = true;
+            let refused: Vec<String> = self
+                .brains
+                .values()
+                .filter_map(|b| b.graph.refused.clone())
+                .collect();
+            self.say_graphs_refused(&refused);
+        }
         let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
             // The tick being stepped. A clock that counts to it downs its character first,
@@ -5206,14 +5238,15 @@ impl Sim {
         };
         self.taken_over.retain(|id| self.brains.contains_key(id));
         // A behaviour that names a graph that is not there or cannot be run keeps the engine's
-        // own, and says so once.
-        let refused: Vec<String> = self
-            .brains
-            .values()
-            .filter_map(|b| b.graph.refused.clone())
-            .collect();
-        for said in refused {
-            self.problem(said);
+        // own, and says so once: with the graphs as they were handed over (before that, the
+        // engine still has to say which there are).
+        if self.graphs_handed {
+            let refused: Vec<String> = self
+                .brains
+                .values()
+                .filter_map(|b| b.graph.refused.clone())
+                .collect();
+            self.say_graphs_refused(&refused);
         }
         self.sounds.retain(|(id, _)| self.brains.contains_key(id));
         // How far characters have gone towards their next step is for a world that hears
