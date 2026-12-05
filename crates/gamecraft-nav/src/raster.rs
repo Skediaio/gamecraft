@@ -14,6 +14,15 @@
 //!    and the water over it is no deeper than it wades. A span that crosses a surface (a solid
 //!    whose base is under the ground and whose top is above it) is not buried: it takes the
 //!    ground under it, as a wall standing on the ground does.
+//!
+//!    **Swimming.** For an agent that swims ([`AgentKey::float_mm`]), a column under water
+//!    deeper than it wades gets one more surface, where the agent floats: the water level less
+//!    the depth its body hangs at, flat over the whole water. It is a surface like any other
+//!    (the room above it must be free: not under a low bridge; a solid whose top rises through
+//!    it takes it away, and its top is waded on when the water over it is shallow enough), it
+//!    steps to the shore as the simulation lets a swimmer out ([`crate::steppable`]), and it
+//!    is flagged `swim` on its cells, so its polygons cost the more in a search. For an agent
+//!    that does not swim nothing of this exists, and its raster is the one it always was.
 //! 4. **Erosion.** A distance field over the surfaces (half a voxel a step, from every surface
 //!    next to a column it cannot step to); a surface closer than the agent's radius is dropped.
 //! 5. **Regions.** What remains is grouped, four neighbours at a time, where their heights
@@ -27,7 +36,7 @@
 //! the tile itself are given out. Every list is in scan order, so the same world gives the same
 //! raster on every platform.
 
-use crate::{AgentKey, NavError, Solid, VOXEL_M, WaterBox, quantise_mm, solids_of};
+use crate::{AgentKey, NavError, Solid, VOXEL_M, WaterBox, quantise_mm, solids_of, steppable};
 use gamecraft_world::{EntityId, HeightField, World};
 use std::collections::VecDeque;
 
@@ -82,6 +91,9 @@ pub struct Cell {
     pub k: u16,
     /// The region, numbered from 0 in the order the tile's scan meets them.
     pub region: u32,
+    /// Whether the column is swum: its surface is where the agent floats in deep water, not
+    /// ground it stands on.
+    pub swim: bool,
 }
 
 /// A jump down the raster found at a ledge (`docs/design/navigation.md`, *Off-mesh links*):
@@ -113,7 +125,8 @@ pub struct Raster {
     pub regions: u32,
     /// The spans the solids gave in the padded raster.
     pub spans: usize,
-    /// The surfaces with room to stand and wadeable water, before the erosion.
+    /// The surfaces with room to stand and wadeable water (or, for an agent that swims, deep
+    /// water to float in), before the erosion.
     pub surfaces: usize,
     /// The jumps down at the tile's ledges ([`DropCell`]), in the scan order of the columns
     /// they start from.
@@ -245,11 +258,12 @@ fn column_range(lo: f64, hi: f64, origin: i64, size: u32) -> Option<(u32, u32)> 
     Some((a.clamp(0.0, top) as u32, b.clamp(0.0, top) as u32))
 }
 
-/// One surface of a column: its height and which surface it is.
+/// One surface of a column: its height, which surface it is, and whether it is swum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Surface {
     h: i32,
     k: u16,
+    swim: bool,
 }
 
 /// One span of a column, as sorted: by column, then bottom, then top.
@@ -282,6 +296,8 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
     let climb = key.climb_mm as i64;
     let height = i64::from(key.height_mm);
     let depth = key.depth_mm as i64;
+    // The depth the agent's body hangs at under the surface it floats on; 0: it does not swim.
+    let float = i64::from(key.float_mm);
 
     // 1. The ground and the water under every column.
     let tan2 = if key.cos_q == 0 {
@@ -291,6 +307,9 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
         (1.0 - c * c) / (c * c)
     };
     let mut ground = vec![NO_HEIGHT; columns];
+    // The bed under every column, steep or not: what the depth of the water is measured from
+    // for a swimmer (a steep bank under water is nothing to the surface it floats on).
+    let mut bed = vec![NO_HEIGHT; columns];
     let mut level = vec![NO_HEIGHT; columns];
     if input.heights.is_some() || !input.water.is_empty() {
         for j in 0..size {
@@ -300,10 +319,13 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
                 let Some(idx) = usize::try_from(j * size + i).ok() else {
                     continue;
                 };
-                if let Some((h, true)) = input.heights.and_then(|f| ground_at(f, x, z, tan2))
-                    && let Some(slot) = ground.get_mut(idx)
-                {
-                    *slot = h;
+                if let Some((h, flat)) = input.heights.and_then(|f| ground_at(f, x, z, tan2)) {
+                    if let Some(slot) = bed.get_mut(idx) {
+                        *slot = h;
+                    }
+                    if flat && let Some(slot) = ground.get_mut(idx) {
+                        *slot = h;
+                    }
                 }
                 if let Some(w) = water_level(input.water, x, z)
                     && let Some(slot) = level.get_mut(idx)
@@ -351,12 +373,15 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
     spans.sort_unstable();
     let span_count = spans.len();
 
-    // 3. The surfaces: the ground and the standable tops with room above and wadeable water.
+    // 3. The surfaces: the ground and the standable tops with room above and wadeable water,
+    //    and for a swimmer the surface it floats on where the water over the bed is too deep
+    //    to wade.
     let mut cells: Vec<Surface> = Vec::new();
     let mut col_start: Vec<u32> = Vec::with_capacity(columns.saturating_add(1));
     let mut col_of: Vec<u32> = Vec::new();
     let mut span_at = 0usize;
     let mut tops: Vec<i32> = Vec::new();
+    let mut ordered: Vec<(i32, bool)> = Vec::new();
     let column_count = u32::try_from(columns).unwrap_or(u32::MAX);
     for col in 0..column_count {
         col_start.push(cells.len() as u32);
@@ -383,9 +408,27 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
         tops.retain(|&t| h_ground == NO_HEIGHT || t > h_ground);
         tops.sort_unstable();
         let mut next = start;
-        let candidates = std::iter::once(h_ground).chain(tops.iter().copied());
+        // The surfaces to try, from the lowest: the ground, the tops, and for a swimmer in
+        // water over the bed too deep to wade, the level it floats at ([`float_level`]), put
+        // in by its height. The first two rise already (a top at or below the ground is
+        // dropped above); the float level goes after any surface as high as it, which is
+        // stood on there (a submerged top at the float level is waded on, not swum over).
+        ordered.clear();
+        ordered.push((h_ground, false));
+        ordered.extend(tops.iter().map(|&t| (t, false)));
+        if let Some(h) = float_level(
+            float,
+            bed.get(col_usize).copied().unwrap_or(NO_HEIGHT),
+            water,
+            depth,
+        ) && !ordered.iter().any(|&(t, _)| t == h)
+        {
+            let at = ordered.partition_point(|&(t, _)| t <= h);
+            ordered.insert(at, (h, true));
+        }
+        let candidates = ordered.iter().copied();
         let mut k = 0u16;
-        for h in candidates {
+        for (h, swim) in candidates {
             if h == NO_HEIGHT {
                 continue;
             }
@@ -404,9 +447,11 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
                 || spans
                     .get(next)
                     .is_none_or(|s| i64::from(s.bottom) - i64::from(h) >= height);
-            let dry = water == NO_HEIGHT || i64::from(water) - i64::from(h) <= depth;
+            // Ground and tops are stood on when the water over them is wadeable; the float level
+            // is swum on whatever its depth.
+            let dry = swim || water == NO_HEIGHT || i64::from(water) - i64::from(h) <= depth;
             if room && dry {
-                cells.push(Surface { h, k });
+                cells.push(Surface { h, k, swim });
                 col_of.push(col);
                 k += 1;
             }
@@ -414,6 +459,7 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
     }
     col_start.push(cells.len() as u32);
     drop(ground);
+    drop(bed);
     drop(level);
     let surface_count = cells.len();
 
@@ -426,7 +472,7 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             .then(|| j as u32 * size + i as u32)
     };
     // The surfaces of the column a step away that this surface can step to.
-    let compatibles = |a: usize, ncol: u32| compatibles(&cells, &col_start, a, ncol, climb);
+    let compatibles = |a: usize, ncol: u32| compatibles(&cells, &col_start, a, ncol, climb, float);
     // Whether any: a step from this surface to that column.
     let steppable = |a: usize, ncol: u32| compatibles(a, ncol).next().is_some();
 
@@ -566,10 +612,11 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             *slot = kept - 1;
         }
         let value = *slot;
-        let cell = cells
-            .get(idx)
-            .copied()
-            .unwrap_or(Surface { h: NO_HEIGHT, k: 0 });
+        let cell = cells.get(idx).copied().unwrap_or(Surface {
+            h: NO_HEIGHT,
+            k: 0,
+            swim: false,
+        });
         if let Some(place) = kept_of.get_mut(idx) {
             *place = Some(out.len());
         }
@@ -579,6 +626,7 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             h: cell.h,
             k: cell.k,
             region: value,
+            swim: cell.swim,
         });
     }
 
@@ -701,15 +749,29 @@ fn compatibles<'a>(
     a: usize,
     ncol: u32,
     climb: i64,
+    float: i64,
 ) -> impl Iterator<Item = usize> + 'a {
     let from = col_start.get(ncol as usize).copied().unwrap_or(0) as usize;
     let to = col_start.get(ncol as usize + 1).copied().unwrap_or(0) as usize;
-    let h = cells.get(a).map_or(NO_HEIGHT, |c| c.h);
+    let (h, swim) = cells.get(a).map_or((NO_HEIGHT, false), |c| (c.h, c.swim));
     (from..to).filter(move |&b| {
         cells
             .get(b)
-            .is_some_and(|c| (i64::from(c.h) - i64::from(h)).abs() <= climb)
+            .is_some_and(|c| steppable(h, swim, c.h, c.swim, climb, float))
     })
+}
+
+/// Where an agent that hangs `float` millimetres under the surface floats in the column, in
+/// millimetres: the water level less that depth, when there is a bed (`under`), water over it
+/// (`water`), and more of it than the agent wades (`depth`). `None` on dry or wadeable ground,
+/// and for an agent that does not swim (`float` 0).
+fn float_level(float: i64, under: i32, water: i32, depth: i64) -> Option<i32> {
+    (float > 0
+        && under != NO_HEIGHT
+        && water != NO_HEIGHT
+        && i64::from(water) - i64::from(under) > depth)
+        .then(|| i32::try_from(i64::from(water) - float).ok())
+        .flatten()
 }
 
 /// Fewest walkable columns a region keeps inside a tile ([`crate::MIN_REGION_M2`] of ground).

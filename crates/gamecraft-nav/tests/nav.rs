@@ -14,7 +14,10 @@ use gamecraft_math::Portable;
 use gamecraft_nav::path::{Found, PathResult, Place, TileSet, find_path};
 use gamecraft_nav::raster::TileInput;
 use gamecraft_nav::tile::{EAST, TileMesh, opposite};
-use gamecraft_nav::{Agent, DEFAULT_TILE_M, NavCache, VOXEL_M, WaterBox, solids_of, water_boxes};
+use gamecraft_nav::{
+    Agent, DEFAULT_TILE_M, NavCache, Swim, VOXEL_M, WaterBox, solids_of, water_boxes,
+};
+use gamecraft_world::LinkKind;
 use gamecraft_world::{
     Component, EntityDraft, EntityId, GridHeights, HeightField, Shape, ShapeKind, Terrain,
     TerrainSource, WaterArea, World,
@@ -479,6 +482,221 @@ fn deep_water_is_not_waded_and_shallow_water_is() {
 }
 
 #[test]
+fn a_swimmer_crosses_deep_water_and_anyone_else_goes_round() {
+    // A pond 16 m by 28 m, 2 m deep over flat ground, between the two shores; 6 m of dry
+    // ground left on its north and south sides.
+    let (world, field) = flat(40.0);
+    let area = WaterArea {
+        entity: EntityId(1),
+        level: 2.0,
+        outline: vec![[-8.0, -14.0], [8.0, -14.0], [8.0, 14.0], [-8.0, 14.0]],
+    };
+    let build_for = |agent: Agent| {
+        let key = agent.key().unwrap();
+        let water = vec![WaterBox::of(area.clone())];
+        let candidates = ids(&world);
+        let mut set = TileSet::new(DEFAULT_TILE_M);
+        for tx in -1..1 {
+            for tz in -1..1 {
+                let mesh = TileMesh::build(&TileInput {
+                    tile: [tx, tz],
+                    n: 128,
+                    key,
+                    world: &world,
+                    heights: Some(&field),
+                    candidates: &candidates,
+                    water: &water,
+                    links: &[],
+                })
+                .unwrap();
+                set.meshes.insert([tx, tz], mesh);
+            }
+        }
+        set
+    };
+    let swum = |set: &TileSet| -> usize {
+        set.meshes
+            .values()
+            .map(|mesh| mesh.rects.iter().filter(|rect| rect.swim).count())
+            .sum()
+    };
+    // Anyone: deep water is not walkable, and the way leads round the pond.
+    let walker = Agent::new();
+    let mut set = build_for(walker);
+    assert_eq!(
+        swum(&set),
+        0,
+        "nothing is swum for an agent that does not swim"
+    );
+    assert!(
+        set.meshes
+            .values()
+            .all(|mesh| mesh.bytes().starts_with(b"GCNAV02")),
+        "its tiles are written as they always were"
+    );
+    let round = path(&mut set, walker, place(-12.0, 0.0), place(12.0, 0.0));
+    assert!(round.length_m > 44.0, "{}", round.length_m);
+    assert_eq!(round.swim_m, 0.0);
+    // A swimmer at the engine's numbers: the pond is one swimmable area at the level it
+    // floats at (2 - 1.5 = 0.5 m), the straight way is shorter than the way round even at
+    // 1.6 m of walking per metre of swimming, and the answer says how much is swum.
+    let swimmer = Agent {
+        swim: Some(Swim::default()),
+        ..Agent::new()
+    };
+    let mut set = build_for(swimmer);
+    assert!(swum(&set) > 0, "the pond is swum for a swimmer");
+    // The level it floats at is flat over the whole pond: 500 mm.
+    let mut floated = 0usize;
+    for mesh in set.meshes.values() {
+        for rect in mesh.rects.iter().filter(|rect| rect.swim) {
+            assert!(
+                rect.heights.iter().all(|&h| h == 500),
+                "the surface it floats on is flat at 0.5 m: {:?}",
+                rect.heights
+            );
+            floated += 1;
+        }
+    }
+    assert!(floated > 0, "the pond is swum for a swimmer");
+    assert!(
+        set.meshes
+            .values()
+            .any(|mesh| mesh.bytes().starts_with(b"GCNAV03")),
+        "a tile with swum polygons is written in layout 3"
+    );
+    let across = path(&mut set, swimmer, place(-12.0, 0.0), place(12.0, 0.0));
+    assert!(near(across.length_m, 24.0), "{}", across.length_m);
+    assert!(
+        (across.swim_m - 16.0).abs() < 0.6,
+        "16 m of the 24 are swum: {}",
+        across.swim_m
+    );
+    assert!(across.links.is_empty(), "swimming is walking to the search");
+    assert_eq!(
+        across.points.len(),
+        2,
+        "straight across: {:?}",
+        across.points
+    );
+    // The cost is data: at 5 m of walking per metre of swimming the same swimmer goes round.
+    let dear = Agent {
+        swim: Some(Swim {
+            cost: 5.0,
+            ..Swim::default()
+        }),
+        ..Agent::new()
+    };
+    let mut set = build_for(dear);
+    let round = path(&mut set, dear, place(-12.0, 0.0), place(12.0, 0.0));
+    assert!(round.length_m > 44.0, "{}", round.length_m);
+    assert_eq!(round.swim_m, 0.0);
+    // The same tiles for both swimmers (the cost is not in the polygons), and another key
+    // than the walker's.
+    assert_ne!(swimmer.key().unwrap(), walker.key().unwrap());
+    assert_ne!(
+        swimmer.key().unwrap(),
+        dear.key().unwrap(),
+        "the cost is part of the agent"
+    );
+    // An agent that swims is refused nothing it could not wade: shallow water is walked as
+    // before, and the swum flag stays off there.
+    let shallow = WaterArea {
+        level: 1.0,
+        ..area.clone()
+    };
+    let water = vec![WaterBox::of(shallow)];
+    let candidates = ids(&world);
+    let mesh = TileMesh::build(&TileInput {
+        tile: [0, 0],
+        n: 128,
+        key: swimmer.key().unwrap(),
+        world: &world,
+        heights: Some(&field),
+        candidates: &candidates,
+        water: &water,
+        links: &[],
+    })
+    .unwrap();
+    assert!(
+        mesh.rects.iter().all(|rect| !rect.swim),
+        "water it can wade is ground"
+    );
+    assert!(mesh.bytes().starts_with(b"GCNAV02"));
+}
+
+#[test]
+fn a_swimmer_gets_out_of_the_water_onto_a_low_bank_and_not_a_high_one() {
+    // The 2 m pond (a swimmer floats at 0.5 m) with a slab standing in it on each side: the
+    // top of the west one is 0.8 m, 0.3 above the float level (a step: a way out), and the
+    // top of the east one 1.2 m, 0.7 above it (no step: no way out there).
+    let (mut world, field) = flat(40.0);
+    box_(
+        &mut world,
+        "Low bank",
+        -5.5,
+        0.0,
+        0.0,
+        [3.0, 0.8, 30.0],
+        0.0,
+    );
+    box_(
+        &mut world,
+        "High bank",
+        5.5,
+        0.0,
+        0.0,
+        [3.0, 1.2, 30.0],
+        0.0,
+    );
+    let area = WaterArea {
+        entity: EntityId(3),
+        level: 2.0,
+        outline: vec![[-10.0, -15.0], [10.0, -15.0], [10.0, 15.0], [-10.0, 15.0]],
+    };
+    let swimmer = Agent {
+        swim: Some(Swim::default()),
+        ..Agent::new()
+    };
+    let key = swimmer.key().unwrap();
+    let water = vec![WaterBox::of(area)];
+    let candidates = ids(&world);
+    let mut set = TileSet::new(DEFAULT_TILE_M);
+    for tx in -1..1 {
+        for tz in -1..1 {
+            let mesh = TileMesh::build(&TileInput {
+                tile: [tx, tz],
+                n: 128,
+                key,
+                world: &world,
+                heights: Some(&field),
+                candidates: &candidates,
+                water: &water,
+                links: &[],
+            })
+            .unwrap();
+            set.meshes.insert([tx, tz], mesh);
+        }
+    }
+    // Out of the middle of the pond onto the low slab: it swims to it and steps up onto its
+    // top, which is waded (1.2 m of water over it).
+    let out = path(&mut set, swimmer, place(0.0, 0.0), place_at(-5.5, 0.8, 0.0));
+    assert!(out.length_m < 6.5, "{}", out.length_m);
+    assert!(out.swim_m > 0.0, "{}", out.swim_m);
+    assert_eq!(out.points.last().unwrap().h, 800, "{:?}", out.points);
+    // Not onto the high slab: 0.7 m is no step.
+    assert!(matches!(
+        find_path(&mut set, key, place(0.0, 0.0), place_at(5.5, 1.2, 0.0), 1.0),
+        PathResult::NotFound(_)
+    ));
+    // Off it into the water there is a way, as off any ledge: a jump down, one way.
+    let jump = path(&mut set, swimmer, place_at(5.5, 1.2, 0.0), place(0.0, 0.0));
+    assert_eq!(jump.links.len(), 1, "{:?}", jump.links);
+    assert_eq!(jump.links[0].kind, LinkKind::Drop);
+    assert!(jump.swim_m > 0.0, "{:?}", jump.swim_m);
+}
+
+#[test]
 fn the_same_tile_gives_the_same_bytes_and_hash() {
     let make = || {
         let (mut world, field) = flat(64.0);
@@ -560,7 +778,7 @@ fn tiles_link_across_their_borders_and_sides_pair_up() {
     }
     let a = set.meshes.get(&[0, 0]).unwrap();
     let east = set.meshes.get(&[1, 0]).unwrap();
-    let crossings = gamecraft_nav::path::across(a, EAST, east, agent.key().unwrap().climb_mm);
+    let crossings = gamecraft_nav::path::across(a, EAST, east, agent.key().unwrap());
     assert_eq!(crossings.len(), 1, "{crossings:?}");
     assert_eq!(opposite(EAST), gamecraft_nav::tile::WEST);
     // The long path crosses every tile on its row.
@@ -644,7 +862,7 @@ fn a_border_links_its_edges_by_place_not_by_rectangle() {
         &north,
         gamecraft_nav::tile::SOUTH,
         &south,
-        agent.key().unwrap().climb_mm,
+        agent.key().unwrap(),
     );
     assert_eq!(crossings.len(), 3, "{crossings:?}");
     assert!(
