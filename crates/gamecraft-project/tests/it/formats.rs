@@ -4,7 +4,7 @@
 //! a newer engine. Every reader is on the one framework (`gamecraft_world::format`): the
 //! world's `world.json` and the manifest, and the other files of a pack: layer files, terrain
 //! edits, the bake record, prefab files, licence records, the ammunition catalog, a sheet's
-//! vector file and a model's joint map.
+//! vector file, a model's joint map, a pack's language file and the player's settings.
 
 // Test code: clippy.toml allows these inside `#[test]` functions only, not in the helpers of
 // an integration test crate.
@@ -19,7 +19,8 @@ use crate::common;
 
 use common::{load_one, pack, pack_of, packs};
 use gamecraft_project::{
-    AmmoCatalog, AssetRecord, BakeRecord, Manifest, PackSource, Project, rig_check,
+    AmmoCatalog, AssetRecord, BakeRecord, LangFile, Manifest, PackSource, Project, Settings,
+    rig_check,
 };
 use gamecraft_world::{ENGINE_VERSION, Terrain, TerrainEdit, TerrainSource, World};
 use serde_json::Value;
@@ -630,4 +631,55 @@ fn a_joint_map_of_a_newer_version_is_refused_naming_both_versions_and_the_engine
     )
     .unwrap_err();
     assert!(e.contains("is \"1\"") && e.contains("whole number"), "{e}");
+}
+
+// The two readers the localisation work added to the integration branch (2026-12-04) were
+// written on the framework from the start; these say so.
+
+const LANG: &str =
+    r#"{"gamecraft_lang": 1, "lang": "nl-BE", "messages": {"hud.rounds": "Rondes"}}"#;
+
+#[test]
+fn a_language_file_without_its_version_is_version_1() {
+    let file = "lang/nl-BE.json";
+    let without = LangFile::parse(&without_key(LANG, "gamecraft_lang"), file).unwrap();
+    assert_eq!(without, LangFile::parse(LANG, file).unwrap());
+    assert_eq!(without.messages["hud.rounds"], "Rondes");
+}
+
+#[test]
+fn a_language_file_of_a_newer_version_is_refused_naming_both_versions_and_the_engine() {
+    let e = LangFile::parse(
+        r#"{"gamecraft_lang": 2, "lang": "nl-BE", "messages": {}, "later": 1}"#,
+        "lang/nl-BE.json",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("`lang/nl-BE.json`"), "{e}");
+    assert_refused_newer(&e, "gamecraft_lang", "a language file", 2, 1);
+    assert!(!e.contains("later"), "{e}");
+}
+
+const SETTINGS: &str = r#"{"gamecraft_settings": 1, "lang": "nl-BE", "ui_scale": 1.25}"#;
+
+#[test]
+fn settings_without_their_version_are_version_1_and_say_it_once_written() {
+    let without = Settings::parse(&without_key(SETTINGS, "gamecraft_settings"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(without, Settings::parse(SETTINGS).unwrap().unwrap());
+    let text = without.to_text();
+    assert!(
+        text.starts_with("{\n  \"gamecraft_settings\": 1,\n"),
+        "{text}"
+    );
+    assert_eq!(Settings::parse(&text).unwrap().unwrap(), without);
+}
+
+#[test]
+fn settings_of_a_newer_version_are_refused_naming_both_versions_and_the_engine() {
+    let e =
+        Settings::parse(r#"{"gamecraft_settings": 2, "lang": "nl-BE", "later": 1}"#).unwrap_err();
+    assert_refused_newer(&e, "gamecraft_settings", "a settings file", 2, 1);
+    assert!(!e.contains("later"), "{e}");
 }

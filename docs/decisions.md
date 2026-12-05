@@ -5289,6 +5289,11 @@ day, so there is no locale file; graphs and music are fields of `world.json`.
 - **Readers without a writer** (`ammo.json`, a vector file, a joint map: the engine never writes
   them, a pack brings them) have no round trip; they know the key so that the day their layout
   changes the version moves and a step is written, as for any other file.
+- **The two readers the localisation work added to the integration branch the day before**
+  (a pack's language file, `LANG_FORMAT`; the player's settings, `SETTINGS_FORMAT`) were written
+  on the framework from the start. Their rows of the design table still said "required; own
+  check", as the form of 2026-11-29 did; they say now what the code does, and tests say it too
+  (green from the start, since nothing moved).
 - **The unknown-key hint is not added** to the refusals of the journal, a layer file and a
   controls file in this change (rule 5 of `design/formats.md`): their sentences stay as they
   are. Open.
