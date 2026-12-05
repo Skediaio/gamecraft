@@ -28,7 +28,7 @@ use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
-use gamecraft_render::foot_ik::{FootGround, GROUND_LIMIT_M, GroundUnderFoot};
+use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
@@ -367,38 +367,35 @@ fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), S
     Ok((follow, start.view))
 }
 
-/// The ground under a character's ankle for its foot ([`Game::feet_ground`]): the first
-/// surface a ray down from [`STEP_HEIGHT_M`] over the ankle meets within
-/// [`GROUND_LIMIT_M`] under it, over the entity's position, with its normal; `None` when the
-/// ray starts inside a solid (a hit at no distance), when the surface faces down, or when
-/// there is nothing.
+/// The ground under a character's feet from where its ankles stood
+/// ([`gamecraft_render::foot_ik::under_feet`], for [`Game::feet_ground`]): a ray down from
+/// [`STEP_HEIGHT_M`] over each ankle, as `query.raycast` casts one ([`ray::cast_in`]) through
+/// the terrain, a road's surface, a solid's shape and a solid model's collider boxes, the
+/// character's own entity and what is not solid ([`solid`]) passed over.
 pub(crate) fn ground_under(
     world: &World,
     heights: Option<&HeightField>,
     index: Option<&SpatialIndex>,
     e: &Entity,
-    ankle: [f32; 3],
-) -> Option<GroundUnderFoot> {
-    let rise = gamecraft_sim::STEP_HEIGHT_M;
-    let origin = [
-        f64::from(ankle[0]),
-        f64::from(ankle[1]) + rise,
-        f64::from(ankle[2]),
-    ];
-    let found = ray::cast_in(
-        world,
-        heights,
-        index,
-        origin,
-        [0.0, -1.0, 0.0],
-        rise + f64::from(GROUND_LIMIT_M),
-        |id| id == e.id || !solid(world, id),
-    )?;
-    if found.hit.distance_m <= 1e-6 || found.hit.normal[1] < 0.0 {
-        return None;
-    }
-    let y = origin[1] - found.hit.distance_m;
-    Some(GroundUnderFoot::under(y, found.hit.normal, e.position[1]))
+    ankles: &[[f32; 3]],
+) -> FootGround {
+    under_feet(
+        ankles,
+        gamecraft_sim::STEP_HEIGHT_M,
+        e.position[1],
+        |origin, max_m| {
+            let found = ray::cast_in(
+                world,
+                heights,
+                index,
+                origin,
+                [0.0, -1.0, 0.0],
+                max_m,
+                |id| id == e.id || !solid(world, id),
+            )?;
+            Some((found.hit.distance_m, found.hit.normal))
+        },
+    )
 }
 
 /// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
@@ -1778,15 +1775,8 @@ impl Game {
             .filter_map(|e| {
                 e.character()?;
                 let feet = renderer.character_feet(e.id)?;
-                Some((
-                    e.id,
-                    FootGround {
-                        feet: feet
-                            .iter()
-                            .map(|at| ground_under(world, heights, index, e, at.to_array()))
-                            .collect(),
-                    },
-                ))
+                let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
+                Some((e.id, ground_under(world, heights, index, e, &ankles)))
             })
             .collect()
     }

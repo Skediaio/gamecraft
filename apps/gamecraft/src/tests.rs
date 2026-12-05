@@ -5664,7 +5664,7 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
 #[test]
 fn the_window_finds_the_ground_under_a_foot() {
     use crate::game::ground_under;
-    use gamecraft_render::foot_ik::{GROUND_LIMIT_M, GroundUnderFoot};
+    use gamecraft_render::foot_ik::GroundUnderFoot;
     use gamecraft_world::{HeightField, Shape, ShapeKind};
 
     fn under(
@@ -5680,8 +5680,11 @@ fn the_window_finds_the_ground_under_a_foot() {
             heights,
             None,
             world.entity(stander).unwrap(),
-            [x as f32, y as f32, z as f32],
+            &[[x as f32, y as f32, z as f32]],
         )
+        .feet
+        .into_iter()
+        .next()?
     }
 
     let slope = 20.0_f64.to_radians();
@@ -5771,8 +5774,24 @@ fn the_window_finds_the_ground_under_a_foot() {
     // Far above the ground: nothing within the reach.
     let far = under(&world, stander, flat, 0.0, 2.0, 0.0);
     assert!(far.is_none(), "{far:?}");
-    assert!((f64::from(GROUND_LIMIT_M) - 1.0).abs() < 1e-6);
     // Without the terrain there is nothing under the flat ground.
     let none = under(&world, stander, None, -0.208, ankle, -0.004);
     assert!(none.is_none(), "{none:?}");
+    // Both feet at once: one entry per ankle, in order (the step's top, then the ground).
+    let both = ground_under(
+        &world,
+        flat,
+        None,
+        world.entity(stander).unwrap(),
+        &[
+            [0.208, ankle as f32, -0.004],
+            [-0.208, ankle as f32, -0.004],
+        ],
+    );
+    assert_eq!(both.feet.len(), 2, "{both:?}");
+    assert!(
+        (both.feet[0].unwrap().height_m - 0.3).abs() < 1e-6,
+        "{both:?}"
+    );
+    assert!(both.feet[1].unwrap().height_m.abs() < 1e-6, "{both:?}");
 }

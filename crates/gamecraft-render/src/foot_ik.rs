@@ -157,6 +157,58 @@ impl FootGround {
     }
 }
 
+/// A hit closer than this, metres, is a ray that started inside a solid: no ground.
+pub const INSIDE_M: f64 = 1e-6;
+
+/// The ground under a character's feet from where its ankles stood, as a host finds it with
+/// the engine's own queries: under each `ankle` (world axes, from
+/// [`crate::WorldRenderer::character_feet`]) `cast` sends a ray straight down from `rise_m`
+/// over it, as high as the simulation lets a character step up, to at most [`GROUND_LIMIT_M`]
+/// under it, and says how far it went and the surface's normal, as `query.raycast` answers
+/// (`gamecraft_sim::ray::cast_in` through the terrain, the roads and the solids; the
+/// character's own entity and what is not solid are the host's to pass over). The heights
+/// come back over the character's position `entity_y_m`, the normals in world axes. A ray
+/// that met nothing, one that started inside a solid ([`INSIDE_M`]) and a surface facing down
+/// are no ground under that foot, which then keeps its clip. A host that knows the ground
+/// another way builds [`FootGround`] itself.
+pub fn under_feet(
+    ankles: &[[f32; 3]],
+    rise_m: f64,
+    entity_y_m: f64,
+    mut cast: impl FnMut([f64; 3], f64) -> Option<(f64, [f64; 3])>,
+) -> FootGround {
+    let rise_m = if rise_m.is_finite() && rise_m > 0.0 {
+        rise_m
+    } else {
+        0.0
+    };
+    let reach = rise_m + f64::from(GROUND_LIMIT_M);
+    FootGround {
+        feet: ankles
+            .iter()
+            .map(|ankle| {
+                let ankle = ankle.map(f64::from);
+                if ankle.iter().any(|v| !v.is_finite()) {
+                    return None;
+                }
+                let origin = [ankle[0], ankle[1] + rise_m, ankle[2]];
+                let (distance_m, normal) = cast(origin, reach)?;
+                if !(distance_m.is_finite() && distance_m > INSIDE_M && distance_m <= reach)
+                    || normal.iter().any(|v| !v.is_finite())
+                    || normal[1] < 0.0
+                {
+                    return None;
+                }
+                Some(GroundUnderFoot::under(
+                    origin[1] - distance_m,
+                    normal,
+                    entity_y_m,
+                ))
+            })
+            .collect(),
+    }
+}
+
 /// What the correction did to one foot ([`StanceReport::feet`]), in metres and degrees at the
 /// character's size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -579,5 +631,48 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3, what: &str) {
         assert!((a - b).length() < 1e-5, "{what}: {a:?} against {b:?}");
+    }
+    #[test]
+    fn the_host_s_rays_find_the_ground_under_the_ankles() {
+        use super::under_feet;
+        // A ray down from a step's height over each ankle, reaching a metre under it again.
+        let ankle = [0.2_f32, 0.08, -0.004];
+        let cast = |origin: [f64; 3], reach: f64| {
+            assert!(
+                (origin[1] - 0.43).abs() < 1e-6 && (reach - 1.35).abs() < 1e-9,
+                "{origin:?} {reach}"
+            );
+            Some((0.33, [-0.3, 0.9, 0.0]))
+        };
+        let found = under_feet(&[ankle], 0.35, 0.1, cast);
+        let g = found.feet[0].expect("the ground");
+        assert!(
+            g.height_m.abs() < 1e-6 && (g.normal[1] - 0.9).abs() < 1e-6,
+            "{g:?}"
+        );
+        // Nothing met, a hit at no distance (inside a solid), a surface facing down, a hit
+        // beyond the reach and a non-finite ankle are no ground.
+        assert!(under_feet(&[ankle], 0.35, 0.0, |_, _| None).feet[0].is_none());
+        assert!(
+            under_feet(&[ankle], 0.35, 0.0, |_, _| Some((0.0, [0.0, 1.0, 0.0]))).feet[0].is_none()
+        );
+        assert!(
+            under_feet(&[ankle], 0.35, 0.0, |_, _| Some((0.1, [0.0, -1.0, 0.0]))).feet[0].is_none()
+        );
+        assert!(
+            under_feet(&[ankle], 0.35, 0.0, |_, _| Some((2.0, [0.0, 1.0, 0.0]))).feet[0].is_none()
+        );
+        assert!(under_feet(&[[f32::NAN; 3]], 0.35, 0.0, cast).feet[0].is_none());
+        assert_eq!(under_feet(&[], 0.35, 0.0, cast), FootGround::default());
+        // A rise that is not a positive number is none: the ray starts at the ankle.
+        let flat = under_feet(&[ankle, ankle], f64::NAN, 0.5, |_, reach| {
+            assert!((reach - 1.0).abs() < 1e-9);
+            Some((0.08, [0.0, 1.0, 0.0]))
+        });
+        assert_eq!(flat.feet.len(), 2);
+        assert!(
+            (flat.feet[0].unwrap().height_m + 0.5).abs() < 1e-6,
+            "{flat:?}"
+        );
     }
 }

@@ -4255,6 +4255,27 @@ impl WorldRenderer {
         self.built.characters.iter().find_map(|g| g.last_of(entity))
     }
 
+    /// Poses the characters for a picture at `request`'s time without drawing anything: the
+    /// bodies are skinned as [`Self::render`] skins them before it draws, so that a host can
+    /// ask where their feet stood ([`Self::character_feet`]) and find the ground under them
+    /// ([`Self::set_feet_ground`]) before the picture is drawn. A picture requested afterwards
+    /// at the same `time_s` poses them as this did, no time passing between the two, and puts
+    /// the feet on that ground. Nothing of the scene changes: call it after [`Self::sync`].
+    pub fn pose_picture(&mut self, request: &PictureRequest) -> Result<(), RenderError> {
+        request.validate()?;
+        let aspect = f64::from(request.width) / f64::from(request.height);
+        let (_, _, eye) = self.aim(
+            &request.camera,
+            aspect,
+            request.time_s,
+            1.0,
+            vc::Quality::HIGH.cascades,
+        );
+        let bone_frames = self.skin(request.time_s, eye, 1.0);
+        self.restore_bone_frames(bone_frames);
+        Ok(())
+    }
+
     /// Where the feet of the character `entity` stood in the last frame or picture, in world
     /// axes: the ankle of each leg in the order of its skeleton's roles
     /// ([`pose::Roles::legs`], a canonical body's left first), as the body was drawn. For
