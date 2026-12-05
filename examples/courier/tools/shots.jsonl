@@ -216,3 +216,11 @@
 {"id": 216, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
 {"id": 217, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/won.png", "width": 960, "height": 540, "hud": "courier"}}}
 {"id": 218, "method": "engine.execute", "params": {"command": "sim.state", "params": {}}}
+{"id": 219, "method": "engine.execute", "params": {"command": "ui.state", "params": {}}}
+{"id": 220, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/won-menu.png", "width": 960, "height": 540, "ui": "won"}}}
+{"id": 221, "method": "engine.execute", "params": {"command": "var.set", "params": {"name": "result", "value": 2}}}
+{"id": 222, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/caught-menu.png", "width": 960, "height": 540, "ui": "caught"}}}
+{"id": 223, "method": "engine.execute", "params": {"command": "var.set", "params": {"name": "result", "value": 3}}}
+{"id": 224, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/lost-menu.png", "width": 960, "height": 540, "ui": "lost"}}}
+{"id": 225, "method": "engine.execute", "params": {"command": "var.set", "params": {"name": "run_left_s", "value": 0}}}
+{"id": 226, "method": "engine.execute", "params": {"command": "view.render", "params": {"path": "shots/time-up-menu.png", "width": 960, "height": 540, "ui": "time-up"}}}

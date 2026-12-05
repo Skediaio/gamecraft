@@ -11,7 +11,11 @@
 //! leaves the later ones their `min_rows`, and the bindings fill the column. A bindings row
 //! whose label and keys do not fit on one line (measured, [`Measure`]) takes the label over
 //! several lines, wrapped at a word, and the keys over lines of their own below, wrapped at a
-//! key, so nothing of the engine's own controls is cut up to 150 % ([`RowText`]).
+//! key, so nothing of the engine's own controls is cut up to 150 % ([`RowText`]). A `text`
+//! item wraps at a word within its column over as many lines as its words take (measured
+//! the same way), at every text size; a line that does not fit even wrapped, or a word wider
+//! than its column, is a problem of the picture ([`Placed::problems`], `view.render`'s
+//! `problems`), never silently cut: what fits of it is drawn and the sentence says what to do.
 //! A column without a list whose items do not all fit moves by blocks (a block starts at
 //! each heading) with the menu's `scroll`. [`paint`] draws exactly those rectangles with egui
 //! ([`crate::ui`]) in the words of the view and under the [`Theme`], and the window hit-tests
@@ -121,6 +125,9 @@ const FOOT_GAP: f32 = 0.25;
 /// over lines of their own below.
 const ROW_PAD: f32 = 0.6;
 const KEYS_GAP: f32 = 0.5;
+/// A `text` item's words start this far in from its column's left edge, in capitals (where a
+/// button's do), and wrap within what is left of the column.
+const TEXT_PAD: f32 = 0.6;
 /// A key wider than its line (PadRightTrigger2 at 150 % in the engine's pause menu) is drawn
 /// smaller to stay whole, down to this share of the row's capitals; a key still wider is cut
 /// between characters with an ellipsis.
@@ -176,11 +183,20 @@ pub struct Placed {
     /// the foot. Beyond them a label is cut on its last line with an ellipsis ([`label_cut`])
     /// and keys on theirs ([`keys_lines`]). 0 without a bindings list.
     pub row_lines: usize,
+    /// Where the columns end and the foot begins (the refusal line's or the first foot
+    /// button's top, over the bottom margin): nothing of a column is drawn below it.
+    pub foot_top: f32,
+    /// What the layout could not draw as the menu's file asks, a sentence each naming the
+    /// menu, the screen, the item and what to do: a `text` item whose wrapped lines do not
+    /// fit its column at this text size (what fits of it is drawn), and a word wider than its
+    /// column. A picture reports them in its `problems`; empty when all fits.
+    pub problems: Vec<String>,
 }
 
-/// The words of a bindings row as [`place`] lays them out and [`paint`] draws them: the
-/// label, wrapped at a word over its lines from the top of the row, and the keys, wrapped at
-/// a key over their lines below, each line ending at the right edge of the row.
+/// The words of a row as [`place`] lays them out and [`paint`] draws them: a bindings row's
+/// (its label, wrapped at a word over its lines from the top of the row, and its keys, wrapped
+/// at a key over their lines below, each line ending at the right edge of the row), or a `text`
+/// item's (its words over the lines they wrap to, no keys; [`text_row`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowText {
     /// The label as it is drawn: whole, or its longest start that fits its lines with an
@@ -580,6 +596,25 @@ pub fn row_text(
     }
 }
 
+/// A `text` item's words within a column `w` pixels wide: wrapped at a word from the item's
+/// left padding ([`TEXT_PAD`]) to the column's right edge, over as many lines as they take
+/// ([`Measure::lines`], the layout [`paint`] draws with); its row is as tall as they are
+/// ([`RowText::height`]). A word wider than the column runs on past its right edge (egui
+/// breaks nowhere): [`place`] says so in [`Placed::problems`].
+pub fn text_row(measure: &dyn Measure, text: &str, w: f32, caps: f32) -> RowText {
+    RowText {
+        label_lines: measure.lines(text, caps, text_room(w, caps)).max(1),
+        label: text.to_string(),
+        keys: Vec::new(),
+        one_line: false,
+    }
+}
+
+/// How wide a `text` item's words may be in a column `w` pixels wide.
+fn text_room(w: f32, caps: f32) -> f32 {
+    (w - caps * TEXT_PAD).max(0.0)
+}
+
 /// The rows of a list drawn from the scroll `scroll` on within `budget` pixels: the first
 /// drawn, how many, and their height. At least one row while there is one (the bindings never
 /// go without a row); once the end is in view the rows before it fill the room upward, as a
@@ -654,7 +689,8 @@ struct ItemBox<'a> {
     count: usize,
     /// The height of each of its rows (a bindings row that wraps is taller than one row).
     heights: Vec<f32>,
-    /// The words of its rows as they are drawn: a bindings list's ([`RowText`]).
+    /// The words of its rows as they are drawn: a bindings list's ([`RowText`]), a text
+    /// item's ([`text_row`]).
     texts: Vec<RowText>,
     /// The first of its rows it draws, for a list that scrolls (the bindings).
     first: usize,
@@ -672,7 +708,10 @@ struct ItemBox<'a> {
 /// so its last block is reached at every size. The bindings rows are measured with `measure`
 /// ([`Measure`]): a row whose label and keys do not fit on one line takes the label over more
 /// lines and the keys over lines below them ([`row_text`]), and its words are the placed ones
-/// ([`PlacedRow::text`]).
+/// ([`PlacedRow::text`]). A `text` item is measured the same way ([`text_row`]): it wraps at
+/// a word within its column and its row is as tall as its lines. A line that does not fit its
+/// column above the foot, or a word wider than its column, is a problem ([`Placed::problems`]):
+/// what fits of the line is drawn, the rest is never cut silently.
 pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measure) -> Placed {
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
         return Placed {
@@ -693,9 +732,12 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 fits: 0,
             },
             row_lines: 0,
+            foot_top: 0.0,
+            problems: Vec::new(),
         };
     }
     let caps = CAPS * theme.ui_scale.max(0.5) * size[1];
+    let percent = (theme.ui_scale.max(0.5) * 100.0).round() as u32;
     let row_h = caps * ROW_OVER_CAPS;
     let heading_h = caps * HEADING_CAPS;
     let panel = Area {
@@ -796,6 +838,7 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         fits: 0,
     };
     let mut row_lines = 0usize;
+    let mut problems = Vec::new();
     for (c, (col, elems)) in columns.iter().zip(view.columns.iter()).enumerate() {
         if elems.is_empty() {
             continue;
@@ -807,18 +850,23 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             } else {
                 SLIDER_ROW_OVER_CAPS
             };
-        let height_of = |e: &Element| {
-            if e.kind == ElementKind::Slider {
-                slider_h
-            } else {
-                row_h
-            }
+        let text_of = |e: &Element| e.rows.first().map_or(String::new(), |r| r.text.clone());
+        let height_of = |e: &Element| match e.kind {
+            ElementKind::Slider => slider_h,
+            // A text item's row is as tall as the lines its words wrap to.
+            ElementKind::Text => text_row(measure, &text_of(e), col.w, caps).height(measure, caps),
+            _ => row_h,
         };
         // Each item with what the layout needs of it: the gap before it (its own `space`,
         // else the layout's before a heading; none before the first), what it takes without
         // its rows, its list's least rows, those of the lists after it, and what it keeps.
         let mut items: Vec<ItemBox> = Vec::new();
         for (i, e) in elems.iter().enumerate() {
+            let text = if e.kind == ElementKind::Text {
+                Some(text_row(measure, &text_of(e), col.w, caps))
+            } else {
+                None
+            };
             items.push(ItemBox {
                 e,
                 index: i,
@@ -848,14 +896,50 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 } else {
                     vec![height_of(e); e.rows.len()]
                 },
-                texts: if e.kind == ElementKind::Bindings {
-                    vec![RowText::default(); e.rows.len()]
-                } else {
-                    Vec::new()
+                texts: match (e.kind, text) {
+                    (ElementKind::Bindings, _) => vec![RowText::default(); e.rows.len()],
+                    (_, Some(text)) => vec![text],
+                    _ => Vec::new(),
                 },
                 first: 0,
             });
         }
+        // A text item's word wider than its column runs on past the edge (egui breaks
+        // nowhere): said here, once for the column whatever is drawn.
+        let words_room = text_room(col.w, caps);
+        for it in &items {
+            if it.e.kind != ElementKind::Text {
+                continue;
+            }
+            let Some(words) = it.texts.first() else {
+                continue;
+            };
+            for word in words.label.split_whitespace() {
+                let wide = measure.width(word, caps);
+                if wide > words_room + 0.01 {
+                    problems.push(format!(
+                        "menu {}, screen {}, item {:?}: the word {word:?} is wider than its \
+                         column ({wide:.0} px in {words_room:.0} px) at text size {percent} %; \
+                         shorten the word, or widen the column",
+                        view.menu, view.screen, it.e.id
+                    ));
+                }
+            }
+        }
+        // What a text item says when it does not fit the room it was reached with.
+        let mut unfits = |it: &ItemBox, left: f32| {
+            let lines = it.texts.first().map_or(1, |t| t.label_lines);
+            problems.push(format!(
+                "menu {}, screen {}, item {:?}: its {lines} wrapped lines take {:.0} px and \
+                 {:.0} px were left above the foot at text size {percent} %; shorten the line, \
+                 or widen the column",
+                view.menu,
+                view.screen,
+                it.e.id,
+                it.fixed,
+                left.max(0.0)
+            ));
+        };
         // Draws the item at `y` (after its gap when `gap`) with `count` of its rows (all of
         // them when it is no list), down the column.
         let draw = |it: &ItemBox, y: &mut f32, count: usize, gap: bool| -> PlacedElement {
@@ -901,22 +985,38 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 rows,
             }
         };
+        // A text item that does not fit whole in what is left above the foot, drawn as far
+        // as the foot with the lines that fit (its heading too, when it has one): `None`
+        // when not even its first line would. Its row is only what is drawn; the words stay
+        // whole in it, and the sentence of what does not fit is said by the caller.
+        let text_as_far_as_the_foot = |it: &ItemBox, y: &mut f32| -> Option<PlacedElement> {
+            let room = foot_top - *y - it.gap;
+            if room < row_h {
+                return None;
+            }
+            *y += it.gap;
+            let mut drawn = draw(it, y, 0, false);
+            *y = foot_top;
+            if let Some(row) = drawn.rows.first_mut() {
+                row.area.h = (foot_top - row.area.y).max(0.0);
+            }
+            Some(drawn)
+        };
         if !items.iter().any(|it| it.e.is_list()) {
             // A column of items without lists. Its blocks start at the first item and at each
             // item with a heading; where they do not all fit the menu's scroll moves them.
             let mut boxes: Vec<(f32, Vec<&ItemBox>)> = Vec::new();
+            let mut block_of = vec![0usize; items.len()];
             for it in &items {
                 if it.e.heading.is_some() || boxes.is_empty() {
                     boxes.push((0.0, Vec::new()));
                 }
-                if let Some(height_members) = boxes.last_mut() {
-                    height_members.0 += it.fixed
-                        + if height_members.1.is_empty() {
-                            0.0
-                        } else {
-                            it.gap
-                        };
-                    height_members.1.push(it);
+                if let Some((height_members, members)) = boxes.last_mut() {
+                    *height_members += it.fixed + if members.is_empty() { 0.0 } else { it.gap };
+                    members.push(it);
+                }
+                if let Some(b) = block_of.get_mut(it.index) {
+                    *b = boxes.len().saturating_sub(1);
                 }
             }
             let total = boxes.len();
@@ -971,6 +1071,11 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                 };
             }
             let mut y = lists_top;
+            // The items drawn, and what a text item that is not drawn had left above the
+            // foot when it was reached (what the scroll left out is no problem: not drawn,
+            // and nothing left to say).
+            let mut drawn = vec![false; items.len()];
+            let mut left_of: Vec<Option<f32>> = vec![None; items.len()];
             for (n, (height_members, members)) in boxes.iter().enumerate().skip(first) {
                 let gap = if n == first {
                     0.0
@@ -978,11 +1083,47 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
                     members.first().map_or(0.0, |it| it.gap)
                 };
                 if y + gap + height_members > foot_top + 0.01 {
+                    // The block does not fit whole from here. While nothing of the column is
+                    // drawn (its first block, too tall at this text size: nothing would ever
+                    // be, the wheel has no block to reach), its items go in one by one as far
+                    // as the foot, so the column is not left empty; a text item says what of
+                    // it does not fit. Else the block waits for the scroll.
+                    if n == first && y == lists_top {
+                        for it in members {
+                            y += it.gap;
+                            if y + it.fixed <= foot_top + 0.01 {
+                                elements.push(draw(it, &mut y, 0, false));
+                                if let Some(d) = drawn.get_mut(it.index) {
+                                    *d = true;
+                                }
+                            } else {
+                                if it.e.kind == ElementKind::Text {
+                                    if let Some(l) = left_of.get_mut(it.index) {
+                                        *l = Some(foot_top - y);
+                                    }
+                                    elements.extend(text_as_far_as_the_foot(it, &mut y));
+                                }
+                                break;
+                            }
+                        }
+                    }
                     break;
                 }
                 y += gap;
                 for it in members {
                     elements.push(draw(it, &mut y, 0, false));
+                    if let Some(d) = drawn.get_mut(it.index) {
+                        *d = true;
+                    }
+                }
+            }
+            let left = foot_top - y;
+            for it in &items {
+                if it.e.kind == ElementKind::Text
+                    && !drawn.get(it.index).copied().unwrap_or(false)
+                    && block_of.get(it.index).copied().unwrap_or(0) >= first
+                {
+                    unfits(it, left_of.get(it.index).copied().flatten().unwrap_or(left));
                 }
             }
             continue;
@@ -1078,6 +1219,19 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
             if it.dropped {
                 continue;
             }
+            // An item without rows of its own that does not fit what is left above the foot
+            // is not drawn (a column with a list does not scroll its items): a text item is
+            // drawn as far as the foot and says what does not fit.
+            if !it.e.is_list() && y + it.gap + it.fixed > foot_top + 0.01 {
+                if it.e.kind == ElementKind::Text {
+                    unfits(it, foot_top - y - it.gap);
+                    if let Some(drawn) = text_as_far_as_the_foot(it, &mut y) {
+                        elements.push(drawn);
+                        first_drawn = false;
+                    }
+                }
+                continue;
+            }
             let drawn = draw(it, &mut y, it.count, !first_drawn);
             first_drawn = false;
             if it.e.kind == ElementKind::Bindings && list.total == 0 {
@@ -1115,6 +1269,8 @@ pub fn place(view: &MenuView, size: [f32; 2], theme: &Theme, measure: &dyn Measu
         list,
         blocks,
         row_lines,
+        foot_top,
+        problems,
     }
 }
 
@@ -1205,9 +1361,16 @@ fn slider(
 }
 
 /// Draws the menu on the picture: the rest of the picture dimmed, the panel and its rows.
-pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: &Theme) {
+/// What the layout could not draw as the menu's file asks ([`Placed::problems`]), for the
+/// picture's `problems`.
+pub fn paint(
+    painter: &egui::Painter,
+    frame: &MenuFrame,
+    size: [f32; 2],
+    theme: &Theme,
+) -> Vec<String> {
     if !(size[0].is_finite() && size[1].is_finite()) || size[0] <= 0.0 || size[1] <= 0.0 {
-        return;
+        return Vec::new();
     }
     let view = &frame.view;
     let placed = place(view, size, theme, painter);
@@ -1359,13 +1522,22 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
                 if let Some(placed_row) = placed_element.rows.first()
                     && !element.text.is_empty()
                 {
-                    text_at(
+                    let x = placed_row.area.x + caps * TEXT_PAD;
+                    let room = text_room(placed_row.area.w, caps);
+                    // The wrapped lines from the top of the row, the first where a one-line
+                    // row's words are (so one line reads as a button's does); the whole text
+                    // is laid out, whatever its length; a row cut at the foot draws the lines
+                    // that fit.
+                    let line_h = painter.line_height(caps);
+                    let top = placed_row.area.y + (row_h - line_h) * 0.5;
+                    text_wrapped(
                         painter,
                         &element.text,
-                        (placed_row.area.x + caps * 0.6, placed_row.area.centre()[1]),
+                        (x, top),
                         caps,
                         dim,
-                        placed_row.area.w - caps * 0.6,
+                        room,
+                        placed_row.area.h - (row_h - line_h) * 0.5 + 1.0,
                     );
                 }
             }
@@ -1477,6 +1649,7 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
                             caps,
                             text,
                             inner,
+                            area.h,
                         );
                         let line_h = painter.line_height(caps);
                         let lines = words.keys.len();
@@ -1516,6 +1689,7 @@ pub fn paint(painter: &egui::Painter, frame: &MenuFrame, size: [f32; 2], theme: 
             placed.refusal.w,
         );
     }
+    placed.problems
 }
 
 #[cfg(test)]
@@ -2680,6 +2854,394 @@ mod tests {
                 // At 150 % nothing of the menu is cut; at 200 % the headings of the lists
                 // are, for their notes take the column's width.
                 assert!(texts.iter().all(|t| !t.contains('…')), "{scale}: {texts:?}");
+            }
+        }
+    }
+
+    /// A pack's menus over the engine's, and its languages over the engine's, read from
+    /// `examples/<pack>/project` as a project layers them.
+    fn pack(pack: &str) -> (Catalog, gamecraft_project::locale::Catalog) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(pack)
+            .join("project");
+        let mut own: Vec<Arc<Menu>> = std::fs::read_dir(root.join("menus"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let text = std::fs::read_to_string(&path).unwrap();
+                Arc::new(Menu::parse(&text, &path.to_string_lossy()).unwrap())
+            })
+            .collect();
+        own.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut menus = Catalog::engine();
+        menus.add_pack(pack, &own);
+        let mut files = BTreeMap::new();
+        for tag in ["en", "nl-BE"] {
+            let path = format!("lang/{tag}.json");
+            files.insert(
+                path.clone(),
+                std::fs::read_to_string(root.join(&path)).unwrap(),
+            );
+        }
+        let tables = gamecraft_project::locale::pack_tables(&files, pack).unwrap();
+        let locale = gamecraft_project::locale::Catalog::of_packs(&[tables]);
+        (menus, locale)
+    }
+
+    /// The menu `id` of a pack as its view in `lang`, with nothing bound and no controls.
+    fn pack_view(
+        pack: &(Catalog, gamecraft_project::locale::Catalog),
+        id: &str,
+        lang: &str,
+    ) -> MenuView {
+        let (menus, locale) = pack;
+        let menu = &menus
+            .get(id)
+            .unwrap_or_else(|| panic!("{id}: {:?}", menus.ids()))
+            .menu;
+        let mut values = values();
+        values.refusal = None;
+        values.scroll = 0;
+        values.words = locale.table(lang).unwrap_or_default();
+        let mut view = menu.view(
+            menu.screen(None).unwrap(),
+            &values,
+            Some(&actions()),
+            &(locale, lang.to_string()),
+        );
+        view.texts = values.words.clone();
+        view
+    }
+
+    /// What [`paint`] paints, as the texts of its galleys (a wrapped galley's lines joined by
+    /// newlines), without a GPU.
+    fn painted(view: &MenuView, size: [f32; 2], theme: &Theme) -> Vec<(String, usize)> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
+            ..Default::default()
+        };
+        let frame = MenuFrame {
+            view: Arc::new(view.clone()),
+            pointer: None,
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            paint(&ui.painter().clone(), &frame, size, theme);
+        });
+        output.textures_delta.clear();
+        painted_of(&mut output)
+    }
+
+    /// The texts of the shapes a frame painted: each with the number of lines its galley
+    /// wrapped to.
+    fn painted_of(output: &mut egui::FullOutput) -> Vec<(String, usize)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.rows.len())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_text_item_wraps_and_keeps_every_word_at_every_text_size_up_to_150_percent() {
+        // A start screen like Skyllop's, whose longest rule (64 characters cut it at "life
+        // to") is one line at 100 % and two at 150 %, in English and in Flemish Dutch.
+        for (lang, rules) in [
+            (
+                "en",
+                "Red bars sweep two slabs: jump over them. A fall costs a life too.",
+            ),
+            (
+                "nl-BE",
+                "Rode balken vegen twee platen af: spring erover. Een val kost ook een leven.",
+            ),
+        ] {
+            let text = json!({
+                "gamecraft_menu": 1, "id": "start", "screens": [{
+                    "title": "Skyllop", "columns": [{"width": 0.8, "items": [
+                        {"kind": "text", "id": "rules2", "text": "Gather tokens: the beacon lights at 8 of the 12."},
+                        {"kind": "text", "id": "rules3", "text": rules},
+                        {"kind": "text", "id": "rules4", "text": "Three lives, one checkpoint, a 2:30 clock."},
+                        {"kind": "button", "id": "play", "text": "Play", "act": {"op": "resume"}}
+                    ]}],
+                    "foot": {"refusal": false, "items": [
+                        {"kind": "button", "id": "quit", "text": "Quit", "act": {"op": "quit"}}
+                    ]}
+                }]
+            });
+            let menu = Menu::parse(&text.to_string(), "start.json").unwrap();
+            let catalog = gamecraft_project::locale::Catalog::engine();
+            let mut view = menu.view(
+                menu.screen(None).unwrap(),
+                &Values::default(),
+                None,
+                &(&catalog, lang.to_string()),
+            );
+            view.texts = words("en");
+            for scale in [1.0, 1.25, 1.5] {
+                let theme = Theme::new(Palette::Default, scale);
+                let size = [1280.0, 720.0];
+                let placed = place(&view, size, &theme, &measure());
+                let row = placed.row("rules3").unwrap();
+                // The placed words are the whole line, over as many lines as the words wrap
+                // to (measured as the picture lays them out), and the row is as tall.
+                assert_eq!(row.text.label, rules, "{lang} {scale}");
+                let room = text_room(placed.columns[0].w, placed.caps);
+                let lines = measure().lines(rules, placed.caps, room);
+                assert_eq!(row.text.label_lines, lines, "{lang} {scale}");
+                let line_h = measure().line_height(placed.caps);
+                let row_h = placed.caps * ROW_OVER_CAPS;
+                assert!(
+                    (row.area.h - ((lines - 1) as f32 * line_h + row_h)).abs() < 0.01,
+                    "{lang} {scale}: {:?}",
+                    row.area
+                );
+                if scale == 1.5 {
+                    assert!(lines > 1, "{lang}: the line wraps at 150 %: {lines}");
+                }
+                // The items after it start below it, nothing crosses into the foot, and
+                // nothing is a problem: the line fits.
+                let play = placed.row("play").unwrap().area;
+                assert!(play.y >= row.area.y + row.area.h - 0.01, "{lang} {scale}");
+                for element in &placed.elements {
+                    for row in &element.rows {
+                        if element.column.is_some() {
+                            assert!(
+                                row.area.y + row.area.h <= placed.foot_top + 0.01,
+                                "{lang} {scale}: {:?}",
+                                row.area
+                            );
+                        }
+                    }
+                }
+                assert_eq!(placed.problems, Vec::<String>::new(), "{lang} {scale}");
+                // What is painted keeps every word: one galley whose lines are joined, and
+                // no ellipsis anywhere.
+                let texts = painted(&view, size, &theme);
+                let drawn = texts
+                    .iter()
+                    .find(|(t, _)| t == rules)
+                    .unwrap_or_else(|| panic!("{lang} {scale}: {rules:?} not among {texts:?}"));
+                assert_eq!(
+                    drawn.1, lines,
+                    "{lang} {scale}: one galley, wrapped as measured"
+                );
+                assert!(
+                    texts.iter().all(|(t, _)| !t.contains('…')),
+                    "{lang} {scale}: a line is cut: {texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_cannot_fit_is_a_problem_of_the_picture_never_a_silent_cut() {
+        // A line of many words in a narrow column, then a button, and a word too wide for
+        // any column, in a second column: a view as a session works it out (a file's line is
+        // at most 128 characters, a bound value's is not).
+        use gamecraft_project::menu::{Element, ElementKind, ElementRow};
+        let mut long = String::new();
+        for i in 0..120 {
+            long.push_str(&format!("word{i} "));
+        }
+        let line = |id: &str, text: String| Element {
+            id: id.into(),
+            kind: ElementKind::Text,
+            setting: None,
+            bus: None,
+            heading: None,
+            text: text.clone(),
+            value: None,
+            space: None,
+            rows: vec![ElementRow {
+                id: id.into(),
+                text,
+                ..ElementRow::default()
+            }],
+            max_rows: 1,
+            min_rows: 1,
+            act: None,
+        };
+        let button = |id: &str, act: serde_json::Value| Element {
+            id: id.into(),
+            kind: ElementKind::Button,
+            setting: None,
+            bus: None,
+            heading: None,
+            text: id.to_string(),
+            value: None,
+            space: None,
+            rows: vec![ElementRow {
+                id: id.into(),
+                text: id.to_string(),
+                act: Some(act),
+                ..ElementRow::default()
+            }],
+            max_rows: 1,
+            min_rows: 1,
+            act: None,
+        };
+        let view = MenuView {
+            menu: "x".into(),
+            screen: "main".into(),
+            screens: vec!["main".into()],
+            title: "Pack menu".into(),
+            widths: vec![0.5, 0.5],
+            columns: vec![
+                vec![line("note", long), button("play", json!({"op": "resume"}))],
+                vec![line(
+                    "wide",
+                    "SupercalifragilisticexpialidociousSupercalifragilisticexpialidocious".into(),
+                )],
+            ],
+            foot: vec![button("quit", json!({"op": "quit"}))],
+            foot_refusal: false,
+            profiles: Vec::new(),
+            current: String::new(),
+            default: None,
+            actions: None,
+            settings: SettingsView::default(),
+            rebinding: None,
+            refusal: None,
+            scroll: 0,
+            quit: false,
+            restart: false,
+            pause: false,
+            texts: words("en"),
+            mixer: Vec::new(),
+        };
+        let theme = Theme::default();
+        let size = [1280.0, 720.0];
+        let placed = place(&view, size, &theme, &measure());
+        // The long line is drawn as far as the foot: its row ends there, the button under it
+        // is not drawn, and the sentence says how much the line takes and what was left.
+        let note = placed.row("note").unwrap();
+        let lines = note.text.label_lines;
+        assert!(lines > 10, "{lines}");
+        assert!(
+            (note.area.y + note.area.h - placed.foot_top).abs() < 0.01,
+            "{:?} {:?}",
+            note.area,
+            placed.foot_top
+        );
+        assert!(placed.row("play").is_none(), "no room for the button");
+        let line_h = measure().line_height(placed.caps);
+        let need = (lines - 1) as f32 * line_h + placed.caps * ROW_OVER_CAPS;
+        let sentence = placed
+            .problems
+            .iter()
+            .find(|p| p.contains("item \"note\""))
+            .unwrap_or_else(|| panic!("{:?}", placed.problems));
+        let left = placed.foot_top - (placed.panel.y + placed.caps * TITLE_BAND);
+        assert!(
+            sentence.contains(&format!("its {lines} wrapped lines take {:.0} px", need))
+                && sentence.contains(&format!("{left:.0} px were left"))
+                && sentence.contains("at text size 100 %")
+                && sentence.contains("shorten the line, or widen the column"),
+            "{sentence}"
+        );
+        // The word too wide for its column is said too, by name.
+        let sentence = placed
+            .problems
+            .iter()
+            .find(|p| p.contains("item \"wide\""))
+            .unwrap_or_else(|| panic!("{:?}", placed.problems));
+        assert!(
+            sentence.contains(
+                "\"SupercalifragilisticexpialidociousSupercalifragilisticexpialidocious\""
+            ) && sentence.contains("shorten the word, or widen the column"),
+            "{sentence}"
+        );
+        assert_eq!(placed.problems.len(), 2, "{:?}", placed.problems);
+        // What is painted of the long line is its first lines, whole words, and no ellipsis.
+        let texts = painted(&view, size, &theme);
+        let shown = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("word0 "))
+            .unwrap_or_else(|| panic!("{texts:?}"));
+        // One galley holds every line (the clip hides the rest), and nothing is cut.
+        assert_eq!(shown.1, lines, "{lines} lines, drawn {}", shown.1);
+        assert!(shown.0.ends_with("word119 "), "{shown:?}");
+        assert!(texts.iter().all(|(t, _)| !t.contains('…')), "{texts:?}");
+        // Painted, the picture's problems are the layout's.
+        let ctx = egui::Context::default();
+        let frame = MenuFrame {
+            view: Arc::new(view.clone()),
+            pointer: None,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size[0], size[1]),
+            )),
+            ..Default::default()
+        };
+        let mut said = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            said = paint(&ui.painter().clone(), &frame, size, &theme);
+        });
+        output.textures_delta.clear();
+        assert_eq!(said, placed.problems);
+        // The title, the two lines and Quit: one galley each; the button under the long
+        // line is not painted.
+        assert_eq!(painted_of(&mut output).len(), 1 + placed.elements.len());
+    }
+
+    #[test]
+    fn the_example_games_menus_fit_at_every_text_size_up_to_150_percent() {
+        // Every menu of the three example games, in both their languages: every item drawn,
+        // no line cut, no problem, at 100 % and at 150 %, in a 16:9 window and in a taller one.
+        let skyllop = pack("skyllop");
+        let courier = pack("courier");
+        let stackfall = pack("stackfall");
+        for (name, menus, ids) in [
+            (
+                "skyllop",
+                &skyllop,
+                &["start", "pause", "won", "gameover", "gameover-time"][..],
+            ),
+            (
+                "courier",
+                &courier,
+                &["start", "pause", "won", "caught", "lost", "time-up"][..],
+            ),
+            (
+                "stackfall",
+                &stackfall,
+                &["start", "pause", "won", "gameover"][..],
+            ),
+        ] {
+            for id in ids {
+                for lang in ["en", "nl-BE"] {
+                    let view = pack_view(menus, id, lang);
+                    for scale in [1.0, 1.5] {
+                        for size in [[1280.0, 720.0], [1280.0, 800.0]] {
+                            let theme = Theme::new(Palette::Default, scale);
+                            let placed = place(&view, size, &theme, &measure());
+                            assert_eq!(
+                                placed.problems,
+                                Vec::<String>::new(),
+                                "{name} {id} {lang} {scale} {size:?}"
+                            );
+                            for column in &view.columns {
+                                for element in column {
+                                    assert!(
+                                        placed.element(&element.id).is_some(),
+                                        "{name} {id} {lang} {scale} {size:?}: {} is not drawn",
+                                        element.id
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

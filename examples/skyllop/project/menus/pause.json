@@ -89,7 +89,8 @@
               "id": "controls",
               "heading": {
                 "key": "menu.controls"
-              }
+              },
+              "bound_only": true
             }
           ]
         }

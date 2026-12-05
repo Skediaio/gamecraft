@@ -306,6 +306,108 @@ fn the_stackfall_project_is_the_committed_world_and_plays_the_same() {
     assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
 }
 
+/// Every example's `controls.json` is used, and binds the keys its start screen names. A
+/// controls file with one wrong entry is refused as a whole, with a warning, and the engine's
+/// defaults play instead: Stackfall's and Skyllop's files named an engine action (`move_right`,
+/// `move_back`), so their arrow and A/D keys did nothing in the window while every test,
+/// which sends `sim.input`, stayed green (2026-12-05).
+#[test]
+fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
+    let temp = Temp::new("example-controls");
+    let root = text(&examples());
+    let mut server = Server::start("serve", &["--automation-read-root", &root], &temp.0);
+    let binding = |actions: &Value, action: &str, input: &str, scale: f64| {
+        actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == action)
+            .unwrap_or_else(|| panic!("no action {action}: {actions}"))["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["input"] == input && b["scale"].as_f64() == Some(scale))
+    };
+    let none = |actions: &Value, action: &str| {
+        let bindings = &actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == action)
+            .unwrap_or_else(|| panic!("no action {action}: {actions}"))["bindings"];
+        assert!(
+            bindings.as_array().is_none_or(Vec::is_empty),
+            "{action} is bound: {bindings}"
+        );
+    };
+    for (game, bound, unbound) in [
+        (
+            "skyllop",
+            vec![
+                ("move_forward", "KeyD", 1.0),
+                ("move_forward", "ArrowRight", 1.0),
+                ("move_forward", "KeyA", -1.0),
+                ("move_forward", "ArrowLeft", -1.0),
+                ("jump", "Space", 1.0),
+            ],
+            vec!["look_x", "look_y", "fire", "map", "weapon_slot_1"],
+        ),
+        (
+            "stackfall",
+            vec![
+                ("shift_left", "ArrowLeft", 1.0),
+                ("shift_right", "ArrowRight", 1.0),
+                ("rotate", "ArrowUp", 1.0),
+                ("soft_drop", "ArrowDown", 1.0),
+                ("hard_drop", "Space", 1.0),
+            ],
+            vec!["jump", "fire", "look_x", "map"],
+        ),
+        (
+            "courier",
+            vec![
+                ("move_forward", "KeyW", 1.0),
+                ("move_forward", "KeyS", -1.0),
+                ("move_right", "KeyD", 1.0),
+                ("move_right", "KeyA", -1.0),
+                ("run", "ShiftLeft", 1.0),
+                ("crouch", "KeyC", 1.0),
+                ("interact", "KeyE", 1.0),
+            ],
+            vec![
+                "look_x",
+                "look_y",
+                "map",
+                "map_tool",
+                "map_erase",
+                "fire",
+                "jump",
+            ],
+        ),
+    ] {
+        let opened = server.ok(
+            "project.open",
+            json!({"path": format!("{root}/{game}/project")}),
+        );
+        let warnings = opened["warnings"].to_string();
+        assert!(
+            !warnings.contains("controls.json"),
+            "{game}: its controls file is not used: {warnings}"
+        );
+        let actions = server.ok("input.actions", json!({}))["actions"].clone();
+        for (action, input, scale) in bound {
+            assert!(
+                binding(&actions, action, input, scale),
+                "{game}: {action} is not bound to {input} ({scale}): {actions}"
+            );
+        }
+        for action in unbound {
+            none(&actions, action);
+        }
+    }
+    assert!(server.finish());
+}
+
 /// The Hollow Bell as a project: its pack's sounds, HUD and controls aside, it is the
 /// committed world, its sound settings included (a project's `world.json` keeps them since
 /// 2026-12-05) and it plays the same.

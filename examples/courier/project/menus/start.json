@@ -9,7 +9,7 @@
       },
       "columns": [
         {
-          "width": 0.55,
+          "width": 0.62,
           "items": [
             {
               "kind": "text",
@@ -70,7 +70,7 @@
           ]
         },
         {
-          "width": 0.45,
+          "width": 0.38,
           "items": [
             {
               "kind": "bindings",

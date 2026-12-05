@@ -187,12 +187,13 @@ jobs:
       - name: Software Vulkan adapter (Chrome)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       # 640x360, low quality and few frames: SwiftShader draws a frame every two seconds or so,
-      # and the walk is held long enough for its ten frames.
+      # and the walk is held long enough for its ten frames. `play` skips the start menu, which
+      # waits for Play: the smoke test walks and quick-saves a world that plays.
       - name: The smoke test
         run: >
           node apps/gamecraft/browser-smoke/smoke.mjs
           --dist apps/gamecraft/dist --chrome "${{ steps.chrome.outputs.chrome-path }}"
-          --out browser-smoke-out --size 640x360 --query "quality=low" --software-gpu
+          --out browser-smoke-out --size 640x360 --query "quality=low&play=1" --software-gpu
           --frames 20 --walk 60000 --timeout 900
       # Also after a failed run: the pictures show what was drawn.
       - name: The two pictures

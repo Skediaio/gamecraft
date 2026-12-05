@@ -34,7 +34,7 @@ from generate import (
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 RNG_START = 20261205
 
-ACTIONS = ["move_left", "move_right", "rotate", "soft_drop", "hard_drop"]
+ACTIONS = ["shift_left", "shift_right", "rotate", "soft_drop", "hard_drop"]
 
 
 def cells_at_rest(kind):
@@ -80,7 +80,7 @@ class Game:
         self.pending_full = []  # rows to clear, lowest first, after the current shift
         self.actions = {name: False for name in ACTIONS}
         self.went_on = {name: False for name in ACTIONS}
-        self.held = {"move_left": 0, "move_right": 0}
+        self.held = {"shift_left": 0, "shift_right": 0}
         self.spawn()
 
     def spawn(self):
@@ -161,7 +161,7 @@ class Game:
                 self.lock_and_shift()
                 return
         # key_left, key_right
-        for name, dx in (("move_left", -1), ("move_right", 1)):
+        for name, dx in (("shift_left", -1), ("shift_right", 1)):
             go = False
             if self.went_on[name]:
                 go = True
@@ -276,7 +276,7 @@ def main():
             if game.shifting:
                 wait(game, steps, game.shifting)
                 continue
-            tap(game, steps, **{"move_left" if px < game.px else "move_right": True})
+            tap(game, steps, **{"shift_left" if px < game.px else "shift_right": True})
         while game.shifting and game.phase == 1:
             wait(game, steps, game.shifting)
         if game.phase != 1:

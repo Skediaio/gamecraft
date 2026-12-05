@@ -219,25 +219,104 @@ fn the_hud_shows_the_parcel_timer_while_the_courier_hides_from_the_watch() {
     assert!(s.finish());
 }
 
+/// The words of a menu's state: every text element's text.
+fn words(state: &Value) -> Vec<String> {
+    state["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|column| column.as_array())
+        .flatten()
+        .filter(|e| e["kind"] == "text")
+        .filter_map(|e| e["text"].as_str().map(str::to_string))
+        .collect()
+}
+
 #[test]
-fn the_won_shift_is_shown_with_its_score() {
+fn the_won_shift_is_a_menu_with_the_score() {
     let dir = Temp::new("courier-won");
     let Some(mut s) = server(&dir) else {
         return;
     };
+    // The playthrough delivers the six parcels: the won menu comes up by itself, holds the
+    // game and names the score with the time left.
     play_until(&mut s, 290.0);
     let state = s.ok("sim.state", json!({}));
     assert!(
         state["tick"].as_u64().unwrap() >= 16_600,
         "the playthrough is played to its end: {state}"
     );
-    let won = render(&mut s, &dir, "won.png", json!({"hud": "courier"}));
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["menu"], json!("won"), "{state}");
+    assert_eq!(state["pause"], json!(true), "{state}");
+    assert_eq!(state["title"], json!("Every parcel delivered"), "{state}");
+    let shown = words(&state).join(" | ");
+    assert!(
+        shown.contains("Score ") && shown.contains("the six parcels") && shown.contains("s left"),
+        "{shown}"
+    );
+    assert!(
+        state.to_string().contains("Play again"),
+        "Play again is a button: {state}"
+    );
+    let won = render(&mut s, &dir, "won.png", json!({"ui": "won"}));
     let bare = render(&mut s, &dir, "won-bare.png", json!({}));
     let (w, h) = (won.0 as usize, won.1 as usize);
-    // The score and the time left, not the parcel's timer (the shift is over).
-    let score = differing(&won, &bare, (0, 0, w / 2, h / 4));
-    assert!(score > 50, "{score} pixels of the score");
+    // The panel with the title and the lines: light words where the bare town has none.
+    let words = bright(&won, (w / 12, h / 16, w * 11 / 12, h / 2), 200);
+    assert!(words > 100, "{words} light pixels of the won screen");
+    let changed = differing(&won, &bare, (0, 0, w, h));
+    assert!(changed > w * h / 2, "{changed} of {} pixels differ", w * h);
     assert!(varied(&won), "a town, not a blank picture");
+    assert!(s.finish());
+}
+
+#[test]
+fn the_lost_shifts_are_menus_too_with_the_score_and_play_again() {
+    let dir = Temp::new("courier-lost");
+    let Some(mut s) = server(&dir) else {
+        return;
+    };
+    // A shift that ends another way: the variables the rules set at its end are set by hand
+    // (the playthrough only wins), and the menu for it comes up by itself.
+    play_until(&mut s, 290.0);
+    s.ok("var.set", json!({"name": "result", "value": 2}));
+    let mut last = None;
+    for (id, title, vars) in [
+        ("caught", "Caught three times", vec![]),
+        ("lost", "The last parcel is lost", vec![("result", 3)]),
+        ("time-up", "The shift is over", vec![("run_left_s", 0)]),
+    ] {
+        for (name, value) in vars {
+            s.ok("var.set", json!({"name": name, "value": value}));
+        }
+        let state = s.ok("ui.state", json!({}));
+        assert_eq!(state["menu"], json!(id), "{id}: {state}");
+        assert_eq!(state["pause"], json!(true), "{id}: {state}");
+        assert_eq!(state["title"], json!(title), "{id}: {state}");
+        let shown = words(&state).join(" | ");
+        assert!(
+            shown.contains("Score ") && shown.contains("of 6 parcels delivered"),
+            "{id}: {shown}"
+        );
+        assert!(
+            state.to_string().contains("Play again"),
+            "{id}: Play again is a button: {state}"
+        );
+        let still = render(&mut s, &dir, &format!("{id}.png"), json!({"ui": id}));
+        let (w, h) = (still.0 as usize, still.1 as usize);
+        let words = bright(&still, (w / 12, h / 16, w * 11 / 12, h / 2), 200);
+        assert!(words > 100, "{id}: {words} light pixels of the screen");
+        if let Some(previous) = &last {
+            // One screen is not the next: the title and the lines differ.
+            let changed = differing(&still, previous, (w / 12, h / 16, w * 11 / 12, h / 2));
+            assert!(
+                changed > 200,
+                "{id}: {changed} pixels differ from the screen before"
+            );
+        }
+        last = Some(still);
+    }
     assert!(s.finish());
 }
 

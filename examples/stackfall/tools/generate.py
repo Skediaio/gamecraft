@@ -380,9 +380,9 @@ def scripts():
         ("lock", {"event": "var", "name": "do_lock"}, script_lock()),
         ("shift", {"event": "tick", "period_ticks": 1}, script_shift()),
         ("key_left", {"event": "tick", "period_ticks": 1},
-         script_key("move_left", "rl", 1)),
+         script_key("shift_left", "rl", 1)),
         ("key_right", {"event": "tick", "period_ticks": 1},
-         script_key("move_right", "rr", -1)),
+         script_key("shift_right", "rr", -1)),
         ("rotate", {"event": "var", "name": "want_rot"}, script_rotate()),
         ("spawn", {"event": "var", "name": "do_spawn"}, script_spawn()),
     ]
