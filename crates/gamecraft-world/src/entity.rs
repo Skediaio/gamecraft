@@ -7,7 +7,7 @@ use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Health,
     HitZone, HitZones, Interactable, Launcher, Light, MadeOf, Model, NavLink, Plant, Plates, Road,
-    Scale, Shape, ShapeCollider, Water, Weapons, WorldError, Zone,
+    Scale, Shape, ShapeCollider, Team, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -544,6 +544,22 @@ impl Entity {
     pub fn nav_link_mut(&mut self) -> Option<&mut NavLink> {
         self.components.iter_mut().find_map(|c| match c {
             Component::NavLink(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The `team` component, if any: the squad this entity is.
+    pub fn team(&self) -> Option<&Team> {
+        self.components.iter().find_map(|c| match c {
+            Component::Team(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The `team` component, if any, to change.
+    pub fn team_mut(&mut self) -> Option<&mut Team> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Team(t) => Some(t),
             _ => None,
         })
     }

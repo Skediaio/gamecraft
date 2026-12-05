@@ -52,6 +52,7 @@ mod stance;
 mod steer;
 mod stowed;
 mod take_over;
+mod teams;
 mod timers;
 mod tourniquet;
 mod vault;

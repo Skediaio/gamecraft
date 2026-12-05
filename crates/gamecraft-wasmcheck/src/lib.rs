@@ -218,6 +218,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "treat-wounds",
         run: scenarios::treat_wounds,
     },
+    Scenario {
+        name: "ai-teams",
+        run: scenarios::ai_teams,
+    },
 ];
 
 /// Plays one scenario.

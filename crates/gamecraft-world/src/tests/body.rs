@@ -43,10 +43,9 @@ fn a_body_is_read_and_written_like_every_component() {
     assert_eq!(Component::Body(Body::default()).kind(), "body");
     assert!(Component::KINDS.contains(&"body"));
     // The sixteen of M0, then material, hit zones, plates, body, audio_zone, weapons, the
-    // The sixteen of M0, then material, hit zones, plates, body, audio_zone, weapons, the
     // inventory's item, magazine and container, the navigation mesh's nav_link, the collision
-    // layers, and a treatment.
-    assert_eq!(Component::KINDS.len(), 28);
+    // layers, a treatment and the AI's team.
+    assert_eq!(Component::KINDS.len(), 29);
     // The component alone, with everything left out: a mass of 500 kg for a box of 1 m.
     let json = serde_json::to_string(&Component::Body(Body::default())).unwrap();
     assert_eq!(json, r#"{"type":"body"}"#);

@@ -373,6 +373,38 @@ pub struct Knowledge {
     pub last_known: [f64; 3],
     /// Whether it sees it now.
     pub seen: bool,
+    /// The member of its team that told it, the last time a telling raised this ([`crate::teams`]):
+    /// `None` while it knows it by itself. Hashed under the team's mark only.
+    pub from: Option<EntityId>,
+    /// The tick it first knew this enemy, kept for as long as the entry lasts: what a team's
+    /// sharing delay counts from. Hashed under the team's mark only.
+    pub since: u64,
+}
+
+impl Knowledge {
+    /// What a behaviour that starts to know an enemy at `tick` keeps of it.
+    pub(crate) fn first(knowledge: f64, last_known: [f64; 3], tick: u64) -> Knowledge {
+        Knowledge {
+            knowledge,
+            last_known,
+            seen: false,
+            from: None,
+            since: tick,
+        }
+    }
+
+    /// What a member of a team first keeps of an enemy it is told of at `tick`, by `from`
+    /// ([`crate::teams`]).
+    pub(crate) fn told(
+        knowledge: f64,
+        last_known: [f64; 3],
+        tick: u64,
+        from: EntityId,
+    ) -> Knowledge {
+        let mut k = Self::first(knowledge, last_known, tick);
+        k.from = Some(from);
+        k
+    }
 }
 
 /// What a behaviour does at the cover it chose.
@@ -738,11 +770,7 @@ mod tests {
         for i in 0..(MAX_KNOWN as u64 + 2) {
             known.insert(
                 EntityId(i),
-                Knowledge {
-                    knowledge: (i as f64) / 100.0,
-                    last_known: [0.0; 3],
-                    seen: false,
-                },
+                Knowledge::first((i as f64) / 100.0, [0.0; 3], 0),
             );
         }
         cap_known(&mut known);

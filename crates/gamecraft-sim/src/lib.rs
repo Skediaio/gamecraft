@@ -265,6 +265,7 @@ pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+pub mod teams;
 mod transfer;
 pub mod treat;
 pub mod vault;
@@ -295,6 +296,7 @@ pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use teams::Overwatch;
 pub use treat::{DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatSite, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
@@ -905,6 +907,9 @@ pub struct Sim {
     /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
     /// the world.
     healths: Vec<EntityId>,
+    /// The entities of the running world with a `team` component, in id order: the teams the
+    /// tick acts on ([`teams`]), found when the world is taken over, never by walking it.
+    team_entities: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
     /// How many characters the substeps of projectiles have tested for a hit so far: the
@@ -1012,6 +1017,9 @@ pub struct Sim {
     loose: parts::LooseWorld,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
+    /// What the simulation keeps of every team of the running world with a member that acts
+    /// ([`teams`]): its overwatch. Empty for a world without teams, which hashes as before.
+    teams: BTreeMap<EntityId, teams::TeamMind>,
     /// The route of corners over the navigation mesh of every character handed one
     /// ([`walk`]).
     walks: BTreeMap<EntityId, Walk>,
@@ -1279,6 +1287,7 @@ impl Sim {
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
             healths: Vec::new(),
+            team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
             layers_crossed: 0,
@@ -1318,6 +1327,7 @@ impl Sim {
             kit_events: Vec::new(),
             slotted: Vec::new(),
             brains: BTreeMap::new(),
+            teams: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
@@ -2057,6 +2067,25 @@ impl Sim {
     /// none of the skill numbers (then it knows an enemy at first sight and feels nothing).
     pub fn ai(&self, id: EntityId) -> Option<&Ai> {
         self.brains.get(&id).and_then(|b| b.ai.as_ref())
+    }
+
+    /// The bounding overwatch of the team `team` (the entity carrying its `team` component)
+    /// as the last tick left it ([`teams`]): `None` before the first tick and for a team
+    /// without a member that acts.
+    pub fn overwatch(&self, team: EntityId) -> Option<Overwatch> {
+        self.teams.get(&team).map(|m| m.overwatch)
+    }
+
+    /// Every team of the running world with a member that acts, by the id of its entity, with
+    /// its overwatch as the last tick left it ([`Sim::overwatch`]).
+    pub fn teams(&self) -> impl Iterator<Item = (EntityId, Overwatch)> + '_ {
+        self.teams.iter().map(|(id, mind)| (*id, mind.overwatch))
+    }
+
+    /// The members of the team `team` that acted at the last tick, by id, and who led: as
+    /// [`Sim::overwatch`] reads them.
+    pub fn team_members(&self, team: EntityId) -> Option<(Vec<EntityId>, EntityId)> {
+        self.teams.get(&team).map(|m| (m.members.clone(), m.leader))
     }
 
     /// The state of the entity's own `launcher` component, `None` without one (a character
@@ -3194,6 +3223,24 @@ impl Sim {
                     .map(|c| (*id, [c.at.point[0], c.at.point[2]]))
             })
             .collect();
+        // The teams tell their members what they know, and move their overwatch on by a tick
+        // (`teams`): from what the behaviours knew at the end of the tick before, so every
+        // member decides on the same telling.
+        let teams = teams::views(&self.world, &self.team_entities);
+        teams::share(
+            &teams,
+            &self.world,
+            &mut self.brains,
+            &self.taken_over,
+            self.tick,
+        );
+        teams::overwatch(
+            &teams,
+            &self.world,
+            &self.brains,
+            &self.taken_over,
+            &mut self.teams,
+        );
         let ids: Vec<EntityId> = self.brains.keys().copied().collect();
         for id in ids {
             if self.taken_over.contains(&id) {
@@ -3244,6 +3291,8 @@ impl Sim {
                 solids: &self.solids,
                 covers: &covers,
                 tick: self.tick,
+                teams: &teams,
+                minds: &self.teams,
             };
             let mut next = brain.clone();
             let walk = self.walks.get_mut(&id);
@@ -4332,11 +4381,10 @@ impl Sim {
                 let where_it_stands = enemy.character().map_or(enemy.position, |c| {
                     posture.chest(enemy.position, enemy.rotation_y_deg, c)
                 });
-                let known = ai.knowledge.entry(shooter).or_insert(Knowledge {
-                    knowledge: 0.0,
-                    last_known: where_it_stands,
-                    seen: false,
-                });
+                let known = ai
+                    .knowledge
+                    .entry(shooter)
+                    .or_insert_with(|| Knowledge::first(0.0, where_it_stands, self.tick));
                 known.knowledge = known.knowledge.max(ai::REACT_KNOWLEDGE);
                 known.last_known = where_it_stands;
             }
@@ -4997,6 +5045,7 @@ impl Sim {
                 self.slotted.clear();
                 self.rigids.clear();
                 self.healths.clear();
+                self.team_entities.clear();
                 self.watch = events::Watch::default();
                 self.solids = solid::Solids::default();
                 let mut ids = Vec::with_capacity(world.entity_count());
@@ -5018,6 +5067,7 @@ impl Sim {
                         &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
+                        &mut self.team_entities,
                         &mut self.watch,
                         &self.world,
                         entity,
@@ -5061,6 +5111,7 @@ impl Sim {
                         &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
+                        &mut self.team_entities,
                         &mut self.watch.zones,
                         &mut self.watch.interactables,
                     ] {
@@ -5080,6 +5131,7 @@ impl Sim {
                             &mut self.slotted,
                             &mut self.rigids,
                             &mut self.healths,
+                            &mut self.team_entities,
                             &mut self.watch,
                             &self.world,
                             entity,
@@ -5115,6 +5167,9 @@ impl Sim {
         self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
         self.wanted.retain(|id, _| self.brains.contains_key(id));
+        // What a team kept goes with its component.
+        self.teams
+            .retain(|id, _| world.entity(*id).and_then(Entity::team).is_some());
         self.steering.retain(|id, _| self.brains.contains_key(id));
         self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
@@ -6975,6 +7030,16 @@ impl Sim {
                 mind.write_hash(hasher);
             }
         }
+        // What the teams do and were told, under their own mark and only where a team has a
+        // member that acts: a world without teams hashes as it did.
+        if !self.teams.is_empty() {
+            hasher.write_u64(teams::HASH_MARK_TEAMS);
+            hasher.write_u64(self.teams.len() as u64);
+            for (id, mind) in &self.teams {
+                hasher.write_u64(id.0);
+                mind.write_hash(hasher, &self.brains);
+            }
+        }
     }
 }
 
@@ -6994,6 +7059,7 @@ fn gather(
     slotted: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
+    team_entities: &mut Vec<EntityId>,
     watch: &mut events::Watch,
     old: &World,
     entity: &Entity,
@@ -7015,6 +7081,9 @@ fn gather(
     }
     if entity.health().is_some() {
         insert_sorted(healths, entity.id);
+    }
+    if entity.team().is_some() {
+        insert_sorted(team_entities, entity.id);
     }
     if entity.zone().is_some() {
         insert_sorted(&mut watch.zones, entity.id);

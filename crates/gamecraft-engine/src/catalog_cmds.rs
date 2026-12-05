@@ -768,6 +768,51 @@ const NAV_LINK_FIELDS: &[Field] = &[
     ),
 ];
 
+const TEAM_FIELDS: &[Field] = &[
+    field(
+        "leader",
+        "id",
+        None,
+        "Who leads: a member's id. While it is a member that is there and standing it leads; \
+         else the next member by id does, round the file. Left out: the first member.",
+    ),
+    field(
+        "members",
+        "[id, ...]",
+        None,
+        "Required. The members, by entity id, 1 to 32, none twice: characters of one side, in \
+         no other team. Out of contact they keep their spacing behind the leader; in contact \
+         the squad bounds.",
+    ),
+    field(
+        "spacing_m",
+        "number",
+        Some("m"),
+        "How far each follower keeps behind the one in front of it, 1 to 100. Left out: 3.",
+    ),
+    field(
+        "share_delay_s",
+        "number",
+        Some("s"),
+        "Seconds after a member first knew an enemy before the others are told, 0 to 3600. \
+         Left out: 2.",
+    ),
+    field(
+        "share_loss",
+        "number",
+        None,
+        "What a told knowledge loses against the member that knows it, 0 to 1 (0.2: told at \
+         80 %). Left out: 0.2.",
+    ),
+    field(
+        "bound_s",
+        "number",
+        Some("s"),
+        "The step of the bounding overwatch, seconds: how long one half moves while the other \
+         holds, 1 to 3600. Left out: 20.",
+    ),
+];
+
 const LAUNCHER_FIELDS: &[Field] = &[
     field(
         "muzzle_velocity_mps",
@@ -1489,6 +1534,18 @@ const KINDS: &[Kind] = &[
         fields: TREATMENT_FIELDS,
         minimal: || json!({"type": "treatment", "kind": "heal", "duration_s": 10, "health_per_s": 5}),
         example: || json!({"type": "treatment", "kind": "dressing", "applies_to": ["limb", "junctional", "truncal"], "duration_s": 4, "stop_share": 0.9}),
+    },
+    Kind {
+        kind: "team",
+        summary: "A squad that acts together, of one side: a leader, its members by id and a \
+                  spacing. Out of contact the followers keep their spacing behind the leader; \
+                  what one member knows of an enemy is told to the others after share_delay_s, \
+                  less share_loss; in contact the squad bounds, one half from cover to cover \
+                  while the other holds and fires, swapping every bound_s. Its entity is the \
+                  team itself: it collides with nothing and is drawn nowhere.",
+        fields: TEAM_FIELDS,
+        minimal: || json!({"type": "team", "members": [3]}),
+        example: || json!({"type": "team", "leader": 3, "members": [3, 4, 5, 6], "spacing_m": 4, "share_delay_s": 1, "share_loss": 0.5, "bound_s": 12}),
     },
 ];
 

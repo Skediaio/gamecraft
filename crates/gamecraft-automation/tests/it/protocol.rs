@@ -332,6 +332,16 @@ fn every_listed_example_runs() {
             });
             fresh.session_mut().replace_document(world);
         }
+        // The team examples of team.set, team.remove and team.inspect name the team `Section`
+        // (as tests/examples.rs gives it), which the example world has not (giving it one
+        // would change its hash): the session gets one first.
+        if matches!(id, "team.set" | "team.remove" | "team.inspect") {
+            ok(
+                &mut fresh,
+                "team.add",
+                json!({"name": "Section", "members": ["Scout"]}),
+            );
+        }
         // The audio.bus.remove example names a bus the example world has not (adding one would
         // change its hash): the session gets one first.
         if id == "audio.bus.remove" {

@@ -63,8 +63,46 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "plate-worn",
             "ai-skill",
             "treat-wounds",
+            "ai-teams",
         ]
     );
+}
+
+/// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance
+/// to its leader at tick 150, both teams' overwatch and told members at tick 840, and at the
+/// end when each came in contact, each team's first hit and who leads.
+#[test]
+fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
+    let outcome = outcome("ai-teams");
+    let labels = labels(&outcome);
+    let mut expected: Vec<String> = (0..=50).map(|i| format!("tick {}", i * 30)).collect();
+    // The distances come after the checkpoint of tick 150; they carry the follower's id.
+    let behind: Vec<String> = labels
+        .iter()
+        .skip(6)
+        .take_while(|l| l.ends_with("behind its leader"))
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(behind.len(), 6, "{behind:?}: {labels:?}");
+    expected.splice(6..6, behind);
+    expected.splice(
+        35..35,
+        [
+            "red overwatch at tick 840".to_owned(),
+            "red members told by tick 840".to_owned(),
+            "blue overwatch at tick 840".to_owned(),
+            "blue members told by tick 840".to_owned(),
+        ],
+    );
+    expected.extend([
+        "red in contact at tick".to_owned(),
+        "red team's first hit tick".to_owned(),
+        "red led by at the end".to_owned(),
+        "blue in contact at tick".to_owned(),
+        "blue team's first hit tick".to_owned(),
+        "blue led by at the end".to_owned(),
+    ]);
+    assert_eq!(labels, expected);
 }
 
 /// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what

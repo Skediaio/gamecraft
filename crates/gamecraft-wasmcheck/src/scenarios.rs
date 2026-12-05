@@ -4033,3 +4033,253 @@ pub fn ai_skill(hashes: &mut Hashes) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Two teams of four on a small flat map (`docs/design/ai.md`, *Teams*): each has a leader
+/// that patrols towards the other side and three followers that keep a file 3 m apart behind
+/// it, and three low walls across its way, a metre and a half ahead of where the leader
+/// stops: cover the team bounds between. The leaders see each other from 30 m on (a walking
+/// character is seen half farther than its 20 m); from there each team takes cover and
+/// bounds, one half at a time, and what a member knows is told to the others after a second.
+/// The hash every 30 ticks for 50 s; at tick 150 every follower's distance to its leader (no
+/// team in contact yet, or the scenario stops); the tick each team came in contact; at tick
+/// 840 each team's overwatch and how many of its members know an enemy they were told of; at
+/// the end who leads each team (nobody, when it is down) and the tick of each team's first
+/// hit (a team that never hit, or never was in contact, stops the scenario).
+pub fn ai_teams(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 1500;
+    let mut session = Session::new(World::new("ai-teams", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let numbers = json!({"view_range_m": 20, "reaction_s": 0.5, "spot_time_s": 0.5,
+                         "aim_settle_s": 1, "aim_error_mrad": 4, "aim_error_floor_mrad": 1,
+                         "cover_search_m": 8});
+    // The four places of a team: the leader at the front, the followers 3 m apart behind it.
+    let places: [(f64, &str); 4] = [
+        (0.0, "leader"),
+        (3.0, "first"),
+        (6.0, "second"),
+        (9.0, "third"),
+    ];
+    let mut members: Vec<Vec<u64>> = Vec::new();
+    for (side, sign, tag) in [("red", 1.0, "team:red"), ("blue", -1.0, "team:blue")] {
+        let mut ids = Vec::new();
+        for (behind, role) in places {
+            let name = format!("{side} {role}");
+            let mut behaviour = numbers.clone();
+            let mode = if role == "leader" { "patrol" } else { "idle" };
+            if let Some(fields) = behaviour.as_object_mut() {
+                fields.insert("type".into(), json!("behaviour"));
+                fields.insert("team".into(), json!(side));
+                fields.insert("mode".into(), json!(mode));
+                if role == "leader" {
+                    // The leader walks towards the other side, up to the walls.
+                    fields.insert(
+                        "route".into(),
+                        json!([[0.0, sign * 34.0], [0.0, sign * 9.5]]),
+                    );
+                }
+            }
+            run(
+                &mut session,
+                "entity.add",
+                &json!({"name": name, "at": [0.0, sign * (34.0 + behind)],
+                        "rotation_y_deg": if sign > 0.0 { 0 } else { 180 },
+                        "components": [
+                    {"type": "character"}, {"type": "health", "max": 500, "current": 500},
+                    rifle.clone(), behaviour, {"type": "tags", "tags": [tag]}]}),
+            )?;
+            ids.push(
+                session
+                    .document()
+                    .entities()
+                    .find(|e| e.name == name)
+                    .map(|e| e.id.0)
+                    .ok_or_else(|| format!("no entity named {name}"))?,
+            );
+        }
+        // Three low walls 25 m on, across the leader's way: cover to bound between.
+        for x in [-6.0, 0.0, 6.0] {
+            run(
+                &mut session,
+                "entity.add",
+                &json!({"name": format!("{side} wall {x}"), "at": [x, sign * 9.0], "components": [
+                    {"type": "shape", "kind": "box", "size": [3, 1.5, 1], "solid": true}]}),
+            )?;
+        }
+        run(
+            &mut session,
+            "team.add",
+            &json!({"name": format!("{side} team"), "members": ids,
+                    "leader": ids.first().copied().ok_or("no leader")?,
+                    "spacing_m": 3, "share_delay_s": 1, "bound_s": 6}),
+        )?;
+        members.push(ids);
+    }
+    let [red, blue]: [Vec<u64>; 2] = members.try_into().map_err(|_| "two teams".to_owned())?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let team_id = |play: &Session, name: &str| -> Result<u64, String> {
+        play.document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (red_team, blue_team) = (team_id(&play, "red team")?, team_id(&play, "blue team")?);
+    // The one team a `team.inspect` with `team` answers.
+    fn one_team(v: &Value) -> Result<&Value, String> {
+        v.get("teams")
+            .and_then(Value::as_array)
+            .and_then(|teams| teams.first())
+            .ok_or_else(|| format!("no team in {v}").to_owned())
+    }
+    // An entity's place on the ground.
+    let xz = |v: &Value| -> Result<(f64, f64), String> {
+        let at = v
+            .get("position")
+            .and_then(Value::as_array)
+            .ok_or("no position")?;
+        Ok((
+            at.first().and_then(Value::as_f64).ok_or("no x")?,
+            at.get(2).and_then(Value::as_f64).ok_or("no z")?,
+        ))
+    };
+    let (mut red_contact, mut blue_contact) = (None, None);
+    let (mut red_hit, mut blue_hit) = (None, None);
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event").and_then(Value::as_str) != Some("hit") {
+                continue;
+            }
+            let target = event.get("target").and_then(Value::as_u64);
+            let at = event.get("tick").and_then(Value::as_u64).unwrap_or(tick);
+            if blue.contains(&target.unwrap_or(u64::MAX)) && red_hit.is_none() {
+                red_hit = Some(at);
+            }
+            if red.contains(&target.unwrap_or(u64::MAX)) && blue_hit.is_none() {
+                blue_hit = Some(at);
+            }
+        }
+        checkpoint(&play, hashes)?;
+        for (team, contact) in [(red_team, &mut red_contact), (blue_team, &mut blue_contact)] {
+            let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+            if contact.is_none() && one_team(&t)?["contact"] == json!(true) {
+                *contact = Some(tick);
+            }
+        }
+        if step == 5 {
+            // Two and a half seconds in: nobody has seen anybody, and every follower is at
+            // its place in the file behind its walking leader.
+            for (side, team, ids) in [("red", red_team, &red), ("blue", blue_team, &blue)] {
+                let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+                if one_team(&t)?["contact"] == json!(true) {
+                    return Err(format!(
+                        "tick 150: the {side} team is in contact already: {t}"
+                    ));
+                }
+                let leader = run(
+                    &mut play,
+                    "entity.get",
+                    &json!({"id": ids.first().copied().ok_or("no leader")?}),
+                )?;
+                let (lx, lz) = xz(&leader)?;
+                for (rank, &id) in ids.iter().enumerate().skip(1) {
+                    let e = run(&mut play, "entity.get", &json!({"id": id}))?;
+                    let (x, z) = xz(&e)?;
+                    let d = ((x - lx) * (x - lx) + (z - lz) * (z - lz)).sqrt();
+                    let limit = rank as f64 * 3.0 + 3.0;
+                    if d > limit {
+                        return Err(format!(
+                            "tick 150: {side} follower {id} is {d:.2} m from its leader, more \
+                             than {limit} m"
+                        ));
+                    }
+                    hashes.push((
+                        format!("{side} follower {id} behind its leader"),
+                        hash_text(&d.to_string()),
+                    ));
+                }
+            }
+        }
+        if step == 28 {
+            // Fourteen seconds in: both teams in contact, taking cover or bounding, and what
+            // one member saw told to the others.
+            for (side, team, ids) in [("red", red_team, &red), ("blue", blue_team, &blue)] {
+                let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+                let t = one_team(&t)?;
+                if t["contact"] != json!(true) {
+                    return Err(format!("tick 840: the {side} team is not in contact: {t}"));
+                }
+                let phase = t
+                    .get("overwatch")
+                    .and_then(|o| o.get("phase"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if phase != "take_cover" && phase != "bound" {
+                    return Err(format!("tick 840: the {side} team's overwatch is {t}"));
+                }
+                hashes.push((format!("{side} overwatch at tick 840"), hash_text(phase)));
+                let mut told = 0;
+                for &id in ids {
+                    let v = run(&mut play, "ai.inspect", &json!({"entity": id}))?;
+                    let told_of =
+                        v.get("knowledge")
+                            .and_then(Value::as_array)
+                            .is_some_and(|known| {
+                                known
+                                    .iter()
+                                    .any(|k| k.get("from").is_some_and(|f| !f.is_null()))
+                            });
+                    if told_of {
+                        told += 1;
+                    }
+                }
+                hashes.push((
+                    format!("{side} members told by tick 840"),
+                    hash_text(&told.to_string()),
+                ));
+            }
+        }
+    }
+    for (side, team, contact, hit) in [
+        ("red", red_team, red_contact, red_hit),
+        ("blue", blue_team, blue_contact, blue_hit),
+    ] {
+        let contact = contact.ok_or_else(|| format!("the {side} team never came in contact"))?;
+        hashes.push((
+            format!("{side} in contact at tick"),
+            hash_text(&contact.to_string()),
+        ));
+        let hit = hit.ok_or_else(|| format!("the {side} team never hit"))?;
+        hashes.push((
+            format!("{side} team's first hit tick"),
+            hash_text(&hit.to_string()),
+        ));
+        let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+        // Who leads when the scenario ends: a member's id, or `none` when nobody is left
+        // standing.
+        let leading = one_team(&t)?["leading"]
+            .as_u64()
+            .map_or_else(|| "none".to_owned(), |id| id.to_string());
+        hashes.push((format!("{side} led by at the end"), hash_text(&leading)));
+    }
+    Ok(())
+}

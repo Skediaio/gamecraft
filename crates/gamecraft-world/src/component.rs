@@ -21,6 +21,7 @@ use crate::nav_link::NavLink;
 use crate::road::Road;
 use crate::scale::Scale;
 use crate::treatment::Treatment;
+use crate::team::Team;
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -95,11 +96,13 @@ pub enum Component {
     /// What treating with an item does: its kind, the zones it goes on, its seconds and its
     /// effect (`treatment.rs`).
     Treatment(Treatment),
+    /// A squad that acts together: a leader, its members and a spacing.
+    Team(Team),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 28] = [
+    pub const KINDS: [&'static str; 29] = [
         "shape",
         "plant",
         "character",
@@ -128,12 +131,13 @@ impl Component {
         "container",
         "collision",
         "treatment",
+        "team",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
-    /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision` or `treatment`),
+    /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment` or `team`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -165,6 +169,7 @@ impl Component {
             Component::NavLink(_) => "nav_link",
             Component::Collision(_) => "collision",
             Component::Treatment(_) => "treatment",
+            Component::Team(_) => "team",
         }
     }
 
@@ -199,6 +204,7 @@ impl Component {
             Component::NavLink(l) => l.validate(ctx),
             Component::Collision(c) => c.validate(ctx),
             Component::Treatment(t) => t.validate(ctx),
+            Component::Team(t) => t.validate(ctx),
         }
     }
 }

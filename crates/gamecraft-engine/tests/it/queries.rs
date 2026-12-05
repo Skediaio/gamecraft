@@ -751,7 +751,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "magazine",
             "container",
             "collision",
-            "treatment"
+            "treatment",
+            "team"
         ]
     );
     for c in list {

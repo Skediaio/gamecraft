@@ -249,14 +249,17 @@ fn inspect_spec() -> CommandSpec {
          its numbers (skill, precision, spot time, aim, courage, cover, calm), the times and \
          aim error they make now, its state, its alertness, its stress from near misses, its \
          knowledge of every enemy it noticed (0 to 1, whether it sees it now, where it last \
-         knew it to be) and the cover it chose (the point, the corners on the way, its peek \
-         point and what it does there). While editing, the running parts are null; a \
+         knew it to be, and where the knowledge came from: `from` is the member of its team \
+         that told it, null while it knows it by itself) and the cover it chose (the point, \
+         the corners on the way, its peek point and what it does there); `squad` is the team \
+         it is a member of, with its role. While editing, the running parts are null; a \
          character without a behaviour has `behaviour` null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
         "{id, name, team, playing, behaviour: {skill, precision, ...} | null, effective: \
          {reaction_s, spot_time_s, aim_error_mrad} | null, state: {state, ...} | null, \
-         alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known}], cover: \
-         {point, via, peek, protection, score, phase, left_s} | null, taken_over}",
+         alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
+         since_tick}], cover: {point, via, peek, protection, score, phase, left_s} | null, \
+         squad: {id, name, leader, role, rank} | null, taken_over}",
         json!({"entity": "Scout"}),
     )
     .query()
@@ -305,11 +308,14 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                         "knowledge": k.knowledge,
                         "seen": k.seen,
                         "last_known": k.last_known,
+                        "from": k.from.map(|f| f.0),
+                        "since_tick": k.since,
                     })
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let squad = crate::team_cmds::squad_of(world, id);
     let cover = ai.and_then(|a| a.cover).map(|c| {
         let (phase, left_s) = match c.phase {
             gamecraft_sim::CoverPhase::Move { left_s } => ("move", left_s),
@@ -338,6 +344,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "stress": ai.map(|a| a.stress),
         "knowledge": knowledge,
         "cover": cover,
+        "squad": squad,
         "taken_over": sim.is_some_and(|s| s.is_taken_over(id)),
     }))
 }

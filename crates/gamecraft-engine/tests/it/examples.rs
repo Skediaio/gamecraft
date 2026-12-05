@@ -184,6 +184,39 @@ fn session_with_mixer(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a team: the example world has none (giving it one would
+/// change its hash), so they run on the example world with a team `Section` of Scout added to
+/// the document before the session starts, which is no undo step. `team.add`'s own example
+/// adds a team called `Squad`.
+const NEEDS_TEAM: &str = "team.";
+
+fn session_with_team(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let scout = gamecraft_world::EntityId(3);
+    if let Some(entity) = world.entity_mut(scout)
+        && entity.behaviour().is_none()
+    {
+        entity.set_component(gamecraft_world::Component::Behaviour(
+            gamecraft_world::Behaviour::default(),
+        ));
+    }
+    world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "Section".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![gamecraft_world::Component::Team(gamecraft_world::Team::of(
+                vec![scout],
+            ))],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a container with an item in it (`common::with_inventory`).
 const NEEDS_INVENTORY: &str = "inventory.";
 
@@ -217,6 +250,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         s
     } else if name.starts_with(NEEDS_PARTS) {
         session_with_parts(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_TEAM) && name != "team.add" {
+        session_with_team(scope == Scope::Play)
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_PLATE) {
@@ -289,6 +324,8 @@ fn queries_change_nothing() {
     for spec in base.specs().into_iter().filter(|s| s.scope == Scope::Query) {
         let sessions = if spec.name.starts_with(NEEDS_INVENTORY) {
             [common::with_inventory(false), common::with_inventory(true)]
+        } else if spec.name.starts_with(NEEDS_TEAM) {
+            [session_with_team(false), session_with_team(true)]
         } else {
             [example(), playing()]
         };
