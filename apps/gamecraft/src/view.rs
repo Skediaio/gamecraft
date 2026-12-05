@@ -263,6 +263,9 @@ impl GameView {
         // face, drawn after the world (`game/held_view.rs`).
         self.renderer
             .set_held_view(game.held_view_frame(width, height));
+        // The interface's palette, text size and language, when the player's settings changed
+        // (`design/locale.md`).
+        game.apply_ui(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
         let hud = game.hud_frame();
         self.renderer.set_hud(hud);

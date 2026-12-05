@@ -161,11 +161,15 @@ bytes per character; a hundred characters near the camera are 0.7 MiB a frame.
 
 ## Clips by name and the locomotion graph
 
-A character's locomotion is a set of clips found **by name**, played by a small graph that
-follows what the simulation says the character does. Built 2026-11-29
+A character's locomotion is a set of clips found **by name**, played by a small state
+machine that follows what the simulation says the character does. Built 2026-11-29
 (`gamecraft-render/src/locomotion.rs`, M6, stage 5): pure maths on the CPU, drawn since
 2026-12-01. Decisions in `decisions.md` (*A character's locomotion clips are found by
-name, with eight directions and a declared speed*).
+name, with eight directions and a declared speed*). Since 2026-12-04 the graph itself is
+**data**, a state machine document of `state-machines.md`: the engine's own
+`locomotion.graph.json` is the graph this page describes, a pack may replace it or add
+others, and the renderer runs it through the evaluator of `gamecraft-world`. This page
+keeps the clips and the blending; the format, the evaluator and the pack's side are there.
 
 ### The file
 
@@ -195,8 +199,9 @@ name, with eight directions and a declared speed*).
   around the model's origin; a prone one has the feet end at the origin and the body along the
   facing, as the stance pose has (`StanceClips`). A looping clip whose root travels more than
   3 % of the model's stand height over its cycle is said: it must be made in place.
-- **Fallback chains.** A clip the file lacks is replaced by the next of its chain, and the
-  last resort is the stance pose:
+- **Fallback chains.** A clip the file lacks is replaced by the next of its chain. The idles
+  end in the stance pose (`last_resort: "stance"`); a moving state whose chain the file has
+  none of is never entered, so the body takes its band's idle (`last_resort: "none"`):
 
   | State | Chain |
   |---|---|
@@ -209,8 +214,9 @@ name, with eight directions and a declared speed*).
   | prone crawl | `crawl`, `prone_idle`, the stance pose |
 
   A clip of another band stands or crouches where the simulation has the body lower; the
-  sentence says so. The optional clips have no fallback: without them a turning character
-  plays its idle, and one in the air what it played on the ground.
+  sentence says so. The optional clips (`optional: true`: the turns, `jump`, `land`) have no
+  fallback and no sentence: without them a turning character plays its idle, and one in the
+  air what it played on the ground.
 - **Said once per asset** (`LocomotionClips::sentences`, for `asset.list`): a clip that is not
   well-formed (it is not played), a `speed_mps` that is not a positive number (ignored), the
   nodes a clip moves that carry no joint of the skin (their channels are left out; the root
@@ -223,16 +229,23 @@ name, with eight directions and a declared speed*).
 ### The graph
 
 The host keeps a `LocomotionState` per character and calls `step(set, skeleton, motion, dt_s)`
-every frame. Each step:
+every frame. The graph is the machine the set was built for (`LocomotionClips::machine`: the
+engine's own, or a pack's the model names), stepped by the evaluator
+(`gamecraft_world::statemachine::Instance::step`) with what the file plays; what follows is
+what it comes to. Each step:
 
-1. **The state the motion asks for.** In the air, `jump`, when the file has it. Landing, for
-   as long as the `land` clip lasts, when the character is back on the ground after a step off
-   it. Otherwise in the **band** of the posture (`upright`: prone below 0.325, crouch below
-   0.725, standing above, the simulation's own bands): **idle** below 0.05 m/s (the
-   simulation's `MOVING_SPEED_MPS`), **turning in place** when still and the facing turns
-   faster than 60 degrees a second, going on until it turns slower than 30 (standing, with
-   the clips), **running** when the simulation lets it run and its input asks to, else
-   **moving**.
+1. **The state the motion asks for**, as the machine's transitions say on the parameters of
+   the motion (`locomotion_params`: `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
+   `grounded`, `run`). In the air, `jump`, when the file has it. Landing, for
+   as long as the `land` clip lasts (`min_time_s: "clip"`), when the character is back on the
+   ground after a step off it (the edge `grounded` was false). Otherwise in the **band** of the
+   posture (`upright`: prone below 0.325, crouch below 0.725, standing above, the simulation's
+   own bands): **idle** below 0.05 m/s (the simulation's `MOVING_SPEED_MPS`), **turning in
+   place** when still and the facing turns faster than 60 degrees a second, going on until it
+   turns slower than 30 (standing, with the clips: hysteresis, two transitions), **running**
+   when the simulation lets it run and its input asks to, else **moving**. A gait, a turn, a
+   jump or a landing without a clip of its chain is never entered (`last_resort: "none"`); an
+   idle without one plays the stance pose.
 2. **The crossfade.** A new state fades in over `FADE_S`, 0.2 s, over all that still played;
    each state under it keeps what the fades above leave, so the shares sum to one at every
    time. When a state's share is exactly the whole picture the rest is dropped: from then on
@@ -300,6 +313,10 @@ numbers and gives a pose, and a run that steps it every tick hashes as one that 
   those of a run that never poses. The same inputs give the same bits, step for step.
 - Counts (build server, a debug build, 104 joints): 37 µs a step with one state playing, 64 µs
   while states crossfade.
+- Since the graph is data (2026-12-04), `tests/locomotion_equiv.rs` replays 718 recorded steps
+  of every state and threshold against a fixture the code graph wrote before it was removed:
+  the same states, shares, clocks, rates, palettes and heads to the bit
+  (`state-machines.md`, *Tests*).
 
 ### Drawn since 2026-12-01
 

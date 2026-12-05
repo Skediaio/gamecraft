@@ -10,13 +10,15 @@
 //! pause, so a menu over a running world is what there is (the window's own pause, `P`, is
 //! separate).
 //!
-//! **The mouse.** A click on Resume closes the menu, on a HUD profile chooses it, on a control
-//! makes the menu wait for its key, on a slider of the volumes sets it where the pointer is
-//! (and keeps setting it while the button is held), on Quit asks the window to close. The
-//! wheel scrolls the controls list, three rows a notch, and no further than its last row.
-//! Every one of these is a [`PauseOp`], sent as `ui.act` to the host: a profile is `hud.set`,
-//! a rebind is `input.bind` and a volume is `audio.player.set`, as an agent would send them.
-//! The menu has no other door.
+//! **The mouse.** A click on Resume closes the menu, on a HUD profile chooses it, on a language
+//! chooses it, on the text size and the colours steps to the next choice, on reduced motion
+//! turns it on or off, on a control makes the menu wait for its key, on a slider of the
+//! volumes sets it where the pointer is (and keeps setting it while the button is held), on
+//! Quit asks the window to close. The wheel scrolls the controls list, three rows a notch, and
+//! no further than its last row (and the settings column too, at a text size of 200 %, where
+//! they do not all fit). Every one of these is a [`PauseOp`], sent as `ui.act` to the
+//! host: a profile is `hud.set`, a setting is `ui.setting`, a rebind is `input.bind` and a
+//! volume is `audio.player.set`, as an agent would send them. The menu has no other door.
 
 use super::Game;
 use gamecraft_engine::controls::Input;
@@ -27,6 +29,29 @@ use std::sync::Arc;
 
 /// How far one notch of the wheel scrolls the controls list, in rows.
 pub const WHEEL_ROWS: i64 = 3;
+
+/// The choice after `current` in `choices`, round to the first: what a click on a row of one
+/// setting steps to. A current that is not among them goes to the first.
+pub fn next_choice(choices: &[f64], current: f64) -> f64 {
+    choices
+        .iter()
+        .position(|c| (c - current).abs() < 1e-9)
+        .and_then(|i| choices.get(i + 1))
+        .or_else(|| choices.first())
+        .copied()
+        .unwrap_or(1.0)
+}
+
+/// The name after `current` in `names`, round to the first.
+pub fn next_name(names: &[String], current: &str) -> String {
+    names
+        .iter()
+        .position(|n| n == current)
+        .and_then(|i| names.get(i + 1))
+        .or_else(|| names.first())
+        .cloned()
+        .unwrap_or_else(|| current.to_string())
+}
 
 /// The window's state of the pause menu: where the pointer is. Whether the menu is open, what
 /// it shows and whether a rebind waits are the session's (`ui.open`, `ui.state`).
@@ -145,9 +170,20 @@ impl Game {
             return None;
         }
         let placed = self.pause_placed()?;
+        let settings = self.host.pause_view().settings;
         let op = match placed.hit([at[0] as f32, at[1] as f32]) {
             Some(Target::Resume) => PauseOp::Resume,
             Some(Target::Profile(id)) => PauseOp::Hud { profile: id },
+            Some(Target::Language(lang)) => PauseOp::Language { lang },
+            Some(Target::TextSize) => PauseOp::TextSize {
+                ui_scale: next_choice(&settings.ui_scale_choices, settings.ui_scale),
+            },
+            Some(Target::Colours) => PauseOp::Palette {
+                palette: next_name(&settings.palettes, &settings.palette),
+            },
+            Some(Target::ReduceMotion) => PauseOp::ReduceMotion {
+                on: !settings.reduce_motion,
+            },
             // A control: the menu waits for its key; the same control again calls it off.
             Some(Target::Action(id)) if self.pause_rebinding().as_deref() == Some(&id) => {
                 PauseOp::CancelRebind
@@ -185,18 +221,21 @@ impl Game {
 
     /// One notch of the wheel while the menu is open: the controls list moves [`WHEEL_ROWS`]
     /// rows (up: towards its top), and no further than the row that puts its last row at the
-    /// bottom of the list. The pace's axis does not step meanwhile.
+    /// bottom of the list, or than the scroll that brings the settings column's last block
+    /// into view where they do not all fit. The pace's axis does not step meanwhile.
     pub(super) fn pause_wheel(&mut self, up: bool) {
-        let Some(window) = self.pause_placed().map(|p| p.list) else {
+        let Some(placed) = self.pause_placed() else {
             return;
         };
+        let window = placed.list;
+        let max = window.max_scroll().max(placed.settings_list.max_scroll()) as i64;
         let now = window.first as i64;
         let to = if up {
             now - WHEEL_ROWS
         } else {
             now + WHEEL_ROWS
         }
-        .clamp(0, window.max_scroll() as i64);
+        .clamp(0, max);
         if to != now {
             self.pause_op(&PauseOp::Scroll { by: to - now }).ok();
         }
@@ -212,7 +251,11 @@ impl Game {
         if !(size[0] > 0.0 && size[1] > 0.0) {
             return None;
         }
-        Some(place(&view, [size[0] as f32, size[1] as f32]))
+        Some(place(
+            &view,
+            [size[0] as f32, size[1] as f32],
+            &self.theme(),
+        ))
     }
 
     /// What the renderer draws of the menu on a picture of `width` x `height` pixels, with the
@@ -250,5 +293,23 @@ impl Game {
             at[0] * self.pause.picture[0] / window[0],
             at[1] * self.pause.picture[1] / window[1],
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    #[test]
+    fn a_click_steps_through_the_choices_round_to_the_first() {
+        let sizes = [0.75, 1.0, 1.25, 1.5, 2.0];
+        assert_eq!(next_choice(&sizes, 1.0), 1.25);
+        assert_eq!(next_choice(&sizes, 2.0), 0.75);
+        assert_eq!(next_choice(&sizes, 1.1), 0.75, "a size that is not listed");
+        let names = ["default", "high_contrast"].map(String::from).to_vec();
+        assert_eq!(next_name(&names, "default"), "high_contrast");
+        assert_eq!(next_name(&names, "high_contrast"), "default");
+        assert_eq!(next_name(&[], "default"), "default");
     }
 }

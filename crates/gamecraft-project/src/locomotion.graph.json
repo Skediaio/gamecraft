@@ -1,0 +1,252 @@
+{
+  "gamecraft_graph": 1,
+  "id": "locomotion",
+  "name": "Locomotion",
+  "summary": "A character's locomotion: which clip plays for how the simulation has its body move. The host feeds the parameters from the simulation each frame (speed_mps, move_dir_deg, turn_rate_deg, upright, grounded, run); every state plays a clip family with the eight-direction variants a file holds, and the clips the file lacks are stood in for along the state's chain. A pack replaces this machine by giving graphs/locomotion.json with the same id and its own states and transitions.",
+  "fade_s": 0.2,
+  "start": "idle",
+  "parameters": [
+    {
+      "name": "speed_mps",
+      "kind": "number",
+      "default": 0,
+      "unit": "mps",
+      "doc": "How fast the character moves over the ground, metres per second."
+    },
+    {
+      "name": "move_dir_deg",
+      "kind": "number",
+      "default": 0,
+      "unit": "deg",
+      "doc": "Where it moves towards, degrees counter-clockwise from its facing: 0 ahead, 90 its left, 180 back."
+    },
+    {
+      "name": "turn_rate_deg",
+      "kind": "number",
+      "default": 0,
+      "unit": "deg/s",
+      "doc": "How fast its facing turns, degrees per second, positive counter-clockwise; averaged over a few ticks by the host."
+    },
+    {
+      "name": "upright",
+      "kind": "number",
+      "default": 1,
+      "doc": "How upright the body is: a share of the standing height, 0.1 to 1 (the simulation's posture)."
+    },
+    {
+      "name": "grounded",
+      "kind": "bool",
+      "default": true,
+      "doc": "Whether the body is on the ground or on a solid."
+    },
+    {
+      "name": "run",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether the input asks to run (and the simulation lets a standing body)."
+    }
+  ],
+  "states": [
+    {
+      "id": "idle",
+      "clip": "idle",
+      "band": "stand",
+      "doc": "Standing still."
+    },
+    {
+      "id": "walk",
+      "clip": "walk",
+      "last_resort": "none",
+      "fallback": ["idle"],
+      "rate": "speed_over_declared",
+      "band": "stand",
+      "doc": "Walking: plays at the simulation's speed over the clip's declared speed, clamped; without a clip of its chain the character stands in the band's idle."
+    },
+    {
+      "id": "run",
+      "clip": "run",
+      "last_resort": "none",
+      "fallback": ["walk", "idle"],
+      "rate": "speed_over_declared",
+      "band": "stand",
+      "doc": "Running, standing only; without a clip of its chain the walk plays."
+    },
+    {
+      "id": "crouch_idle",
+      "clip": "crouch_idle",
+      "band": "crouch",
+      "doc": "Crouched, still."
+    },
+    {
+      "id": "crouch_walk",
+      "clip": "crouch_walk",
+      "last_resort": "none",
+      "fallback": ["walk", "idle"],
+      "rate": "speed_over_declared",
+      "band": "crouch",
+      "doc": "Crouched and walking."
+    },
+    {
+      "id": "prone_idle",
+      "clip": "prone_idle",
+      "band": "prone",
+      "doc": "Prone, still."
+    },
+    {
+      "id": "crawl",
+      "clip": "crawl",
+      "last_resort": "none",
+      "fallback": ["prone_idle"],
+      "rate": "speed_over_declared",
+      "band": "prone",
+      "doc": "Prone and crawling."
+    },
+    {
+      "id": "turn_l",
+      "clip": "turn_l",
+      "last_resort": "none",
+      "optional": true,
+      "band": "stand",
+      "doc": "Turning in place to the left; only with the clip, and a file may lack it without a word."
+    },
+    {
+      "id": "turn_r",
+      "clip": "turn_r",
+      "last_resort": "none",
+      "optional": true,
+      "band": "stand",
+      "doc": "Turning in place to the right; only with the clip, and a file may lack it without a word."
+    },
+    {
+      "id": "jump",
+      "clip": "jump",
+      "last_resort": "none",
+      "optional": true,
+      "play": "once_hold",
+      "band": "stand",
+      "doc": "Off the ground: plays once and holds its last key; only with the clip, and a file may lack it without a word."
+    },
+    {
+      "id": "land",
+      "clip": "land",
+      "last_resort": "none",
+      "optional": true,
+      "play": "once_hold",
+      "band": "stand",
+      "min_time_s": "clip",
+      "doc": "Back on the ground after a step off it: plays once, for as long as the clip lasts; only with the clip, and a file may lack it without a word."
+    }
+  ],
+  "transitions": [
+    {
+      "from": "*",
+      "to": "jump",
+      "when": [{"param": "grounded", "op": "==", "value": false}],
+      "min_time_s": 0,
+      "priority": 20,
+      "doc": "Off the ground: the jump interrupts anything, a landing included."
+    },
+    {
+      "from": "*",
+      "to": "land",
+      "when": [{"param": "grounded", "op": "==", "value": true, "was": false}],
+      "min_time_s": 0,
+      "priority": 20,
+      "doc": "The step the body is back on the ground: a landing."
+    },
+    {
+      "from": "turn_l",
+      "to": "turn_l",
+      "when": [
+        {"param": "speed_mps", "op": "<", "value": 0.05000000074505806},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "turn_rate_deg", "op": ">", "value": 30}
+      ],
+      "priority": 10,
+      "doc": "A turn in place goes on until it turns slower than 30 degrees a second (hysteresis: it took 60 to start)."
+    },
+    {
+      "from": "turn_r",
+      "to": "turn_r",
+      "when": [
+        {"param": "speed_mps", "op": "<", "value": 0.05000000074505806},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "turn_rate_deg", "op": "<", "value": -30}
+      ],
+      "priority": 10
+    },
+    {
+      "from": "*",
+      "to": "turn_l",
+      "when": [
+        {"param": "speed_mps", "op": "<", "value": 0.05000000074505806},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "turn_rate_deg", "op": ">", "value": 60}
+      ],
+      "doc": "Still and standing, turning faster than 60 degrees a second to the left."
+    },
+    {
+      "from": "*",
+      "to": "turn_r",
+      "when": [
+        {"param": "speed_mps", "op": "<", "value": 0.05000000074505806},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "turn_rate_deg", "op": "<", "value": -60}
+      ]
+    },
+    {
+      "from": "*",
+      "to": "crawl",
+      "when": [
+        {"param": "speed_mps", "op": ">=", "value": 0.05000000074505806},
+        {"param": "upright", "op": "<", "value": 0.32499998807907104}
+      ],
+      "doc": "Moving, prone (upright below the middle between the highest prone notch and the lowest crouch one)."
+    },
+    {
+      "from": "*",
+      "to": "crouch_walk",
+      "when": [
+        {"param": "speed_mps", "op": ">=", "value": 0.05000000074505806},
+        {"param": "upright", "op": "<", "value": 0.7250000238418579}
+      ],
+      "doc": "Moving, crouched (upright below the middle between the highest crouch notch and the lowest standing one)."
+    },
+    {
+      "from": "*",
+      "to": "run",
+      "when": [
+        {"param": "speed_mps", "op": ">=", "value": 0.05000000074505806},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579},
+        {"param": "run", "op": "==", "value": true}
+      ],
+      "doc": "Moving, standing, and the input asks to run; without the clip the walk plays."
+    },
+    {
+      "from": "*",
+      "to": "walk",
+      "when": [
+        {"param": "speed_mps", "op": ">=", "value": 0.05000000074505806},
+        {"param": "upright", "op": ">=", "value": 0.7250000238418579}
+      ],
+      "doc": "Moving and standing: walking."
+    },
+    {
+      "from": "*",
+      "to": "prone_idle",
+      "when": [{"param": "upright", "op": "<", "value": 0.32499998807907104}],
+      "doc": "Still, prone: the stance pose when the file has no clip."
+    },
+    {
+      "from": "*",
+      "to": "crouch_idle",
+      "when": [{"param": "upright", "op": "<", "value": 0.7250000238418579}],
+      "doc": "Still, crouched: the stance pose when the file has no clip."
+    },
+    {
+      "from": "*",
+      "to": "idle",
+      "doc": "Still, standing: the stance pose when the file has no clip."
+    }
+  ]
+}

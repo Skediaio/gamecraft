@@ -31,6 +31,7 @@ mod formats;
 mod fracture;
 mod fragmentation;
 mod game_master;
+mod graph_cmds;
 mod ground;
 mod heightmap;
 mod hit_zones;

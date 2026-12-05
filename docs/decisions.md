@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
+
+The orchestrator's decision (roadmap M10, *Localisation and accessibility*;
+`design/locale.md`). A pack gives its words as `lang/<bcp47>.json`: a flat map from a key to
+its text, with named placeholders and a plural form (a small subset of ICU MessageFormat, the
+categories of CLDR); a later pack's key overrides an earlier one's, and the engine's own `en`
+and `nl-BE` are the lowest layer. A key the language in use lacks falls back to the language
+alone, then to `en`, then to the key itself, and is reported once. The engine's own words (the
+HUD by feel, the menus, the inventory's refusals, the notices) are keys too, so the built-in
+profile speaks every language the engine ships; wherever a pack's file or a command took a
+literal, it takes `{"key", "args"}` (in a HUD profile an argument may be another binding's
+value; in `message.show` the arguments are plain values, or an expression of a text in a
+trigger). The language, the text size (0.75 to 2), the colour palette (the default, three for
+colour blindness, a high-contrast one) and reduced motion are a person's own, as the controls'
+bindings are: kept by the host beside them, never in the document, the state hash or the
+journal, changed while the world runs by `ui.setting`, and the pause menu's rows are that
+command. A widget's colour may name its role (friend, foe, warning, objective, health), which a
+palette remaps; the colour-blind palettes leave the menus' chrome to the packs, the
+high-contrast one replaces it too. The palettes keep 3:1 between friend and foe and between
+warning and health under the colour-blindness each is made for (Machado, Oliveira and Fernandes
+2009, `ATTRIBUTION.md`), and the tests check the numbers.
+
+Why: the document is the source of truth and holds recipes, and what follows from it is derived
+(rule 2): a player's language and size are not the world's and may never enter the hash (rule
+3); whatever the engine knows, an agent can ask for, so `ui.state` and `hud.state` report the
+language and the words by key (rule 4); a mechanism belongs in the engine and the things in
+packs (rule 16): the engine gives the format, the fallback and the commands, a pack gives its
+words. The ICU subset rather than the whole of MessageFormat: a plural and a named placeholder
+are what a HUD, a menu and a notice need, and a file that uses more is refused, naming the key,
+rather than half understood. Left to the developer: pack fonts for scripts egui's default font
+lacks, and a right-to-left layout.
+
+Added 2026-12-05, on merging the mixer (the entry below): **the player's volumes are a block
+of the settings column too.** Their labels are the engine's keys (`menu.volume`,
+`menu.volume.master`, `.music`, `.effects`, `.ui`), resolved by the engine in the language in
+use, so the menu's words speak every language it ships; a click or a drag on a slider is
+`audio.player.set`, as an agent would send it. The panel is 8 % in from each side and its
+columns are 30, 40 and 30 %, for a slider needs a label, a track and a value side by side; the
+settings column fits at every text size of the menu but 200 %, where each slider takes two
+lines and the menu's `scroll` moves the column.
+
 ### 2026-12-04: Music is not simulation state; buses, ducks and tracks are data of the world
 
 Roadmap M8, *Found by comparing with other engines*: every engine has a mixer and music. Decisions:
@@ -35,8 +76,8 @@ Roadmap M8, *Found by comparing with other engines*: every engine has a mixer an
   sounded; `audio.bus.list` shows both. So an agent sets what it means and still sees what a
   player hears mid-fade.
 - **Not built now** (`design/sound.md`, *What is left out*): a position within a track, a
-  seamless join between files, streaming, and a player's own volume slider in the window (the
-  `--volume` flag and the `mute` action stay the player's master).
+  seamless join between files and streaming. (A player's own volume slider was left out here
+  at first; it came in the same day as `audio.player.set` and the menu's sliders, above.)
 
 ### 2026-12-04: The world's field of view is a key of its view rule, and a player's own is a flag of one run
 
@@ -5075,6 +5116,56 @@ made with GameCraft, not only of the engine's own apps). Decisions:
   names the target and the linker when they are missing. The release workflow does not export
   the examples yet: the pool has no linker for Windows, and a Windows build per example waits
   for a runner that has one (roadmap, M11).
+
+### 2026-12-04: State machines are data: the format, the evaluator and the locomotion graph in it
+
+Decided by the orchestrator's brief of 2026-12-04 for M6's *Found by comparing with other
+engines* (`feat/state-machines`, step 1); built by a worker. `design/state-machines.md` has the
+whole.
+
+- **A general format in L1.** A machine is named parameters (number or bool, with a default),
+  states that name what they play (a clip, a fallback chain, a rate rule, loop or once, a last
+  resort, a band) and transitions with conditions on the parameters, a least time, a crossfade
+  and a priority (the file's order breaks ties); hysteresis is two transitions with different
+  thresholds. It has no animation word in it beyond what a locomotion state needs, so a
+  behaviour (step 2) is a document of the same shape. The format and the evaluator live in
+  `gamecraft-world::statemachine`, not in a new crate: both the renderer and the simulation
+  need the evaluator and neither may depend on the other, and L1 is the lowest layer with
+  serde. Chosen over an animation graph in the renderer (which a behaviour could not share)
+  and over a new crate (one more registration in the layers for a module's worth of code).
+- **The evaluator is a pure step in f64:** the same machine, clips, values and `dt_s` give the
+  same bits on every platform, natively and as wasm. The crossfade is as the renderer's was
+  (four layers, shares that sum to one, a state at share one drops the rest exactly, a gait
+  that follows a gait keeps the cycle's phase), so no picture moves; the hops of one step are
+  bounded to eight and a cycle without conditions or a least time is reported, never spun on.
+- **The built-in locomotion graph is a file in the engine**, `crates/gamecraft-project/src/
+  locomotion.graph.json`, included in the binary with `include_str!` and parsed once. Chosen
+  over a loose file under `assets/` (which a host would read from disk, in the browser
+  fetch, and a pack could not replace byte for byte) and over a `const` JSON string broken
+  over lines (which an author could not copy into a pack as it is). Its thresholds are the
+  renderer's `f32` constants widened, written out, so a picture taken before is a picture
+  taken after: `tests/locomotion_equiv.rs` replays 718 recorded steps against a fixture the
+  old code path wrote before it was removed, to the bit, and the locomotion tests are
+  unchanged. Only the idles end in the stance pose; a gait without a clip is never entered,
+  as the code had it.
+- **A pack layers graphs by id** as it layers prefabs, and a model names its graph in
+  `asset.extras.gamecraft.locomotion_graph`. The host hands every graph of the open project to
+  the pictures through `provide_asset` by its path in a pack, as a model's files are handed,
+  rather than adding a method to `Pictures`: the graph is a file a model is read from, so a
+  new version of it reads the model again by the rule every other file follows, and the
+  window's hand-over needed no change of its own. A named graph that was not handed or is not
+  valid plays the engine's own, said.
+- **`optional` on a state** says the file may lack its clips without a word (the turns, the
+  jump, the landing): the old code decided that by the kind of state, which a document cannot.
+  A parameter no transition reads is not a warning: the host feeds some for its own use
+  (`move_dir_deg` picks the directional variants).
+- **What is exposed today:** `speed_mps`, `move_dir_deg`, `turn_rate_deg`, `upright`,
+  `grounded`, `run`. Wounded and bleeding are the simulation's but not on the host's motion;
+  a pack graph declares them and a host feeds them through `step_with`, until step 2 puts
+  them on the motion. Nothing of a graph is in the world, the state hash or the journal.
+- **`graph.state` answers from `Pictures`** (the command line's renderer); a window's own
+  frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
+  for step 2 with the behaviours.
 
 ## Open
 

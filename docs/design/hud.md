@@ -47,16 +47,22 @@ there.
 
 | Kind | Draws | Own fields |
 |---|---|---|
-| `text` | the bound value as words | `format`, `bands`, `color`, `backing` |
-| `icon` | a pack image picked by the value | `images` (value to path), `image`, `color` |
-| `bar` | a share as a filled bar | `range`, `length`, `vertical`, `color`, `back_color` |
-| `compass_tape` | a strip of headings with the heading under a mark | `span_deg`, `length`, `labels`, `color` |
-| `prompt` | the bound key's name in a frame and the bound words | `key_action`, `image` (a key frame image behind the key name), `color` |
-| `marker` | a hit marker fading over `fade_s` | `image`, `fade_s`, `color` |
-| `screen_effect` | `vignette`, `veil`, `desaturate`, `blur`, `flash` over the frame | `effect`, `color`, `curve` |
+| `text` | the bound value as words | `format`, `bands`, `color`, `role`, `backing` |
+| `icon` | a pack image picked by the value | `images` (value to path), `image`, `color`, `role` |
+| `bar` | a share as a filled bar | `range`, `length`, `vertical`, `color`, `role`, `back_color` |
+| `compass_tape` | a strip of headings with the heading under a mark | `span_deg`, `length`, `labels`, `color`, `role` |
+| `prompt` | the bound key's name in a frame and the bound words | `key_action`, `image` (a key frame image behind the key name), `color`, `role` |
+| `marker` | a hit marker fading over `fade_s` | `image`, `fade_s`, `color`, `role` |
+| `screen_effect` | `vignette`, `veil`, `desaturate`, `blur`, `flash` over the frame | `effect`, `color`, `role`, `curve` |
 
 **`format`**: `{}` the value, `{upper}`, `{0}` to `{6}` the value with that many decimals,
-`{name}` another binding, `{{` and `}}` braces. **`bands`**: `[[from, "words"], ...]` the first
+`{name}` another binding, `{{` and `}}` braces. Or a text **by key**: `{"key": "hud.dead",
+"args": {"partly": {"bind": "weapon.pouch.partly"}}}` (`design/locale.md`), resolved in the
+language in use with the bound value as `{value}` and each argument a value or a binding's; a
+band's words and the profile's `name` take the same. The built-in profile names keys only, so it
+speaks every language the engine ships. **`role`**: what the colour is for, `friend`, `foe`,
+`warning`, `objective` or `health`; under a palette other than the default the palette's colour
+for the role replaces the pack's (`design/locale.md`, *The palettes*). **`bands`**: `[[from, "words"], ...]` the first
 band whose lower bound the number reaches (for "magazine by feel"). **`curve`**: points
 `[[value, strength], ...]` the bound number is mapped through, linearly between points.
 **`when`**: `{bind, op, value}` (`==`, `!=`, `<`, `<=`, `>`, `>=`) or `{all: [...]}` or

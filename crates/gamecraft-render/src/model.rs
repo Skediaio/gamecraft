@@ -19,7 +19,7 @@
 
 use crate::keyframes;
 use crate::locomotion::ClipInfo;
-use crate::rig::{CharacterRig, wearable};
+use crate::rig::{CharacterRig, LocomotionGraph, wearable};
 use gamecraft_project::lod::{self, Levels, LodSource};
 use gamecraft_project::model::{check_accessor, check_primitive, decode_uri, open};
 use gamecraft_project::rig_check::{self, RigCheck, Verdict};
@@ -636,6 +636,22 @@ pub fn parse_mapped(
     parts: &[String],
     joint_map: Option<&[u8]>,
 ) -> Result<ModelData, String> {
+    parse_with_graphs(bytes, resource, hidden, parts, joint_map, &|_: &str| None)
+}
+
+/// [`parse_mapped`] with the state machine graphs the host handed over, by id
+/// ([`gamecraft_project::graphs::graph_path`]): a character's model that names one in
+/// `asset.extras.gamecraft.locomotion_graph` runs its locomotion on it
+/// ([`LocomotionGraph`]); one it names that was not handed, or that is not valid, plays the
+/// engine's own graph, said in [`ModelData::warnings`].
+pub fn parse_with_graphs(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    hidden: &[String],
+    parts: &[String],
+    joint_map: Option<&[u8]>,
+    graphs: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<ModelData, String> {
     let (doc, blob) = open(bytes)?;
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for b in doc.buffers() {
@@ -1049,6 +1065,24 @@ pub fn parse_mapped(
                         )
                     })
                     .collect();
+                // The state machine the model names (`asset.extras.gamecraft.locomotion_graph`):
+                // a pack's graph the host handed over, read again here; the engine's own when
+                // it names none, or names `locomotion` and no pack replaced it.
+                let named = skin::locomotion_graph(json);
+                let handed = named.as_ref().and_then(|id| graphs(id));
+                let mut machine: Option<gamecraft_world::statemachine::Machine> = None;
+                if let (Some(id), Some(bytes)) = (&named, &handed) {
+                    machine = read_graph(id, bytes, &mut warnings);
+                }
+                let graph = match (&named, handed.is_some(), machine.as_ref()) {
+                    (None, _, _) => LocomotionGraph::Builtin,
+                    (Some(_), true, Some(machine)) => LocomotionGraph::Pack(machine),
+                    (Some(_), true, None) => LocomotionGraph::Builtin,
+                    (Some(id), false, _) if id == gamecraft_project::graphs::LOCOMOTION_ID => {
+                        LocomotionGraph::Builtin
+                    }
+                    (Some(id), false, _) => LocomotionGraph::Missing(id.as_str()),
+                };
                 CharacterRig::of(
                     skin,
                     &animation.rig,
@@ -1056,6 +1090,7 @@ pub fn parse_mapped(
                     &names,
                     *max.get(1).unwrap_or(&0.0) as f32,
                     &info,
+                    graph,
                     &mut warnings,
                 )
             }
@@ -1072,6 +1107,38 @@ pub fn parse_mapped(
     out.reticles = reticles;
     out.warnings = warnings;
     Ok(out)
+}
+
+/// The graph `id` the host handed over (`graphs/<id>.json`), read; `None`, with a sentence
+/// in `warnings`, when its bytes are not text or not a valid graph.
+fn read_graph(
+    id: &str,
+    bytes: &[u8],
+    warnings: &mut Vec<String>,
+) -> Option<gamecraft_world::statemachine::Machine> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(why) => {
+            warnings.push(format!(
+                "its `asset.extras.gamecraft.locomotion_graph` names `{id}`, and that graph \
+                 is not UTF-8 text ({why}); the engine's own locomotion graph plays"
+            ));
+            return None;
+        }
+    };
+    match gamecraft_world::statemachine::Machine::parse(
+        text,
+        &gamecraft_project::graphs::graph_path(id),
+    ) {
+        Ok(machine) => Some(machine),
+        Err(e) => {
+            warnings.push(format!(
+                "its `asset.extras.gamecraft.locomotion_graph` names `{id}`, and that graph \
+                 is not valid: {e}; the engine's own locomotion graph plays"
+            ));
+            None
+        }
+    }
 }
 
 /// The name map a rig is read by ([`CharacterRig::of`]): the skin's own
