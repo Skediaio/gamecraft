@@ -386,7 +386,8 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
-    for hit, down, heard, vault and lamp the event's `target`; for item_moved, item_picked, \
+    for hit, down, heard, vault, door_opened, door_closed, door_locked_refused and lamp the \
+    event's `target`; for item_moved, item_picked, \
     item_dropped and inventory_failed the item).";
 
 fn trigger_add_spec() -> CommandSpec {

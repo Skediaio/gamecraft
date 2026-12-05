@@ -77,8 +77,7 @@ fn hit(sim: &Sim, from: [f64; 3], to: [f64; 3]) -> Option<EntityId> {
         length,
         |_| false,
     )
-    .map(|found| found.entity)
-    .flatten()
+    .and_then(|found| found.entity)
 }
 
 fn door_pose(sim: &Sim, door: EntityId) -> ([f64; 3], f64) {
@@ -423,7 +422,7 @@ fn a_behaviour_opens_the_door_on_its_route_and_walks_through() {
     // The door opened for the hero, and it went through: a moment to reach the door, a
     // second for the swing, a moment to walk on.
     let at = opened_at.expect("the door opened");
-    assert!(at >= 55 && at < 150, "{at}");
+    assert!((55..150).contains(&at), "{at}");
     assert!(pos(&sim, hero)[2] < -1.2, "{:?}", pos(&sim, hero));
     // The same route again: the same hashes.
     let mut world = flat_world(0.0);

@@ -110,6 +110,10 @@ const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wh
     position, contact, on, point, normal, suspension_m, steer_deg, force_n, slip_mps, \
     spin_deg, forward_impulse_ns, side_impulse_ns}]}";
 
+/// The notation of a door in `sim.state`, as `door.inspect` shows one.
+const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, \
+    asked_by, held_by}";
+
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \
     character applies, itself allowed (self-aid), to the zone `zone` of `target`'s body (a heal \
@@ -1594,7 +1598,8 @@ fn state_spec() -> CommandSpec {
          down one at while it runs, what it has bled, the zones a tourniquet is on and the \
          treatment being applied to it; a launcher's `magazine` names the round it fires next), \
          the vehicles (speed, yaw rate, input and each wheel's contact and suspension; \
-         vehicle.inspect reads one), the rigid bodies \
+         vehicle.inspect reads one), the doors (how far the panel has turned, whether it is \
+         on its way, who asked and who holds it; door.inspect reads one), the rigid bodies \
          (pose, velocity, sleeping), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
@@ -1615,7 +1620,7 @@ fn state_spec() -> CommandSpec {
         ],
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
-             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], bodies: [{BODY_DOC}], problems: \
+             {CHARACTERS_DOC}, vehicles: [{VEHICLE_DOC}], doors: [{DOOR_DOC}], bodies: [{BODY_DOC}], problems: \
              [sentences], problems_omitted?, \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
@@ -1656,6 +1661,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "time_s": sim.time_s(),
         "characters": characters(sim),
         "vehicles": crate::vehicle_cmds::vehicles_json(sim)?,
+        "doors": crate::door_cmds::doors_json(sim)?,
         "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
         "loose": crate::parts_cmds::loose_json(sim),

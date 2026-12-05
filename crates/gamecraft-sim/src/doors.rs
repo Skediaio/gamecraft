@@ -171,6 +171,13 @@ impl Sim {
         }
     }
 
+    /// Hands out `kind` with the next events, as between the ticks: for a host that knows
+    /// of something the triggers wait for and the ticks do not raise (a command that refused
+    /// a character's try of a locked door). The event is the host's to make true.
+    pub fn raise(&mut self, kind: EventKind) {
+        self.push_event(self.tick, kind);
+    }
+
     /// Notes that `who` (a character, or the game master: `None`) set the swing of door `id`
     /// under way: the event when the panel arrives names them. For the engine's `door.open`
     /// and `door.close`, which set the component's `open` themselves.
@@ -180,18 +187,6 @@ impl Sim {
         }
         if let Some(mind) = self.doors.get_mut(&id) {
             mind.asked_by = who;
-        }
-    }
-
-    /// Raises `door_locked_refused` for a character's try the engine refused (its `door.open`
-    /// on a locked door, with a `who`): the event a trigger waits for. The tick is the one
-    /// the simulation stands at, as between the ticks.
-    pub fn door_refused(&mut self, who: Option<EntityId>, door: EntityId) {
-        if self.world.entity(door).is_some_and(|e| e.door().is_some()) {
-            self.push_event(
-                self.tick,
-                EventKind::DoorLockedRefused { who, target: door },
-            );
         }
     }
 

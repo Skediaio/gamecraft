@@ -58,6 +58,12 @@ pub struct Edit<'a> {
     /// running world took its change ([`Edit::after`]). It borrows nothing of the handler's
     /// own, so `edit` is dropped before the session changes.
     pub(crate) after: Option<After>,
+    /// The simulation, read only, while the world is a running one: what a handler asks of
+    /// the running state before it changes anything.
+    live: Option<&'a Sim>,
+    /// Events of the running world the command raises even when it fails
+    /// ([`Edit::raise_even_when_failed`]).
+    raise: Vec<gamecraft_sim::EventKind>,
 }
 
 impl Edit<'_> {
@@ -118,6 +124,19 @@ impl Edit<'_> {
     pub fn tick(&self) -> Option<u64> {
         self.tick
     }
+
+    /// The simulation, read only, while the world is a running one; `None` while the
+    /// document is edited.
+    pub fn simulation(&self) -> Option<&Sim> {
+        self.live
+    }
+
+    /// Asks that the running simulation hands out `kind` with its next events, also when
+    /// the command fails: for a character's try the command refuses, which a trigger waits
+    /// to hear of (a locked door). Nothing is raised without a simulation.
+    pub fn raise_even_when_failed(&mut self, kind: gamecraft_sim::EventKind) {
+        self.raise.push(kind);
+    }
 }
 
 impl Edit<'_> {
@@ -126,7 +145,7 @@ impl Edit<'_> {
     /// For what only the session can know after the change, such as the routes the engine
     /// planned over the navigation mesh for the characters an order moved. Nothing runs when
     /// the command fails. `f` borrows nothing of the handler: what it needs it owns.
-    pub fn after(&mut self, f: impl FnOnce(&mut Value, &Session) + 'static) {
+    pub fn after(&mut self, f: impl FnOnce(&mut Value, &mut Session) + 'static) {
         self.after = Some(Box::new(f));
     }
 }
@@ -208,6 +227,7 @@ const MODULES: &[&[Registration]] = &[
     crate::body_cmds::SPECS,
     crate::joint_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
+    crate::door_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::expr_cmds::SPECS,
@@ -282,8 +302,9 @@ impl HeightCache {
 }
 
 /// What a World handler asks to run once the session took its change ([`Edit::after`]): it
-/// completes the answer with what only the session knows then.
-pub(crate) type After = Box<dyn FnOnce(&mut Value, &Session) + 'static>;
+/// completes the answer with what only the session knows then, and may tell the simulation
+/// something of the change (who asked for a door's swing, for the event when it arrives).
+pub(crate) type After = Box<dyn FnOnce(&mut Value, &mut Session) + 'static>;
 
 /// A world being edited and, while playing, a simulation of it. Every action is a command.
 ///
@@ -727,7 +748,7 @@ impl Session {
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
         // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.
-        let (mut result, mut world, built, after) = {
+        let (result, mut world, built, after, raise) = {
             let mut edit = Edit {
                 world: self.current_world().clone(),
                 before: self.current_world(),
@@ -736,8 +757,11 @@ impl Session {
                 playing: self.live.is_some(),
                 tick: self.live.as_ref().map(Sim::tick),
                 after: None,
+                live: self.live.as_ref(),
+                raise: Vec::new(),
             };
-            let result = f(&mut edit, params)?;
+            let result = f(&mut edit, params);
+            let raise = std::mem::take(&mut edit.raise);
             let Edit {
                 world,
                 built,
@@ -746,9 +770,18 @@ impl Session {
                 ground: _,
                 playing: _,
                 tick: _,
+                live: _,
+                raise: _,
             } = edit;
-            (result, world, built, after)
+            (result, world, built, after, raise)
         };
+        // What the handler wants the triggers to hear, whatever came of the command.
+        for kind in raise {
+            if let Some(sim) = self.live.as_mut() {
+                sim.raise(kind);
+            }
+        }
+        let mut result = result?;
         let base = self.current_world();
         // The handler changed entities in place; the index of the inventory learns what that
         // made of the ones that carry items before anything reads or validates the world.

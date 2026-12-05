@@ -292,6 +292,31 @@ fn with_sound_playing() -> Session {
     s
 }
 
+/// Commands whose example needs a door: the example world's crate given one, as `door.add`
+/// gives it (`door.set` changes it, `door.open`, `door.close`, `door.lock` and `door.unlock`
+/// move it or keep it, `door.remove` takes it, `door.inspect` reads it). The door stands
+/// open for `door.close` and is locked for `door.unlock`, which do nothing to a door that
+/// is already so.
+const NEEDS_DOOR: &str = "door.";
+
+fn session_with_door(playing: bool, name: &str) -> Session {
+    let mut world = example().document().clone();
+    let door = gamecraft_world::Door {
+        open: name == "door.close",
+        locked: name == "door.unlock",
+        ..gamecraft_world::Door::default()
+    };
+    world
+        .entity_mut(gamecraft_world::EntityId(1))
+        .unwrap()
+        .set_component(gamecraft_world::Component::Door(door));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if name == "camera.clear" {
@@ -331,6 +356,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_joint(scope == Scope::Play)
     } else if name.starts_with(NEEDS_VEHICLE) {
         session_with_vehicle(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_DOOR) && name != "door.add" {
+        session_with_door(scope == Scope::Play, name)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
     } else if NEEDS_MIXER.contains(&name) {
