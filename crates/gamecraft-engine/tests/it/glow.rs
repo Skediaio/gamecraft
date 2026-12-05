@@ -31,7 +31,8 @@ fn flat() -> Session {
     Session::new(w)
 }
 
-/// A lit window 1.2 m by 0.8 m, warm orange, seen from both sides: every field set.
+/// A lit window 1.2 m by 0.8 m, warm orange, seen from both sides: every field set, but no
+/// room behind it (that is `room()`).
 fn window() -> Value {
     json!({
         "type": "glow",
@@ -40,6 +41,13 @@ fn window() -> Value {
         "strength": 4.0,
         "two_sided": true,
     })
+}
+
+/// The same window with a room 3 m deep behind it, varied by seed 2.
+fn room() -> Value {
+    let mut c = window();
+    c["interior"] = json!({"depth_m": 3.0, "seed": 2});
+    c
 }
 
 /// A grey wall 4 m wide, 3 m tall and 1 m thick at (10, 0, 5), solid: its south face is
@@ -160,7 +168,10 @@ fn component_list_describes_the_glow_and_its_example_is_accepted() {
     assert_eq!(serde_json::to_value(written).unwrap(), window());
     let fields = kind["fields"].as_array().unwrap();
     let names: Vec<&str> = fields.iter().map(|f| f["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["size_m", "color", "strength", "two_sided"]);
+    assert_eq!(
+        names,
+        ["size_m", "color", "strength", "two_sided", "interior"]
+    );
     // Every field is left out at its default, so there is no default to show; the doc of each
     // says what it is.
     for f in fields {
@@ -169,6 +180,29 @@ fn component_list_describes_the_glow_and_its_example_is_accepted() {
         assert!(doc.contains("Default "), "{name}: {doc}");
         assert_eq!(f["default"], Value::Null, "{name}");
     }
+    // The room behind the pane has its own example, so that the first stays a plain pane: it
+    // is accepted as it is, and read back as the engine writes it.
+    let room = json!({
+        "type": "glow",
+        "size_m": [1.2, 1.5],
+        "strength": 4.0,
+        "interior": {"depth_m": 5.0, "seed": 7},
+    });
+    assert_eq!(
+        kind["examples"],
+        json!([{"type": "glow", "size_m": [1.2, 1.5], "strength": 4, "interior": {"depth_m": 5, "seed": 7}}]),
+        "{}",
+        kind["examples"]
+    );
+    let id = s
+        .run(
+            "entity.add",
+            &json!({"name": "Room", "position": [0.0, 0.0, 0.0], "components": [kind["examples"][0].clone()]}),
+        )
+        .unwrap()["id"]
+        .clone();
+    let r = s.run("entity.get", &json!({"id": id})).unwrap();
+    assert_eq!(r["components"][0], room, "{r}");
     // The minimal component and the example are accepted by entity.add, as they are.
     let minimal = s
         .run(
@@ -244,6 +278,36 @@ fn every_hostile_glow_is_refused_by_its_field_and_changes_nothing() {
             &["components[0]", "(glow)", "unknown field"][..],
         ),
         (json!({"size_m": [1.0]}), &["components[0]", "(glow)"][..]),
+        (
+            json!({"interior": {"depth_m": 0.0, "seed": 1}}),
+            &["glow.interior.depth_m", "from 0.1 to 100"][..],
+        ),
+        (
+            json!({"interior": {"depth_m": 100.5}}),
+            &["glow.interior.depth_m", "to 100"][..],
+        ),
+        (
+            json!({"interior": {"depth_m": "deep"}}),
+            &["components[0]", "(glow)", "`interior`", "invalid type"][..],
+        ),
+        (
+            json!({"interior": {"seed": -1}}),
+            &["components[0]", "(glow)", "`interior`", "invalid value"][..],
+        ),
+        (
+            json!({"interior": {"lamp": true}}),
+            &[
+                "components[0]",
+                "(glow)",
+                "unknown field",
+                "`depth_m`",
+                "`seed`",
+            ][..],
+        ),
+        (
+            json!({"interior": 4.0}),
+            &["components[0]", "(glow)", "`interior`", "invalid type"][..],
+        ),
     ] {
         refuse(&mut s, "entity.add", pane(extra), needles);
     }
@@ -264,6 +328,71 @@ fn every_hostile_glow_is_refused_by_its_field_and_changes_nothing() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("did you mean `glow`?"), "{e}");
+}
+
+#[test]
+fn a_room_behind_a_glow_is_kept_by_the_commands_and_the_file_and_changes_no_ray() {
+    let mut s = flat();
+    s.run("entity.add", &wall()).unwrap();
+    let id = s
+        .run(
+            "entity.add",
+            &json!({"name": "Room", "position": [10.0, 1.5, 5.51], "rotation_y_deg": 180.0, "components": [room()]}),
+        )
+        .unwrap()["id"]
+        .clone();
+    let e = s.run("entity.get", &json!({"id": id})).unwrap();
+    assert_eq!(e["components"][0], room(), "{e}");
+    // The file keeps what is not a default, the room's own defaults left out: a room of the
+    // default depth says only its seed, and the same world comes back from its text.
+    assert_eq!(
+        components_of(&s.document().to_json().unwrap(), "Room"),
+        json!([room()])
+    );
+    s.run(
+        "entity.set_component",
+        &json!({"id": id, "component": {"type": "glow", "interior": {"seed": 3}}}),
+    )
+    .unwrap();
+    let text = s.document().to_json().unwrap();
+    assert_eq!(
+        components_of(&text, "Room"),
+        json!([{"type": "glow", "interior": {"seed": 3}}]),
+        "{text}"
+    );
+    let reloaded = World::from_json(&text).unwrap();
+    assert_eq!(
+        reloaded
+            .entity(gamecraft_world::EntityId(id.as_u64().unwrap()))
+            .unwrap()
+            .glow(),
+        Some(&Glow::default().interior(4.0, 3))
+    );
+    // Replaced as a whole, as every component is, with undo.
+    s.run(
+        "entity.set_component",
+        &json!({"id": id, "component": window()}),
+    )
+    .unwrap();
+    assert_eq!(
+        s.run("entity.get", &json!({"id": id})).unwrap()["components"][0],
+        window()
+    );
+    s.undo().unwrap();
+    assert_eq!(
+        s.run("entity.get", &json!({"id": id})).unwrap()["components"][0],
+        json!({"type": "glow", "interior": {"seed": 3}})
+    );
+    // A ray from the south at the window reaches the wall behind it, as with a plain pane: the
+    // room is not there for the simulation.
+    let ray = json!({"origin": [10.0, 1.5, 10.5], "direction": [0.0, 0.0, -1.0]});
+    let hit = s.run("query.raycast", &ray).unwrap();
+    assert_eq!(hit["hit"], json!(true), "{hit}");
+    assert_eq!(
+        hit["entity"],
+        s.run("entity.get", &json!({"id": "Wall"})).unwrap()["id"],
+        "{hit}"
+    );
 }
 
 #[test]

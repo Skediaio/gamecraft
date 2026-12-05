@@ -724,6 +724,19 @@ const GLOW_FIELDS: &[Field] = &[
         None,
         "Drawn from behind as well as from the front. Default false; written only when true.",
     ),
+    field(
+        "interior",
+        "{depth_m: number, seed: integer}",
+        None,
+        "A room behind the pane, so that a lit window reads as a room behind glass and not as a \
+         flat bright pane: `depth_m` how deep the room is in metres, 0.1 to 100 (Default 4); \
+         `seed` which room, any whole number from 0 on (the walls' tint, a lit or a dark room, the \
+         lamp's brightness; the same seed is the same room; Default 0); the glow's own `color` and \
+         `strength` are the room's light. No room is modelled and nothing collides with it. Left \
+         out: no room; written only when set, its fields only when they are not the defaults. The \
+         renderer of this build draws no room yet: the pane is drawn as a plain glow and the \
+         picture's problems say so (`decisions.md`, *A room behind a `glow`*).",
+    ),
 ];
 
 const WATER_FIELDS: &[Field] = &[
@@ -1956,6 +1969,12 @@ type Example = fn() -> Value;
 /// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    (
+        "glow",
+        &[
+            || json!({"type": "glow", "size_m": [1.2, 1.5], "strength": 4, "interior": {"depth_m": 5, "seed": 7}}),
+        ],
+    ),
     (
         "treatment",
         &[
