@@ -115,6 +115,40 @@ impl Pictures for GpuPictures {
         }
     }
 
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let gpu = self.gpu.as_ref()?.as_ref().ok()?;
+        let report = gpu.renderer.locomotion_of(entity)?;
+        let parameters: serde_json::Map<String, Value> = report
+            .parameters
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_json()))
+            .collect();
+        Some(json!({
+            "entity": entity.0,
+            "machine": report.machine,
+            "layers": report
+                .layers
+                .iter()
+                .map(|l| json!({
+                    "id": l.id,
+                    "name": l.name,
+                    "clip": l.clip,
+                    "share": l.share,
+                    "time_s": l.time_s,
+                    "since_s": l.since_s,
+                }))
+                .collect::<Vec<_>>(),
+            "parameters": parameters,
+            "rate": report.rate,
+            "fading": report.fading,
+            "problems": report
+                .problems
+                .iter()
+                .map(|p| p.text().to_string())
+                .collect::<Vec<_>>(),
+        }))
+    }
+
     fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
         self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
     }
@@ -436,6 +470,14 @@ impl Pictures for GpuPictures {
             }
         }));
         // The pause menu over the picture (`ui: "pause"`): what the host says it shows.
+        // The interface's look and language: the player's settings and the engine's words in
+        // the language in use (`docs/design/locale.md`).
+        if let Some(look) = &request.look {
+            gpu.renderer.set_ui(
+                gamecraft_render::theme::Theme::new(look.settings.palette, look.settings.ui_scale),
+                look.texts.clone(),
+            );
+        }
         gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
             gamecraft_render::pause::PauseFrame {
                 view: std::sync::Arc::new(menu.view.clone()),

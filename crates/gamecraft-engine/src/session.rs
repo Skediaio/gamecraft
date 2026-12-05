@@ -192,6 +192,7 @@ const MODULES: &[&[Registration]] = &[
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
+    crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::ai_cmds::SPECS,
     crate::terrain_cmds::SPECS,
@@ -207,6 +208,7 @@ const MODULES: &[&[Registration]] = &[
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
     crate::ui_cmds::SPECS,
+    crate::graph_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -340,6 +342,9 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    /// The state machines the packs give, beside the engine's own locomotion graph: a host's,
+    /// outside the world, the hash and the journal (`graph_cmds`).
+    pub(crate) graphs: crate::graph_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// What music plays and the fades of the buses under way: the session's, outside the
     /// world, the hash and the journal (`mixer`), because a listener's ears are not the world.
@@ -347,6 +352,9 @@ pub struct Session {
     /// The open screen of the window (the inventory screen) and its layout: the window's,
     /// outside the world, the hash and the journal (`ui_cmds`).
     pub(crate) ui: crate::ui_cmds::Screen,
+    /// The language files, the language in use and the player's settings: the player's own,
+    /// outside the world, the hash and the journal (`locale_cmds`).
+    pub(crate) locale: crate::locale_cmds::Locale,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -393,9 +401,11 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            graphs: crate::graph_cmds::Setup::default(),
             debug: RefCell::default(),
             mixer: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
+            locale: crate::locale_cmds::Locale::default(),
         }
     }
 
@@ -947,9 +957,15 @@ impl Session {
         self.mixer.borrow().player_revision()
     }
 
-    /// The sliders of the pause menu: `(bus, label, volume)`, the player's own.
-    pub fn pause_mixer(&self) -> Vec<(&'static str, &'static str, f64)> {
-        self.mixer.borrow().mixer_rows()
+    /// The sliders of the pause menu: `(bus, label, volume)`, the player's own; the label is
+    /// the key's word in the language in use (`menu.volume.master`: Master, Hoofdvolume).
+    pub fn pause_mixer(&self) -> Vec<(&'static str, String, f64)> {
+        self.mixer
+            .borrow()
+            .mixer_rows()
+            .into_iter()
+            .map(|(bus, key, volume)| (bus, self.locale_text(key, &[]).0, volume))
+            .collect()
     }
 
     /// The fade of the bus under way, as `audio.bus.set` shows it.

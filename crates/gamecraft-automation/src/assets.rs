@@ -742,8 +742,10 @@ impl Host {
 
     /// Hands `give` the files of every model of the world shown that it was not handed yet
     /// (by this host, since the assets were set): paths inside `assets/`, a `.gltf`'s
-    /// buffers and images under their own paths. A window that draws for itself calls it
-    /// before every frame; `view.render` does it for the host's [`crate::Pictures`]. A file
+    /// buffers and images under their own paths; and the state machine graphs of the open
+    /// project, once, by their path in a pack (`graphs/<id>.json`). A window that draws for
+    /// itself calls it before every frame; `view.render` does it for the host's
+    /// [`crate::Pictures`]. A file
     /// that cannot be read is left out: the renderer then draws its stand-in and says why.
     /// Nothing without an open project or a world file's pack.
     ///
@@ -837,6 +839,21 @@ impl Host {
                 if let Ok(bytes) = read_pack_file(&asset.dir, file) {
                     give(inside, bytes);
                 }
+            }
+        }
+        // The state machine graphs of the open project (`docs/design/state-machines.md`), by
+        // their path in a pack (`graphs/<id>.json`): a model whose
+        // `asset.extras.gamecraft.locomotion_graph` names one reads it from the handed-over
+        // files. Small text files, handed once like a model's files; the engine's own
+        // `locomotion` needs none, the renderer has it.
+        if let Some((project, _)) = self.project() {
+            for graph in project.graphs() {
+                let path = gamecraft_project::graphs::graph_path(&graph.id);
+                if self.provided.contains(&path) {
+                    continue;
+                }
+                self.provided.insert(path.clone());
+                give(&path, graph.machine.to_text().into_bytes());
             }
         }
     }

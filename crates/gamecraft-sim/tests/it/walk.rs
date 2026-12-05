@@ -13,9 +13,12 @@
 
 use crate::common;
 
-use common::{add_character, flat_world, pos, settle};
+use common::{add_character, add_shape, flat_world, pos, settle, walk};
 use gamecraft_sim::{Face, Input, MAX_WALK_CORNERS, Sim, SimError, Stretch, Walk};
-use gamecraft_world::{Behaviour, BehaviourMode, Component, EntityId, VarValue, WalkStyle};
+use gamecraft_world::{
+    Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, ShapeKind, VarValue,
+    WalkStyle, World,
+};
 
 /// A flat world with a character at the origin that patrols `route` over the mesh.
 fn patrolling(route: &[[f64; 2]]) -> (Sim, EntityId) {
@@ -39,6 +42,7 @@ fn stretch(to: usize, corners: &[[f64; 2]]) -> Stretch {
     Stretch {
         to,
         corners: corners.to_vec(),
+        kinds: Vec::new(),
         blocked: None,
     }
 }
@@ -47,6 +51,7 @@ fn blocked(to: usize, reason: &str) -> Stretch {
     Stretch {
         to,
         corners: Vec::new(),
+        kinds: Vec::new(),
         blocked: Some(reason.to_owned()),
     }
 }
@@ -163,6 +168,7 @@ fn a_walk_belongs_to_its_route_and_is_checked() {
             vec![Stretch {
                 to: 1,
                 corners: vec![[0.0, 0.0]],
+                kinds: Vec::new(),
                 blocked: Some("no way".to_owned()),
             }],
         )
@@ -340,4 +346,153 @@ fn without_a_walk_the_patrol_goes_straight() {
         "asking for the mesh without a walk is straight"
     );
     let _: Option<Walk> = sim.walk(id).cloned();
+}
+
+// Giving way
+
+/// Two discs of the default character (radius 0.3 m) are never allowed to overlap by more
+/// than this, metres.
+const TOUCH_EPSILON_M: f64 = 0.01;
+
+/// A patrol over the mesh of `route` standing at `at`.
+fn patroller(world: &mut World, name: &str, at: [f64; 3], route: &[[f64; 2]]) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: at,
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Behaviour(Behaviour {
+                    mode: BehaviourMode::Patrol,
+                    route: route.to_vec(),
+                    path: WalkStyle::Nav,
+                    ..Behaviour::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// A corridor 3 m wide along x from -15 to 15 with two patrols over the mesh whose ways go
+/// from one end of it to the other (West along z -0.1 eastwards, East along z 0.1 westwards),
+/// handed to them as walks; with `player`, the player's character (no behaviour) at
+/// `[-4, 0, 0]`, facing east.
+fn corridor(player: bool) -> (Sim, EntityId, EntityId, Option<EntityId>) {
+    let mut world = flat_world(0.0);
+    add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [30.0, 3.0, 1.0],
+        [0.0, 0.0, -2.0],
+        0.0,
+        true,
+    );
+    add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [30.0, 3.0, 1.0],
+        [0.0, 0.0, 2.0],
+        0.0,
+        true,
+    );
+    let west_route = [[-10.0, -0.1], [10.0, -0.1]];
+    let east_route = [[10.0, 0.1], [-10.0, 0.1]];
+    let west = patroller(&mut world, "west", [-10.0, 0.0, -0.1], &west_route);
+    let east = patroller(&mut world, "east", [10.0, 0.0, 0.1], &east_route);
+    let player = player.then(|| add_character(&mut world, [-4.0, 0.0, 0.0]));
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    sim.set_walk(
+        west,
+        vec![
+            stretch(1, &[[-10.0, -0.1], [10.0, -0.1]]),
+            stretch(0, &[[10.0, -0.1], [-10.0, -0.1]]),
+        ],
+    )
+    .unwrap();
+    sim.set_walk(
+        east,
+        vec![
+            stretch(1, &[[10.0, 0.1], [-10.0, 0.1]]),
+            stretch(0, &[[-10.0, 0.1], [10.0, 0.1]]),
+        ],
+    )
+    .unwrap();
+    (sim, west, east, player)
+}
+
+#[test]
+fn two_patrols_that_meet_in_a_corridor_pass_without_overlapping() {
+    // A patrol gives way too (since 2026-12-04): of two, the one with the higher id does.
+    let (mut sim, west, east, _) = corridor(false);
+    let mut passed = false;
+    let mut out_at = 0;
+    for ticks in 1..=40 * 60 {
+        sim.step(1);
+        let (w, e) = (pos(&sim, west), pos(&sim, east));
+        assert!(
+            apart(w, e) >= 0.6 - TOUCH_EPSILON_M,
+            "their discs overlap at tick {ticks}: {w:?} {e:?}"
+        );
+        assert!(
+            w[2].abs() <= 1.5 && e[2].abs() <= 1.5,
+            "in the corridor: {w:?} {e:?}"
+        );
+        passed |= w[0] > e[0];
+        if horizontal(w, [10.0, -0.1]) <= 1.0 && horizontal(e, [-10.0, 0.1]) <= 1.0 {
+            out_at = ticks;
+            break;
+        }
+    }
+    assert!(passed, "they never passed each other");
+    assert!(out_at > 0 && out_at <= 30 * 60, "out at tick {out_at}");
+    // On their ways still: the lap goes on.
+    assert!(sim.walk(west).unwrap().target().is_some());
+    assert!(sim.walk(east).unwrap().target().is_some());
+}
+
+#[test]
+fn a_patrol_gives_way_to_the_player_and_never_moves_it() {
+    // The player's character walks east down the corridor, straight into East's way: East
+    // gives way (the player never does), and the player is where it would be without it.
+    let trace = |with_patrols: bool| {
+        let (mut sim, west, east, player) = corridor(true);
+        let player = player.unwrap();
+        if !with_patrols {
+            let mut next = sim.world().clone();
+            next.remove_entity(west).unwrap();
+            next.remove_entity(east).unwrap();
+            sim.replace_world(next).unwrap();
+        }
+        let mut trace = Vec::new();
+        for _ in 0..12 * 60 {
+            sim.set_input(player, walk(-90.0)).unwrap();
+            sim.step(1);
+            let p = pos(&sim, player);
+            if with_patrols {
+                for other in [west, east] {
+                    assert!(
+                        apart(p, pos(&sim, other)) >= 0.6 - TOUCH_EPSILON_M,
+                        "the patrol walks through the player: {p:?} {:?}",
+                        pos(&sim, other)
+                    );
+                }
+            }
+            trace.push(p);
+        }
+        trace
+    };
+    let alone = trace(false);
+    assert!(
+        alone[0][0] < -4.0 + 0.1 && alone.last().unwrap()[0] > 10.0,
+        "{:?}",
+        alone.last()
+    );
+    assert_eq!(trace(true), alone, "the patrols moved the player");
 }

@@ -1148,24 +1148,33 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     let with = s.reply("view.render", params(true, "pause.png"));
     assert_eq!(with["ok"], true, "{with}");
     assert_eq!(with["result"]["ui"]["screen"], json!("pause"));
-    // Resume, Quit, the profiles, the four sliders of the volumes and the listed controls.
-    assert_eq!(
-        with["result"]["ui"]["drawn"],
-        json!(2 + 3 + 4 + state["actions"].as_array().unwrap().len()),
-        "{with}"
-    );
+    // The rows the menu has: Resume, three profiles, the system's language and the engine's
+    // two languages, the three settings, the four sliders of the volumes, the controls, the
+    // refusal and Quit.
+    let rows = 1
+        + state["profiles"].as_array().unwrap().len()
+        + (1 + state["settings"]["languages"].as_array().unwrap().len())
+        + 3
+        + state["mixer"].as_array().unwrap().len()
+        + state["actions"].as_array().unwrap().len()
+        + 1
+        + 1;
     assert_eq!(state["mixer"].as_array().unwrap().len(), 4, "{state}");
+    assert_eq!(with["result"]["ui"]["drawn"], json!(rows), "{with}");
     assert_eq!(with["result"]["problems"], json!([]), "{with}");
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
     let (plain, with) = (pic("plain.png"), pic("pause.png"));
-    // The rest of the picture is dimmed; the panel in the middle is drawn over the world.
-    let w = (plain.0 * plain.1) as usize;
+    // The rest of the picture is dimmed: the strips above and beside the panel (the panel is
+    // 8 % in from each side and 6 % from the top and the bottom, `design/ui.md`).
+    let around = 1280 * 40 + 150 * 720;
     assert!(
-        dimmed(&with, &plain, (0, 0, 1280, 720)) > w * 9 / 10,
+        dimmed(&with, &plain, (0, 0, 1280, 40)) + dimmed(&with, &plain, (0, 0, 150, 720))
+            > around * 9 / 10,
         "dimmed"
     );
+    // The panel in the middle is drawn over the world: nearly every pixel of it differs.
     assert!(
-        differing(&plain, &with, (420, 120, 860, 600)) > 90_000,
+        differing(&plain, &with, (200, 80, 1100, 660)) > 900 * 580 * 9 / 10,
         "the panel"
     );
     // A screen takes the HUD's place: the two are not asked together.
@@ -1182,12 +1191,34 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     assert_eq!(s.ok("ui.state", json!({}))["scroll"], json!(4));
     let scrolled = s.reply("view.render", params(true, "scrolled.png"));
     assert_eq!(scrolled["ok"], true, "{scrolled}");
+    // The controls are the right column (from 70 % into the panel, which is 8 % in from
+    // each side: from x = 850 at 1280 wide).
     assert!(
         differing(
             &pic("pause.png"),
             &pic("scrolled.png"),
-            (420, 120, 860, 600)
+            (860, 60, 1160, 670)
         ) > 2000
+    );
+    // The language, the palette and the text size change what the menu says and how it looks.
+    s.ok("ui.act", json!({"op": "language", "lang": "nl-BE"}));
+    s.ok(
+        "ui.act",
+        json!({"op": "palette", "palette": "high_contrast"}),
+    );
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.5}));
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["texts"]["menu.paused"], "Gepauzeerd");
+    assert_eq!(state["settings"]["lang"], "nl-BE");
+    let dutch = s.reply("view.render", params(true, "dutch.png"));
+    assert_eq!(dutch["ok"], true, "{dutch}");
+    assert!(
+        differing(
+            &pic("scrolled.png"),
+            &pic("dutch.png"),
+            (160, 50, 1120, 670)
+        ) > 100_000,
+        "the menu in Dutch, high contrast, at 150 %"
     );
     // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
     s.ok("ui.act", json!({"op": "resume"}));
@@ -1208,6 +1239,16 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
             out.join("pause-menu-scrolled.png"),
         );
         let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
+        let _ = std::fs::copy(dir.path("dutch.png"), out.join("pause-menu-dutch.png"));
+        // The evidence the localisation item names (`design/locale.md`): the menu in Dutch,
+        // high contrast, at 150 %.
+        let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/locale-evidence");
+        if std::fs::create_dir_all(&evidence).is_ok() {
+            let _ = std::fs::copy(
+                dir.path("dutch.png"),
+                evidence.join("pause-menu-nl-BE-150.png"),
+            );
+        }
         println!("wrote {}", out.join("pause-menu.png").display());
     }
 }

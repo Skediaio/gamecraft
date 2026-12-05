@@ -360,6 +360,16 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
+/// Longest `nav_link` (the distance between its two points, before its entity's scale),
+/// metres: a ladder, a fence, not a way across the world.
+pub const NAV_LINK_LENGTH_MAX_M: f64 = 64.0;
+/// Deepest a character jumps down when its `max_drop_m` says nothing, metres: a landing that
+/// hurts nobody is about 1.8 m (`gamecraft_sim::falls`).
+pub const MAX_DROP_DEFAULT_M: f64 = 2.0;
+/// Deepest a character may jump down (`character.max_drop_m`), metres.
+pub const MAX_DROP_MAX_M: f64 = 10.0;
+/// Smallest `character.max_drop_m`, metres (below the step it takes anyway, so nothing drops).
+pub const MAX_DROP_MIN_M: f64 = 0.01;
 
 /// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
 /// case leaves a port at 5 to 10).

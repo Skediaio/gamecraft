@@ -28,7 +28,7 @@ use std::path::Path;
 
 /// The folder the user's overrides are kept in, below the config folder.
 #[cfg(not(target_arch = "wasm32"))]
-const USER_DIR: &str = "gamecraft";
+pub(crate) const USER_DIR: &str = "gamecraft";
 
 /// The specs of the host's `input.*` commands, in the shape of the engine's.
 pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {

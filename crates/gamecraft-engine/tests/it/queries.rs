@@ -736,6 +736,7 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "water",
             "camera",
             "cable",
+            "nav_link",
             "decal",
             "material",
             "hit_zones",

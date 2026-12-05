@@ -659,6 +659,111 @@ pub fn steering(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Characters cross the off-mesh links of the navigation mesh
+/// (`docs/design/navigation.md`, *Off-mesh links*): a platform with a ledge and a ladder, the
+/// path over the mesh down the ledge and up the ladder, the links listed, and a patrol that
+/// walks it: off the ledge, to its point, back, up the ladder (the climb and the wait at the
+/// top) and home. The answers and the state hash at every second are the same natively and in
+/// the browser; the climb is hashed only while somebody is on the ladder.
+pub fn offmesh(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("offmesh", 9));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    // A platform 1.5 m high and a ladder from the ground east of it onto its top.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Platform",
+            "position": [0, 0, 5.5],
+            "components": [{"type": "shape", "kind": "box", "size": [4, 1.5, 5], "solid": true}],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ladder",
+            "position": [0, 0, 0],
+            "components": [{"type": "nav_link", "kind": "ladder", "from": [2.5, 0, 5.5],
+                            "to": [1, 1.5, 5.5]}],
+        }),
+    )?;
+    for (name, position, can) in [
+        ("Scout", json!([0, 1.5, 5.5]), json!(["drop", "ladder"])),
+        ("Walker", json!([-20, 0, 5.5]), json!([])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": position,
+                "components": [
+                    {"type": "character", "can": can},
+                    {"type": "behaviour", "team": "green"},
+                ],
+            }),
+        )?;
+    }
+    // Down is the ledge (cheaper than the ladder); back up is the ladder. An agent that
+    // crosses nothing has no way off the platform.
+    let path = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4]}),
+    )?;
+    hashes.push(("path from the top".to_owned(), hash_text(&path.to_string())));
+    let path = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [0, 0, -4], "to": [0, 1.5, 5.5]}),
+    )?;
+    hashes.push(("path onto the top".to_owned(), hash_text(&path.to_string())));
+    let path = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4], "agent": {"can": []}}),
+    )?;
+    hashes.push(("the walker's path".to_owned(), hash_text(&path.to_string())));
+    let listed = run(
+        &mut session,
+        "nav.links",
+        &json!({"near": [0, 5.5], "radius_m": 8}),
+    )?;
+    hashes.push(("links listed".to_owned(), hash_text(&listed.to_string())));
+    let info = run(&mut session, "nav.info", &json!({}))?;
+    hashes.push(("links counted".to_owned(), hash_text(&info.to_string())));
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": "Scout", "order": "patrol", "route": [[0, 5.5], [0, -4]], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("patrol ordered".to_owned(), hash_text(&order.to_string())));
+    play.step(24 * CHECKPOINT_TICKS)?;
+    // The patrol's walk over the links at the end.
+    let overview = run(
+        &mut play.session,
+        "gm.overview",
+        &json!({"near": [0, 5.5], "radius_m": 20}),
+    )?;
+    play.hashes
+        .push(("overview".to_owned(), hash_text(&overview.to_string())));
+    Ok(())
+}
+
 /// A character with a load curve loots a body and drops a pack (`docs/design/inventory.md`,
 /// *Slice 3*): the moves queue, take their access time, land on their tick, and the load
 /// slows the run; the state hash at every second is the same natively and in the browser.

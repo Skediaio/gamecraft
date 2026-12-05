@@ -112,7 +112,8 @@ Optional. Without it the panes are plain lists of slots and items. With it:
 - `reasons`: the words for a refusal's reason: one for each of the twelve the engine names
   (`not_accepted`, `full_count`, `full_volume`, `full_mass`, `cycle`, `too_deep`, `out_of_reach`,
   `not_lootable`, `down`, `busy`, `moving`, `missing`); a reason without words shows the
-  engine's sentence. A test in `gamecraft-automation` keeps this list the parser's
+  engine's sentence; by key (`{"key": "inventory.busy"}`) the words come from the language in
+  use (`design/locale.md`). A test in `gamecraft-automation` keeps this list the parser's
   (`gamecraft_project::inventory_ui::REASONS`).
 
 `gamecraft-project` parses and validates the file when the project loads: unknown keys, bad
@@ -149,25 +150,46 @@ screen and the HUD, driven only by commands an agent can send. Status: built 202
 
 A panel in the middle of the picture, the rest dimmed:
 
-- **Resume**, which closes the menu.
-- **HUD profile**: one row per profile the world allows (`hud.list`'s `profiles`), the one in
-  use marked; a row's name is the profile's.
-- **Volume**: a slider per bus of the player's own volumes, two a row (`Master`, `Music`,
-  `Effects`, `Interface`), its label at the left, the percentage at the right and the knob
-  where the volume is. A press on a slider sets its volume where the pointer is and, held,
-  the slider follows the pointer (a change of a hundredth at least); let go, it stays. Each
-  change is `audio.player.set` (`design/sound.md`, *The player's volumes*), and the window
-  keeps the volumes with the player's own settings.
-- **Controls**: every action of the host's controls (`input.actions`) as a row, its label at
-  the left and what is bound to it at the right as a person reads it (`W / S / PadLeftStickY`,
-  `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is scrolled. The action
-  whose key is being pressed waits in a lit row that says `press a key`.
-- The last refusal, in red, in its own words (`hud.set: ...`, `input.bind: ...`).
-- **Quit**, which asks the window to close.
+A panel in the middle of the picture (8 % in from each side, 6 % from the top and the
+bottom), the rest dimmed, with three columns under the title over a foot: the left and the
+right 30 % of the panel, the settings in the middle 40 %.
 
-`ui.state` reports all of this as JSON; the renderer draws exactly that (`view.render` with
-`ui: "pause"`). The menu is **window state**: in neither the document, the state hash nor the
-journal. A host has one screen: the menu and the inventory screen replace each other.
+- The left column: **Resume**, which closes the menu; **HUD profile**, one row per profile the
+  world allows (`hud.list`'s `profiles`), the one in use marked, a row's name the profile's;
+  and **Language** (`design/locale.md`), the system's language, then the ones the packs and
+  the engine give (the chosen one first when it would fall off), the one in use marked. As
+  many rows of profiles and languages as the text size leaves room for, the profiles at most
+  five and the languages at most the system's and five others; with fewer than three rows
+  left the profiles give way entirely.
+- The middle column, the settings, a block with a heading each: **Text size**, **Colours**
+  and **Reduce motion**, one row each, a click steps to the next choice (`ui.setting`); the
+  colours row shows a swatch of what the palette makes of friend and foe. Then **Volume**: a
+  slider per bus of the player's own volumes (`Master`, `Music`, `Effects`, `Interface`), one
+  a short row each, its label by key in the language in use at the left, the percentage at
+  the right and the knob where the volume is. A press on a slider sets its volume where the
+  pointer is and, held, the slider follows the pointer (a change of a hundredth at least);
+  let go, it stays. Each change is `audio.player.set` (`design/sound.md`, *The player's
+  volumes*), and the window keeps the volumes with the player's own settings. The column fits
+  at every text size of the menu but 200 %; there each slider takes two lines (the words
+  above, the track across below) and the menu's `scroll` moves the column: from the top while
+  the scroll is 0, else the first block from which all the rest fit, so the volumes are
+  reached with one notch of the wheel whatever the controls list does.
+- The right column: **Controls**, every action of the host's controls (`input.actions`) as a
+  row, its label at the left and what is bound to it at the right as a person reads it (`W /
+  S / PadLeftStickY`, `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is
+  scrolled (the heading says `3-14 of 66`). The action whose key is being pressed waits in a
+  lit row that says `press a key`. The wheel scrolls it three rows a notch, no further than
+  its last row.
+- The foot: the last refusal, in red, in its own words across the panel (`hud.set: ...`,
+  `input.bind: ...`, `ui.setting: ...`; nothing when there is none), and **Quit**, which asks
+  the window to close, at the bottom of the right column.
+
+The menu's own words are the engine's keys (`menu.*`, `palette.*`) in the language in use,
+and its rows grow with the text size. `ui.state` reports all of this as JSON, `drawn` of a
+picture is its count of rows ([`gamecraft_project::pause_ui::PauseView::rows`]); the renderer
+draws exactly that (`view.render` with `ui: "pause"`). The menu is **window state**: in
+neither the document, the state hash nor the journal. A host has one screen: the menu and the
+inventory screen replace each other.
 
 ## Commands
 
@@ -175,8 +197,8 @@ journal. A host has one screen: the menu and the inventory screen replace each o
 |---|---|
 | `ui.open {screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit}`; `mixer` is `[{bus, label, volume}]` |
-| `ui.act {op, profile?, action?, key?, by?, bus?, volume?}` | `resume`, `hud` (`profile`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
+| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?}` | `resume`, `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
 | `view.render {ui: "pause"}` | A picture with the menu over it, open or not; the answer's `ui` says `{screen: "pause", drawn}` |
 
 ## Every operation is a command
@@ -187,6 +209,7 @@ controls are the host's (`gamecraft-automation/src/pause.rs`):
 | On the menu | Sent |
 |---|---|
 | A profile's row | `hud.set {profile}` |
+| A language's row, the text size, the colours, reduced motion | `ui.setting {lang \| ui_scale \| palette \| reduce_motion}` |
 | A control's row, then a key or button pressed; or `key` given | `input.bind {action, binding: key, replace: true}` |
 | A slider of the volumes | `audio.player.set {bus, volume}` |
 

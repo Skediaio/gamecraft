@@ -279,6 +279,8 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
                 "to": walk.point(),
                 "corner": walk.corner(),
                 "corners": stretch.corners.len(),
+                "links": stretch.link_count(),
+                "crossing": walk.crossing().map(|c| c.corner),
                 "stretches": walk.stretches().len(),
                 "blocked": stretch.blocked,
             }),
@@ -292,6 +294,8 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
                 "goal": steer.goal,
                 "corner": steer.corner(),
                 "corners": steer.corners.len(),
+                "links": steer.link_count(),
+                "crossing": steer.crossing().map(|c| c.corner),
                 "blocked": steer.blocked,
             }),
         );
@@ -1124,6 +1128,7 @@ fn walk_json(walk: &Walk) -> Value {
         "ok": blocked.is_none(),
         "stretches": walk.stretches().len(),
         "corners": walk.corner_count(),
+        "links": walk.link_count(),
         "length_m": round_mm(walk.length_m()),
         "reason": blocked,
     })
