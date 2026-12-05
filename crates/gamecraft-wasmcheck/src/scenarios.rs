@@ -1960,6 +1960,138 @@ pub fn hurting_fall(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Swimming (`docs/design/water.md`, *Swimming*): a character whose `swim` block is on and one
+/// without it walk east into a 3 m deep pond for 20 s, hashed every second (the frogman
+/// floats, crosses at 1 m/s and climbs out; the walker is refused at the edge); then where
+/// each ended, and the path from shore to shore for anyone (round), for a swimmer (across, and
+/// how many metres of it are swum) and for the frogman itself.
+pub fn swim_across(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("swim", 31));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "water.add",
+        &json!({"name": "Pond", "level_m": 3, "outline": [[2, -20], [12, -20], [12, 20], [2, 20]]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Frogman",
+            "position": [-3, 0, 0],
+            "components": [{"type": "character", "swim": {"enabled": true}}],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Walker",
+            "position": [-3, 0, 3],
+            "components": [{"type": "character"}],
+        }),
+    )?;
+    // The way over the mesh: anyone goes round, a swimmer crosses.
+    run(&mut session, "nav.build", &json!({}))?;
+    let round = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-8, 0], "to": [18, 0]}),
+    )?;
+    let across = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-8, 0], "to": [18, 0], "agent": {"swim": true}}),
+    )?;
+    let mine = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [-8, 0], "to": [18, 0], "agent": "Frogman"}),
+    )?;
+    let way_of = |way: &Value| -> Option<(bool, f64, f64)> {
+        Some((
+            way.get("ok")?.as_bool()?,
+            way.get("length_m")?.as_f64()?,
+            way.get("swim_m")?.as_f64()?,
+        ))
+    };
+    let (round, across, mine) = (way_of(&round), way_of(&across), way_of(&mine));
+    let ways = json!([round, across, mine]);
+    let good = |way: Option<(bool, f64, f64)>| way.is_some_and(|w| w.0);
+    if !good(round)
+        || !good(across)
+        || !good(mine)
+        || round.is_some_and(|r| r.1 <= across.map_or(0.0, |a| a.1))
+        || across.is_none_or(|a| a.2 < 9.0)
+        || mine.is_none_or(|m| m.2 < 9.0)
+    {
+        return Err(format!(
+            "the ways over the pond are not as designed: {ways}"
+        ));
+    }
+    hashes.push(("ways".to_owned(), hash_text(&ways.to_string())));
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    for name in ["Frogman", "Walker"] {
+        run(
+            &mut play,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": -90}),
+        )?;
+    }
+    checkpoint(&play, hashes)?;
+    for _ in 0..20 {
+        run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        checkpoint(&play, hashes)?;
+    }
+    let state = run(&mut play, "sim.state", &json!({}))?;
+    let said = Value::Array(
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .ok_or("the state lists no characters")?
+            .iter()
+            .map(|c| {
+                json!([
+                    c.get("name"),
+                    c.get("position"),
+                    c.get("swimming"),
+                    c.get("water_depth_m")
+                ])
+            })
+            .collect::<Vec<_>>(),
+    );
+    // Each one's x and `swimming`.
+    let of = |who: usize| -> Result<(f64, Option<bool>), String> {
+        let c = said
+            .get(who)
+            .ok_or_else(|| format!("the state lists no character {who}"))?;
+        let x = c
+            .get(1)
+            .and_then(|p| p.get(0))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("no x in {c}"))?;
+        let swimming = match c.get(2) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(other) => return Err(format!("`swimming` is {other}")),
+        };
+        Ok((x, swimming))
+    };
+    let (frogman, walker) = (of(0)?, of(1)?);
+    if frogman.1 != Some(false) || frogman.0 <= 12.0 || walker.1.is_some() || walker.0 >= 2.0 {
+        return Err(format!(
+            "the frogman did not cross and the walker was not stopped: {said}"
+        ));
+    }
+    hashes.push(("ended".to_owned(), hash_text(&said.to_string())));
+    Ok(())
+}
+
 /// The arguments of the hard probe of the expressions: every transcendental function of the
 /// facade once, through `gamecraft_math::Portable` (a platform function that slips in is
 /// caught here, natively against Node).
