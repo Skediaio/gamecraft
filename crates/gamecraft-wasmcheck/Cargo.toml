@@ -20,6 +20,7 @@ gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
 gamecraft-engine = { workspace = true }
+gamecraft-project = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -222,6 +222,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "ai-teams",
         run: scenarios::ai_teams,
     },
+    Scenario {
+        name: "behaviour-graph",
+        run: scenarios::behaviour_graph,
+    },
 ];
 
 /// Plays one scenario.
