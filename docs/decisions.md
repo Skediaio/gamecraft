@@ -5793,7 +5793,11 @@ whole.
   line that runs the command, as it takes a frame for `view.screenshot`; one method
   (`LocomotionReport::to_json`) makes the JSON, so a picture and a frame cannot drift apart.
   The report is a snapshot of the frame before the line, not a pose per command: a window
-  draws for itself, and `graph.state` never makes it draw.
+  draws for itself, and `graph.state` never makes it draw. **A host in a window asks its frame
+  first** (2026-12-05), over pictures it may also have: the frame is what the person saw, and
+  a picture's renderer poses apart, so its answer could be of another frame; a frame that
+  knows nothing is not answered over by the pictures. The window's test proves it with
+  pictures that stayed behind while the window drew on.
 
 ### 2026-12-04: A behaviour's transitions are its graph: the engine's own, written to the bit, or a pack's the behaviour names
 

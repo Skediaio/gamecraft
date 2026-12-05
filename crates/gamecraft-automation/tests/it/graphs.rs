@@ -269,6 +269,37 @@ fn graph_state_is_answered_by_a_window_s_latest_frame() {
     assert!(e.contains("`entity`"), "{e}");
 }
 
+/// A host in a window answers `graph.state` from its frame, even where it has pictures too:
+/// the frame is what the person saw, and a picture's renderer poses apart. Without a window the
+/// pictures answer as before; a frame that knows nothing is not answered over by the pictures,
+/// so the answer is always of one frame or of none.
+#[test]
+fn graph_state_prefers_a_window_s_frame_over_the_pictures() {
+    let (_dir, mut h) = demo_with_limp("graphs-state-both", LIMP);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let keeper = |said: &str| Keeper {
+        given: Rc::new(RefCell::new(Vec::new())),
+        says: Some(json!(said)),
+    };
+    // Pictures alone: they answer, as before.
+    let mut h = h.with_pictures(Box::new(keeper("pictures")));
+    let out = ok(&mut h, "graph.state", json!({"entity": "Walker"}));
+    assert_eq!(out["said"], "pictures");
+    // A window from now on: its frame says, though the pictures could too.
+    let said: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(Some(json!("frame"))));
+    let mut h = h.with_frame(Box::new(WindowFrame(said.clone())));
+    let out = ok(&mut h, "graph.state", json!({"entity": "Walker"}));
+    assert_eq!(out["said"], "frame", "the window's frame is asked first");
+    assert!(out["entity"].as_u64().unwrap() > 0);
+    // The frame knows nothing: it says so, and the pictures do not stand in for it.
+    *said.borrow_mut() = None;
+    let e = err(&mut h, "graph.state", json!({"entity": "Walker"}));
+    assert!(
+        e.contains("the window's latest frame has not posed `Walker`"),
+        "{e}"
+    );
+}
+
 /// `graph.state {graph: "behaviour"}` says, without pictures, what the simulation runs a
 /// character's behaviour on: the engine's own graph while nothing else is handed over, the
 /// state it is in, what it was fed; while not playing there is no state; for what is not a

@@ -164,9 +164,12 @@ pub trait Frame {
 
     /// What the window's latest frame played for the locomotion of the character `entity`:
     /// the same JSON [`Pictures::locomotion_state`] answers, for `graph.state`
-    /// (`docs/design/state-machines.md`). `None` when the frame did not pose the entity by a
-    /// locomotion graph (not a character's model with locomotion clips, or no frame yet).
-    /// The default knows nothing.
+    /// (`docs/design/state-machines.md`), read from what the window's renderer posed in that
+    /// frame, kept with it: a picture and an answer of one control line tell of the same
+    /// frame. `None` when the frame did not pose the entity by a locomotion graph (not a
+    /// character's model with locomotion clips, or no frame yet). A host in a window asks
+    /// its frame and never pictures it may also have: the frame is what the person saw. The
+    /// default knows nothing.
     fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
         let _ = entity;
         None
@@ -813,6 +816,12 @@ impl Host {
     pub fn with_pictures(mut self, pictures: Box<dyn Pictures>) -> Host {
         self.pictures = Some(pictures);
         self
+    }
+
+    /// The same host, drawing pictures with `pictures` from now on ([`Host::with_pictures`]
+    /// as a change: a host made without a renderer that gets one).
+    pub fn set_pictures(&mut self, pictures: Box<dyn Pictures>) {
+        self.pictures = Some(pictures);
     }
 
     /// The same host, in a window whose latest frame `frame` gives for `view.screenshot`.

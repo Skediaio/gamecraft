@@ -86,8 +86,8 @@ found these gaps, now part of the milestones named:
   engine's own graph, a file beside the simulation's code written to the bit as the code always
   decided (888 hashes unchanged), or a pack's that the behaviour's `graph` names; `ai.set
   {graph}`, `ai.inspect` and `graph.state {graph: "behaviour"}` say what it runs
-  (`design/state-machines.md`, *A behaviour's graph*). Open: a window answering `graph.state`
-  from its own frames.
+  (`design/state-machines.md`, *A behaviour's graph*). A window answers `graph.state` from its
+  own latest frame (done 2026-12-05).
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,

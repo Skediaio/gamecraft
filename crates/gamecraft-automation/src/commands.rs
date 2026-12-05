@@ -114,10 +114,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "graph.state",
             "Graph State",
             "Says what the pictures play for the locomotion of a character at their last \
-             picture or frame, as the renderer has it: the state machine (the engine's own or \
-             the one the character's model names), the states still playing with their shares \
-             and clocks (the last is the one now), and the parameters it was fed. Needs \
-             pictures (the command line's renderer) or a window's own frames. With `graph: \"behaviour\"` it says, from \
+             picture, or what a window's latest frame played, as the renderer has it: the state \
+             machine (the engine's own or the one the character's model names), the states still \
+             playing with their shares and clocks (the last is the one now), and the parameters \
+             it was fed. Needs pictures (the command line's renderer) or a window's own frames, \
+             which answer first where a host has both. With `graph: \"behaviour\"` it says, from \
              the simulation and without pictures, what the character's behaviour decides with: \
              the machine (the engine's own or the one the behaviour names), the state it is in \
              (its `clip` is what it does), what the last step was fed and what it found odd; \
@@ -1563,8 +1564,9 @@ impl Host {
 
     /// `graph.state`: what the pictures played for a character's locomotion
     /// ([`Pictures::locomotion_state`]), or what a window's latest frame played
-    /// ([`Frame::locomotion_state`]); with `graph: "behaviour"` what the simulation
-    /// runs the character's behaviour on, without pictures ([`Self::behaviour_graph_state`]).
+    /// ([`Frame::locomotion_state`]), which says first where a host is in a window; with
+    /// `graph: "behaviour"` what the simulation runs the character's behaviour on, without
+    /// pictures ([`Self::behaviour_graph_state`]).
     fn graph_state(&mut self, p: &Fields) -> Result<Value, String> {
         let world = self.session.current_world();
         let Some(value) = p.get("entity") else {
@@ -1581,14 +1583,16 @@ impl Host {
         if matches!(p.get("graph"), Some(Value::String(g)) if g == "behaviour") {
             return self.behaviour_graph_state(entity);
         }
-        // A picture's renderer says, or a window's own frames ([`Frame::locomotion_state`]).
-        let (said, by, have) = match (self.pictures.as_mut(), self.frame.as_mut()) {
-            (Some(pictures), _) => (pictures.locomotion_state(entity), "the pictures", "have"),
-            (None, Some(frame)) => (
+        // A window's own frames say first ([`Frame::locomotion_state`]): they are what the
+        // person saw, and a picture's renderer poses apart. The pictures
+        // ([`Pictures::locomotion_state`]) answer where no window is.
+        let (said, by, have) = match (self.frame.as_mut(), self.pictures.as_mut()) {
+            (Some(frame), _) => (
                 frame.locomotion_state(entity),
                 "the window's latest frame",
                 "has",
             ),
+            (None, Some(pictures)) => (pictures.locomotion_state(entity), "the pictures", "have"),
             (None, None) => {
                 return Err(
                     "this host has no pictures, so nothing poses a character: the command \
