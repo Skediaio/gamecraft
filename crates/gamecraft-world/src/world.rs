@@ -898,7 +898,7 @@ impl World {
     /// The entities whose joint names one of `gone`, in id order: the entities a removal (of
     /// an entity or of its body) can leave with a joint to nothing, checked as by
     /// [`World::validate_change`].
-    fn jointed_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+    pub fn jointed_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
         self.entities
             .values()
             .filter(|e| {

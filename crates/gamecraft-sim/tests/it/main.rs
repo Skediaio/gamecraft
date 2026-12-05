@@ -29,6 +29,7 @@ mod game_master;
 mod hit_zones;
 mod hostile;
 mod index;
+mod joints;
 mod links;
 mod lower;
 mod models;

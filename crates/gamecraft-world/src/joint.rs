@@ -21,10 +21,6 @@ use crate::limits::{
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-fn is_zero(v: &f64) -> bool {
-    *v == 0.0
-}
-
 /// A vector of three numbers as an error shows it: `[x, y, z]`.
 fn vec3(v: [f64; 3]) -> String {
     format!("[{}, {}, {}]", v[0], v[1], v[2])
