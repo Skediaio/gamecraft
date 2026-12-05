@@ -280,6 +280,7 @@ mod transfer;
 pub mod treat;
 pub mod vault;
 pub mod vegetation;
+pub mod vehicle_dynamics;
 pub mod walk;
 pub mod water;
 pub mod weapon;
@@ -307,9 +308,9 @@ pub use lower::{DownBy, WeaponDown};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link, Material, Pose,
-    Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec,
-    WheelState, meet, on_layers,
+    AntiRollSpec, Drive, Dynamic, Frames, Groups, Impulse, JointSpec, JointState, Kind, Link,
+    Material, Pose, Probe, Shape, Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity,
+    WheelSpec, WheelState, meet, on_layers,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
@@ -8085,6 +8086,25 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 friction_slip: wheel.friction_slip,
                 drive: wheel.drive,
                 steer: wheel.steer,
+                spring_n_per_m: wheel.spring_n_per_m,
+                bump_n_s_per_m: wheel.bump_n_s_per_m,
+                rebound_n_s_per_m: wheel.rebound_n_s_per_m,
+                travel_m: wheel.travel_m,
+                bump_stop_m: wheel.bump_stop_m,
+                wheel_mass_kg: wheel.wheel_mass_kg,
+                tyre_pressure_kpa: wheel.tyre_pressure_kpa,
+                tyre_width_m: wheel.tyre_width_m,
+                tyre_sidewall_m: wheel.tyre_sidewall_m,
+                tyre_damping_n_s_per_m: wheel.tyre_damping_n_s_per_m,
+            })
+            .collect(),
+        substeps: vehicle.wheel_substeps,
+        anti_roll: vehicle
+            .anti_roll
+            .iter()
+            .map(|bar| AntiRollSpec {
+                wheels: bar.wheels,
+                n_per_m: bar.n_per_m,
             })
             .collect(),
         max_steer: deg_to_rad(vehicle.max_steer_deg),

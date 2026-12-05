@@ -694,6 +694,40 @@ pub struct WheelSpec {
     pub drive: bool,
     /// Whether it steers.
     pub steer: bool,
+    /// Its spring in newtons per metre, when the document gives it; else `stiffness` for
+    /// each kilogram of the body ([`crate::vehicle_dynamics`]).
+    pub spring_n_per_m: Option<f64>,
+    /// Its damper's rate in bump in newtons per metre per second, when given; else `damping`
+    /// for each kilogram of the body.
+    pub bump_n_s_per_m: Option<f64>,
+    /// Its damper's rate in rebound, the same way.
+    pub rebound_n_s_per_m: Option<f64>,
+    /// How far the spring travels from its rest to fully compressed, metres, when given;
+    /// else the rest length.
+    pub travel_m: Option<f64>,
+    /// Over how many metres before full compression the bump stop stiffens the spring.
+    pub bump_stop_m: Option<f64>,
+    /// The mass of the wheel with its tyre, kilograms; any of the tyre fields gives the
+    /// wheel a tyre.
+    pub wheel_mass_kg: Option<f64>,
+    /// The tyre's inflation pressure, kilopascals.
+    pub tyre_pressure_kpa: Option<f64>,
+    /// The tyre's section width, metres.
+    pub tyre_width_m: Option<f64>,
+    /// The tyre's sidewall height, metres.
+    pub tyre_sidewall_m: Option<f64>,
+    /// The tyre's own damping, newtons per metre per second.
+    pub tyre_damping_n_s_per_m: Option<f64>,
+}
+
+/// An anti-roll bar of a vehicle as the simulation hands it over: a spring between the
+/// travel of two wheels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AntiRollSpec {
+    /// The two wheels it joins, by their place in the vehicle's wheels.
+    pub wheels: [usize; 2],
+    /// How hard it resists a difference in travel, newtons per metre.
+    pub n_per_m: f64,
 }
 
 /// A vehicle as the simulation hands it over: the document's component, degrees become
@@ -702,6 +736,10 @@ pub struct WheelSpec {
 pub struct VehicleSpec {
     /// Its wheels, in the order the document lists them.
     pub wheels: Vec<WheelSpec>,
+    /// How many steps of the wheels run in each tick.
+    pub substeps: u32,
+    /// Its anti-roll bars.
+    pub anti_roll: Vec<AntiRollSpec>,
     /// How far a steering wheel turns at full lock, radians, within a quarter turn.
     pub max_steer: f64,
     /// The most the engine pushes with at full throttle, newtons, over the driven wheels.
