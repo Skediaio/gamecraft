@@ -2,6 +2,7 @@
   "gamecraft_controls": 1,
   "actions": [],
   "bindings": {
+    "aim": [],
     "crouch": [
       {
         "input": "KeyC",
@@ -12,11 +13,27 @@
         "trigger": "toggle"
       }
     ],
+    "fire": [],
+    "flashlight": [],
+    "focus": [],
+    "free_look": [],
     "jump": [],
-    "vault": [],
+    "pace_adjust": [],
     "prone": [],
-    "stance_cycle": [],
+    "raise_held": [],
     "stance_adjust": [],
-    "pace_adjust": []
+    "stance_cycle": [],
+    "toggle_view": [],
+    "vault": [],
+    "weapon_previous": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "weapon_switch": []
   }
 }
