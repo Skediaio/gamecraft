@@ -18,6 +18,7 @@ mod rig_check;
 mod skin;
 mod sockets;
 mod sound_events;
+mod sound_settings;
 mod sounds;
 mod terrain;
 mod textures;
