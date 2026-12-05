@@ -173,24 +173,33 @@ const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
     crate::clock_cmds::SPECS,
     crate::view_cmds::SPECS,
+    crate::camera_cmds::SPECS,
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,
+    crate::debug_cmds::SPECS,
     crate::parts_cmds::SPECS,
     crate::inspect_cmds::SPECS,
     crate::find_cmds::SPECS,
     crate::geometry_cmds::SPECS,
+    crate::physics_cmds::SPECS,
     crate::aim_cmds::SPECS,
     crate::catalog_cmds::SPECS,
     crate::scatter_cmds::SPECS,
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::audio_cmds::SPECS,
+    crate::music_cmds::SPECS,
+    crate::ambience_cmds::SPECS,
     crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
     crate::save_cmds::SPECS,
+    crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
+    crate::ai_cmds::SPECS,
+    crate::team_cmds::SPECS,
     crate::terrain_cmds::SPECS,
     crate::road_cmds::SPECS,
     crate::water_cmds::SPECS,
@@ -198,12 +207,15 @@ const MODULES: &[&[Registration]] = &[
     crate::terrain_bake_cmds::SPECS,
     crate::nav_cmds::SPECS,
     crate::body_cmds::SPECS,
+    crate::joint_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::expr_cmds::SPECS,
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
     crate::ui_cmds::SPECS,
+    crate::menu_cmds::SPECS,
+    crate::graph_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -338,9 +350,22 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    /// The menus of the open project, the engine's own under the packs': a host's, outside
+    /// the world, the hash and the journal (`menu`).
+    pub(crate) menus: gamecraft_project::menu::Catalog,
+    /// The state machines the packs give, beside the engine's own locomotion and behaviour
+    /// graphs: a host's, outside the world, the hash and the journal (`graph_cmds`).
+    pub(crate) graphs: crate::graph_cmds::Setup,
+    pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
+    /// What music plays and the fades of the buses under way: the session's, outside the
+    /// world, the hash and the journal (`mixer`), because a listener's ears are not the world.
+    pub(crate) mixer: RefCell<crate::mixer::Mixer>,
     /// The open screen of the window (the inventory screen) and its layout: the window's,
     /// outside the world, the hash and the journal (`ui_cmds`).
     pub(crate) ui: crate::ui_cmds::Screen,
+    /// The language files, the language in use and the player's settings: the player's own,
+    /// outside the world, the hash and the journal (`locale_cmds`).
+    pub(crate) locale: crate::locale_cmds::Locale,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -388,7 +413,12 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            menus: gamecraft_project::menu::Catalog::engine(),
+            graphs: crate::graph_cmds::Setup::default(),
+            debug: RefCell::default(),
+            mixer: RefCell::default(),
             ui: crate::ui_cmds::Screen::default(),
+            locale: crate::locale_cmds::Locale::default(),
         }
     }
 
@@ -458,9 +488,11 @@ impl Session {
     }
 
     /// Plans again the routes of characters that walk the navigation mesh, after the running
-    /// world changed or the simulation started (`walk::sync_walks`).
+    /// world changed or the simulation started (`walk::sync_walks`), and puts every behaviour
+    /// on the graph it names (`graph_cmds::sync_behaviour_graphs`).
     fn sync_walks(&mut self) {
         walk::sync_walks(self);
+        crate::graph_cmds::sync_behaviour_graphs(self);
     }
 
     /// Runs `f` with the spatial index of the current world: the simulation's while playing,
@@ -906,6 +938,97 @@ impl Session {
         }
     }
 
+    /// Active session annotations, in id order.
+    pub fn debug_shapes(&self) -> Arc<[gamecraft_world::debug_draw::Shape]> {
+        self.debug.borrow().snapshot()
+    }
+
+    /// What music plays: the track, how far and the crossfade (`music.state`), for a window
+    /// that streams the files. Nothing of it is in the world or in any state hash.
+    pub fn music(&self) -> Value {
+        self.mixer.borrow().music_json()
+    }
+
+    /// The ambience layers of the pack the host opened (`sounds.ambience`): what
+    /// `audio.ambience.state` reports from now on. Handed over as the pack's samples are to
+    /// a window's bank; the pack's, not the world's: in no state hash and in no journal. A
+    /// layer that stays by name keeps its crossfade.
+    pub fn set_ambience(&mut self, layers: Vec<gamecraft_project::AmbienceLayer>) {
+        self.mixer.get_mut().set_ambience(layers);
+    }
+
+    /// `audio.ambience.state` for the listener at `at`, in the environment `environment`
+    /// when the host knows it (a window asks every frame and keeps the zones on a grid: it
+    /// must not walk them again); else the environment at `at` is looked up in the world,
+    /// which walks its zones once per ask, and is the one outside every zone when `at` is
+    /// `None`. A crossfade that starts here is remembered (the listener's ears', never the
+    /// world's).
+    pub fn ambience(&self, at: Option<[f64; 3]>, environment: Option<&str>) -> Value {
+        self.mixer
+            .borrow_mut()
+            .ambience_json(self.current_world(), at, environment)
+    }
+
+    /// Advances timed annotations and the mixer's music and fades on the window's edit
+    /// clock. While playing, only simulation ticks advance the clock.
+    pub fn advance_debug_wall_time(&mut self, seconds: f64) {
+        if self.live.is_none() {
+            self.debug.get_mut().advance(seconds);
+            self.mixer.get_mut().advance_wall(seconds);
+        }
+    }
+
+    /// The mixer, to change (the music and the fades).
+    pub(crate) fn mixer_mut(&mut self) -> &mut crate::mixer::Mixer {
+        self.mixer.get_mut()
+    }
+
+    /// The bus `bus` moves from `from_db` to `to_db` over `fade_s` in what sounds
+    /// (`audio.bus.set`).
+    pub(crate) fn fade_bus(&self, bus: &str, from_db: f64, to_db: f64, fade_s: f64) {
+        self.mixer
+            .borrow_mut()
+            .fade_bus(bus, from_db, to_db, fade_s);
+    }
+
+    /// `music.state`'s answer.
+    pub(crate) fn music_json(&self) -> Value {
+        self.mixer.borrow().music_json()
+    }
+
+    /// `audio.bus.list`'s answer: every bus as the document has it and as it sounds now, for
+    /// a window that mixes by it. Nothing of the fades is in the world or in any state hash.
+    pub fn buses(&self) -> Value {
+        self.mixer.borrow().buses_json(self.current_world())
+    }
+
+    /// The player's own volume of `bus`, 0 to 1 (a menu's sliders; `audio.player.set`).
+    pub fn player_volume(&self, bus: &str) -> f64 {
+        self.mixer.borrow().player(bus)
+    }
+
+    /// How many times a player's volume was set: a window keeps the player's settings when
+    /// it moves.
+    pub fn player_volume_revision(&self) -> u64 {
+        self.mixer.borrow().player_revision()
+    }
+
+    /// The sliders of the engine's menus: `(bus, label, volume)`, the player's own; the label
+    /// is the key's word in the language in use (`menu.volume.master`: Master, Hoofdvolume).
+    pub fn menu_mixer(&self) -> Vec<(&'static str, String, f64)> {
+        self.mixer
+            .borrow()
+            .mixer_rows()
+            .into_iter()
+            .map(|(bus, key, volume)| (bus, self.locale_text(key, &[]).0, volume))
+            .collect()
+    }
+
+    /// The fade of the bus under way, as `audio.bus.set` shows it.
+    pub(crate) fn bus_fade_json(&self, bus: &str) -> Value {
+        self.mixer.borrow().bus_fade_json(bus)
+    }
+
     /// The play log.
     /// The marks the rounds of the running simulation left (holes and dust; a picture's,
     /// `crate::marks`): empty when nothing plays.
@@ -1198,6 +1321,8 @@ impl Session {
         let ground_changed = !self.document.same_ground(&world);
         self.live = None;
         self.play = PlayLog::default();
+        // Another world: nothing of the one before plays.
+        self.mixer.get_mut().reset();
         self.document = world;
         if self.in_transaction {
             self.cleared_in_transaction = true;
@@ -1227,6 +1352,8 @@ impl Session {
         let live = self.live.clone();
         let heights = self.heights.clone();
         let play = self.play.clone();
+        let debug = self.debug.get_mut().clone();
+        let mixer = self.mixer.borrow().clone();
         let mark = self.journal_mark();
         self.journal_stash = None;
         let (revision, view_revision) = (self.revision, self.view_revision);
@@ -1253,6 +1380,12 @@ impl Session {
                 self.live = live;
                 self.heights = heights;
                 self.play = play;
+                *self.debug.get_mut() = debug;
+                *self.mixer.get_mut() = mixer;
+                // A `sim.start` or `sim.load` inside the run put the journal there was
+                // aside: back in its place. Then the journal as it was at the start, whether
+                // it was put aside or went on: entries recorded before the start or the load
+                // are gone with the run that rolled them back.
                 if let Some(old) = stash {
                     self.journal = old;
                 }

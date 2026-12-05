@@ -14,6 +14,9 @@
     clippy::disallowed_methods
 )]
 
+mod common;
+
+use common::glb::box_mesh;
 use gamecraft_project::model::split_glb;
 use gamecraft_project::textures::pack_glb;
 use gamecraft_render::rig::BodyMotion;
@@ -122,6 +125,7 @@ fn slot(held: &str) -> WeaponSlot {
         model: Some(WEAPON.into()),
         held_socket: Some(held.into()),
         stowed_socket: Some("back".into()),
+        attachments: Vec::new(),
         switch_s: WeaponSlot::DEFAULT_SWITCH_S,
     }
 }
@@ -209,9 +213,11 @@ fn check_hold(r: &WorldRenderer, id: EntityId, pitch_deg: f32, aimed: bool) {
     println!("bore {:?} report {:?}", bore, held.report);
     assert!(held.report.supported);
     assert!(held.report.right_miss_m < 0.003, "{:?}", held.report);
-    // The support palm is on the handguard; prone it may fall a little short, and says so.
+    // The support palm is on the handguard; prone it may fall a little short, and says so:
+    // 3.7 cm aiming 5 degrees up since the prone stance lies on the ground as high as its
+    // chest is thick (the stance lay in the ground when it was 3 cm).
     assert!(
-        held.report.left_reached || held.report.left_miss_m < 0.03,
+        held.report.left_reached || held.report.left_miss_m < 0.04,
         "{:?}",
         held.report
     );
@@ -355,139 +361,6 @@ fn what_is_not_in_the_right_hand_is_not_held() {
 }
 
 // ------------------------------------------------------------------------- gear
-
-const U16: u32 = 5123;
-const F32: u32 = 5126;
-
-/// Appends an accessor of `f32` values to a GLB's JSON and binary chunk (a new buffer view at
-/// the end of the chunk), and gives its index.
-fn accessor(doc: &mut Value, bin: &mut Vec<u8>, kind: &str, count: usize, values: &[f32]) -> usize {
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-    let view = doc["bufferViews"].as_array().map_or(0, |v| v.len());
-    doc["bufferViews"].as_array_mut().unwrap().push(json!({
-        "buffer": 0, "byteOffset": bin.len(), "byteLength": values.len() * 4
-    }));
-    bin.extend(values.iter().flat_map(|v| v.to_le_bytes()));
-    let at = doc["accessors"].as_array().map_or(0, |a| a.len());
-    let mut a = json!({"bufferView": view, "componentType": F32, "count": count, "type": kind});
-    if kind == "VEC3" {
-        let mut lo = [f32::MAX; 3];
-        let mut hi = [f32::MIN; 3];
-        for v in values.chunks(3).take(count) {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v[k]);
-                hi[k] = hi[k].max(v[k]);
-            }
-        }
-        a["min"] = json!(lo);
-        a["max"] = json!(hi);
-    }
-    doc["accessors"].as_array_mut().unwrap().push(a);
-    at
-}
-
-/// Appends an accessor of unsigned shorts to a GLB's JSON and binary chunk, and gives its index.
-fn accessor_u16(
-    doc: &mut Value,
-    bin: &mut Vec<u8>,
-    kind: &str,
-    count: usize,
-    values: &[u16],
-) -> usize {
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-    let view = doc["bufferViews"].as_array().map_or(0, |v| v.len());
-    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    doc["bufferViews"].as_array_mut().unwrap().push(json!({
-        "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len()
-    }));
-    bin.extend(bytes);
-    let at = doc["accessors"].as_array().map_or(0, |a| a.len());
-    doc["accessors"].as_array_mut().unwrap().push(json!({
-        "bufferView": view, "componentType": U16, "count": count, "type": kind
-    }));
-    at
-}
-
-/// A box from `lo` to `hi` (24 corners, 12 triangles), every vertex bound to `joint` alone
-/// when given (`joint` is a palette row), rigid otherwise; `origin` is taken off the
-/// positions (a rigid item's origin is its socket's point). Appends a mesh named `name` to
-/// the document and gives the mesh's index.
-fn box_mesh(
-    doc: &mut Value,
-    bin: &mut Vec<u8>,
-    name: &str,
-    (lo, hi, origin): ([f32; 3], [f32; 3], [f32; 3]),
-    (joint, color): (Option<u16>, [f32; 3]),
-) -> usize {
-    let corners = |lo: [f32; 3], hi: [f32; 3]| -> Vec<[f32; 3]> {
-        let mut v = Vec::new();
-        for z in [lo[2], hi[2]] {
-            for y in [lo[1], hi[1]] {
-                for x in [lo[0], hi[0]] {
-                    v.push([x - origin[0], y - origin[1], z - origin[2]]);
-                }
-            }
-        }
-        v
-    };
-    let c = corners(lo, hi);
-    // Per face its four corners, wound counter-clockwise from outside.
-    let faces: [([usize; 4], [f32; 3]); 6] = [
-        ([0, 1, 3, 2], [0.0, 0.0, -1.0]),
-        ([4, 6, 7, 5], [0.0, 0.0, 1.0]),
-        ([0, 4, 5, 1], [-1.0, 0.0, 0.0]),
-        ([2, 3, 7, 6], [1.0, 0.0, 0.0]),
-        ([0, 2, 6, 4], [0.0, -1.0, 0.0]),
-        ([1, 5, 7, 3], [0.0, 1.0, 0.0]),
-    ];
-    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::<u16>::new());
-    for (quad, n) in faces {
-        let base = u16::try_from(positions.len() / 3).unwrap();
-        for &k in &quad {
-            positions.extend_from_slice(&c[k]);
-            normals.extend_from_slice(&n);
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    let count = positions.len() / 3;
-    let position = accessor(doc, bin, "VEC3", count, &positions);
-    let normal = accessor(doc, bin, "VEC3", count, &normals);
-    let index = accessor_u16(doc, bin, "SCALAR", indices.len(), &indices);
-    let mut attributes = json!({"POSITION": position, "NORMAL": normal});
-    if let Some(j) = joint {
-        // JOINTS_0 as unsigned shorts, WEIGHTS_0 as floats, as the format asks.
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
-        }
-        let view = doc["bufferViews"].as_array().map_or(0, |v| v.len());
-        let shorts: Vec<u16> = (0..count).flat_map(|_| [j, 0, 0, 0]).collect();
-        let bytes: Vec<u8> = shorts.iter().flat_map(|v| v.to_le_bytes()).collect();
-        doc["bufferViews"].as_array_mut().unwrap().push(json!({
-            "buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len()
-        }));
-        bin.extend(bytes);
-        let at = doc["accessors"].as_array().map_or(0, |a| a.len());
-        doc["accessors"].as_array_mut().unwrap().push(json!({
-            "bufferView": view, "componentType": U16, "count": count, "type": "VEC4"
-        }));
-        attributes["JOINTS_0"] = json!(at);
-        let weights: Vec<f32> = (0..count).flat_map(|_| [1.0, 0.0, 0.0, 0.0]).collect();
-        attributes["WEIGHTS_0"] = json!(accessor(doc, bin, "VEC4", count, &weights));
-    }
-    let material = doc["materials"].as_array().map_or(0, |m| m.len());
-    doc["materials"].as_array_mut().unwrap().push(json!({
-        "name": name, "pbrMetallicRoughness": {"baseColorFactor": [color[0], color[1], color[2], 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.8}
-    }));
-    let at = doc["meshes"].as_array().map_or(0, |m| m.len());
-    doc["meshes"].as_array_mut().unwrap().push(json!({
-        "name": name, "primitives": [{"attributes": attributes, "indices": index, "material": material}]
-    }));
-    at
-}
 
 /// A garment skinned on the mannequin's skeleton: the body's joints, skin and sockets, with
 /// one olive box of its own over the chest, bound to `spine_03` alone (the body's region
@@ -763,6 +636,196 @@ fn gear_that_does_not_fit_the_rig_is_named() {
         problems.iter().any(|p| p.contains("`twin` is not worn")),
         "{problems:?}"
     );
+}
+
+/// A second weapon, a launcher: a rigid tube on its bore from the stock's end (35 cm behind
+/// the origin) to 80 cm ahead of it, its grip under the origin and its sight point 12 cm over
+/// it, a handguard socket 20 cm ahead: other places than the example weapon's, so it is held
+/// in another pose.
+fn tube() -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut doc = json!({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [], "meshes": [], "materials": [], "bufferViews": [], "accessors": []});
+    let mesh = box_mesh(
+        &mut doc,
+        &mut bin,
+        "tube",
+        ([-0.025, -0.025, -0.8], [0.025, 0.025, 0.35], [0.0; 3]),
+        (None, [0.2, 0.2, 0.2]),
+    );
+    doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3, 4]);
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    nodes.push(json!({"name": "tube", "mesh": mesh}));
+    for (name, at) in [
+        ("socket_grip_r", [0.0, -0.02, 0.12]),
+        ("socket_handguard", [0.0, -0.02, -0.2]),
+        ("socket_sight", [0.0, 0.12, 0.25]),
+        ("socket_muzzle", [0.0, 0.0, -0.8]),
+    ] {
+        nodes.push(json!({"name": name, "translation": at}));
+    }
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+const TUBE: &str = "gear/tube.glb";
+
+/// A soldier at the origin facing -Z with a weapon in each of two slots, both held at the
+/// right hand and stowed on the back: `slots` says which weapon each holds; the slot
+/// `active` is in its hands.
+fn gunner(slots: [&str; 2], active: usize) -> (World, gamecraft_world::HeightField, EntityId) {
+    let (mut world, hf) = flat();
+    world.set_model_sockets(sockets_of(&[
+        (BODY, &read("examples/characters/mannequin.glb")),
+        (WEAPON, &read("examples/models/example-weapon.glb")),
+        (TUBE, &tube()),
+    ]));
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Gunner".into(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of(BODY)),
+                Component::Weapons(Weapons {
+                    slots: slots
+                        .iter()
+                        .map(|model| WeaponSlot {
+                            name: (*model).to_owned(),
+                            launcher: Launcher::default(),
+                            model: Some((*model).to_owned()),
+                            held_socket: Some("hand_r".into()),
+                            stowed_socket: Some("back".into()),
+                            attachments: Vec::new(),
+                            switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+                        })
+                        .collect(),
+                    active,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf, id)
+}
+
+/// Writes a still under `out/slots-evidence/`.
+fn evidence(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || repo().join("out/slots-evidence"),
+        |d| PathBuf::from(d).join("slots-evidence"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// The frame the weapon of the soldier of `world` was drawn at, standing, aiming level,
+/// after the clips faded in, with `hands` saying its slots; the still goes to `still` when
+/// given. A renderer of its own each time, so the clips start from the same frame for every
+/// pose compared.
+fn weapon_frame(
+    adapter: &Adapter,
+    world: &World,
+    hf: &gamecraft_world::HeightField,
+    id: EntityId,
+    hands: gamecraft_render::held::Hands,
+    camera: Camera,
+    still: Option<&str>,
+) -> Mat4 {
+    let mut r = adapter.renderer();
+    r.provide_asset(TUBE, tube());
+    let problems = r.sync(world, Some(hf));
+    // The body's own notes (the prone clips it lacks) are not this test's.
+    assert!(problems.iter().all(|p| !p.contains(TUBE)), "{problems:?}");
+    r.set_bodies(BTreeMap::from([(id, body(1.0, true, 0.0))]));
+    r.set_hands(BTreeMap::from([(id, hands)]));
+    let (picture, _) = settle(&mut r, camera, 0.0);
+    if let Some(name) = still {
+        evidence(name, &picture);
+    }
+    r.hold_of(id).expect("the soldier holds a weapon").weapon
+}
+
+/// How far two frames are apart: the largest difference of their columns.
+fn frames_apart(a: Mat4, b: Mat4) -> f32 {
+    a.to_cols_array()
+        .iter()
+        .zip(b.to_cols_array())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The pose follows the switch between two slots: over a switch from the rifle (the example
+/// weapon) to the launcher the drawn weapon is the rifle's, lowered as far as the switch
+/// lowers it, until the half, and the launcher's after it: each on the frame the same weapon
+/// has alone in the hands, lowered as far. The two are held in different poses.
+#[test]
+fn the_weapon_pose_follows_the_switch() {
+    use gamecraft_render::held::{Hands, Switch};
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let (both, hf, id) = gunner([WEAPON, TUBE], 1);
+    let camera = views(0.95, 0.0, 3.0)[0].1;
+    let alone = |slot: usize, progress: f64, still: Option<&str>| {
+        // The weapon alone in the hands, lowered as far as the switch lowers it.
+        let (world, hf, id) = gunner([WEAPON, TUBE], slot);
+        weapon_frame(
+            &adapter,
+            &world,
+            &hf,
+            id,
+            Hands {
+                active: slot,
+                switching: Some(Switch {
+                    from: slot,
+                    to: slot,
+                    progress,
+                }),
+            },
+            camera,
+            still,
+        )
+    };
+    let rifle = alone(0, 0.0, Some("third-person-pose-rifle.png"));
+    let launcher = alone(1, 0.0, Some("third-person-pose-launcher.png"));
+    let apart = frames_apart(rifle, launcher);
+    println!("the two weapons are held {apart} apart");
+    assert!(apart > 0.01, "the two weapons are held alike");
+    for (progress, held, still) in [
+        (0.25, 0, "third-person-pose-quarter.png"),
+        (0.75, 1, "third-person-pose-three-quarters.png"),
+    ] {
+        let mine = weapon_frame(
+            &adapter,
+            &both,
+            &hf,
+            id,
+            Hands {
+                active: 1,
+                switching: Some(Switch {
+                    from: 0,
+                    to: 1,
+                    progress,
+                }),
+            },
+            camera,
+            Some(still),
+        );
+        let theirs = alone(held, progress, None);
+        let apart = frames_apart(mine, theirs);
+        println!("at {progress}: slot {held}'s pose, {apart} apart");
+        assert!(
+            apart < 1e-4,
+            "at {progress}: the pose is not slot {held}'s: {mine:?} against {theirs:?}"
+        );
+        let other = if held == 0 { launcher } else { rifle };
+        let apart_other = frames_apart(mine, other);
+        assert!(
+            apart_other > 0.01,
+            "at {progress}: the pose is the other weapon's"
+        );
+    }
 }
 
 /// The picture never feeds the simulation: a run of a holding, aiming character ends on the

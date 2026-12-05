@@ -886,3 +886,28 @@ fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_a
     ok(&mut h, "view.render", json!({}));
     assert!(seen.borrow().last().unwrap().request.marks.is_empty());
 }
+
+#[test]
+fn configured_picture_cameras_override_the_world_without_editing_it() {
+    let (mut h, seen) = host_with_pictures(host());
+    let saved = json!({"mode": "fixed", "position": [1, 8, 3], "look_at": [0, 0, 0]});
+    let other = json!({"mode": "top_down", "target": "scout", "projection": "orthographic"});
+    let configured = ok(&mut h, "camera.set", saved)["camera"].clone();
+    ok(&mut h, "view.render", json!({}));
+    let default = seen.borrow().last().unwrap().request.camera.clone();
+    ok(&mut h, "view.render", json!({"camera": other}));
+    let override_camera = seen.borrow().last().unwrap().request.camera.clone();
+    assert_ne!(default, override_camera);
+    assert_eq!(override_camera.followed(), Some((EntityId(3), false)));
+    assert_eq!(ok(&mut h, "camera.get", json!({}))["camera"], configured);
+    assert!(
+        err(
+            &mut h,
+            "view.render",
+            json!({"camera": {
+                "mode": "fixed", "projection": "orthographic", "height_m": 0
+            }})
+        )
+        .contains("height_m")
+    );
+}

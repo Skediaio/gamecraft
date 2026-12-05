@@ -3,10 +3,11 @@
 use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
+use crate::treatment::Treatment;
 use crate::{
-    AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
-    HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape,
-    ShapeCollider, Water, Weapons, WorldError, Zone,
+    AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Health,
+    HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink, Plant, Plates,
+    Road, Scale, Shape, ShapeCollider, Team, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -339,6 +340,14 @@ impl Entity {
         })
     }
 
+    /// The entity's `treatment` component: what treating with this item does.
+    pub fn treatment(&self) -> Option<&Treatment> {
+        self.components.iter().find_map(|c| match c {
+            Component::Treatment(t) => Some(t),
+            _ => None,
+        })
+    }
+
     /// The `container` component, if any.
     pub fn container(&self) -> Option<&Container> {
         self.components.iter().find_map(|c| match c {
@@ -359,6 +368,15 @@ impl Entity {
     pub fn audio_zone(&self) -> Option<&AudioZone> {
         self.components.iter().find_map(|c| match c {
             Component::AudioZone(z) => Some(z),
+            _ => None,
+        })
+    }
+
+    /// The `collision` component, if any: the layer of the entity's colliders and what they
+    /// collide with ([`crate::layers`]).
+    pub fn collision(&self) -> Option<&Collision> {
+        self.components.iter().find_map(|c| match c {
+            Component::Collision(c) => Some(c),
             _ => None,
         })
     }
@@ -514,6 +532,38 @@ impl Entity {
         })
     }
 
+    /// The `nav_link` component, if any: a ladder or a vault of the navigation mesh.
+    pub fn nav_link(&self) -> Option<&NavLink> {
+        self.components.iter().find_map(|c| match c {
+            Component::NavLink(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The `nav_link` component, if any, to change.
+    pub fn nav_link_mut(&mut self) -> Option<&mut NavLink> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::NavLink(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The `team` component, if any: the squad this entity is.
+    pub fn team(&self) -> Option<&Team> {
+        self.components.iter().find_map(|c| match c {
+            Component::Team(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The `team` component, if any, to change.
+    pub fn team_mut(&mut self) -> Option<&mut Team> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Team(t) => Some(t),
+            _ => None,
+        })
+    }
+
     /// The `material` component, if any: what the entity's surfaces are made of where a
     /// projectile meets them.
     pub fn made_of(&self) -> Option<&MadeOf> {
@@ -544,6 +594,23 @@ impl Entity {
     pub fn body_mut(&mut self) -> Option<&mut Body> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Body(b) => Some(b),
+            _ => None,
+        })
+    }
+
+    /// The joint component, if any: what holds the entity's body to another, or to the world,
+    /// while playing.
+    pub fn joint(&self) -> Option<&Joint> {
+        self.components.iter().find_map(|c| match c {
+            Component::Joint(j) => Some(j),
+            _ => None,
+        })
+    }
+
+    /// The joint component, if any, to change.
+    pub fn joint_mut(&mut self) -> Option<&mut Joint> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Joint(j) => Some(j),
             _ => None,
         })
     }
@@ -713,6 +780,25 @@ impl Entity {
         }
         if let Some(body) = self.body() {
             self.check_body(ctx, body)?;
+        }
+        // A joint holds a rigid body: without one there is nothing to join.
+        if let Some(joint) = self.joint() {
+            if self.body().is_none() {
+                return Err(ctx.invalid(
+                    "components.joint",
+                    "set",
+                    "a joint holds the entity's rigid body to another or to the world; add a \
+                     `body` component first or remove the `joint`",
+                ));
+            }
+            if joint.other == Some(self.id) {
+                return Err(ctx.invalid(
+                    "joint.other",
+                    self.id,
+                    "an entity cannot be jointed to itself; name another entity that has a \
+                     `body` component, or leave `other` out to joint it to the world",
+                ));
+            }
         }
         for (i, c) in self.components.iter().enumerate() {
             let kind = c.kind();

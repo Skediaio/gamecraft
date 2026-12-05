@@ -300,6 +300,7 @@ fn soldier(active: usize, weapons: &[&str]) -> (World, gamecraft_world::HeightFi
             model: Some((*weapon).to_owned()),
             held_socket: Some("hand_r".into()),
             stowed_socket: Some("back".into()),
+            attachments: Vec::new(),
             switch_s: WeaponSlot::DEFAULT_SWITCH_S,
         })
         .collect();

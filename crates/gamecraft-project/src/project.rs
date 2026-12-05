@@ -64,6 +64,13 @@ pub struct PackInfo {
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
     /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
+    /// The pack's language files (`lang/<bcp47>.json`), parsed: a tag to its texts.
+    pub locale: BTreeMap<String, crate::locale::Table>,
+    /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
+    /// ([`crate::graphs`]).
+    pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
+    /// The pack's menus (`menus/<id>.json`), parsed.
+    pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
 }
 
 impl PackInfo {
@@ -381,6 +388,9 @@ impl Project {
                     ammo_catalog: p.ammo.clone(),
                     hud: p.hud.clone(),
                     inventory_ui: p.inventory_ui.clone(),
+                    locale: p.locale.clone(),
+                    graphs: p.graphs.clone(),
+                    menus: p.menus.clone(),
                 })
                 .collect(),
             worlds,
@@ -414,6 +424,8 @@ impl Project {
                 }
             }
         }
+        // Every menu's buttons open menus and screens the project has.
+        project.menu_catalog().check_links()?;
         if let Some(layout) = project.inventory_layout() {
             for image in layout.images() {
                 if !project.assets.contains_key(image) {
@@ -437,6 +449,10 @@ impl Project {
                     .is_some_and(|a| a.asset.record.license == License::Ofl)
             })?;
         }
+        // What is wrong with the languages is a warning, not an error: a missing key shows
+        // as `en` (`docs/design/locale.md`).
+        let locale = project.locale_warnings();
+        project.warnings.extend(locale);
         drop(all);
         let Some(root) = parsed.last_mut() else {
             return Err(ProjectError::new("the project has no packs"));
@@ -490,6 +506,9 @@ impl Project {
                 ammo_catalog: AmmoCatalog::default(),
                 hud: Vec::new(),
                 inventory_ui: None,
+                locale: BTreeMap::new(),
+                graphs: BTreeMap::new(),
+                menus: Vec::new(),
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -578,10 +597,100 @@ impl Project {
         catalog
     }
 
+    /// The state machines the packs give, in load order: a later pack's graph of the same id
+    /// replaces an earlier one's and `{"id", "removed": true}` removes it, as a prefab does
+    /// (`docs/design/state-machines.md`). Without the engine's own `locomotion`
+    /// ([`crate::graphs::builtin_locomotion`]), which a host adds. By id.
+    pub fn graphs(&self) -> Vec<crate::graphs::GraphOf> {
+        let mut out: BTreeMap<String, crate::graphs::GraphOf> = BTreeMap::new();
+        for pack in &self.packs {
+            for (id, entry) in &pack.graphs {
+                match entry {
+                    crate::graphs::GraphEntry::Machine(machine) => {
+                        out.insert(
+                            id.clone(),
+                            crate::graphs::GraphOf {
+                                id: id.clone(),
+                                pack: Some(pack.manifest.id.clone()),
+                                machine: std::sync::Arc::clone(machine),
+                            },
+                        );
+                    }
+                    crate::graphs::GraphEntry::Removed => {
+                        out.remove(id);
+                    }
+                }
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// The machine `id`: a pack's ([`Self::graphs`]), else the engine's own `locomotion`.
+    pub fn graph(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<gamecraft_world::statemachine::Machine>> {
+        self.graphs()
+            .into_iter()
+            .find(|g| g.id == id)
+            .map(|g| g.machine)
+            .or_else(|| {
+                (id == crate::graphs::LOCOMOTION_ID).then(crate::graphs::builtin_locomotion)
+            })
+    }
+
     /// The layout of the inventory screen: the last pack's in load order that has a
     /// `ui/inventory.json` (a later pack replaces an earlier one's); `None` for plain lists.
     pub fn inventory_layout(&self) -> Option<std::sync::Arc<crate::inventory_ui::Layout>> {
         self.packs.iter().rev().find_map(|p| p.inventory_ui.clone())
+    }
+
+    /// The language files of every pack of the project, in load order, each a language tag to
+    /// its texts (`docs/design/locale.md`): what a host layers over the engine's own
+    /// ([`gamecraft_engine::Session::set_locale_tables`]). A pack without files is an empty
+    /// layer.
+    pub fn locale_tables(&self) -> Vec<BTreeMap<String, crate::locale::Table>> {
+        self.packs.iter().map(|p| p.locale.clone()).collect()
+    }
+
+    /// The catalog of the project: the engine's own strings under the packs'.
+    pub fn locale_catalog(&self) -> crate::locale::Catalog {
+        crate::locale::Catalog::of_packs(&self.locale_tables())
+    }
+
+    /// The keys of the language files the project's files use: the HUD profiles', the
+    /// inventory layout's and the menus'.
+    pub fn locale_used_keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for entry in &self.hud_catalog().profiles {
+            out.extend(entry.profile.keys());
+        }
+        if let Some(layout) = self.inventory_layout() {
+            out.extend(layout.keys());
+        }
+        out.extend(self.menu_catalog().keys());
+        out
+    }
+
+    /// The menus of every pack of the project under the engine's own (`start`, `pause`,
+    /// `settings`), in load order: a later pack's menu of the same id replaces an earlier
+    /// one's (`docs/design/ui.md`), as a HUD profile does.
+    pub fn menu_catalog(&self) -> crate::menu::Catalog {
+        crate::menu::Catalog::of_packs(
+            &self
+                .packs
+                .iter()
+                .map(|p| (p.manifest.id.as_str(), p.menus.as_slice()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// What is wrong with the project's languages, as sentences (`locale: ...`): keys of `en` a
+    /// language lacks, keys nothing uses, placeholders that differ from `en`'s.
+    pub fn locale_warnings(&self) -> Vec<String> {
+        self.locale_catalog()
+            .check(&self.locale_used_keys())
+            .sentences()
     }
 
     /// The root pack's manifest.
@@ -966,7 +1075,7 @@ impl Project {
                 )));
             }
             plan.writes
-                .insert(prefab_path(&prefab.id), pretty_typed(prefab)?);
+                .insert(prefab_path(&prefab.id), prefab_file(prefab)?);
             own.prefab_files.insert(prefab.id.clone());
             provenance
                 .prefabs
@@ -978,10 +1087,8 @@ impl Project {
             }
             provenance.prefabs.remove(&prefab.id);
             if self.base.prefabs.contains(&prefab.id) {
-                plan.writes.insert(
-                    prefab_path(&prefab.id),
-                    pretty_typed(&json!({"id": prefab.id, "removed": true}))?,
-                );
+                plan.writes
+                    .insert(prefab_path(&prefab.id), removal_file(&prefab.id)?);
                 own.prefab_files.insert(prefab.id.clone());
             } else if own.prefab_files.remove(&prefab.id) {
                 plan.removes.push(prefab_path(&prefab.id));
@@ -1197,6 +1304,39 @@ impl Project {
 /// without overrides. The world took the line's fields as they are (a tilt of `-0.0` is the 0
 /// the file leaves out). A line without `components` is not: the world gives the entity `[]`,
 /// and a save writes that.
+/// A prefab file's text: the format version first ([`crate::pack::PREFAB_FILE_FORMAT`]),
+/// then the prefab as the world document holds it. The key is written by a wrapper around
+/// the prefab, never by `Prefab` itself, so the world document's text, and with it the state
+/// hash, is as it was.
+fn prefab_file(prefab: &gamecraft_world::Prefab) -> Result<String, ProjectError> {
+    #[derive(serde::Serialize)]
+    struct File<'a> {
+        gamecraft_prefab: u32,
+        #[serde(flatten)]
+        prefab: &'a gamecraft_world::Prefab,
+    }
+    pretty_typed(&File {
+        gamecraft_prefab: crate::pack::PREFAB_VERSION,
+        prefab,
+    })
+}
+
+/// The text of the marker that removes the prefab `id` of a pack below: a prefab file, so it
+/// says the format version too.
+fn removal_file(id: &str) -> Result<String, ProjectError> {
+    #[derive(serde::Serialize)]
+    struct Marker<'a> {
+        gamecraft_prefab: u32,
+        id: &'a str,
+        removed: bool,
+    }
+    pretty_typed(&Marker {
+        gamecraft_prefab: crate::pack::PREFAB_VERSION,
+        id,
+        removed: true,
+    })
+}
+
 fn settled_by_line(raw: &LayerEntity) -> bool {
     matches!(
         (&raw.prefab, &raw.components, &raw.overrides),

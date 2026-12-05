@@ -18,6 +18,9 @@
 //!    next to a column it cannot step to); a surface closer than the agent's radius is dropped.
 //! 5. **Regions.** What remains is grouped, four neighbours at a time, where their heights
 //!    differ by at most the climb.
+//! 6. **Drops.** At every kept column beside a drop of more than the climb and at most the
+//!    agent's `max_drop_m`, the first walkable column beyond it, in the same direction: a
+//!    jump down ([`DropCell`]), one way, for the agent that can drop.
 //!
 //! The raster is larger than the tile by a padding of a few voxels, so the erosion and the
 //! regions at the tile's border see the columns of the tiles beside it; only the columns of
@@ -58,6 +61,10 @@ pub struct TileInput<'a> {
     pub candidates: &'a [EntityId],
     /// Every water area, with the box around it.
     pub water: &'a [WaterBox],
+    /// The entities with a `nav_link` component that may lie in the tile (a superset is
+    /// fine), in id order: their ladders and vaults are placed on the tile
+    /// ([`crate::tile::TileMesh::build`]).
+    pub links: &'a [EntityId],
 }
 
 /// A walkable column of the tile, as the polygons are cut from: the column, the height of its
@@ -77,8 +84,25 @@ pub struct Cell {
     pub region: u32,
 }
 
+/// A jump down the raster found at a ledge (`docs/design/navigation.md`, *Off-mesh links*):
+/// a walkable column beside a drop of more than the climb and at most the agent's drop, and
+/// the first walkable column beyond it, in the same direction, within the reach of a landing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropCell {
+    /// The column the drop starts from, into [`Raster::cells`].
+    pub from: usize,
+    /// The landing's column, in voxels from the tile's origin (negative when it lies in the
+    /// padding, in another tile).
+    pub to: (i64, i64),
+    /// The landing's height, millimetres.
+    pub to_h: i32,
+    /// The landing's column, into [`Raster::cells`], when it lies inside the tile.
+    pub to_cell: Option<usize>,
+}
+
 /// The raster of one tile: its walkable columns inside the tile, in scan order (rows from
-/// north to south, in each row from west to east), and counts for `nav.info`.
+/// north to south, in each row from west to east), the jumps down at its ledges, and counts
+/// for `nav.info`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Raster {
     /// Voxels along the side of the tile.
@@ -91,6 +115,9 @@ pub struct Raster {
     pub spans: usize,
     /// The surfaces with room to stand and wadeable water, before the erosion.
     pub surfaces: usize,
+    /// The jumps down at the tile's ledges ([`DropCell`]), in the scan order of the columns
+    /// they start from.
+    pub drops: Vec<DropCell>,
 }
 
 /// The padded square of columns a tile is rasterised on.
@@ -236,6 +263,9 @@ struct Span {
 
 /// The four orthogonal directions.
 const CROSS: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+/// How far beyond a ledge, in voxels, the landing of a jump down is looked for: the erosion
+/// takes up to the agent's radius beside a wall, and a jump clears a little more.
+pub const DROP_REACH_VOXELS: i64 = 6;
 /// The four diagonal directions.
 const DIAGONAL: [(i64, i64); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 
@@ -397,6 +427,8 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
     };
     // The surfaces of the column a step away that this surface can step to.
     let compatibles = |a: usize, ncol: u32| compatibles(&cells, &col_start, a, ncol, climb);
+    // Whether any: a step from this surface to that column.
+    let steppable = |a: usize, ncol: u32| compatibles(a, ncol).next().is_some();
 
     // 4. The distance field in half voxels: 1 next to a column the surface cannot step to,
     //    two more per step. A surface closer than the agent's radius is dropped.
@@ -512,6 +544,8 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
     let mut number: Vec<u32> = vec![NO_LABEL; labels as usize];
     let mut kept = 0u32;
     let mut out = Vec::new();
+    // Which column of the padded raster became which kept cell, for the drops.
+    let mut kept_of: Vec<Option<usize>> = vec![None; cells.len()];
     for idx in 0..cells.len() {
         let (Some((ci, cj)), true) = (inside_of(idx), walkable.get(idx).copied().unwrap_or(false))
         else {
@@ -536,6 +570,9 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             .get(idx)
             .copied()
             .unwrap_or(Surface { h: NO_HEIGHT, k: 0 });
+        if let Some(place) = kept_of.get_mut(idx) {
+            *place = Some(out.len());
+        }
         out.push(Cell {
             i: ci,
             j: cj,
@@ -544,13 +581,116 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             region: value,
         });
     }
+
+    // 7. The jumps down at the tile's ledges.
+    let drops = find_drops(
+        key.drop_mm,
+        climb,
+        grid.pad,
+        &cells,
+        &col_start,
+        &walkable,
+        &coords,
+        &step,
+        &steppable,
+        &kept_of,
+    );
     Ok(Raster {
         n,
         cells: out,
         regions: kept,
         spans: span_count,
         surfaces: surface_count,
+        drops,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_drops(
+    drop_mm: u32,
+    climb: i64,
+    pad: u32,
+    cells: &[Surface],
+    col_start: &[u32],
+    walkable: &[bool],
+    coords: &dyn Fn(usize) -> Option<(i64, i64)>,
+    step: &dyn Fn(i64, i64) -> Option<u32>,
+    compatibles: &dyn Fn(usize, u32) -> bool,
+    kept_of: &[Option<usize>],
+) -> Vec<DropCell> {
+    let mut out = Vec::new();
+    if drop_mm == 0 {
+        return out;
+    }
+    let drop = i64::from(drop_mm);
+    let reach = DROP_REACH_VOXELS;
+    let range = |col: u32| -> std::ops::Range<usize> {
+        let from = col_start.get(col as usize).copied().unwrap_or(0) as usize;
+        let to = col_start.get(col as usize + 1).copied().unwrap_or(0) as usize;
+        from..to
+    };
+    let band =
+        |h: i32, other: i32| climb < h as i64 - other as i64 && h as i64 - other as i64 <= drop;
+    for (idx, kept) in kept_of.iter().enumerate() {
+        let Some(&from) = kept.as_ref() else {
+            continue;
+        };
+        let Some(h) = cells.get(idx).map(|c| c.h) else {
+            continue;
+        };
+        let Some((ci, cj)) = coords(idx) else {
+            continue;
+        };
+        for &(di, dj) in CROSS.iter() {
+            // The edge of the ledge: the first column out that is not a step from here.
+            let mut k = 1;
+            let mut edge = None;
+            while k <= reach {
+                let Some(col) = step(ci + k * di, cj + k * dj) else {
+                    break;
+                };
+                if !compatibles(idx, col) {
+                    edge = Some(col);
+                    break;
+                }
+                k += 1;
+            }
+
+            // No ledge within reach, or nothing to land on beside it.
+            let Some(ncol) = edge else {
+                continue;
+            };
+            let lower = range(ncol).any(|b| cells.get(b).is_some_and(|c| band(h, c.h)));
+            if !lower {
+                continue;
+            }
+            for m in k..k.saturating_add(reach) {
+                let Some(col) = step(ci + m * di, cj + m * dj) else {
+                    break;
+                };
+                // The highest walkable surface of the column in the band.
+                let mut landed: Option<(usize, i32)> = None;
+                for b in range(col) {
+                    if walkable.get(b).copied().unwrap_or(false)
+                        && let Some(c) = cells.get(b)
+                        && band(h, c.h)
+                    {
+                        landed = Some((b, c.h));
+                    }
+                }
+                if let Some((b, to_h)) = landed {
+                    out.push(DropCell {
+                        from,
+                        to: (ci + m * di - i64::from(pad), cj + m * dj - i64::from(pad)),
+                        to_h,
+                        to_cell: kept_of.get(b).copied().flatten(),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The surfaces of the column `ncol` whose height is within `climb` of that of the surface
@@ -611,6 +751,7 @@ mod tests {
             heights: Some(field),
             candidates: ids,
             water: &[],
+            links: &[],
         }
     }
 

@@ -1,0 +1,503 @@
+//! The AI commands (`docs/design/ai.md`): `ai.set` on the document and on the running world,
+//! one character, a squad by tag and a character without a behaviour; `ai.inspect` with what
+//! a behaviour knows and feels and the cover it chose; `query.cover` on the document and
+//! while playing, by position, by entity and by the threats a behaviour knows; and what each
+//! refuses, naming the parameter.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+
+use common::{playing, refuse, undo_depth};
+use gamecraft_engine::Session;
+use gamecraft_world::World;
+use serde_json::{Value, json};
+
+const PLAYER: u64 = 1;
+const GUARD: u64 = 2;
+const PATROL: u64 = 3;
+
+/// A flat field in daylight: the player (blue) at [0, 20] facing north, a red guard at
+/// [0, -20] facing south with a launcher, a red patrol 30 m east, and a wall 3 m wide, 2.2 m
+/// high and 1 m thick 2.5 m east and 3 m north of the guard (beside the line to the player).
+fn field() -> Session {
+    let mut s = Session::new(World::new("Field", 5));
+    let mut run = |c: &str, p: Value| s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"));
+    run(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    run(
+        "environment.set",
+        json!({"time_of_day_h": 12, "mist": 0, "rain": 0}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Player", "at": [0, 20], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000000, "current": 1000000},
+            {"type": "tags", "tags": ["player", "team:blue"]}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Guard", "at": [0, -20], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "launcher", "rate_s": 1},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5},
+            {"type": "tags", "tags": ["enemy", "squad", "team:red"]}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Patrol", "at": [30, -20], "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "patrol", "team": "red",
+             "route": [[30, -20], [30, -40]]},
+            {"type": "tags", "tags": ["enemy", "squad", "team:red"]}]}),
+    );
+    run(
+        "entity.add",
+        json!({"name": "Wall", "at": [2.5, -17], "components": [
+            {"type": "shape", "kind": "box", "size": [3, 2.2, 1], "solid": true}]}),
+    );
+    s
+}
+
+fn ok(s: &mut Session, c: &str, p: Value) -> Value {
+    s.run(c, &p).unwrap_or_else(|e| panic!("{c} {p}: {e}"))
+}
+
+/// The `behaviour` component of an entity of the current world.
+fn behaviour(s: &mut Session, id: u64) -> Value {
+    let e = ok(s, "entity.get", json!({"id": id}));
+    e["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "behaviour")
+        .cloned()
+        .expect("a behaviour")
+}
+
+#[test]
+fn ai_set_changes_the_numbers_and_keeps_the_rest() {
+    let mut s = field();
+    let depth = undo_depth(&s);
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "skill": 0.8, "precision": 0.4, "spot_time_s": 2,
+               "courage": 0.5, "cover_search_m": 10, "state": "aware"}),
+    );
+    let set = answer["set"].as_array().unwrap();
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["id"], GUARD);
+    assert_eq!(set[0]["name"], "Guard");
+    let b = &set[0]["behaviour"];
+    assert_eq!(b["skill"], 0.8);
+    assert_eq!(b["precision"], 0.4);
+    assert_eq!(b["spot_time_s"], 2.0);
+    assert_eq!(b["courage"], 0.5);
+    assert_eq!(b["cover_search_m"], 10.0);
+    assert_eq!(b["alertness"], "aware");
+    assert_eq!(b["reaction_s"], 0.5, "the rest stays");
+    // The document: the numbers are written, the defaults are not, the rest is kept.
+    let doc = behaviour(&mut s, GUARD);
+    assert_eq!(doc["skill"], 0.8);
+    assert_eq!(doc["alertness"], "aware");
+    assert_eq!(doc["team"], "red");
+    assert_eq!(doc["mode"], "guard");
+    assert_eq!(doc["reaction_s"], 0.5);
+    assert!(
+        doc.get("calm_s").is_none(),
+        "a default is not written: {doc}"
+    );
+    assert_eq!(undo_depth(&s), depth + 1, "one undo step");
+    // Nothing else moved.
+    assert!(behaviour(&mut s, PATROL).get("skill").is_none());
+    s.undo().unwrap();
+    assert!(behaviour(&mut s, GUARD).get("skill").is_none());
+}
+
+#[test]
+fn ai_set_takes_a_squad_by_tag_and_gives_a_behaviour_to_one_without() {
+    let mut s = field();
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "tag:squad", "courage": 0.9}),
+    );
+    let set = answer["set"].as_array().unwrap();
+    assert_eq!(set.len(), 2, "{answer}");
+    assert_eq!(set[0]["id"], GUARD);
+    assert_eq!(set[1]["id"], PATROL);
+    assert_eq!(behaviour(&mut s, GUARD)["courage"], 0.9);
+    assert_eq!(behaviour(&mut s, PATROL)["courage"], 0.9);
+    let route = behaviour(&mut s, PATROL)["route"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let point = |i: usize, k: usize| route[i].as_array().unwrap()[k].as_f64().unwrap();
+    assert_eq!(
+        (point(0, 0), point(0, 1), point(1, 0), point(1, 1)),
+        (30.0, -20.0, 30.0, -40.0),
+        "the route stays"
+    );
+    // A character without a behaviour gets one with the defaults and the numbers.
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": ["Player"], "skill": 0.3}),
+    );
+    assert_eq!(answer["set"][0]["id"], PLAYER);
+    let doc = behaviour(&mut s, PLAYER);
+    assert_eq!(doc["skill"], 0.3);
+    assert_eq!(doc["mode"], "idle");
+}
+
+#[test]
+fn ai_set_refuses_what_it_cannot_set_naming_it() {
+    let mut s = field();
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "skill": 1.5}),
+        &["`skill` is 1.5", "nearest: 1"],
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "cover_search_m": 250}),
+        &["`cover_search_m` is 250"],
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "spot_time_s": -1}),
+        &["`spot_time_s` is -1"],
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "state": "sleepy"}),
+        &["`state` must be one of", "safe", "aware", "combat"],
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard"}),
+        &["nothing to set", "skill", "state"],
+    );
+    refuse(&mut s, "ai.set", json!({"skill": 1}), &["missing `entity`"]);
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Wall", "skill": 1}),
+        &["`entity`", "Wall"],
+    );
+    refuse(
+        &mut s,
+        "ai.set",
+        json!({"entity": "tag:nobody", "skill": 1}),
+        &["no character has the tag"],
+    );
+}
+
+#[test]
+fn ai_set_works_on_the_running_world_and_inspect_shows_the_times_they_make() {
+    let mut s = field();
+    s.run("sim.start", &Value::Null).unwrap();
+    let answer = ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "skill": 0.5, "spot_time_s": 2, "aim_error_mrad": 4, "aim_error_floor_mrad": 1,
+               "aim_settle_s": 2}),
+    );
+    assert_eq!(answer["set"][0]["behaviour"]["skill"], 0.5);
+    let before = ok(&mut s, "sim.state", json!({}));
+    let hash_before = before["hash"].clone();
+    // A query changes nothing.
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Guard"}));
+    let after = ok(&mut s, "sim.state", json!({}));
+    assert_eq!(after["hash"], hash_before);
+    assert_eq!(v["playing"], true);
+    assert_eq!(v["id"], GUARD);
+    assert_eq!(v["team"], "red");
+    assert_eq!(v["behaviour"]["skill"], 0.5);
+    assert_eq!(
+        v["effective"]["reaction_s"],
+        0.5 * 1.5,
+        "skill 0.5: half as long again"
+    );
+    assert_eq!(
+        v["effective"]["spot_time_s"], 3.0,
+        "skill 0.5: half as long again"
+    );
+    assert_eq!(
+        v["effective"]["aim_error_mrad"], 4.0,
+        "not settled, not stressed"
+    );
+    assert_eq!(v["alertness"], "safe");
+    assert_eq!(v["stress"], 0.0);
+    assert_eq!(v["state"]["state"], "guard");
+    assert!(v["cover"].is_null());
+    assert_eq!(v["taken_over"], false);
+    // It reacts to the player in view: after a few ticks it is alert, and knows it.
+    ok(&mut s, "sim.step", json!({"ticks": 30}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Guard"}));
+    assert_eq!(v["alertness"], "combat", "{v}");
+    assert_eq!(v["state"]["state"], "alert");
+    let known = v["knowledge"].as_array().unwrap();
+    assert_eq!(known.len(), 1, "{v}");
+    assert_eq!(known[0]["entity"], PLAYER);
+    assert_eq!(known[0]["name"], "Player");
+    assert_eq!(known[0]["seen"], true);
+    assert!(known[0]["knowledge"].as_f64().unwrap() > 0.25, "{v}");
+    let at = known[0]["last_known"].as_array().unwrap();
+    assert!(
+        (at[0].as_f64().unwrap()).abs() < 1e-9 && (at[2].as_f64().unwrap() - 20.0).abs() < 1e-9
+    );
+    assert!(
+        v["effective"]["aim_error_mrad"].as_f64().unwrap() < 4.0,
+        "settling: {v}"
+    );
+    // The behaviour of the running world changed with it.
+    let e = ok(&mut s, "entity.get", json!({"id": GUARD}));
+    let b = e["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "behaviour")
+        .unwrap();
+    assert_eq!(b["skill"], 0.5);
+}
+
+#[test]
+fn ai_inspect_shows_the_cover_a_behaviour_chose_and_refuses_what_is_not_a_character() {
+    let mut s = field();
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "cover_search_m": 10, "spot_time_s": 1, "reaction_s": 0}),
+    );
+    s.run("sim.start", &Value::Null).unwrap();
+    // While editing nothing ran: the running parts were null before the start (checked by
+    // the next test); now it notices the player within a few ticks and chooses its cover.
+    ok(&mut s, "sim.step", json!({"ticks": 5}));
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Guard"}));
+    let c = &v["cover"];
+    assert!(!c.is_null(), "{v}");
+    assert_eq!(c["phase"], "move", "{c}");
+    assert_eq!(c["protection"], 1.0);
+    assert!(
+        c["point"][2].as_f64().unwrap() < -17.0,
+        "north of the wall: {c}"
+    );
+    assert!(!c["peek"].is_null(), "{c}");
+    assert!(c["left_s"].as_f64().unwrap() <= 15.0);
+    // A behaviour that sets none of the numbers knows nothing.
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Patrol"}));
+    assert!(v["alertness"].is_null(), "{v}");
+    assert!(v["knowledge"].as_array().unwrap().is_empty());
+    refuse(
+        &mut s,
+        "ai.inspect",
+        json!({"entity": "Wall"}),
+        &["not a character"],
+    );
+    refuse(&mut s, "ai.inspect", json!({"entity": 99}), &["entity"]);
+    refuse(&mut s, "ai.inspect", json!({}), &["missing `entity`"]);
+}
+
+#[test]
+fn ai_inspect_while_editing_has_null_running_parts() {
+    let mut s = field();
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "skill": 0.7, "spot_time_s": 2}),
+    );
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Guard"}));
+    assert_eq!(v["playing"], false);
+    assert_eq!(v["behaviour"]["skill"], 0.7);
+    assert_eq!(v["effective"]["spot_time_s"], 2.6);
+    assert_eq!(v["effective"]["reaction_s"], 0.5 * 1.3);
+    for key in ["state", "alertness", "stress", "cover"] {
+        assert!(v[key].is_null(), "{key}: {v}");
+    }
+    assert!(v["knowledge"].as_array().unwrap().is_empty());
+    let v = ok(&mut s, "ai.inspect", json!({"entity": "Player"}));
+    assert!(v["behaviour"].is_null(), "{v}");
+    assert!(v["effective"].is_null());
+    assert_eq!(v["team"], "blue");
+}
+
+#[test]
+fn query_cover_by_position_and_by_entity_best_first() {
+    let mut s = field();
+    // A character standing where the guard stands, hiding from a point where the player is.
+    let v = ok(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, -20], "threat": [0, 1.17, 20], "radius_m": 6}),
+    );
+    let from = v["from"].as_array().unwrap();
+    assert_eq!(from.len(), 3);
+    assert!((from[2].as_f64().unwrap() + 20.0).abs() < 1e-9, "{from:?}");
+    assert_eq!(v["radius_m"], 6.0);
+    assert!(v["threats"][0]["entity"].is_null());
+    let t = v["threats"][0]["point"].as_array().unwrap();
+    assert!((t[2].as_f64().unwrap() - 20.0).abs() < 1e-9);
+    assert!((t[1].as_f64().unwrap() - 1.17).abs() < 1e-9);
+    let all = v["candidates"].as_array().unwrap();
+    let best = &all[0];
+    assert_eq!(best["protection"], 1.0, "{v}");
+    assert_eq!(best["reachable"], true);
+    assert!(!best["peek"].is_null(), "{best}");
+    assert!(
+        best["point"][2].as_f64().unwrap() < -16.5,
+        "behind the wall from the threat: {best}"
+    );
+    assert!(
+        all.iter()
+            .any(|c| c["source"] == "solid" && c["protection"] == 1.0),
+        "a point around the wall: {v}"
+    );
+    let scores: Vec<f64> = v["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["score"].as_f64().unwrap())
+        .collect();
+    assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
+    assert!(v["count"].as_u64().unwrap() <= 64);
+    // By entity: the threat's chest while playing, the character's own posture for the eyes.
+    s.run("sim.start", &Value::Null).unwrap();
+    ok(&mut s, "sim.step", json!({"ticks": 2}));
+    let v = ok(
+        &mut s,
+        "query.cover",
+        json!({"entity": "Guard", "threat": "Player", "radius_m": 6}),
+    );
+    assert_eq!(v["threats"][0]["entity"], PLAYER);
+    let chest = v["threats"][0]["point"].as_array().unwrap();
+    assert!((chest[2].as_f64().unwrap() - 20.0).abs() < 0.5, "{chest:?}");
+    assert_eq!(v["candidates"][0]["protection"], 1.0);
+    // Left out, the threats the behaviour knows of, once it knows any.
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"entity": "Guard"}),
+        &["missing `threat`"],
+    );
+    ok(
+        &mut s,
+        "ai.set",
+        json!({"entity": "Guard", "cover_search_m": 6, "spot_time_s": 1}),
+    );
+    ok(&mut s, "sim.step", json!({"ticks": 20}));
+    let v = ok(&mut s, "query.cover", json!({"entity": "Guard"}));
+    assert_eq!(v["radius_m"], 6.0, "the behaviour's cover_search_m");
+    assert_eq!(v["threats"][0]["entity"], PLAYER);
+    assert_eq!(v["candidates"][0]["protection"], 1.0, "{v}");
+    // The limit and the default radius.
+    let v = ok(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, -20], "threat": [0, 1.17, 20], "limit": 3}),
+    );
+    assert_eq!(v["candidates"].as_array().unwrap().len(), 3);
+    assert_eq!(v["radius_m"], 15.0);
+    assert!(v["count"].as_u64().unwrap() >= 3);
+}
+
+#[test]
+fn query_cover_refuses_what_makes_no_sense_naming_it() {
+    let mut s = field();
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"entity": "Guard", "position": [0, 0, 0], "threat": [0, 1, 20]}),
+        &["not both"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"threat": [0, 1, 20]}),
+        &["missing `entity`"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, 0], "threat": "Guard", "radius_m": 101}),
+        &["`radius_m` is 101"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, 0], "threat": [0, 1, 20], "limit": 0}),
+        &["`limit` is 0"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, 0], "threat": [0, 1, 20], "limit": 65}),
+        &["`limit` is 65"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"entity": "Wall", "threat": [0, 1, 20]}),
+        &["not a character"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"entity": "Guard", "threat": "Guard"}),
+        &["the character itself"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, 0], "threat": true}),
+        &["`threat` is true"],
+    );
+    refuse(
+        &mut s,
+        "query.cover",
+        json!({"position": [0, 0, 0], "threat": "Nobody"}),
+        &["`threat`"],
+    );
+}
+
+#[test]
+fn query_cover_agrees_on_the_document_and_in_the_running_world() {
+    let mut s = field();
+    let ask = json!({"position": [0, 0, -20], "threat": [0, 1.17, 20], "radius_m": 6});
+    let document = ok(&mut s, "query.cover", ask.clone());
+    s.run("sim.start", &Value::Null).unwrap();
+    let running = ok(&mut s, "query.cover", ask);
+    assert_eq!(document["candidates"], running["candidates"]);
+    assert_eq!(document["count"], running["count"]);
+}
+
+#[test]
+fn the_examples_of_the_example_world_run() {
+    let mut s = playing();
+    for (c, p) in [
+        (
+            "ai.set",
+            json!({"entity": "Scout", "skill": 0.8, "precision": 0.4, "spot_time_s": 2, "courage": 0.5}),
+        ),
+        ("ai.inspect", json!({"entity": "Scout"})),
+        (
+            "query.cover",
+            json!({"entity": "Scout", "threat": [0, 1.5, -30]}),
+        ),
+    ] {
+        ok(&mut s, c, p);
+    }
+}

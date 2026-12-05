@@ -1,7 +1,8 @@
-//! `cargo xtask layers | wasm | wasm-hash | ci | gpu-tests | release-check | appimage`: the workspace's own
-//! checks, and the AppImage of a release.
+//! `cargo xtask layers | wasm | wasm-hash | ci | gpu-tests | release-check | appimage | export`: the
+//! workspace's own checks, the AppImage of a release and the export of a game.
 
 mod appimage;
+mod export;
 mod gpu_tests;
 mod layers;
 mod release_check;
@@ -10,7 +11,7 @@ mod wasm_hash;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|appimage>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|appimage|export>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
@@ -38,7 +39,16 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
   appimage --tag <tag> --out <dir>
                 the AppImage of the release binaries, one file with the window and the CLI
                 (docs/releasing.md): builds the AppDir, downloads the pinned appimagetool and
-                runtime, checks their sha256 and runs the tool";
+                runtime, checks their sha256 and runs the tool
+  export --project <dir> --world <id> --target <web|linux|windows> --out <dir> [--no-build] [--zip]
+                a game as something a player opens (docs/releasing.md, Exporting a game): the
+                project's packs and credits for linux (an AppImage) and windows (a zip), the
+                world with its assets for web (a static folder, or one zip of it with --zip);
+                checked through gamecraft-cli
+  export --list
+                the games a release exports (examples/exports.json), each checked as an export
+                checks a project before it copies anything, one line each (docs/releasing.md,
+                The games of a release); exports nothing";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -85,6 +95,11 @@ fn main() -> ExitCode {
             release_check::main(std::iter::once(first).chain(rest))
         }
         (Some("appimage"), extra) => appimage::main(
+            extra
+                .into_iter()
+                .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
+        ),
+        (Some("export"), extra) => export::main(
             extra
                 .into_iter()
                 .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),

@@ -41,9 +41,10 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   `cylinder` with a `size` `[x, y, z]`, a `color` `[r, g, b]` and `solid`), `plant` (a `species`
   of the plant library, a `seed`, a `growth` 0 to 1) and `character` (a body that input moves:
   `height_m`, `radius_m`, `walk_speed_mps` 1.6, `run_speed_mps` 5, `jump_speed_mps`,
-  `max_slope_deg`). Fields left out take their defaults. Later pages add `model`, `road`, `water`,
-  `cable` (a wire hanging between two entities: `design/cables.md`) and the components of play
-  below. A camera is world data too: `entity.add
+  `max_slope_deg`; `can` and `max_drop_m` say which off-mesh links it crosses: *Navigation*).
+  Fields left out take their defaults. Later pages add `model`, `road`, `water`, `cable` (a wire
+  hanging between two entities: `design/cables.md`), `nav_link` (a ladder or a vault for the
+  navigation mesh) and the components of play below. A camera is world data too: `entity.add
   {name: "Gate cam", position: [x, y, z], rotation_y_deg: 30, components: [{type: "camera",
   fov_y_deg: 50, pitch_deg: -15}]}` keeps a fixed camera in the world, `view.render {camera:
   {entity: "Gate cam"}}` draws from it, and "the gate cam, 2 m higher" is `entity.set {id,
@@ -374,8 +375,26 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   they walk straight. With `path: "nav"` on any order, a character that fights, searches or
   returns steers the same way: towards the enemy, the last place it saw one or the shot it
   heard, and home, a new way planned every tick it needs one; with no way it holds and
-  `gm.overview`'s `steer.blocked` says why. Characters that steer give way to each other and
-  never walk through one another (`design/navigation.md`, *Steering towards what moves*).
+  `gm.overview`'s `steer.blocked` says why. Characters that walk the mesh give way to each
+  other and never walk through one another (`design/navigation.md`, *Local avoidance*).
+- A character leaves a surface by a link too (`design/navigation.md`, *Off-mesh links*): it
+  jumps down a ledge of at most its `max_drop_m` (2 m; `character.max_drop_m`), and climbs a
+  ladder or vaults a fence declared as a `nav_link` component when its `can` names the kind
+  (`{"type": "character", "can": ["drop", "ladder", "vault"]}`, default `["drop"]`):
+  `{"type": "nav_link", "kind": "ladder", "from": [2.5, 0, 5.5], "to": [1, 1.5, 5.5]}` on an
+  entity is a ladder between two points on walkable ground, `both_ways` unless `false`. The
+  way may cross such links: `nav.path`'s `links` lists them with their kinds, `nav.links
+  {near, radius_m}` lists those of an area and the ones that could not be placed with the
+  reason, `nav.info` counts them.
+
+## Debug drawing
+
+Set `debug: true` on `query.raycast` or `nav.path` to see the hit or route in the window
+and in `view.render`. To point at a location in your own analysis, run `debug.draw` with
+`{"shape":{"kind":"text","position":[0,2,0],"text":"Check here","group":"layout"}}`.
+Use `debug.list` for the geometry and IDs, or `debug.clear {"group":"layout"}` once the
+notes have served their purpose. Use separate groups for annotations you refresh at
+different times. See [Debug drawing](design/debug-draw.md) for all shapes and options.
 
 ## Projects, packs and layers
 
@@ -433,6 +452,10 @@ drops the earlier layer of its name).
   draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
   entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
   takes one off, which shows the nodes again (`docs/design/attachments.md`).
+  `attachment.list` is the document's view; `attachment.posed {entity, sockets?}` says where
+  the sockets of a character's model are as a picture drawn now would pose them (the right hand
+  on the grip of what it holds, aimed or at the low ready; `weapon` is the frame of what it
+  holds), each beside its `rest` frame; it needs a renderer, and nothing is drawn or kept.
 - `asset.list` says of a model its levels of detail: `lods` (`level`, `triangles`, `until_m`,
   one row per level that draws), `draw_distance_m`, `lod_source` and `lod_warnings`. A glTF node
   (or mesh) named `<object>_LOD<n>` is level `n` of its object, and at a level only that level
@@ -459,6 +482,28 @@ drops the earlier layer of its name).
   opens: `file.open` answers with `heightmap: {tiles: 0, error}` naming the missing tile,
   and `sim.start` is refused until they are back. `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
+
+### Exporting a game
+
+A project is played from its folder; to hand it to a player, export it (`docs/releasing.md`,
+*Exporting a game*). The export is a command of the repository, not of the engine:
+
+```sh
+cargo xtask export --project examples/skirmish/project --world village --target linux --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target web --out dist/skirmish-web
+cargo xtask export --project examples/skirmish/project --world village --target windows --out dist/skirmish
+```
+
+It opens the project with the checks of `project.open` first (a missing licence record or a
+failing pack is an error naming the file, and nothing is copied), copies only what the world
+uses (the packs in load order with their assets and records, `credits.txt` from
+`asset.credits`), opens the bundle again from inside itself and compares it with the project,
+and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
+static folder whose page opens the world file in the browser. The game's name and version are
+its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
+`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page, is what
+makes the window start the game instead of the example world
+(`design/formats.md`, *A bundled game*).
 
 ## Projectiles and behaviour
 
@@ -501,14 +546,25 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   character within the launcher's `sound_range_m`. A world with `sound` settings (`sound.set`)
   hears by level instead, and when the sound reaches the ear (343 m/s): `{who, target, point,
   kind, level_db, arrive_tick, arrive_offset_s, distance_m, direction_deg}` for a shot's
-  `blast` (with its `distance_band`), a supersonic round's `crack` (with its `miss_m`), a
-  `footstep` or an `impact`, to every character whose ear is above `threshold_db`
-  (`design/sound.md`); `sim.listen {at}` puts an ear of your own at a point (its events have
-  no `who`), and `sound.audible {at}` lists what the last 60 ticks started near a point. What
+  `blast` (with its `distance_band`), a supersonic round's `crack` or a passing round's
+  `flyby` (with its `miss_m`), a `footstep` (with the material under the foot as `surface`) or
+  an `impact`, to every character whose ear is above `threshold_db` (`design/sound.md`);
+  `sim.listen {at}` puts an ear of your own at a point (its events have no `who`), and
+  `sound.audible {at, at_tick?}` lists what reaches a point and when (a window of 60 ticks
+  either side of `at_tick`, by arrival); `audio.ambience.state {at}` says which ambience layers
+  of the pack sound for a listener, by the weather and the audio zone it stands in. What
   the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
   the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
   the `audio_zone` the listener or the sound is in, and by whether the listener is the
   shooter; none of that changes an event or a hash (`design/sound.md`, *Layers*).
+- **The mixer and music.** A world's `audio` lists buses beside the engine's `master`,
+  `effects`, `music`, `ui` and `voice` (`audio.bus.add`, under one of them), each with a volume
+  and a mute that `audio.bus.set` changes, at once or over a fade, and ducks (`audio.duck`: the
+  music under speech). Tracks are data too (`music.add`: files under `assets/`, with their
+  licences); `music.play {track, fade_s}` crossfades to one and `music.stop` fades out, from a
+  trigger's `do`, a script or you; `music.state` and `audio.bus.list` tell what sounds without
+  a sound device. Music is not simulation state: it changes no hash and is in no journal
+  (`design/sound.md`, *Music and the mixer*).
 - **Seeing.** A character sees another within its view range, its field of view and a clear
   line of sight (the ray maths of `query.line_of_sight`). The range is
   `min(view_range_m * light, 3.912 / extinction)`: `light` is 1 by day and 0.15 at night (sun
@@ -529,7 +585,20 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   fires with its aim error; when it hears a shot or loses its enemy it searches there for
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
-  `sim.input` and you play it, until `sim.release {entity}`.
+  `sim.input` and you play it, until `sim.release {entity}`. Those steps between idle, patrol,
+  guard, alert, engage, search and return are a state machine that is data: `graph.get {id:
+  "behaviour"}` gives the engine's own, a pack changes it in `graphs/<id>.json` and `ai.set
+  {graph}` names the one a behaviour decides with; `ai.inspect` shows the state it is in and
+  what it was fed (`design/state-machines.md`, *A behaviour's graph*).
+- **A squad that acts together** is a `team` component on an entity of its own:
+  `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
+  bound_s?}`. Out of contact the members keep a file `spacing_m` behind their leader (the
+  first member, or `leader`), over the navigation mesh when their behaviour walks it; what one
+  member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
+  (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
+  moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
+  `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
+  member and the overwatch (`design/ai.md`, *Teams*).
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by

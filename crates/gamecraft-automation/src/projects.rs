@@ -437,11 +437,12 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 
 /// Reads the files of the pack in `dir` (resolved, inside `real_root`). Only `pack.json`, `ammo.json`,
 /// `prefabs/*.json`, `worlds/*/world.json`, `worlds/*/layers/*.json`,
-/// `worlds/*/terrain/edits.json` and (for the licence gate) the asset records, the `.gltf`
-/// documents and the JSON chunks of the `.glb` models are read (the terrain's tile cache is
-/// read when the world is built); a file or folder that is a link leading out of the pack is
-/// refused. Without `worlds` the prefabs and worlds are left out: a world file inside the
-/// pack needs its assets only.
+/// `worlds/*/terrain/edits.json`, `ui/inventory.json`, `lang/*.json`, the HUD profiles the
+/// manifest lists and (for the licence gate) the asset records, the `.gltf` documents and
+/// the JSON chunks of the `.glb` models are read (the terrain's tile cache is read when the
+/// world is built); a file or folder that is a link leading out of the pack is refused.
+/// Without `worlds` the prefabs and worlds are left out: a world file inside the pack needs
+/// its assets only.
 fn read_pack(
     dir: &Path,
     budget: &mut u64,
@@ -523,6 +524,52 @@ fn read_pack(
             dir,
             cap.min(gamecraft_project::inventory_ui::MAX_LAYOUT_BYTES as u64),
             gamecraft_project::inventory_ui::LAYOUT_FILE,
+            &mut source,
+            budget,
+        )?;
+    }
+    // The pack's language files (`lang/<bcp47>.json`, docs/design/locale.md): small text
+    // files, read with the rest; a file with another name there is left for the project to
+    // refuse when it parses the pack.
+    if worlds {
+        for (name, is_dir) in entries(&dir.join(gamecraft_project::LANG_DIR))? {
+            if is_dir || !name.ends_with(".json") {
+                continue;
+            }
+            let relative = format!("{}/{}", gamecraft_project::LANG_DIR, name);
+            read_pack_text(
+                dir,
+                cap.min(gamecraft_project::MAX_LANG_BYTES as u64),
+                &relative,
+                &mut source,
+                budget,
+            )
+            .map_err(|e| format!("{relative}: {e}"))?;
+        }
+    }
+    // The state machine graphs the pack gives (`docs/design/state-machines.md`):
+    // `graphs/<id>.json`, small text files read with the rest; the project layers them by id.
+    for name in json_files(&dir.join(gamecraft_project::graphs::GRAPHS_DIR))? {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::graphs::MAX_GRAPH_BYTES as u64),
+            &gamecraft_project::graphs::graph_path(id),
+            &mut source,
+            budget,
+        )?;
+    }
+    // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
+    for name in json_files(&dir.join(gamecraft_project::menu::MENUS_DIR))? {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::menu::MAX_MENU_BYTES as u64),
+            &gamecraft_project::menu::menu_path(id),
             &mut source,
             budget,
         )?;
@@ -805,8 +852,9 @@ pub fn common_ancestor(a: &Path, b: &Path) -> PathBuf {
 }
 
 /// What opening a pack's assets gives: the host's catalog, the root pack's id, the ids of the
-/// packs in load order, and the controls layer their `controls.json` files make together
-/// ([`crate::controls::of_packs`]) with a warning per file that is not used.
+/// packs in load order, the controls layer their `controls.json` files make together
+/// ([`crate::controls::of_packs`]) with a warning per file that is not used, and the root
+/// pack's ambience layers.
 pub(crate) struct PackAssets {
     /// The models measured, by asset path.
     pub catalog: crate::assets::Catalog,
@@ -820,6 +868,30 @@ pub(crate) struct PackAssets {
     pub warnings: Vec<String>,
     /// The rounds of the packs' `ammo.json` files, in load order ([`ammo_of_packs`]).
     pub ammo: Vec<gamecraft_world::Ammo>,
+    /// The ambience layers of the root pack ([`ambience_of_packs`]), for the session.
+    pub ambience: Vec<gamecraft_project::AmbienceLayer>,
+}
+
+/// The ambience layers of the root pack of `packs`: `sounds.ambience` of its manifest, the
+/// file the window reads its bank's samples from, so a headless host hands the session the
+/// layers the window would (`audio.ambience.state`; `design/sound.md`, *Ambience*). None
+/// when the root names none or its manifest cannot be read (an open refuses that elsewhere).
+pub(crate) fn ambience_of_packs(
+    packs: &BTreeMap<String, PackSource>,
+    root: &str,
+) -> Vec<gamecraft_project::AmbienceLayer> {
+    let Some(source) = packs.get(root) else {
+        return Vec::new();
+    };
+    source
+        .files
+        .get("pack.json")
+        .and_then(|text| {
+            Manifest::parse(text, &format!("{}/pack.json", source.location))
+                .ok()
+                .map(|manifest| manifest.sounds.ambience)
+        })
+        .unwrap_or_default()
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -859,6 +931,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
     let ammo = ammo_of_packs(&packs);
+    let ambience = ambience_of_packs(&packs, &root);
     Ok(PackAssets {
         catalog: crate::assets::catalog_of(&assets),
         root,
@@ -866,6 +939,7 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         controls,
         warnings,
         ammo,
+        ambience,
     })
 }
 
@@ -908,6 +982,8 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         controls,
         warnings,
         ammo,
+        // The manifest of an export's folder names no sounds: nothing to hand over.
+        ambience: Vec::new(),
     })
 }
 
@@ -1385,6 +1461,17 @@ impl Host {
         Ok(report)
     }
 
+    /// Every button of the project's menus that sends a `command` names one this engine or
+    /// host has: a menu is refused as a whole, naming its file and the button.
+    fn check_menu_commands(&self, project: &Project) -> Result<(), String> {
+        project
+            .menu_catalog()
+            .check_commands(&|id| {
+                self.session.spec(id).is_some() || crate::commands::find_host_spec(id).is_some()
+            })
+            .map_err(|e| e.to_string())
+    }
+
     /// Makes the loaded project and its world the open project and the document; the
     /// terrain is built with the tile cache. Returns the index's report and the terrain's,
     /// and adds to `timings` the milliseconds of each phase since the one before (`assets`:
@@ -1406,8 +1493,18 @@ impl Host {
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
+        self.session.set_graphs(project.graphs());
+        // The root pack's ambience layers are the session's to report from now on, as the
+        // window hands them over from its bank (`Session::set_ambience`).
+        self.session.set_ambience(
+            project
+                .manifest()
+                .map_or_else(Vec::new, |m| m.sounds.ambience.clone()),
+        );
         self.session
             .set_inventory_layout(project.inventory_layout());
+        self.session.set_locale_tables(&project.locale_tables());
+        self.session.set_menus(project.menu_catalog());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_model_bounds(crate::assets::bounds(&assets));
@@ -1646,6 +1743,7 @@ impl Host {
         timings.insert("packs".into(), lap(&mut clock));
         let (project, loaded) =
             Project::load_cells(&root, &packs, world, cells.as_ref()).map_err(|e| e.to_string())?;
+        self.check_menu_commands(&project)?;
         timings.insert("cells".into(), lap(&mut clock));
         warnings.extend(project.warnings().iter().cloned());
         let far_levels_dir = crate::far_cache::cache_dir(&dir, project.world());
@@ -1914,6 +2012,9 @@ impl Host {
                 .map(|loaded| (packs, controls, loaded))
                 .map_err(|e| e.to_string())
         });
+        if let Ok((_, _, loaded)) = &reopened {
+            self.check_menu_commands(&loaded.0)?;
+        }
         let (sources, project, loaded) = match reopened {
             Ok((packs, controls, done)) => {
                 self.controls.set_pack(controls);

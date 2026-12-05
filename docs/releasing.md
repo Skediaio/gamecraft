@@ -34,7 +34,8 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
 | `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in six shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `build` waits for all of them. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. |
-| `publish` | One GitHub release with every file and the notes; a pre-release when the tag has a hyphen. It runs only when the three jobs before it passed: a tag never yields half a release. |
+| `export-games` | Every game of `examples/exports.json` (*The games of a release*), checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made, and for Windows when the cross-build works. Then `SHA256SUMS` is written again, over all of it. |
+| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It runs only when the four jobs before it passed: a tag never yields half a release. |
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
@@ -59,10 +60,11 @@ the SHA and the version in the comment together.
 ## A dry run
 
 Push the tag, then start the workflow by hand (Actions, *Run workflow*) with the tag as its
-input. With `dry_run` on, the default, it verifies, checks and builds, and leaves the binaries,
-the AppImage, the checksums and the notes as artefacts of the run: nothing is published. To
-publish what a dry run built, run it again with `dry_run` off: the same jobs run, and the last
-one publishes.
+input. With `dry_run` on, the default, it verifies, checks, builds and exports, and leaves
+what the release would publish as artefacts of the run: `gamecraft-<tag>-release`, the
+binaries, the AppImage, the games and `SHA256SUMS` over all of them (and `gamecraft-<tag>`,
+the engine's files alone), and the notes. Nothing is published. To publish what a dry run
+built, run it again with `dry_run` off: the same jobs run, and the last one publishes.
 
 ## The AppImage
 
@@ -101,9 +103,126 @@ In an X11 session the window needs xkbcommon's X11 library (`libxkbcommon-x11-0`
 Ubuntu, `libxkbcommon-x11` on Fedora), which KDE and most X11 desktops install; in a Wayland
 session it does not.
 
+## Exporting a game
+
+A release of the engine is one thing; a **game made with it** is exported on its own, as
+something a player opens (`docs/roadmap.md`, M11):
+
+```sh
+cargo xtask export --project examples/skirmish/project --world village --target linux --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target windows --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target web --out dist/skirmish-web
+```
+
+`--project` is the game's project folder, the one with its `pack.json`; its dependencies are
+read where `project.open` reads them. `--world` is the world the game opens (the project's
+first when left out). `--out` is a new or empty folder. The command is Rust in `xtask`, like
+the AppImage; it builds the release binaries first unless `--no-build` says they are there.
+
+**What every export is.** The same bundle of files, made once and checked before a target
+wraps it:
+
+- `game.gamecraft.json`, the marker that names the game: its `name` from the project's
+  `pack.json` (the folder's name when it gives none), the world, the project's folder in the
+  bundle, and the engine's version. The window, started without a world, looks for it beside
+  its program and one folder up, and opens the game (`design/formats.md`, *A bundled game*).
+  It lies where that search finds it: the AppImage's root, above `usr/bin`; the zip's `game/`,
+  beside `gamecraft.exe`; the page's folder.
+- the game itself, only what the world uses: the project's packs in load order, each where it
+  was relative to the others (so a mod's `../skirmish/project` still resolves), without the
+  caches (`terrain/cache`, `far-levels/cache`), and every asset with its licence record. A
+  licence record that is missing, or a pack that fails a project open, is an error that names
+  the file: the project is opened with the release `gamecraft-cli` first, with the checks of
+  `project.open`, and nothing is copied before it passes.
+- `credits.txt`, from `asset.credits`: the text of the CC-BY records, the packs with their
+  licences and authors, and the assets under other licences with what each asks for.
+- **The check.** The bundle is written apart, opened again with the engine from inside it,
+  and its answer compared with the project's: the packs, the world, the entity count, and the
+  document byte for byte. A file the world uses that was not copied fails here.
+
+**The targets.**
+
+- **linux**: `<id>-<version>-x86_64.AppImage`, the engine's AppImage with the game in it:
+  the marker and the credits at its root, the packs under `game/`. The window in it opens the
+  game; the desktop entry and the icon are the game's (`icon` in `pack.json`, a PNG under
+  `assets/`; else the engine's). `cli` runs the command line, and `cli` alone shows the game's
+  project: `./skirmish-0.1.0-x86_64.AppImage cli`. It needs what the engine's AppImage needs
+  (a Vulkan driver, FUSE).
+- **windows**: `<id>-<version>-x86_64-windows.zip` with one folder, `game/`: `gamecraft.exe`
+  (cross-built for `x86_64-pc-windows-gnu`) beside the marker, the credits and the packs.
+  Unzip it anywhere and run `game/gamecraft.exe`. It needs the target
+  (`rustup target add x86_64-pc-windows-gnu`) and its linker
+  (`mingw64-gcc` on Fedora, `gcc-mingw-w64-x86-64` on Debian and Ubuntu) on the machine that
+  exports; the error says so when they are missing.
+- **web**: a static folder. `index.html`, the page's JS and wasm under names with their
+  hash (`gamecraft-<hash>.js`, `gamecraft-<hash>_bg.wasm`, so a new export is never served
+  from a cache), the marker, `credits.txt`, and the world as one file, `<world>.gamecraft`,
+  with its `assets/` and its ground (`project.export {with_assets: true}`), which the page
+  opens. It is served by any static server and needs WebGPU in the browser; there is no
+  server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
+  the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).
+
+The same project gives the same bytes: the files are sorted, the zip stores fixed times and
+the AppImage is built with a fixed `SOURCE_DATE_EPOCH`.
+
+Two options of the command serve the release:
+
+- `--zip`, with `--target web`, writes the folder as one `.zip` file instead: `--out` is the
+  new file (`dist/skirmish-web.zip`), and it holds the page in a folder named as the zip
+  (`skirmish-web/`), so two zips unzipped together do not mix their pages. The same sorted
+  files with fixed times, so a release can attach it.
+- `--list` checks and prints the games a release exports, one line each (the id, the project,
+  the world and the targets, tabs between), and exports nothing. Every game is opened with the
+  engine as an export does before it copies anything, so the error is the export's own, naming
+  the file. It uses the release `gamecraft-cli` when it is built, else the debug one.
+
+## The games of a release
+
+A release also ships the example games, each as something a player opens. Which examples are
+games is data, `examples/exports.json`: one entry per example that is a project folder or a
+pack with a world, with its `id`, its `project` folder, the `world` it opens and its
+`targets`. The `export-games` job reads the list (`cargo xtask export --list`), which checks
+every game with the engine, and exports each for **web** and **linux** around the binaries
+`build` made: a game's AppImage holds the window and the CLI of the release, with the window's
+sound, the same bytes as the engine's own AppImage. The files of the release:
+
+- `<game>-<tag>-web.zip`: the static folder of the web export, in a folder named as the zip.
+  Unzip it and serve it (WebGPU in the browser, as for any web export).
+- `<game>-<tag>-linux.AppImage`: the game's AppImage, which opens the game.
+- `<game>-<tag>-windows.zip`: the Windows export, only when the job's cross-build worked. The
+  step installs mingw-w64 and is allowed to fail (`continue-on-error`); a zip is attached only
+  when it was built, and a release without the Windows zips is still a release.
+
+`<game>` is the entry's `id`, the example's folder; `<tag>` the release tag. `SHA256SUMS` is
+written again over everything, and `publish` checks every file against it before the release
+is made.
+
+**Adding a game to the releases.** Make the example a project, a folder with a `pack.json`
+(itself, or its `project/`), with a world, and add an entry to `examples/exports.json`:
+
+```json
+{
+  "id": "my-example",
+  "project": "examples/my-example/project",
+  "world": "village",
+  "targets": ["web", "linux", "windows"]
+}
+```
+
+`id` names the files of the release (1 to 64 letters, digits, `-` and `_`; the example's
+folder), `project` is the folder under `examples/` that has the `pack.json`, `world` the world
+the game opens, and `targets` holds `web` and `linux` always and `windows` when the game
+cross-builds. Then, from the root, `cargo xtask export --list`: it opens every game with the
+engine and prints one line each (`cargo build -p gamecraft-cli` first when no CLI is built).
+A test of xtask (`cargo test -p xtask`) fails when an example with a pack and a world is not in
+the list, and when an entry does not open; CI's `check` job runs it. A folder that only holds
+assets, or a single `.gamecraft` file (`examples/lantern`, `examples/sound-range`), is not a
+game: an export opens a project folder, and the window opens those files directly.
+
 ## Verifying a download
 
-Every file of a release is listed in `SHA256SUMS`. Put the files next to it and run:
+Every file of a release, the games too, is listed in `SHA256SUMS`. Put the files next to it
+and run:
 
 ```sh
 sha256sum -c SHA256SUMS

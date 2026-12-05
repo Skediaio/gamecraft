@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 16] = [
+pub(crate) const WORLD_KEYS: [&str; 19] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -33,6 +33,7 @@ pub(crate) const WORLD_KEYS: [&str; 16] = [
     "terrain",
     "environment",
     "view",
+    "sound",
     "vars",
     "objectives",
     "triggers",
@@ -40,6 +41,8 @@ pub(crate) const WORLD_KEYS: [&str; 16] = [
     "timers",
     "materials",
     "audio_environment",
+    "audio",
+    "physics",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -116,7 +119,7 @@ pub(crate) fn parse_world(text: &str, file: &str) -> Result<Map<String, Value>, 
     // on the world the packs give together, since one pack may set one key and another the
     // other. `null` removes what a pack below set: no view to check.
     if let Some(view) = map.get("view").filter(|v| !v.is_null()) {
-        gamecraft_world::View::read(view).map_err(|e| {
+        gamecraft_world::View::validate_patch(view).map_err(|e| {
             ProjectError::in_file(file, format!("`view` is not a view setting: {e}"))
         })?;
     }
@@ -217,10 +220,28 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
             to(serde_json::to_value(&world.materials))?,
         );
     }
+    // How the world hears (thresholds, the air and the walls; `docs/design/sound.md`) is
+    // written only where the world says it, so a world without keeps its file. Until
+    // 2026-12-05 a project's world.json had no key for it, and `sound.set` was lost when a
+    // world became a project (the Hollow Bell example's caves went silent).
+    if let Some(sound) = &world.sound {
+        map.insert("sound".into(), to(serde_json::to_value(sound))?);
+    }
     // Where a sound is heard is written only where the world says it, so a world without
     // keeps its file.
     if let Some(audio) = &world.audio_environment {
         map.insert("audio_environment".into(), to(serde_json::to_value(audio))?);
+    }
+    // The mixer (buses, music tracks, ducks; `docs/design/sound.md`, *Music and the mixer*)
+    // likewise. A pack's `audio` replaces what a pack below wrote, as its lists replace
+    // theirs: a mod that adds a bus repeats the buses it keeps.
+    if let Some(mixer) = world.audio.as_ref().filter(|a| !a.is_empty()) {
+        map.insert("audio".into(), to(serde_json::to_value(mixer))?);
+    }
+    // The collision layers are written only where the world names some, so a world without
+    // keeps its file.
+    if let Some(layers) = &world.physics {
+        map.insert("physics".into(), to(serde_json::to_value(layers))?);
     }
     Ok(map)
 }

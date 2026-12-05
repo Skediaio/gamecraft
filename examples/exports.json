@@ -1,0 +1,41 @@
+{
+  "gamecraft_exports": 1,
+  "exports": [
+    {
+      "id": "skirmish",
+      "project": "examples/skirmish/project",
+      "world": "village",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "skirmish-night-mod",
+      "project": "examples/skirmish-night-mod",
+      "world": "village",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "hollow-bell",
+      "project": "examples/hollow-bell/project",
+      "world": "cave",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "assets-demo",
+      "project": "examples/assets-demo",
+      "world": "yard",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "hud-demo",
+      "project": "examples/hud-demo",
+      "world": "range",
+      "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "inventory-demo",
+      "project": "examples/inventory-demo",
+      "world": "loot",
+      "targets": ["web", "linux", "windows"]
+    }
+  ]
+}

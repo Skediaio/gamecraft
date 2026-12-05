@@ -135,6 +135,12 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   (`apps/gamecraft/src/pose.rs`); `view.render` passes the simulation's bodies in its
   `RenderRequest` and the host that draws turns them into motions (the turn rate over the
   pictures before). A character left out stands tall and still.
+- **The ground under the feet.** `WorldRenderer::set_feet_ground` takes, per entity, a
+  `foot_ik::FootGround`: the height and the normal of the ground under where each foot stood
+  in the picture before (`WorldRenderer::character_feet`), found by the host with the engine's
+  rays (`foot_ik::under_feet`: the window every frame, `view.render` after
+  `WorldRenderer::pose_picture`). After the pose, each foot is moved onto it
+  (`animation.md`, *Feet on uneven ground*).
 - **The pose, each frame or picture** (`WorldRenderer::skin`): the motion under the character's
   measures and facing becomes the `Motion` of `animation.md`; a model with locomotion clips
   steps its `LocomotionState` (kept per character in the renderer) by the time since the
@@ -142,8 +148,8 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   The palette is `fit · G[j] · IBM[j]` for every joint, as `pose.rs` computes it.
 - **The body's clips** (`tools/characters/mannequin.py` over the gait maths of
   `base_body.py`, `tools/characters/README.md`):
-  `idle`, `walk`, `run`, `crouch_idle` and `crouch_walk`, a plain procedural gait in place,
-  found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
+  `idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle` and `crawl`, a plain
+  procedural gait in place, found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
   the run at the simulation's own speeds for the default character; the walk's step is the
   engine's own 0.75 m, so its footfalls match the footstep and the held weapon's bob). The
   generator measures every clip as the engine skins it, at each key and between the keys, and
@@ -171,10 +177,12 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   follows the joint: its frame is the socket's frame in the body, moved by how far the joint
   moved from its rest and by the body's fit. A chain past the first socket (an NVG on a
   helmet's own socket) composes as before on top of the posed first frame. The hidden
-  character's own body is left out of its skinned item, and its gear is drawn with its
-  palette. The worn list (*Gear on the wearer*) adds the slots, layers, `covers`, variants and
+  character's own body is drawn without its head and neck since 2026-12-04, posed by the
+  weapon it holds (`held-weapon.md`, *The body in the first person*; before, it was left out
+  of its skinned item), and its gear is drawn with its palette. The worn list (*Gear on the wearer*) adds the slots, layers, `covers`, variants and
   the first-person rule of `skeleton.md`'s table on top of it.
-- **The weapon pose** (built 2026-12-03, M6 (e); `gamecraft-render/src/hold.rs`). A character
+- **The weapon pose** (built 2026-12-03, M6 (e); the cheek weld 2026-12-04;
+  `gamecraft-render/src/hold.rs`). A character
   whose weapon is in its right hand (the slot whose `held_socket` lies under the `hand_r` joint,
   or an attachment on such a socket) is posed over its stance by `Skeleton::hold`, a function of
   the stance pose, the simulation's aim pitch and `aiming` (from `BodyMotion`) and the weapon's
@@ -187,17 +195,48 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   - *Low ready* (`aiming` false): the weapon at the chest with the muzzle down and across,
     clear of the torso (a test checks that no vertex of the example weapon is inside the torso mesh,
     standing and crouched).
-  - *Aimed*: the weapon is raised to the shoulder with the sight (the weapon's `sight` hold point, else its `socket_sight`, else the default sight height) at the eye, one eye relief from it, along the bore, which
+  - *Aimed*: the weapon is raised to the shoulder along the bore, which
     follows the simulation's aim pitch (to within a degree in every stance) and yaw within the
     body's turn: the spine blades 30 degrees to the weapon side and bends with the pitch (40 %
     of it up to 25 degrees, the head turned back to the aim). The raise eases over 0.25 s
     (`hold::raise`; the first frame of a character jumps to its state). Prone, the weapon is
     always aimed (a prone character cannot lower it).
+  - *The cheek weld* (since 2026-12-04, asked for by the sandbox game, request 60; one pass,
+    every step scaled by how far the weapon is raised, so the low ready is untouched):
+    1. the left clavicle swings 30 degrees forward (`PROTRACT_DEG`) and the right one shrugs
+       30 degrees (`WELD_SHRUG_DEG`), so the right shoulder rises to the stock;
+    2. the neck and the head roll 40 degrees towards the stock about the bore through the base
+       of the neck (`WELD_HEAD_ROLL_DEG`; the sandbox game estimated 30);
+    3. the sight goes over the **right eye**: `eyes` 0.032 m along the head's own right
+       (`WELD_EYE_ASIDE_M`);
+    4. the chin tucks, the head keeping its look (the neck nods, the head nods back), by the
+       angle that brings the right eye onto the line from the **shoulder pocket** to the stock's
+       butt, at most 45 degrees (`WELD_TUCK_MAX_DEG`): solved in closed form, once more from
+       where the nod put the eye. The pocket is the right shoulder joint 0.06 m inboard, 0.02 m
+       down and 0.02 m forward, in the posed chest's axes (`POCKET_M`; the sandbox game's
+       estimate); the butt is the centre of the model's rear face (its box), at half the sight's
+       height (`HoldKit::butt`); without a box there is no weld but the roll;
+    5. the relief is the one that puts the butt in the pocket along the bore, from 7 cm to 18 cm
+       (`RELIEF_MIN_M`, `RELIEF_MAX_M`: it was 10 cm); the support shoulder then swings further
+       forward as far as the handguard is out of reach (at most 30 degrees more,
+       `PROTRACT_MORE_DEG`), and only then the relief shrinks as before.
+    **Held to** (`WELD_TOLERANCE_M`, standing, measured on the mannequin for the example weapon
+    and for stocks with the sandbox game's M16A4 and M249 sockets, level and 15 degrees up and
+    30 degrees left): the butt within 5 cm of the pocket (measured 1.9 to 4.4 cm), both hands on
+    the weapon, the sight over the right eye, the head's lean the roll. **Stated**: crouched, up
+    to 6.5 cm (the stance leans the chest so far forward that the head is 24 cm ahead of the
+    pocket, and the relief bottoms out); prone, up to 15 cm (the support arm was short of the
+    handguard there before the weld, and still is; 14.0 cm measured 15 degrees up since the
+    prone stance lies on the ground as high as its chest is thick, 11.5 cm where it lay in
+    the ground);
+    looked hard aside or down, the relief's limits leave more. The third person's aimed pictures changed with this; every low-ready
+    picture is byte-identical to the commit before.
   - *The support hand* reaches the node `socket_handguard` (the centre of the left palm,
     rotation `[-0.5, -0.5, 0.5, 0.5]`: fingers along -Z across to the weapon's +X, the palm
     facing up) by the two-bone solver, to within a millimetre when the arm is long enough. When
-    it is not, the eye relief shrinks from 10 cm towards 7 cm first (the weapon comes back
-    to the shoulder), then the hand reaches as far as the arm goes (prone it falls about 2 cm short) and the report
+    it is not, the support shoulder swings further forward, then the eye relief shrinks from
+    where the stock put it towards 7 cm (the weapon comes back to the shoulder), then the hand
+    reaches as far as the arm goes (prone it falls about 3 cm short) and the report
     (`HoldReport::left_reached`) says false. A weapon without the node is held in the right hand
     only (the left arm stays down) and the picture's `problems` says, once,
     `Model `x` has no `socket_handguard`: a character holds it in the right hand only`.
@@ -219,9 +258,13 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
     while it runs, coming up over the raise's time; off the sights whatever the aim says, and
     a lying body never. The hands follow the weapon. A function of what the host hands over,
     as the reload is.
-  - *First person* is not touched: the viewer's own weapon is placed from its hold data to the
-    eye (`held-weapon.md`), tilted as the third person's is while it reloads; the viewer's
-    body is not posed. A character that is down is not held.
+  - *First person*: the viewer's own weapon is placed from its hold data to the eye
+    (`held-weapon.md`), tilted as the third person's is while it reloads, and in the lowered
+    and run poses of its own there; its body takes the pose of that weapon
+    (`Skeleton::hold_given`, since 2026-12-04; `held-weapon.md`, *The body in the first
+    person*): the same weld, the relief reported as it comes out, the support hand at the
+    reload's places on the weapon as it is, and off the sights while the weapon is down, as
+    the third person's is. A character that is down is not held.
   - *Cost* of one more holding character, counted: one `rest_space` of the rig recomputed per
     frame (a matrix per node), about six partial rig solves (spine, head, two arms), no extra palette
     (the body's own is changed in place), no extra draw (the weapon is the draw it already was).
@@ -237,8 +280,9 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   and the live one back after it, two pipeline sets a picture; that workaround is gone.
 - **Checked** (`tests/skinned.rs`): a skinned plank and the mannequin draw as their rigid twins
   in the bind pose (0 of 4 785 covered pixels differ; the base body differed in 78 of 4 453:
-  edge pixels of single-precision vertices); a character walks without a rebuild; the hidden character's body is left out of its
-  skinned item; the palette the renderer hands over is what the maths gives, to the bit; the
+  edge pixels of single-precision vertices); a character walks without a rebuild; the hidden character's body is drawn without its head
+  and neck since 2026-12-04 (`tests/first_person_arms.rs`; before, it was left out of its
+  skinned item); the palette the renderer hands over is what the maths gives, to the bit; the
   top of the head is drawn within 4 pixels of where the maths puts it; crouched, the body is
   lower; prone, it is long and flat from the side.
 
@@ -331,17 +375,17 @@ Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`)
 - **Gear from the inventory**: the container slot with `worn: true` will fill the worn list
   (*Gear on the wearer*); nothing links them yet. A gear file's rig is checked at import and by
   `model.check` (*A rig checked at import* in `skeleton.md`).
-- **The first-person body**, **foot IK**, a rigid far level or impostor of a skinned body (its
-  levels of detail are built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`,
-  `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).
-- **Prone locomotion** of the body (`prone_idle`, `crawl`): not authored; a prone
-  character is drawn still in its stance pose, and the two fallback sentences are said at load.
-  Directional variants (`walk_left`, ...), turns in place, jumps and landings are not authored
-  either, and the procedural gait is a placeholder for retargeted mocap
-  (`tools/characters/README.md` says what it lacks).
+- **Foot IK**, a rigid far level or impostor of a skinned body (its levels of detail are
+  built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`, `anim.state`,
+  `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`). The
+  first-person body is built (`held-weapon.md`, *The body in the first person*, 2026-12-04).
+- **Prone locomotion** of the body (`prone_idle`, `crawl`) is authored since 2026-12-04
+  (*Animation*, `decisions.md` of that date). Directional variants (`walk_left`, ...), turns
+  in place, jumps and landings are not authored, and the procedural gait is a placeholder
+  for retargeted mocap (`tools/characters/README.md` says what it lacks).
 - **Content.** The engine's own character is a mannequin a script makes in Blender (rule 15,
   rule 16; `decisions.md`, 2026-12-03): `examples/characters/mannequin.glb`, made by
   `tools/characters/mannequin.py` on the canonical skeleton (`design/skeleton.md`) on the
   joints of the generated base body, with its stance clips and its procedural locomotion clips
-  (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, each with the speed it was made for in
+  (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, `prone_idle`, `crawl`, each with the speed it was made for in
   `extras.gamecraft`); a game's characters, clips and gear are its pack's.

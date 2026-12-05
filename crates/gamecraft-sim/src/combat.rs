@@ -77,6 +77,7 @@ use std::collections::BTreeMap;
 use crate::ballistics::{Flight, SUBSTEP_S, advance, air_at};
 use crate::bleed::Bleeding;
 use crate::cells::{Capsule, CharacterCells};
+use crate::incapacity::{self, Downed};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
@@ -723,6 +724,9 @@ pub(crate) fn heard_within(
                 distance_band: None,
                 miss_m: None,
                 round: round.clone(),
+                speed_mps: None,
+                surface: None,
+                sound_event: None,
             });
         }
     }
@@ -855,8 +859,10 @@ pub fn substep(
 /// maybe a `down`.
 /// Damage is written into `world`, what a body with hit zones lost into its `bodies` (a
 /// limb's function), the clock a hit started into `pending` ([`crate::PendingDown`]) and what
-/// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and
-/// the bleeding it had. `bodies` are the characters' (their postures), `wear` the damage of
+/// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and,
+/// dead at once, the bleeding it had, or keeps it down and alive in `downs`
+/// ([`crate::incapacitation`]); a hit on one that is down and alive finishes it when it hurts
+/// more than its block says. `bodies` are the characters' (their postures), `wear` the damage of
 /// the plates that wear ([`crate::wear`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`.
@@ -870,6 +876,7 @@ pub(crate) fn fly(
     pending: &mut BTreeMap<EntityId, PendingDown>,
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
     wear: &mut BTreeMap<EntityId, WornPlates>,
+    downs: &mut BTreeMap<EntityId, Downed>,
     cast: &Cast<'_>,
     tests: &mut u64,
     tick: u64,
@@ -913,7 +920,17 @@ pub(crate) fn fly(
         ) else {
             // A body it went through in this substep lost what it lost all the same.
             for wound in wounds.drain(..) {
-                wound_body(world, bodies, pending, bleeds, p, tick, wound, &mut events);
+                wound_body(
+                    world,
+                    bodies,
+                    pending,
+                    bleeds,
+                    downs,
+                    p,
+                    tick,
+                    wound,
+                    &mut events,
+                );
             }
             p.age_s += SUBSTEP_S;
             if p.age_s >= p.max_flight_s || gone(heights, p.position) {
@@ -923,7 +940,17 @@ pub(crate) fn fly(
         };
         // What the bodies it went through lost comes first: it happened before this hit.
         for wound in wounds.drain(..) {
-            wound_body(world, bodies, pending, bleeds, p, tick, wound, &mut events);
+            wound_body(
+                world,
+                bodies,
+                pending,
+                bleeds,
+                downs,
+                p,
+                tick,
+                wound,
+                &mut events,
+            );
         }
         events.push(EventKind::Hit {
             projectile: p.id,
@@ -942,27 +969,47 @@ pub(crate) fn fly(
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.
-            wound_body(world, bodies, pending, bleeds, p, tick, wound, &mut events);
+            wound_body(
+                world,
+                bodies,
+                pending,
+                bleeds,
+                downs,
+                p,
+                tick,
+                wound,
+                &mut events,
+            );
         } else if let Some(target) = struck.target
             && let Some(health) = world.entity_mut(target).and_then(Entity::health_mut)
-            && !health.is_down()
         {
             let damage = (struck.energy_j * p.damage_per_joule - health.armor).max(0.0);
-            if damage.is_finite() {
-                health.current = (health.current - damage).max(0.0);
-            }
             if health.is_down() {
-                // Down now: a clock a wound started for it (it had zones once) is dropped,
-                // and so is what it bled.
-                pending.remove(&target);
-                bleeds.remove(&target);
-                events.push(EventKind::Down {
-                    who: p.shooter,
-                    target,
-                    zone: None,
-                    delayed: false,
-                    cause: None,
-                });
+                // Down already: alive on its clock, a hit that hurts more than its block
+                // says finishes it; dead at once, nothing.
+                if let Some(kind) = incapacity::hit_downed(
+                    world, downs, bleeds, pending, target, damage, p.shooter, None, tick,
+                ) {
+                    events.push(kind);
+                }
+            } else {
+                if damage.is_finite() {
+                    health.current = (health.current - damage).max(0.0);
+                }
+                if health.is_down() {
+                    // Down now: a clock a wound started for it (it had zones once) is dropped,
+                    // and so is what it bled, or it is down and alive with the block on.
+                    incapacity::goes_down(
+                        world, downs, bleeds, pending, target, p.shooter, None, tick,
+                    );
+                    events.push(EventKind::Down {
+                        who: p.shooter,
+                        target,
+                        zone: None,
+                        delayed: false,
+                        cause: None,
+                    });
+                }
             }
         }
         return (events, false);
@@ -987,6 +1034,7 @@ fn wound_body(
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
+    downs: &mut BTreeMap<EntityId, Downed>,
     p: &Projectile,
     tick: u64,
     wound: Wound,
@@ -1013,10 +1061,25 @@ fn wound_body(
     let Some(health) = world.entity_mut(target).and_then(Entity::health_mut) else {
         return;
     };
+    let damage = (wound.damage * p.damage_per_joule - health.armor).max(0.0);
     if health.is_down() {
+        // Down already: alive on its clock, a hit that hurts more than its block says
+        // finishes it; dead at once, nothing.
+        if let Some(kind) = incapacity::hit_downed(
+            world,
+            downs,
+            bleeds,
+            pending,
+            target,
+            damage,
+            p.shooter,
+            wound.zone.clone(),
+            tick,
+        ) {
+            events.push(kind);
+        }
         return;
     }
-    let damage = (wound.damage * p.damage_per_joule - health.armor).max(0.0);
     if damage.is_finite() {
         health.current = (health.current - damage).max(0.0);
     }
@@ -1025,13 +1088,24 @@ fn wound_body(
         health.current = 0.0;
     }
     if health.is_down() {
-        pending.remove(&target);
-        bleeds.remove(&target);
+        // Down: alive on its clock with the block on (its bleeding is kept), else as before:
+        // its clock and its bleeding go.
+        let zone = wound.down.clone().or_else(|| wound.zone.clone());
+        incapacity::goes_down(
+            world,
+            downs,
+            bleeds,
+            pending,
+            target,
+            p.shooter,
+            zone.clone(),
+            tick,
+        );
         events.push(EventKind::Down {
             who: p.shooter,
             target,
             // The zone whose rule downed it, else the last one the round was in.
-            zone: wound.down.clone().or_else(|| wound.zone.clone()),
+            zone,
             delayed: false,
             cause: None,
         });

@@ -10,7 +10,8 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session, registered, registered_names};
 use crate::spec::{CommandSpec, ParamType as T, Scope, excerpt, nearest, param, spec};
-use crate::triggers::{MAX_MESSAGES, MESSAGE_COMMAND, Message, Recipient, TARGET, WHO};
+use crate::triggers::{Keyed, MAX_MESSAGES, MESSAGE_COMMAND, Message, Recipient, TARGET, WHO};
+use gamecraft_project::locale::{Translate, keyed};
 use gamecraft_sim::TICK_HZ;
 use gamecraft_world::limits::MAX_TEXT_CHARS;
 use gamecraft_world::{
@@ -483,7 +484,7 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
         if scope != Scope::World && !crate::triggers::runs_in_a_trigger(command) {
             return Err(bad(format!(
                 "{at}: a {} command cannot run in a trigger; a trigger runs world commands, \
-                 {MESSAGE_COMMAND} and the timer commands",
+                 {MESSAGE_COMMAND}, the timer commands, music.play, music.stop or sound.emit",
                 scope.name()
             )));
         }
@@ -692,7 +693,14 @@ fn message_show_spec() -> CommandSpec {
          it is listed in sim.state. Only while playing, since messages are for players and \
          there are none while editing.",
         vec![
-            param("text", T::String, "The line, 1 to 2000 characters.").required(),
+            param(
+                "text",
+                T::Any,
+                "The line, 1 to 2000 characters, or a text by key: {\"key\": \
+                 \"notice.message\", \"args\": {\"text\": \"a crate\"}} (docs/design/locale.md), \
+                 shown in each player's language.",
+            )
+            .required(),
             param(
                 "to",
                 T::Entity,
@@ -707,11 +715,21 @@ fn message_show_spec() -> CommandSpec {
             .unit("s")
             .default(json!(5)),
         ],
-        "{text, to (an id, \"tag:<tag>\" or null for everyone), recipients (the characters \
-         it reaches now, null for everyone), shown_at_s, until_s}",
+        "{text (in the language in use), key?, args? (for a text by key), to (an id, \
+         \"tag:<tag>\" or null for everyone), recipients (the characters it reaches now, null \
+         for everyone), shown_at_s, until_s}",
         json!({"text": "Find the oak.", "to": "Scout", "seconds": 5}),
     )
     .play()
+}
+
+/// Whether the arguments of a text by key are short enough that the text they make can hold
+/// at most [`MAX_TEXT_CHARS`] characters.
+fn keyed_args_fit(args: &[(String, Value)]) -> bool {
+    args.iter()
+        .map(|(name, value)| name.len() + value.to_string().len())
+        .sum::<usize>()
+        <= MAX_TEXT_CHARS
 }
 
 fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -721,7 +739,33 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
              one with sim.start",
         ));
     };
-    let text = required_str(&p, "text")?;
+    let text_value = p
+        .value("text")
+        .ok_or_else(|| bad("missing `text` (the line, or {\"key\": ..., \"args\": {...}})"))?;
+    let by_key = match keyed(text_value) {
+        Ok(None) => None,
+        Ok(Some((key, args))) => {
+            if !keyed_args_fit(&args) {
+                return Err(bad(format!(
+                    "`args` holds more than {MAX_TEXT_CHARS} characters in all; an argument is a \
+                     short value"
+                )));
+            }
+            Some(Keyed { key, args })
+        }
+        Err(why) => return Err(bad(format!("`text`: {why}"))),
+    };
+    let text = match &by_key {
+        Some(keyed) => {
+            let args: Vec<(&str, Value)> = keyed
+                .args
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.clone()))
+                .collect();
+            session.texts().text(&keyed.key, &args)
+        }
+        None => required_str(&p, "text")?.to_string(),
+    };
     let chars = text.chars().count();
     if text.trim().is_empty() || chars > MAX_TEXT_CHARS {
         return Err(bad(format!(
@@ -740,13 +784,18 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
     let ticks = ((seconds * f64::from(TICK_HZ)).round() as u64).max(1);
     let shown_at_s = sim.time_s();
     let message = Message {
-        text: text.to_string(),
+        text,
+        by_key,
         to,
         shown_at_s,
         until_s: shown_at_s + seconds,
         until_tick: tick.saturating_add(ticks),
     };
-    let result = message.to_json(sim.world(), sim.bodies().map(|(id, _)| id));
+    let result = message.to_json(
+        sim.world(),
+        sim.bodies().map(|(id, _)| id),
+        &session.texts(),
+    );
     let messages = &mut session.play_mut().messages;
     messages.push(message);
     while messages.len() > MAX_MESSAGES {
@@ -857,7 +906,7 @@ pub(crate) fn messages_json(session: &Session, only: Option<EntityId>) -> Value 
             .messages
             .iter()
             .filter(|m| only.is_none_or(|id| m.is_for(world, id)))
-            .map(|m| m.to_json(world, ids.iter().copied()))
+            .map(|m| m.to_json(world, ids.iter().copied(), &session.texts()))
             .collect(),
     )
 }

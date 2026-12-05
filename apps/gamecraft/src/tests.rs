@@ -13,6 +13,8 @@ use crate::rig;
 use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
+use gamecraft_project::menu::MenuOp;
+use gamecraft_render::locomotion::{LocomotionLayer, LocomotionReport};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -21,6 +23,7 @@ use gamecraft_world::{
     View, ViewMode, World,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -2064,26 +2067,58 @@ fn new_messages_and_objective_changes_are_told_once() {
         hidden: false,
     }];
     let state = json!({"playing": true, "messages": []});
-    let lines = n.update(&state, &objectives, Some(EntityId(1)));
+    let lines = n.update(
+        &state,
+        &objectives,
+        Some(EntityId(1)),
+        &gamecraft_project::locale::CatalogTexts::default(),
+    );
     assert_eq!(lines, vec!["Objective: Find the oak".to_string()]);
     assert!(
-        n.update(&state, &objectives, Some(EntityId(1))).is_empty(),
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        )
+        .is_empty(),
         "told once"
     );
 
     let state = json!({"playing": true, "messages": [{"text": "The mist rises.", "to": null}]});
     assert_eq!(
-        n.update(&state, &objectives, Some(EntityId(1))),
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        ),
         vec!["Message: The mist rises.".to_string()]
     );
     assert_eq!(n.message(), Some("The mist rises."));
-    assert!(n.update(&state, &objectives, Some(EntityId(1))).is_empty());
+    assert!(
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        )
+        .is_empty()
+    );
     // A message to someone else is not this player's: it is not told and not kept.
     let state = json!({"playing": true, "messages": [
         {"text": "The mist rises.", "to": null},
         {"text": "For the guard.", "to": 2, "recipients": [2]}
     ]});
-    assert!(n.update(&state, &objectives, Some(EntityId(1))).is_empty());
+    assert!(
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        )
+        .is_empty()
+    );
     assert_eq!(n.message(), Some("The mist rises."));
 
     objectives[0].status = ObjectiveStatus::Done;
@@ -2095,7 +2130,12 @@ fn new_messages_and_objective_changes_are_told_once() {
     });
     let state = json!({"playing": true, "messages": []});
     assert_eq!(
-        n.update(&state, &objectives, Some(EntityId(1))),
+        n.update(
+            &state,
+            &objectives,
+            Some(EntityId(1)),
+            &gamecraft_project::locale::CatalogTexts::default()
+        ),
         vec!["Objective done: Find the oak".to_string()]
     );
     assert_eq!(n.message(), None);
@@ -3476,6 +3516,7 @@ fn strict() -> View {
         crosshair: false,
         game_master: false,
         hud_profiles: Vec::new(),
+        camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
     }
 }
@@ -3947,14 +3988,62 @@ fn a_line_asks_for_the_frame_only_when_it_runs_the_screenshot_command() {
     assert!(!asks_for_frame(""));
 }
 
+/// A stand-in for the window the control asks ([`crate::control::Window`]): counts its frames
+/// and what it says to have played, and has the player standing in its idle from the second
+/// time it is asked on.
+struct StandIn {
+    frames: Cell<usize>,
+    plays: Cell<usize>,
+    scout: EntityId,
+}
+
+impl crate::control::Window for StandIn {
+    fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
+        self.frames.set(self.frames.get() + 1);
+        Ok(gamecraft_automation::Rendered {
+            png: PNG_1X1.to_vec(),
+            info: json!({"view": "third_person"}),
+        })
+    }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.plays.set(self.plays.get() + 1);
+        let mut played = BTreeMap::new();
+        if self.plays.get() > 1 {
+            played.insert(self.scout, idle_report());
+        }
+        played
+    }
+}
+
+/// What a frame played for a character standing in its idle: the report `graph.state` says.
+fn idle_report() -> LocomotionReport {
+    use gamecraft_world::statemachine::Value;
+    LocomotionReport {
+        machine: "locomotion".to_string(),
+        layers: vec![LocomotionLayer {
+            id: "idle".to_string(),
+            name: "stand idle".to_string(),
+            clip: None,
+            share: 1.0,
+            time_s: 0.0,
+            since_s: 0.5,
+        }],
+        parameters: vec![("speed_mps".to_string(), Value::Number(0.0))],
+        rate: 1.0,
+        fading: None,
+        problems: Vec::new(),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     use crate::control::{Control, LatestFrame};
-    use gamecraft_automation::Rendered;
     use std::sync::mpsc::channel;
-    let frame = LatestFrame::new();
     let mut game = Game::new(example_world());
+    let scout = game.player().unwrap();
+    let frame = LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
     let (send, lines) = channel();
     let mut control = Control::new(frame).with_stdin(lines);
@@ -3970,32 +4059,43 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     ))
     .unwrap();
     send.send(Ok("  ".to_string())).unwrap();
+    // What the latest frame played: asked of the window right before each line that runs it.
+    send.send(Ok(
+        r#"{"id": 3, "method": "engine.execute", "params": {"command": "graph.state", "params": {"entity": "Scout"}}}"#
+            .to_string(),
+    ))
+    .unwrap();
+    send.send(Ok(
+        r#"{"id": 4, "method": "engine.execute", "params": {"command": "graph.state", "params": {"entity": "Scout"}}}"#
+            .to_string(),
+    ))
+    .unwrap();
     drop(send);
-    let mut asked = 0;
+    let mut window = StandIn {
+        frames: Cell::new(0),
+        plays: Cell::new(0),
+        scout,
+    };
     let mut sink = Vec::new();
-    let answered = control.serve(
-        &mut game,
-        &mut |_: &mut Game| {
-            asked += 1;
-            Ok(Rendered {
-                png: PNG_1X1.to_vec(),
-                info: json!({"view": "third_person"}),
-            })
-        },
-        &mut sink,
-    );
-    // Four lines handled; the blank one gets no reply.
-    assert_eq!(answered, 4, "every line is handled, the blank one too");
+    let answered = control.serve(&mut game, &mut window, &mut sink);
+    // Six lines handled; the blank one gets no reply.
+    assert_eq!(answered, 6, "every line is handled, the blank one too");
     assert_eq!(
-        asked, 1,
+        window.frames.get(),
+        1,
         "the frame is taken for the one line that asks for it"
+    );
+    assert_eq!(
+        window.plays.get(),
+        2,
+        "what the frame played is asked for each line that runs graph.state"
     );
     let sink = String::from_utf8(sink).unwrap();
     let replies: Vec<serde_json::Value> = sink
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(replies.len(), 3, "{sink}");
+    assert_eq!(replies.len(), 5, "{sink}");
     assert_eq!(replies[0]["ok"], true, "{}", replies[0]);
     assert_eq!(replies[1]["ok"], false, "{}", replies[1]);
     assert!(
@@ -4010,15 +4110,29 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     assert_eq!(step["result"]["width"], 1, "{step}");
     assert_eq!(step["result"]["view"], "third_person", "{step}");
     assert_eq!(step["result"]["mime"], "image/png", "{step}");
-    // Nothing left to answer.
-    assert_eq!(
-        control.serve(
-            &mut game,
-            &mut |_: &mut Game| Err("no".into()),
-            &mut Vec::new()
-        ),
-        0
+    // What the frame played reaches `graph.state` the same way: nothing the first time (an
+    // error that names the character and where to look), then the report.
+    let third = &replies[3];
+    assert_eq!(third["ok"], false, "{third}");
+    assert!(
+        third["error"]
+            .as_str()
+            .unwrap()
+            .contains("the window's latest frame has not posed `Scout`"),
+        "{third}"
     );
+    let fourth = &replies[4];
+    assert_eq!(fourth["ok"], true, "{fourth}");
+    let state = &fourth["result"];
+    assert_eq!(state["entity"], scout.0, "{state}");
+    assert_eq!(state["machine"], "locomotion", "{state}");
+    assert_eq!(state["layers"][0]["id"], "idle", "{state}");
+    assert_eq!(state["layers"][0]["since_s"], 0.5, "{state}");
+    assert_eq!(state["parameters"]["speed_mps"], 0.0, "{state}");
+    assert_eq!(state["fading"], serde_json::Value::Null, "{state}");
+    // Nothing left to answer.
+    assert_eq!(control.serve(&mut game, &mut window, &mut Vec::new()), 0);
+    assert_eq!(window.plays.get(), 2, "no line, nothing asked");
 }
 
 // ---- the size of the window's surface (app.rs) ----
@@ -4362,14 +4476,25 @@ fn the_window_plays_the_crack_of_a_round_and_then_its_blast() {
         game.frame(DT);
     }
     let names = played(&game);
-    assert!(names.len() >= 2, "{names:?}");
+    assert!(names.len() >= 3, "{names:?}");
     assert_eq!(names[0], "synth:crack", "the round passes first");
-    assert_eq!(names[1], "synth:blast", "then its report");
+    assert_eq!(
+        names[1], "synth:flyby",
+        "its going by, a breath after the crack"
+    );
+    assert_eq!(names[2], "synth:blast", "then its report");
     let cues = game.audio().played();
-    assert!(cues[0].when_s < cues[1].when_s, "{cues:?}");
     assert!(
-        cues[0].pan < -0.8 && cues[1].pan.abs() < 0.1,
+        cues[0].when_s < cues[1].when_s && cues[1].when_s < cues[2].when_s,
+        "{cues:?}"
+    );
+    assert!(
+        cues[0].pan < -0.8 && cues[2].pan.abs() < 0.1,
         "the crack from the left and above, the blast from behind: {cues:?}"
+    );
+    assert!(
+        cues[1].pan < -0.99 && cues[1].gain < cues[0].gain,
+        "the flyby hard to the left, where the round is nearest, and softer than the crack: {cues:?}"
     );
     assert!(cues.iter().all(|c| c.gain > 0.0 && c.gain <= 1.0));
     // Nobody is the host's ear while a character is followed: the ear is away.
@@ -4636,7 +4761,7 @@ fn ctrl_m_mutes_and_the_start_can_begin_muted_at_a_volume() {
     game.key(Key::Mute, false);
     game.input(Input::ControlLeft, false);
     let start = Start {
-        volume: 0.25,
+        volume: Some(0.25),
         muted: true,
         ..Start::default()
     };
@@ -5335,7 +5460,127 @@ fn the_wheel_scrolls_the_list_of_the_pane_under_the_pointer_and_no_further_than_
     assert_eq!(acted["sent"], json!([]), "{acted}");
 }
 
+#[test]
+fn a_fixed_camera_draws_without_a_player() {
+    let mut game = Game::new(World::new("camera", 0));
+    let reply = game.control(
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "camera.set", "params": {"mode": "fixed", "position": [1, 8, 3], "look_at": [0, 0, 0]}}}"#,
+    ).unwrap();
+    assert!(reply.contains("\"ok\":true"), "{reply}");
+    let camera = game.camera(16.0 / 9.0);
+    assert_eq!(camera.position, [1.0, 8.0, 3.0]);
+    assert_eq!(camera.target, [0.0, 0.0, 0.0]);
+    assert_eq!(game.hidden_character(), None);
+}
+
+#[test]
+fn the_window_can_switch_player_rigs_and_keeps_fixed_cameras_in_place() {
+    let mut game = Game::new(patrol(View::default()));
+    let set_camera = |game: &mut Game, params: Value| {
+        let reply = game
+            .control(
+                &json!({
+                    "id": 1, "method": "engine.execute",
+                    "params": {"command": "camera.set", "params": params}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        frames(game, 1);
+    };
+    set_camera(&mut game, json!({"mode": "first_person"}));
+    assert!(game.first_person_view());
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    game.key(Key::ToggleView, false);
+    set_camera(
+        &mut game,
+        json!({
+            "mode": "fixed", "position": [1, 8, 3], "look_at": [0, 0, 0]
+        }),
+    );
+    game.key(Key::ToggleView, true);
+    let camera = game.camera(1.0);
+    assert_eq!(camera.position, [1.0, 8.0, 3.0]);
+    assert!(matches!(
+        game.follows(),
+        crate::game::Follows::Configured { .. }
+    ));
+}
+
+#[test]
+fn the_window_fov_override_applies_only_to_player_perspective_cameras() {
+    use gamecraft_world::WorldCamera;
+
+    let mut game = Game::new(patrol(View {
+        fov_y_deg: 90.0,
+        camera: Some(
+            WorldCamera::read(&json!({
+                "mode": "fixed", "fov_deg": 40
+            }))
+            .unwrap(),
+        ),
+        ..View::default()
+    }));
+    game.set_fov(Some(crate::args::parse_fov("100").unwrap()));
+    assert_eq!(game.camera(1.0).fov_y_deg, 40.0, "fixed keeps its FOV");
+
+    let set = |game: &mut Game, params: Value| {
+        game.session_mut().run("camera.set", &params).unwrap();
+    };
+    set(&mut game, json!({"mode": "third_person", "fov_deg": 45}));
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        100.0,
+        "the flag wins for a player rig"
+    );
+    game.set_fov(None);
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        45.0,
+        "the player rig has a FOV of its own"
+    );
+    set(&mut game, json!({"mode": "third_person"}));
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        90.0,
+        "the player rig inherits the world FOV"
+    );
+
+    game.set_fov(Some(100.0));
+    set(
+        &mut game,
+        json!({"mode": "third_person", "projection": "orthographic"}),
+    );
+    assert_eq!(
+        game.camera(1.0).fov_y_deg,
+        90.0,
+        "orthographic view keeps the world settings"
+    );
+}
+
+#[test]
+fn a_perspective_follow_camera_inherits_the_world_fov() {
+    use gamecraft_world::WorldCamera;
+
+    let mut game = Game::new(patrol(View {
+        fov_y_deg: 85.0,
+        camera: Some(
+            WorldCamera::read(&json!({
+                "mode": "follow", "target": "Scout"
+            }))
+            .unwrap(),
+        ),
+        ..View::default()
+    }));
+    game.set_fov(Some(100.0));
+    assert_eq!(game.camera(1.0).fov_y_deg, 85.0);
+}
+
 // ---- the pause menu (`game/pause.rs`) ---------------------------------------------------------------
+
+// ---- a menu over the window (`game/menu.rs`) ---------------------------------------------------------------
 
 /// Two HUD profiles over the engine's own, on the game's session: `one` (the default) and `two`.
 fn with_two_profiles(game: &mut Game) {
@@ -5370,6 +5615,67 @@ fn click(game: &mut Game, at: [f32; 2]) -> Option<Action> {
     fired
 }
 
+/// A slider of the menu sets the player's own volume (`audio.player.set` through the host),
+/// follows the pointer while it is held, and the window keeps it where the player's settings
+/// are and loads it back.
+#[test]
+fn a_slider_of_the_menu_sets_the_player_s_own_volume_and_the_window_keeps_it() {
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let listed: Vec<&str> = placed
+        .elements
+        .iter()
+        .filter(|e| e.kind == gamecraft_project::menu::ElementKind::Slider)
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(listed, ["master", "music", "effects", "ui"]);
+    let music = placed.row("music").unwrap().area;
+    let (left, right) = gamecraft_render::menu::slider_track(&music, placed.caps);
+    let y = f64::from(music.centre()[1]);
+    // A quarter of the way along the track: 0.25, as `ui.act` sends `audio.player.set`.
+    let quarter = f64::from(left + (right - left) * 0.25);
+    let answer = answered(game.menu_click(at([quarter as f32, music.centre()[1]])));
+    assert_eq!(answer["sent"][0]["command"], json!("audio.player.set"));
+    assert_eq!(answer["sent"][0]["params"]["volume"], json!(0.25));
+    assert_eq!(answer["mixer"][1]["volume"], json!(0.25));
+    assert_eq!(game.session_mut().player_volume("music"), 0.25);
+    // Held, the slider follows the pointer; let go, it stays where it was.
+    game.cursor(quarter / 2.0 + 40.0, y / 2.0, 640.0, 360.0);
+    let dragged = game.session_mut().player_volume("music");
+    assert!(dragged > 0.3 && dragged < 1.0, "{dragged}");
+    game.input(Input::MouseLeft, false);
+    game.cursor(10.0, y / 2.0, 640.0, 360.0);
+    assert_eq!(game.session_mut().player_volume("music"), dragged, "let go");
+    assert!(
+        game.session().document().audio.is_none(),
+        "never the world's"
+    );
+    // What the window keeps, and what it loads back: a value out of range is the default's.
+    let text = game.player_mix_text();
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["music"],
+        json!(dragged)
+    );
+    game.load_player_mix_from(
+        Some(r#"{"music": 0.5, "master": 0.75, "effects": 2, "ui": "loud"}"#),
+        None,
+    );
+    assert_eq!(game.session_mut().player_volume("music"), 0.5);
+    assert_eq!(game.session_mut().player_volume("master"), 0.75);
+    assert_eq!(game.session_mut().player_volume("effects"), 1.0);
+    assert_eq!(game.session_mut().player_volume("ui"), 1.0);
+    // A broken file is told and the defaults stand; `--volume` over the saved master.
+    game.load_player_mix_from(Some("{"), Some(0.4));
+    assert_eq!(game.session_mut().player_volume("music"), 1.0);
+    assert!((game.session_mut().player_volume("master") - 0.4).abs() < 1e-6);
+    // The window's sound follows: the player's volumes are its backend's.
+    game.mix_from_session();
+    assert_eq!(game.audio().player_volume("music"), 1.0);
+    assert!((game.audio().player_volume("master") - 0.4).abs() < 1e-6);
+}
+
 /// The HUD profile in use, as `hud.list` says it.
 fn current_profile(game: &mut Game) -> String {
     game.session_mut().run("hud.list", &json!({})).unwrap()["current"]
@@ -5397,16 +5703,16 @@ fn escape(game: &mut Game) {
 fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     let (mut game, marine, _, _) = looting_game();
     assert_eq!(game.player(), Some(marine));
-    assert!(!game.pause_open());
-    assert!(game.pause_frame(1280, 720).is_none());
+    assert!(!game.menu_open());
+    assert!(game.menu_frame(1280, 720).is_none());
     escape(&mut game);
-    assert!(game.pause_open());
+    assert!(game.menu_open());
     assert!(game.pointer_is_free());
-    let frame = game.pause_frame(1280, 720).unwrap();
+    let frame = game.menu_frame(1280, 720).unwrap();
     assert_eq!(frame.view.screen, "pause");
     assert_eq!(frame.view.current, "builtin");
     assert!(
-        frame.view.actions.iter().any(|a| a.id == "run"),
+        frame.view.actions.iter().flatten().any(|a| a.id == "run"),
         "the controls"
     );
     assert!(
@@ -5424,7 +5730,7 @@ fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     game.input(Input::KeyW, false);
     // Escape closes it; W walks again.
     escape(&mut game);
-    assert!(!game.pause_open());
+    assert!(!game.menu_open());
     game.frame(DT);
     game.input(Input::KeyW, true);
     game.frame(DT);
@@ -5437,31 +5743,30 @@ fn escape_opens_the_pause_menu_frees_the_pointer_and_stills_the_character() {
     assert!(game.inventory_open());
     escape(&mut game);
     assert!(!game.inventory_open());
-    assert!(!game.pause_open(), "one thing at a time");
+    assert!(!game.menu_open(), "one thing at a time");
     escape(&mut game);
-    assert!(game.pause_open());
+    assert!(game.menu_open());
     // The inventory key closes the menu too: a screen replaces the other.
     game.input(Input::KeyI, true);
     game.input(Input::KeyI, false);
     assert!(game.inventory_open());
-    assert!(!game.pause_open());
+    assert!(!game.menu_open());
     escape(&mut game);
     // The pointer lights the row it is on, for the renderer.
     escape(&mut game);
-    let _ = game.pause_frame(1280, 720);
-    let placed = game.pause_placed().unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let resume = placed.row("resume").unwrap().area;
     game.cursor(
-        f64::from(placed.resume.centre()[0]) / 2.0,
-        f64::from(placed.resume.centre()[1]) / 2.0,
+        f64::from(resume.centre()[0]) / 2.0,
+        f64::from(resume.centre()[1]) / 2.0,
         640.0,
         360.0,
     );
-    let frame = game.pause_frame(1280, 720).unwrap();
-    assert!(placed.resume.contains(frame.pointer.unwrap()));
-    assert_eq!(
-        placed.hit(frame.pointer.unwrap()),
-        Some(gamecraft_render::pause::Target::Resume)
-    );
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert!(resume.contains(frame.pointer.unwrap()));
+    let hit = placed.hit(frame.pointer.unwrap()).unwrap();
+    assert_eq!(placed.elements[hit.element].id, "resume");
     assert_eq!(placed.hit([2.0, 2.0]), None, "outside the panel");
 }
 
@@ -5470,18 +5775,18 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     let (mut game, _, _, _) = looting_game();
     with_two_profiles(&mut game);
     escape(&mut game);
-    let _ = game.pause_frame(1280, 720);
-    let placed = game.pause_placed().unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
     assert_eq!(current_profile(&mut game), "one");
     // A profile's row: hud.set, as an agent sends it.
-    let (_, two) = placed
-        .profiles
+    let two = placed
+        .rows_of("hud_profile")
         .iter()
-        .find(|(id, _)| id == "two")
-        .cloned()
-        .unwrap();
-    let answer = answered(game.pause_click(at(two.centre())));
-    assert!(game.pause_open(), "the menu stays open");
+        .find(|row| row.id == "two")
+        .unwrap()
+        .area;
+    let answer = answered(game.menu_click(at(two.centre())));
+    assert!(game.menu_open(), "the menu stays open");
     assert_eq!(answer["sent"][0]["command"], json!("hud.set"), "{answer}");
     assert_eq!(answer["sent"][0]["params"], json!({"profile": "two"}));
     assert_eq!(answer["sent"][0]["ok"], json!(true));
@@ -5490,16 +5795,16 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert_eq!(listed["current"], json!("two"));
     assert_eq!(answer["current"], json!("two"));
     // A control's row: the menu waits for its key; the key pressed is input.bind, replace on.
-    let (_, run) = placed
-        .actions
+    let run = placed
+        .rows_of("controls")
         .iter()
-        .find(|(id, _)| id == "run")
-        .cloned()
-        .unwrap();
-    let _ = game.pause_click(at(run.centre()));
-    assert_eq!(game.pause_rebinding().as_deref(), Some("run"));
+        .find(|row| row.id == "run")
+        .unwrap()
+        .area;
+    let _ = game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
     let pressed = game
-        .pause_press(Input::KeyT)
+        .menu_press(Input::KeyT)
         .expect("the key was the rebind's");
     assert_eq!(pressed["command"], json!("input.bind"), "{pressed}");
     assert_eq!(pressed["ok"], json!(true), "{pressed}");
@@ -5507,7 +5812,7 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         pressed["params"],
         json!({"action": "run", "binding": "KeyT", "replace": true})
     );
-    assert_eq!(game.pause_rebinding(), None);
+    assert_eq!(game.menu_rebinding(), None);
     let listed = execute(&mut game, "input.actions", json!({}));
     let row = listed["actions"]
         .as_array()
@@ -5525,46 +5830,371 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     game.input(Input::KeyT, false);
     // Escape while a rebind waits calls it off and keeps the menu open; the same row again
     // too. Another control waits; a mouse button is a key too.
-    game.pause_click(at(run.centre()));
-    assert_eq!(game.pause_rebinding().as_deref(), Some("run"));
+    game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
     escape(&mut game);
-    assert!(game.pause_open(), "Escape was the rebind's, not the menu's");
-    assert_eq!(game.pause_rebinding(), None);
-    game.pause_click(at(run.centre()));
-    game.pause_click(at(run.centre()));
-    assert_eq!(game.pause_rebinding(), None);
-    let (_, jump) = placed
-        .actions
+    assert!(game.menu_open(), "Escape was the rebind's, not the menu's");
+    assert_eq!(game.menu_rebinding(), None);
+    game.menu_click(at(run.centre()));
+    game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding(), None);
+    // The list shows what fits: a control below the rows that fit is scrolled into view.
+    let state = game.menu_state();
+    let jump_row = state["actions"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|(id, _)| id == "jump")
-        .cloned()
+        .position(|a| a["id"] == "jump")
         .unwrap();
-    game.pause_click(at(jump.centre()));
-    assert_eq!(game.pause_rebinding().as_deref(), Some("jump"));
+    let mut placed = placed;
+    if jump_row >= placed.list.fits {
+        game.menu_op(&MenuOp::Scroll {
+            by: (jump_row + 1 - placed.list.fits) as i64,
+        })
+        .expect("scroll");
+        let _ = game.menu_frame(1280, 720);
+        placed = game.menu_placed().unwrap();
+    }
+    let jump = placed
+        .rows_of("controls")
+        .iter()
+        .find(|row| row.id == "jump")
+        .unwrap()
+        .area;
+    game.menu_click(at(jump.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("jump"));
+    // A mouse button is a key too. One another action has is refused with a sentence, shown
+    // on the menu, and the wait goes on; a free key is bound.
     let pressed = game
-        .pause_press(Input::MouseRight)
+        .menu_press(Input::MouseRight)
         .expect("the button was the rebind's");
-    assert_eq!(
-        pressed["params"]["binding"],
-        json!("MouseRight"),
+    assert_eq!(pressed["ok"], json!(false), "{pressed}");
+    assert!(
+        pressed["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("`MouseRight` is bound to `"),
         "{pressed}"
     );
-    assert_eq!(game.pause_rebinding(), None);
+    assert_eq!(
+        game.menu_rebinding().as_deref(),
+        Some("jump"),
+        "still waiting"
+    );
+    assert!(
+        game.menu_state()["refusal"]
+            .as_str()
+            .unwrap()
+            .starts_with("`MouseRight` is bound to `"),
+        "the menu shows why"
+    );
+    game.input(Input::MouseRight, false);
+    let pressed = game
+        .menu_press(Input::KeyJ)
+        .expect("the key was the rebind's");
+    assert_eq!(pressed["ok"], json!(true), "{pressed}");
+    assert_eq!(pressed["params"]["binding"], json!("KeyJ"), "{pressed}");
+    assert_eq!(game.menu_rebinding(), None);
+    game.input(Input::KeyJ, false);
     // The wheel scrolls the controls list, three rows a notch, and no further than its end.
+    let before = game.menu_state()["scroll"].as_u64().unwrap();
     assert_eq!(game.wheel(false), None);
-    let state = game.pause_state();
-    assert_eq!(state["scroll"], json!(3), "{state}");
+    let state = game.menu_state();
+    assert_eq!(
+        state["scroll"],
+        json!(
+            (before + 3).min(
+                (state["actions"].as_array().unwrap().len() as u64)
+                    .saturating_sub(placed.list.fits as u64)
+            )
+        ),
+        "{state}"
+    );
     // Resume closes the menu, through ui.act.
-    let answer = answered(game.pause_click(at(placed.resume.centre())));
-    assert!(!game.pause_open());
+    let answer = answered(game.menu_click(at(placed.row("resume").unwrap().area.centre())));
+    assert!(!game.menu_open());
     assert_eq!(answer["open"], json!(false), "{answer}");
     // Quit asks the window to close, once.
     escape(&mut game);
     assert!(!game.take_quit());
-    click(&mut game, placed.quit.centre());
-    assert!(game.pause_open(), "the window decides when it closes");
+    click(&mut game, placed.row("quit").unwrap().area.centre());
+    assert!(game.menu_open(), "the window decides when it closes");
     assert!(game.take_quit());
     assert!(!game.take_quit(), "asked once");
+}
+
+/// A menu of a file is clicked the same way as the pause menu: every row sends the `ui.act`
+/// its file gives it. The engine's `start` menu: Play closes it; Settings opens the settings
+/// menu in its place, whose Back returns to the start menu, and Back again closes it; a line
+/// of words takes the click and does nothing.
+#[test]
+fn the_rows_of_a_menu_send_the_act_their_file_gives() {
+    let (mut game, _, _, _) = looting_game();
+    game.session_mut().ui_open_menu("start", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let frame = game.menu_frame(1280, 720).unwrap();
+    assert_eq!(frame.view.menu, "start");
+    assert_eq!(frame.view.screen, "start", "the screen's own id");
+    assert_eq!(frame.view.screens, vec!["start".to_string()]);
+    let placed = game.menu_placed().unwrap();
+    let ids: Vec<&str> = placed.elements.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["play", "settings", "quit"],
+        "the file's items, the foot's last"
+    );
+    let play = placed.row("play").unwrap().area;
+    let answer = answered(game.menu_click(at(play.centre())));
+    assert!(!game.menu_open(), "Play closed it: {answer}");
+    assert_eq!(answer["open"], json!(false), "{answer}");
+    assert_eq!(
+        answer["sent"],
+        json!([]),
+        "nothing is sent: the menu is the window's"
+    );
+    // Settings opens the settings menu in its place; Back returns to the start menu, and Back
+    // again closes it.
+    game.session_mut().ui_open_menu("start", None).unwrap();
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let settings = placed.row("settings").unwrap().area;
+    let answer = answered(game.menu_click(at(settings.centre())));
+    assert_eq!(answer["menu"], json!("settings"), "{answer}");
+    assert_eq!(answer["screen"], json!("settings"));
+    assert_eq!(
+        answer["sent"],
+        json!([]),
+        "nothing is sent: the menu is the window's"
+    );
+    assert_eq!(game.session().open_menu(), Some(("settings", "settings")));
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let back = placed.row("back").unwrap().area;
+    let answer = answered(game.menu_click(at(back.centre())));
+    assert_eq!(
+        answer["menu"],
+        json!("start"),
+        "where it came from: {answer}"
+    );
+    let placed = game.menu_placed().unwrap();
+    assert!(placed.element("play").is_some());
+    let answer = answered(game.menu_click(at(placed.row("play").unwrap().area.centre())));
+    assert_eq!(answer["open"], json!(false));
+    assert!(!game.menu_open());
+    // Escape opens the pause menu, a file like any other, at its screen `pause`.
+    escape(&mut game);
+    assert_eq!(
+        game.session().open_menu(),
+        Some(("pause", "pause")),
+        "the built-in pause menu, as data"
+    );
+    let state = game.menu_state();
+    assert_eq!(state["menu"], json!("pause"));
+    assert_eq!(state["screen"], json!("pause"));
+    // A click off every row is nobody's: the menu stays as it is.
+    let answer = game.menu_click([2.0, 2.0]);
+    assert_eq!(answer, Some(Ok(Value::Null)));
+    assert!(game.menu_open());
+}
+
+/// The window finds the ground under a character's foot as the engine's queries do
+/// ([`crate::game::ground_under`], for [`Game::feet_ground`]): the slope's height and normal
+/// under the ankle, the top of a step the foot is below, nothing inside a solid, the ground
+/// through a shape that is not solid, the ground through a body the character's collision
+/// layers let it walk through (and the body's top when they do not), nothing within a metre
+/// of the ground, and nothing without a terrain.
+#[test]
+fn the_window_finds_the_ground_under_a_foot() {
+    use crate::game::ground_under;
+    use gamecraft_render::foot_ik::GroundUnderFoot;
+    use gamecraft_world::layers::LayerTable;
+    use gamecraft_world::{Body, Collision, HeightField, Layers, Shape, ShapeKind};
+
+    fn under(
+        world: &World,
+        stander: EntityId,
+        heights: Option<&HeightField>,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Option<GroundUnderFoot> {
+        let layers = LayerTable::of(world);
+        ground_under(
+            world,
+            heights,
+            None,
+            &layers,
+            world.entity(stander).unwrap(),
+            &[[x as f32, y as f32, z as f32]],
+        )
+        .feet
+        .into_iter()
+        .next()?
+    }
+
+    let slope = 20.0_f64.to_radians();
+    let (tan, s, c) = (slope.tan(), slope.sin(), slope.cos());
+    let half = 32.0;
+    let sloped = Terrain::new(
+        2.0 * half,
+        1.0,
+        TerrainSource::Grid {
+            cols: 2,
+            rows: 2,
+            heights: vec![-half * tan, half * tan, -half * tan, half * tan].into(),
+        },
+    );
+    let sloped_heights: HeightField = sloped.build().unwrap();
+    let flat = Terrain::new(64.0, 1.0, TerrainSource::Flat { height_m: 0.0 });
+    let flat_heights: HeightField = flat.build().unwrap();
+    let mut world = World::new("feet", 1);
+    world.terrain = Some(sloped);
+    world.physics = Some(Layers::of(&["ghost"]));
+    // The stander collides with the default layer only.
+    let stander = world
+        .add_entity(EntityDraft {
+            name: "Stander".into(),
+            position: [0.0; 3],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Collision(Collision {
+                    layer: None,
+                    collides_with: Some(vec!["default".to_string()]),
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    for (name, position, size, solid) in [
+        ("step", [0.3, 0.0, 0.0], [0.6, 0.3, 0.6], true),
+        ("wall", [-2.0, 0.0, 0.0], [0.6, 2.0, 0.6], true),
+        ("curtain", [3.0, 0.5, 0.0], [0.6, 1.0, 0.6], false),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position,
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size,
+                    solid,
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let ankle = 0.079_f64;
+
+    // Across the slope (a metre to the side of the step and the wall): the left foot
+    // downhill, the right foot uphill; the slope's height under each, over the entity's
+    // position (the origin), and its normal.
+    for (x, sign) in [(-0.208, -1.0), (0.208, 1.0)] {
+        let found = under(&world, stander, Some(&sloped_heights), x, ankle, 1.0)
+            .expect("the slope under the foot");
+        assert!(
+            (f64::from(found.height_m) - x * tan).abs() < 1e-3,
+            "{found:?}"
+        );
+        assert!(f64::from(found.height_m) * sign > 0.0, "{found:?}");
+        let n = found.normal.map(f64::from);
+        assert!(
+            (n[0] + s).abs() < 1e-5 && (n[1] - c).abs() < 1e-5 && n[2].abs() < 1e-5,
+            "{found:?}"
+        );
+    }
+
+    // On flat ground with the step, the wall and the curtain: the ray starts a step's height
+    // over the ankle, so a foot below the top of the step finds it.
+    world.terrain = Some(flat);
+    let flat = Some(&flat_heights);
+    let top = under(&world, stander, flat, 0.208, ankle, -0.004);
+    assert_eq!(top.map(|g| g.height_m), Some(0.3), "the top of the step");
+    assert_eq!(top.map(|g| g.normal), Some([0.0, 1.0, 0.0]));
+    let level = |at: Option<GroundUnderFoot>| at.map(|g| f64::from(g.height_m));
+    assert!(
+        level(under(&world, stander, flat, -0.208, ankle, -0.004)).is_some_and(|h| h.abs() < 1e-6)
+    );
+    // Inside the wall: the ray starts inside the solid, a hit at no distance: nothing.
+    let inside = under(&world, stander, flat, -2.0, ankle, 0.0);
+    assert!(inside.is_none(), "{inside:?}");
+    // Through the curtain, which is not solid: the ground below it.
+    let through = under(&world, stander, flat, 3.0, ankle, 0.0);
+    assert!(
+        level(through).is_some_and(|h| h.abs() < 1e-6),
+        "{through:?}"
+    );
+    // A crate that is a body: its top under a foot above it where the character meets it,
+    // and the ground under a foot inside it where the collision layers let the character
+    // walk through it (what its collisions pass over, as its walk does); a character on
+    // every layer, with its foot inside the crate it meets, finds nothing: the ray started
+    // inside a solid.
+    for (name, x, layer) in [("crate", 6.0, None), ("ghost crate", 9.0, Some("ghost"))] {
+        let mut components = vec![
+            Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [1.0, 1.0, 1.0],
+                ..Shape::default()
+            }),
+            Component::Body(Body::default()),
+        ];
+        if let Some(layer) = layer {
+            components.push(Component::Collision(Collision::on(layer)));
+        }
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: [x, 0.0, 0.0],
+                components,
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let over = |h: f64| h + 1.0;
+    let crate_top = under(&world, stander, flat, 6.0, over(ankle), 0.0);
+    assert_eq!(crate_top.map(|g| g.height_m), Some(1.0), "the crate's top");
+    let walked_through = under(&world, stander, flat, 9.0, ankle, 0.0);
+    assert!(
+        level(walked_through).is_some_and(|h| h.abs() < 1e-6),
+        "through the ghost crate: {walked_through:?}"
+    );
+    let everyone = world
+        .add_entity(EntityDraft {
+            name: "Everyone".into(),
+            position: [9.0, 0.0, 0.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let inside = under(&world, everyone, flat, 9.0, ankle, 0.0);
+    assert!(inside.is_none(), "{inside:?}");
+    let on_it = under(&world, everyone, flat, 9.0, over(ankle), 0.0);
+    assert_eq!(on_it.map(|g| g.height_m), Some(1.0));
+    // Far above the ground: nothing within the reach.
+    let far = under(&world, stander, flat, 0.0, 2.0, 0.0);
+    assert!(far.is_none(), "{far:?}");
+    // Without the terrain there is nothing under the flat ground.
+    let none = under(&world, stander, None, -0.208, ankle, -0.004);
+    assert!(none.is_none(), "{none:?}");
+    // Both feet at once: one entry per ankle, in order (the step's top, then the ground).
+    let layers = LayerTable::of(&world);
+    let both = ground_under(
+        &world,
+        flat,
+        None,
+        &layers,
+        world.entity(stander).unwrap(),
+        &[
+            [0.208, ankle as f32, -0.004],
+            [-0.208, ankle as f32, -0.004],
+        ],
+    );
+    assert_eq!(both.feet.len(), 2, "{both:?}");
+    assert!(
+        (both.feet[0].unwrap().height_m - 0.3).abs() < 1e-6,
+        "{both:?}"
+    );
+    assert!(both.feet[1].unwrap().height_m.abs() < 1e-6, "{both:?}");
 }
 
 #[test]
@@ -5637,4 +6267,80 @@ fn a_control_load_rebuilds_the_windows_presentation() {
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(game.view(), initial_view);
     assert_eq!(game.time_s(), 0.0);
+}
+
+/// F9 under the pause menu loads the quick save: the menu stays (the world runs on under it,
+/// the character stands still as under any menu), and Resume closes it as always. While the
+/// menu waits for the key of a rebind, F9 is the rebind's: refused there, as it is
+/// `quick_load`'s key, and no quick load.
+#[test]
+fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
+    let mut game = Game::new(example_world());
+    game.input(Input::KeyW, true);
+    for _ in 0..4 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    game.input(Input::F5, true);
+    game.input(Input::F5, false);
+    let saved = game.session().live().unwrap().state_hash();
+    game.input(Input::KeyW, false);
+    for _ in 0..3 {
+        assert_eq!(game.frame(DT), 1);
+    }
+    assert_eq!(game.session().live().unwrap().tick(), 7);
+    // The pause menu: F9 under it loads, and the menu is still the pause menu.
+    escape(&mut game);
+    assert!(game.menu_open());
+    assert_eq!(game.session().open_menu(), Some(("pause", "pause")));
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    let sim = game.session().live().unwrap();
+    assert_eq!(sim.tick(), 4);
+    assert_eq!(sim.state_hash(), saved);
+    assert!(game.menu_open(), "the menu stays over the loaded world");
+    assert_eq!(game.session().open_menu(), Some(("pause", "pause")));
+    assert!(!game.is_paused(), "a load plays, as a start does");
+    // The world runs on under the menu, and the character stands still: the loaded input
+    // (W held at the save) gives way to the menu's stillness on the next frame.
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(0.0));
+    assert_eq!(game.session().live().unwrap().tick(), 5);
+    // The menu still works: Resume closes it, and W walks again.
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let resume = placed.row("resume").unwrap().area;
+    let answer = answered(game.menu_click(at(resume.centre())));
+    assert!(!game.menu_open(), "{answer}");
+    game.frame(DT);
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(1.0));
+    game.input(Input::KeyW, false);
+    game.frame(DT);
+    // While a rebind waits for its key, F9 is the rebind's: it is `quick_load`'s key, so the
+    // menu refuses it, says why and goes on waiting, and nothing is loaded.
+    escape(&mut game);
+    let _ = game.menu_frame(1280, 720);
+    let placed = game.menu_placed().unwrap();
+    let run = placed
+        .rows_of("controls")
+        .iter()
+        .find(|row| row.id == "run")
+        .unwrap()
+        .area;
+    let _ = game.menu_click(at(run.centre()));
+    assert_eq!(game.menu_rebinding().as_deref(), Some("run"));
+    let tick = game.session().live().unwrap().tick();
+    game.input(Input::F9, true);
+    game.input(Input::F9, false);
+    assert_eq!(
+        game.menu_rebinding().as_deref(),
+        Some("run"),
+        "F9 was the rebind's, and was refused"
+    );
+    assert_eq!(game.session().live().unwrap().tick(), tick, "no quick load");
+    let state = game.menu_state();
+    let refusal = state["refusal"].as_str().unwrap_or_default();
+    assert!(refusal.contains("`quick_load`"), "{state}");
+    assert!(game.menu_open());
 }

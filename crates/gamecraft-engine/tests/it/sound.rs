@@ -35,6 +35,7 @@ fn defaults() -> Value {
             "prone_db": 45.0,
         },
         "impact_db": 85.0,
+        "flyby_m": 10.0,
     })
 }
 
@@ -98,6 +99,7 @@ fn sound_set_refuses_what_is_out_of_range_naming_the_field() {
         (json!({"air_db_per_km": 100000}), "sound.air_db_per_km"),
         (json!({"solid_db": -6}), "sound.solid_db"),
         (json!({"impact_db": 300}), "sound.impact_db"),
+        (json!({"flyby_m": 1001}), "sound.flyby_m"),
         (json!({"stride_m": 0}), "sound.stride_m"),
         (json!({"stride_m": 11}), "sound.stride_m"),
         (json!({"walk_db": -1}), "sound.walk_db"),
@@ -556,7 +558,7 @@ fn the_hosts_ear_hears_a_crack_and_a_blast_through_the_commands() {
         fired.extend(r["fired"].as_array().into_iter().flatten().cloned());
     }
     let kinds: Vec<&str> = heard.iter().map(|e| e["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["crack", "blast"], "{heard:?}");
+    assert_eq!(kinds, ["crack", "flyby", "blast"], "{heard:?}");
     for e in &heard {
         assert!(e.get("who").is_none(), "the ear is nobody's: {e}");
         assert_eq!(e["target"], gun);
@@ -565,8 +567,26 @@ fn the_hosts_ear_hears_a_crack_and_a_blast_through_the_commands() {
     }
     let miss = heard[0]["miss_m"].as_f64().unwrap();
     assert!(miss > 4.9 && miss < 5.1, "{miss}");
-    assert!(heard[1].get("miss_m").is_none());
-    assert_eq!(heard[1]["distance_band"], json!("far"));
+    assert!(
+        heard[0].get("speed_mps").is_none(),
+        "a crack says no speed: {}",
+        heard[0]
+    );
+    // The flyby: 5 m of miss, at about 899 m/s, 1 ms after the crack.
+    let flyby = &heard[1];
+    assert!(
+        (flyby["miss_m"].as_f64().unwrap() - miss).abs() < 0.01,
+        "{flyby}"
+    );
+    assert!(
+        (flyby["speed_mps"].as_f64().unwrap() - 899.0).abs() < 1.0,
+        "{flyby}"
+    );
+    assert!(flyby["arrive_tick"].as_u64() >= heard[0]["arrive_tick"].as_u64());
+    assert!(heard[1].get("distance_band").is_none());
+    assert!(heard[2].get("miss_m").is_none());
+    assert!(heard[2].get("speed_mps").is_none());
+    assert_eq!(heard[2]["distance_band"], json!("far"));
     assert!(fired.is_empty(), "no trigger fires for the ear: {fired:?}");
     // Left out, `at` takes the ear away, as null does.
     let r = run(&mut s, "sim.listen", json!({"at": null}));
@@ -597,4 +617,255 @@ fn sim_listen_needs_a_simulation() {
         json!({"at": [0, 1.65, 0]}),
         &["no simulation is running"],
     );
+}
+
+#[test]
+fn a_flyby_is_heard_within_the_distance_the_settings_name() {
+    let mut s = Session::new(gamecraft_world::World::new("range", 5));
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 2048, "cell_m": 32}),
+    );
+    // The distance is the world's to set: here 12 m, and the file keeps it.
+    let r = run(&mut s, "sound.set", json!({"flyby_m": 12}));
+    assert_eq!(r["sound"]["flyby_m"], json!(12.0));
+    assert_eq!(s.document().sound.as_ref().unwrap().flyby_m, 12.0);
+    assert!(
+        s.document().to_json().unwrap().contains("flyby_m"),
+        "written when not the default"
+    );
+    run(&mut s, "sound.set", json!({"flyby_m": 10}));
+    assert!(
+        !s.document().to_json().unwrap().contains("flyby_m"),
+        "the default is not written"
+    );
+    run(&mut s, "sound.set", json!({"flyby_m": 12}));
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [0, 0], "components": [
+            {"type": "launcher", "muzzle_velocity_mps": 900, "ballistic_coefficient": 100000,
+             "dispersion_mrad": 0, "diameter_mm": 5.56, "rate_s": 0.05, "max_flight_s": 2}
+        ]}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Near", "at": [3, -600], "components": [{"type": "character"}]}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Far", "at": [30, -600], "components": [{"type": "character"}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    // Raised for the drop over 600 m (2.18 m in 2/3 s) and the 0.15 m from bore to eye.
+    run(
+        &mut s,
+        "sim.fire",
+        json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0.2223}),
+    );
+    let (near, far, gun) = (named(&s, "Near"), named(&s, "Far"), named(&s, "Gun"));
+    let heard = hear(&mut s, 150);
+    let of = |who: &Value| -> Vec<&Value> { heard.iter().filter(|e| e["who"] == *who).collect() };
+    let kinds = |who: &Value| -> Vec<&str> {
+        of(who)
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap())
+            .collect()
+    };
+    // Within 12 m: the crack, the flyby, the blast; the flyby's miss is the closed form's,
+    // 3 m, within a centimetre, and it says the round's speed.
+    assert_eq!(kinds(&near), ["crack", "flyby", "blast"], "{heard:?}");
+    let flyby = of(&near)[1];
+    assert!(
+        (flyby["miss_m"].as_f64().unwrap() - 3.0).abs() < 0.01,
+        "{flyby}"
+    );
+    assert!(
+        (flyby["speed_mps"].as_f64().unwrap() - 899.0).abs() < 1.0,
+        "{flyby}"
+    );
+    assert!(flyby.get("surface").is_none());
+    assert!(flyby.get("distance_band").is_none());
+    assert_eq!(flyby["target"], gun);
+    // At 30 m: no flyby (the crack is within its own 50 m).
+    assert_eq!(kinds(&far), ["crack", "blast"], "{heard:?}");
+    assert!(of(&gun).is_empty(), "the shooter hears nothing of its own");
+    // The window of a `heard` trigger sees it as any `heard` event.
+    assert!(heard[1]["arrive_tick"].is_u64());
+    // 0 is none, and beyond 1000 m is refused naming the field.
+    refuse(
+        &mut s,
+        "sound.set",
+        json!({"flyby_m": -1}),
+        &["sound.flyby_m"],
+    );
+    let r = run(&mut s, "sound.set", json!({"flyby_m": 0}));
+    assert_eq!(r["sound"]["flyby_m"], json!(0.0));
+}
+
+#[test]
+fn sound_audible_at_tick_lists_what_arrives_around_a_tick() {
+    // A gun 686 m south of `at`: its shot arrives two seconds later, at the 120th tick
+    // after the shot's, to the tick.
+    let mut s = Session::new(gamecraft_world::World::new("range", 5));
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 16384, "cell_m": 64}),
+    );
+    run(&mut s, "sound.set", json!({}));
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [0, 0], "components": [
+            {"type": "launcher", "sound_db": 160, "rate_s": 0.05, "max_flight_s": 0.01}
+        ]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let at = json!([0.0, 1.5, 686.0]);
+    run(
+        &mut s,
+        "sim.fire",
+        json!({"entity": "Gun", "yaw_deg": 180, "pitch_deg": 80}),
+    );
+    let shot = s.live().unwrap().tick();
+    let gun = named(&s, "Gun");
+    // As it starts: listed among the last second's sounds, with when it will arrive.
+    let r = run(&mut s, "sound.audible", json!({"at": at}));
+    assert_eq!(r["sounds"].as_array().unwrap().len(), 1, "{r}");
+    let s0 = &r["sounds"][0];
+    assert_eq!(s0["kind"], json!("shot"));
+    assert_eq!(s0["arrive_tick"], json!(shot + 120));
+    assert_eq!(
+        s0["arrive_offset_s"],
+        json!(0.0167),
+        "the end of the tick, to a tenth of a millisecond"
+    );
+    assert!(r.get("at_tick").is_none(), "{r}");
+    // Around the 120th tick after the shot: it arrives there; two seconds later: nothing.
+    let r = run(
+        &mut s,
+        "sound.audible",
+        json!({"at": at, "at_tick": shot + 120}),
+    );
+    assert_eq!(r["at_tick"], json!(shot + 120));
+    assert_eq!(r["from_tick"], json!(shot + 60));
+    assert_eq!(r["to_tick"], json!(shot + 180));
+    let sounds = r["sounds"].as_array().unwrap();
+    assert_eq!(sounds.len(), 1, "{r}");
+    assert_eq!(sounds[0]["source"], gun);
+    assert_eq!(sounds[0]["arrive_tick"], json!(shot + 120));
+    assert_eq!(sounds[0]["tick"], json!(shot));
+    let r = run(
+        &mut s,
+        "sound.audible",
+        json!({"at": at, "at_tick": shot + 200}),
+    );
+    assert_eq!(r["sounds"], json!([]), "{r}");
+    // Two seconds on, it is no longer among the last second's starts, but it is still on
+    // its way everywhere it can be heard: around the tick it arrived, it is listed.
+    run(&mut s, "sim.step", json!({"ticks": 130}));
+    let r = run(&mut s, "sound.audible", json!({"at": at}));
+    assert_eq!(r["sounds"], json!([]), "{r}");
+    let r = run(
+        &mut s,
+        "sound.audible",
+        json!({"at": at, "at_tick": shot + 119}),
+    );
+    let sounds = r["sounds"].as_array().unwrap();
+    assert_eq!(sounds.len(), 1, "{r}");
+    assert_eq!(sounds[0]["arrive_tick"], json!(shot + 120));
+    // A tick that is not one is refused, naming it; so is one below 0.
+    refuse(
+        &mut s,
+        "sound.audible",
+        json!({"at": at, "at_tick": 1.5}),
+        &["at_tick"],
+    );
+    refuse(
+        &mut s,
+        "sound.audible",
+        json!({"at": at, "at_tick": -1}),
+        &["at_tick"],
+    );
+}
+
+#[test]
+fn sound_audible_names_the_surface_of_a_step() {
+    // A pavement of stone on grass; a walker crosses it, and a listener beside the way
+    // hears each step with the surface under the foot.
+    let mut s = Session::new(gamecraft_world::World::new("range", 5));
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 1}),
+    );
+    run(&mut s, "sound.set", json!({}));
+    // The ground is grass and the pavement stone: the materials are the file's to name.
+    let mut world = s.document().clone();
+    world.terrain.as_mut().unwrap().material = Some("grass".into());
+    let material = |json: &str| serde_json::from_str::<gamecraft_world::Material>(json).unwrap();
+    world.materials.insert(
+        "stone".into(),
+        material(
+            "{\"resistance_mpa\": 450.0, \"hard\": true, \"ricochet_deg\": 20.0, \
+              \"deflect_mrad_per_m\": 250.0}",
+        ),
+    );
+    world.materials.insert(
+        "grass".into(),
+        material(
+            "{\"resistance_mpa\": 100.0, \"ricochet_deg\": 20.0, \"deflect_mrad_per_m\": 500.0}",
+        ),
+    );
+    s.replace_document(world);
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Pavement", "position": [0, 0.05, -4], "components": [
+            {"type": "shape", "kind": "box", "size": [4, 0.1, 4], "solid": true},
+            {"type": "material", "material": "stone"}
+        ]}),
+    );
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Walker", "at": [0, 0], "components": [{"type": "character"}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Walker", "forward": 1, "yaw_deg": 0}),
+    );
+    let walker = named(&s, "Walker");
+    let at = json!([0.0, 0.0, 0.0]);
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        run(&mut s, "sim.step", json!({"ticks": 1}));
+        let r = run(&mut s, "sound.audible", json!({"at": at, "radius": 20}));
+        for step in r["sounds"].as_array().into_iter().flatten() {
+            if step["kind"] == "footstep" && step["source"] == walker {
+                seen.push((step["point"][2].as_f64().unwrap(), step["surface"].clone()));
+            }
+        }
+    }
+    assert!(seen.len() >= 4, "{seen:?}");
+    seen.dedup();
+    // The pavement lies from 2 m to 6 m along the way (z from -2 to -6).
+    for (z, surface) in &seen {
+        let stone = *z <= -2.0 && *z >= -6.0;
+        assert_eq!(
+            surface,
+            &json!(if stone { "stone" } else { "grass" }),
+            "a step at z = {z}: {seen:?}"
+        );
+    }
+    assert!(seen.iter().any(|(_, s)| s == "stone"), "{seen:?}");
 }

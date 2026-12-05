@@ -402,6 +402,41 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A treatment a character was applying was interrupted before it was done, and nothing
+    /// was applied (`docs/design/ballistics.md`, *Treatment and healing*): the treater moved,
+    /// fired, was hit, or the treated one got out of its reach. `who` is the character that
+    /// applied it, `target` the character treated.
+    TreatmentInterrupted {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character that was down and alive died: the clock of its incapacitation ran out, or a
+    /// hit on it while down hurt more than its `die_above_damage`
+    /// (`docs/design/ballistics.md`, *Down, revive and die*). `who` fired the round that
+    /// downed it, or the one that finished it; `target` the character that died.
+    Died {
+        /// Only this shooter, or shooters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character that was down and alive was brought back by a revive
+    /// (`docs/design/ballistics.md`, *Down, revive and die*). `who` is the character that
+    /// revived it, `target` the character that is up again.
+    Revived {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// An action a pack declares turned on or off for a character
     /// (`docs/design/controls.md`, *A pack's own actions*). `who` is the character; the
     /// event has no `target`. The expressions `action` and `action_went_on` read what is on.
@@ -513,6 +548,9 @@ impl When {
             When::Wounded { .. } => "wounded",
             When::Bleeding { .. } => "bleeding",
             When::Treated { .. } => "treated",
+            When::TreatmentInterrupted { .. } => "treatment_interrupted",
+            When::Died { .. } => "died",
+            When::Revived { .. } => "revived",
             When::Action { .. } => "action",
             When::Lamp { .. } => "lamp",
             When::Weapon { .. } => "weapon",
@@ -540,6 +578,9 @@ impl When {
                 | When::Wounded { .. }
                 | When::Bleeding { .. }
                 | When::Treated { .. }
+                | When::TreatmentInterrupted { .. }
+                | When::Died { .. }
+                | When::Revived { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
@@ -575,7 +616,10 @@ impl When {
             | When::Vault { who, target }
             | When::Wounded { who, target }
             | When::Bleeding { who, target }
-            | When::Treated { who, target } => {
+            | When::Treated { who, target }
+            | When::TreatmentInterrupted { who, target }
+            | When::Died { who, target }
+            | When::Revived { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

@@ -3,13 +3,18 @@
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
 use gamecraft_math::{Rng, StateHasher};
-use gamecraft_sim::TICK_HZ;
+use gamecraft_project::graphs::GraphOf;
+use gamecraft_sim::behaviour::builtin_graph_text;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
+use gamecraft_sim::{BrainState, TICK_HZ};
+use gamecraft_world::joint::{Distance, Fixed, Revolute};
+use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{
-    Body, Component, EntityDraft, EntityId, Launcher, MadeOf, Shape, ShapeKind, Terrain,
-    TerrainSource, World,
+    Body, Component, EntityDraft, EntityId, Joint, JointKind, Launcher, MadeOf, Shape, ShapeKind,
+    Terrain, TerrainSource, World,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// A play is hashed every this many ticks (one second).
 const CHECKPOINT_TICKS: u64 = TICK_HZ as u64;
@@ -28,6 +33,15 @@ const SKIRMISH_PLAYTHROUGH: &str = include_str!("../../../examples/skirmish/play
 /// The Skirmish prototype is played to 60 s, as its CLI test does (the last enemy falls at
 /// about 53 s).
 const SKIRMISH_END_S: u64 = 60;
+
+/// The Hollow Bell example, as committed.
+const HOLLOW_BELL_WORLD: &str = include_str!("../../../examples/hollow-bell/world.gamecraft");
+/// The playthrough that wins the Hollow Bell example.
+const HOLLOW_BELL_PLAYTHROUGH: &str =
+    include_str!("../../../examples/hollow-bell/playthrough.json");
+/// The Hollow Bell example is played to 50 s, as its CLI test does (its playthrough wins at
+/// 48 s; the tide comes at 600 s).
+const HOLLOW_BELL_END_S: u64 = 50;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -224,6 +238,18 @@ pub fn skirmish(hashes: &mut Hashes) -> Result<(), String> {
         SKIRMISH_PLAYTHROUGH,
         SKIRMISH_END_S,
         "clear",
+    )
+}
+
+/// The Hollow Bell example won by its playthrough: five chimes rung, the way open, the exit
+/// reached, its sounds and their echoes heard the same natively and as wasm.
+pub fn hollow_bell(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        HOLLOW_BELL_WORLD,
+        HOLLOW_BELL_PLAYTHROUGH,
+        HOLLOW_BELL_END_S,
+        "escape",
     )
 }
 
@@ -659,6 +685,111 @@ pub fn steering(hashes: &mut Hashes) -> Result<(), String> {
     run(&mut play.session, "sim.start", &json!({}))?;
     play.checkpoint()?;
     play.step(20 * CHECKPOINT_TICKS)?;
+    Ok(())
+}
+
+/// Characters cross the off-mesh links of the navigation mesh
+/// (`docs/design/navigation.md`, *Off-mesh links*): a platform with a ledge and a ladder, the
+/// path over the mesh down the ledge and up the ladder, the links listed, and a patrol that
+/// walks it: off the ledge, to its point, back, up the ladder (the climb and the wait at the
+/// top) and home. The answers and the state hash at every second are the same natively and in
+/// the browser; the climb is hashed only while somebody is on the ladder.
+pub fn offmesh(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("offmesh", 9));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    // A platform 1.5 m high and a ladder from the ground east of it onto its top.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Platform",
+            "position": [0, 0, 5.5],
+            "components": [{"type": "shape", "kind": "box", "size": [4, 1.5, 5], "solid": true}],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Ladder",
+            "position": [0, 0, 0],
+            "components": [{"type": "nav_link", "kind": "ladder", "from": [2.5, 0, 5.5],
+                            "to": [1, 1.5, 5.5]}],
+        }),
+    )?;
+    for (name, position, can) in [
+        ("Scout", json!([0, 1.5, 5.5]), json!(["drop", "ladder"])),
+        ("Walker", json!([-20, 0, 5.5]), json!([])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": position,
+                "components": [
+                    {"type": "character", "can": can},
+                    {"type": "behaviour", "team": "green"},
+                ],
+            }),
+        )?;
+    }
+    // Down is the ledge (cheaper than the ladder); back up is the ladder. An agent that
+    // crosses nothing has no way off the platform.
+    let path = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4]}),
+    )?;
+    hashes.push(("path from the top".to_owned(), hash_text(&path.to_string())));
+    let path = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [0, 0, -4], "to": [0, 1.5, 5.5]}),
+    )?;
+    hashes.push(("path onto the top".to_owned(), hash_text(&path.to_string())));
+    let path = run(
+        &mut session,
+        "nav.path",
+        &json!({"from": [0, 1.5, 5.5], "to": [0, 0, -4], "agent": {"can": []}}),
+    )?;
+    hashes.push(("the walker's path".to_owned(), hash_text(&path.to_string())));
+    let listed = run(
+        &mut session,
+        "nav.links",
+        &json!({"near": [0, 5.5], "radius_m": 8}),
+    )?;
+    hashes.push(("links listed".to_owned(), hash_text(&listed.to_string())));
+    let info = run(&mut session, "nav.info", &json!({}))?;
+    hashes.push(("links counted".to_owned(), hash_text(&info.to_string())));
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": "Scout", "order": "patrol", "route": [[0, 5.5], [0, -4]], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("patrol ordered".to_owned(), hash_text(&order.to_string())));
+    play.step(24 * CHECKPOINT_TICKS)?;
+    // The patrol's walk over the links at the end.
+    let overview = run(
+        &mut play.session,
+        "gm.overview",
+        &json!({"near": [0, 5.5], "radius_m": 20}),
+    )?;
+    play.hashes
+        .push(("overview".to_owned(), hash_text(&overview.to_string())));
     Ok(())
 }
 
@@ -3128,6 +3259,8 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
             mass_kg: Some(50.0),
             friction: Some(0.7),
             restitution: Some(0.1),
+            events: false,
+            events_above_impulse_ns: None,
         },
     )?;
     let mut rng = Rng::new(BODIES_SEED ^ 0xB0D1_B0D1_B0D1_B0D1);
@@ -3401,6 +3534,694 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Treatment as data (`docs/design/ballistics.md`, *Treatment and healing*): a round breaks
+/// a soldier's thigh and opens a wound that bleeds 200 mL/min; a medic within reach dresses
+/// the thigh with an item (nine tenths stopped, in 4 s), splints the leg (one half, in 8 s),
+/// heals with a medkit (10 health and 100 mL of blood a second, up to three quarters), ties a
+/// tourniquet by its kind on the other leg and takes it off again, and has a second dressing
+/// interrupted by walking off. The hash after each, every event's text and the `sim.state`
+/// listing of the wounds: the same natively and in wasm.
+pub fn treat_wounds(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("treat-wounds", 44);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let launcher = Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule: 0.05,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.2),
+        muzzle_height_m: 0.4,
+        ..Launcher::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Gun".to_string(),
+            position: [0.105, 0.0, 0.0],
+            components: vec![Component::Launcher(launcher)],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the gun is not placed: {e}"))?;
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        bone_radius: Some(0.25),
+        bleed_ml_per_min: Some(200.0),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 100.0,
+                    current: 100.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    let items: [(&str, gamecraft_world::Treatment); 3] = [
+        (
+            "Dressing",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Dressing,
+                applies_to: Some(vec![
+                    gamecraft_world::TreatSite::Limb,
+                    gamecraft_world::TreatSite::Junctional,
+                    gamecraft_world::TreatSite::Truncal,
+                ]),
+                duration_s: 4.0,
+                stop_share: Some(0.9),
+                function_share: None,
+                health_per_s: None,
+                blood_ml_per_s: None,
+                up_to: None,
+                revive_health: None,
+            },
+        ),
+        (
+            "Splint",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Splint,
+                applies_to: Some(vec![gamecraft_world::TreatSite::Limb]),
+                duration_s: 8.0,
+                stop_share: None,
+                function_share: Some(0.5),
+                health_per_s: None,
+                blood_ml_per_s: None,
+                up_to: None,
+                revive_health: None,
+            },
+        ),
+        (
+            "Medkit",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Heal,
+                applies_to: None,
+                duration_s: 10.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: Some(10.0),
+                blood_ml_per_s: Some(100.0),
+                up_to: Some(0.75),
+                revive_health: None,
+            },
+        ),
+    ];
+    let mut carried: Vec<EntityId> = Vec::new();
+    for (name, treatment) in &items {
+        carried.push(
+            world
+                .add_entity(EntityDraft {
+                    name: (*name).to_string(),
+                    position: [20.0, 0.0, 20.0],
+                    components: vec![
+                        Component::Item(gamecraft_world::Item::default()),
+                        Component::Treatment(treatment.clone()),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .map_err(|e| format!("{name} is not placed: {e}"))?,
+        );
+    }
+    let medic = world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::Container(gamecraft_world::Container {
+                    slots: vec![gamecraft_world::Slot::named("kit")],
+                    ..gamecraft_world::Container::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    for item in &carried {
+        world
+            .stow(*item, medic, "kit")
+            .map_err(|e| format!("the kit is not stowed: {e}"))?;
+    }
+    // A second dressing for the one that is interrupted.
+    let again = world
+        .add_entity(EntityDraft {
+            name: "Again".to_string(),
+            position: [20.0, 0.0, 20.0],
+            components: vec![
+                Component::Item(gamecraft_world::Item::default()),
+                Component::Treatment(items[0].1.clone()),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Again is not placed: {e}"))?;
+    world
+        .stow(again, medic, "kit")
+        .map_err(|e| format!("the second dressing is not stowed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    let keep = |answer: &Value, events: &mut Vec<String>| {
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+    };
+    run(&mut play.session, "sim.fire", &json!({"entity": "Gun"}))?;
+    play.step(601)?;
+    // The thigh is dressed (4 s), the leg splinted (8 s), the body healed (up to three
+    // quarters); a tourniquet goes on the other leg at once and comes off in 5 s.
+    for (label, treat, ticks) in [
+        (
+            "dressing on",
+            json!({"target": "Target", "zone": "leg_right", "item": "Dressing"}),
+            240,
+        ),
+        (
+            "leg splinted",
+            json!({"target": "Target", "zone": "leg_right", "item": "Splint"}),
+            480,
+        ),
+        ("healed", json!({"target": "Target", "item": "Medkit"}), 600),
+        (
+            "tourniquet on",
+            json!({"target": "Target", "zone": "leg_left", "kind": "tourniquet", "duration_s": 0}),
+            1,
+        ),
+        (
+            "tourniquet off",
+            json!({"target": "Target", "zone": "leg_left", "kind": "tourniquet", "duration_s": 5,
+                   "remove": true}),
+            300,
+        ),
+    ] {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Medic", "treat": treat}),
+        )?;
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": ticks, "hash": false}),
+        )?;
+        keep(&answer, &mut events);
+        play.mark(label)?;
+    }
+    // A dressing asked for, and the medic walks off: interrupted, nothing applied.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "treat": {"target": "Target", "zone": "leg_right",
+                 "item": "Again"}}),
+    )?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 60, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "forward": 1}),
+    )?;
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    keep(&answer, &mut events);
+    play.mark("interrupted")?;
+    play.step(600)?;
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            [
+                "treating",
+                "treated",
+                "treatment_interrupted",
+                "fracture",
+                "bleeding",
+            ]
+            .iter()
+            .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+            .map(|k| (*k).to_string())
+        })
+        .collect();
+    // (The events of the first 601 ticks are not kept: the checkpoints are their record.)
+    let told = [
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treated",
+        "treating",
+        "treatment_interrupted",
+    ];
+    if story != told {
+        return Err(format!(
+            "the treatments did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let treated: Vec<&String> = events
+        .iter()
+        .filter(|e| e.contains("\"event\":\"treated\""))
+        .collect();
+    let told_by_kind = treated.iter().enumerate().all(|(i, e)| match i {
+        0 => e.contains("\"kind\":\"dressing\""),
+        1 => e.contains("\"kind\":\"splint\""),
+        2 => e.contains("\"kind\":\"heal\""),
+        4 => e.contains("\"remove\":true"),
+        _ => true,
+    });
+    if treated.len() != 5 || !told_by_kind {
+        return Err(format!("the treatments are not told by kind: {treated:?}"));
+    }
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let target = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| cs.iter().find(|c| c["name"] == "Target").cloned())
+        .ok_or("the target is not listed")?;
+    let dressed = target
+        .get("dressings")
+        .is_some_and(|d| d == &json!(["leg_right"]));
+    let splinted = target
+        .get("limbs")
+        .and_then(|l| l.get("splinted"))
+        .is_some_and(|s| s == &json!(["leg_right"]));
+    if !dressed || !splinted || target.get("tourniquets").is_some() {
+        return Err(format!("the target's state is not as told: {target}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("wounds".to_owned(), hash_text(&target.to_string())));
+    Ok(())
+}
+
+/// Down, revive and die (`docs/design/ballistics.md`, *Down, revive and die*): two soldiers
+/// whose `health` has its `incapacitation` block on (ten seconds, back with three tenths) are
+/// shot down in the first tick, one with a thigh that bleeds; a medic within reach puts a
+/// tourniquet on it (the clock stops: it is stabilised), takes it off (the clock runs again),
+/// heals it (the blood back, the clock bought again) and revives it (up with 30 of 100); the
+/// other is left alone and dies of its clock. The hash after each, every event's text and the
+/// `sim.state` of the revived and the dead: the same natively and in wasm.
+pub fn revive_downed(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("revive-downed", 45);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    let round = |damage_per_joule: f64, height_m: f64| Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.2),
+        muzzle_height_m: height_m,
+        ..Launcher::default()
+    };
+    // The gun that opens the thigh and costs no health; the guns that bring a body of 100
+    // down at once, one on each soldier's line.
+    for (name, at, launcher) in [
+        ("WoundGun", [0.105, 0.0, 0.0], round(0.0, 0.4)),
+        ("Gun", [0.0, 0.0, 0.0], round(0.1, 1.0)),
+        ("GunTwo", [5.0, 0.0, 0.0], round(0.1, 1.0)),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher)],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))?;
+    }
+    let block = gamecraft_world::Incapacitation {
+        enabled: true,
+        bleed_out_s: 10.0,
+        revive_health: 0.3,
+        die_above_damage: None,
+    };
+    let health = gamecraft_world::Health {
+        max: 100.0,
+        current: 100.0,
+        incapacitation: Some(block),
+        ..gamecraft_world::Health::default()
+    };
+    let thigh = gamecraft_world::HitZone {
+        name: "leg_right".to_string(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(gamecraft_world::Limb::LegRight),
+        bleed_ml_per_min: Some(200.0),
+        ..gamecraft_world::HitZone::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(health.clone()),
+                Component::HitZones(gamecraft_world::HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .add_entity(EntityDraft {
+            name: "Second".to_string(),
+            position: [5.0, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(health),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Second is not placed: {e}"))?;
+    let items: [(&str, gamecraft_world::Treatment); 3] = [
+        (
+            "Tourniquet",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Tourniquet,
+                applies_to: Some(vec![gamecraft_world::TreatSite::Limb]),
+                duration_s: 2.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: None,
+                blood_ml_per_s: None,
+                up_to: None,
+                revive_health: None,
+            },
+        ),
+        (
+            "Medkit",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Heal,
+                applies_to: None,
+                duration_s: 10.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: Some(10.0),
+                blood_ml_per_s: Some(100.0),
+                up_to: Some(0.75),
+                revive_health: None,
+            },
+        ),
+        (
+            "Reviver",
+            gamecraft_world::Treatment {
+                kind: gamecraft_world::TreatmentKind::Revive,
+                applies_to: None,
+                duration_s: 6.0,
+                stop_share: None,
+                function_share: None,
+                health_per_s: None,
+                blood_ml_per_s: None,
+                up_to: None,
+                revive_health: None,
+            },
+        ),
+    ];
+    let mut carried: Vec<EntityId> = Vec::new();
+    for (name, treatment) in &items {
+        carried.push(
+            world
+                .add_entity(EntityDraft {
+                    name: (*name).to_string(),
+                    position: [20.0, 0.0, 20.0],
+                    components: vec![
+                        Component::Item(gamecraft_world::Item::default()),
+                        Component::Treatment(treatment.clone()),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .map_err(|e| format!("{name} is not placed: {e}"))?,
+        );
+    }
+    let medic = world
+        .add_entity(EntityDraft {
+            name: "Medic".to_string(),
+            position: [1.5, 0.0, -10.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health {
+                    max: 1000.0,
+                    current: 1000.0,
+                    ..gamecraft_world::Health::default()
+                }),
+                Component::Container(gamecraft_world::Container {
+                    slots: vec![gamecraft_world::Slot::named("kit")],
+                    ..gamecraft_world::Container::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Medic is not placed: {e}"))?;
+    for item in &carried {
+        world
+            .stow(*item, medic, "kit")
+            .map_err(|e| format!("the kit is not stowed: {e}"))?;
+    }
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    // A treatment asked for, then `ticks` stepped with every event kept and the hash marked.
+    let treat = |play: &mut Play,
+                 events: &mut Vec<String>,
+                 label: &str,
+                 treat: Value,
+                 ticks: u64|
+     -> Result<(), String> {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": "Medic", "treat": treat}),
+        )?;
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": ticks, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        play.mark(label)
+    };
+    // One character of the state by name.
+    let listed = |play: &mut Play, name: &str| -> Result<Value, String> {
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        state
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|cs| cs.iter().find(|c| c["name"] == name).cloned())
+            .ok_or_else(|| format!("{name} is not listed"))
+    };
+    // The three rounds go in tick 0 and land in tick 1: the thigh opens, both go down.
+    for gun in ["WoundGun", "Gun", "GunTwo"] {
+        run(&mut play.session, "sim.fire", &json!({"entity": gun}))?;
+    }
+    let answer = run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": 1, "hash": false}),
+    )?;
+    for event in answer
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        events.push(event.to_string());
+    }
+    play.mark("down and alive")?;
+    // Down and alive, on the clock: dead at the start of tick 601 without help.
+    for name in ["Target", "Second"] {
+        let c = listed(&mut play, name)?;
+        let clock = (
+            c.get("down_since_tick").and_then(Value::as_u64),
+            c.get("down_dies_in_s").and_then(Value::as_f64),
+            c.get("health")
+                .and_then(|h| h.get("down"))
+                .and_then(Value::as_bool),
+        );
+        if clock != (Some(1), Some(10.0), Some(true)) || c.get("downed_by").is_none() {
+            return Err(format!("{name} is not down and alive on its clock: {c}"));
+        }
+    }
+    // A tourniquet on the thigh (2 s): nothing bleeds, the clock stops. Taken off again in
+    // 5 s: the thigh bleeds, the clock runs from there. A medkit: the blood it lost back in
+    // less than half a second, done then, the clock bought again. A revive (6 s): up with 30
+    // of 100.
+    treat(
+        &mut play,
+        &mut events,
+        "tourniquet on",
+        json!({"target": "Target", "zone": "leg_right", "item": "Tourniquet"}),
+        120,
+    )?;
+    let c = listed(&mut play, "Target")?;
+    if c.get("down_dies_in_s").is_some_and(|v| !v.is_null()) {
+        return Err(format!("the tourniquet did not stop the clock: {c}"));
+    }
+    treat(
+        &mut play,
+        &mut events,
+        "tourniquet off",
+        json!({"target": "Target", "zone": "leg_right", "kind": "tourniquet",
+               "duration_s": 5, "remove": true}),
+        300,
+    )?;
+    let c = listed(&mut play, "Target")?;
+    if c.get("down_dies_in_s").and_then(Value::as_f64) != Some(10.0) {
+        return Err(format!("the clock does not run again: {c}"));
+    }
+    treat(
+        &mut play,
+        &mut events,
+        "healed",
+        json!({"target": "Target", "item": "Medkit"}),
+        30,
+    )?;
+    treat(
+        &mut play,
+        &mut events,
+        "revived",
+        json!({"target": "Target", "item": "Reviver"}),
+        360,
+    )?;
+    let c = listed(&mut play, "Target")?;
+    if c.get("health")
+        .and_then(|h| h.get("current"))
+        .and_then(Value::as_f64)
+        != Some(30.0)
+        || c.get("down_since_tick").is_some()
+    {
+        return Err(format!("Target is not revived: {c}"));
+    }
+    // On past every clock: the Second died of its own in tick 601.
+    play.step(600)?;
+    play.mark("the second died")?;
+    let second = listed(&mut play, "Second")?;
+    if second.get("died") != Some(&json!({"tick": 601, "cause": "clock"})) {
+        return Err(format!("Second did not die of its clock: {second}"));
+    }
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            [
+                "down",
+                "died",
+                "revived",
+                "treating",
+                "treated",
+                "treatment_dropped",
+                "treatment_interrupted",
+            ]
+            .iter()
+            .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+            .map(|k| (*k).to_string())
+        })
+        .collect();
+    let told = [
+        "down", "down", "treating", "treated", "treating", "treated", "treating", "treated",
+        "treating", "died", "treated", "revived",
+    ];
+    if story != told {
+        return Err(format!(
+            "the play did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let revived = events
+        .iter()
+        .find(|e| e.contains("\"event\":\"revived\""))
+        .ok_or("no `revived` event")?;
+    // (The heal is done when the blood it lost is back: by tick 451, half a second on.)
+    if !revived.contains("\"health\":30.0") || !revived.contains("\"tick\":811") {
+        return Err(format!("the revive is not as told: {revived}"));
+    }
+    let died = events
+        .iter()
+        .find(|e| e.contains("\"event\":\"died\""))
+        .ok_or("no `died` event")?;
+    if !died.contains("\"cause\":\"clock\"") || !died.contains("\"tick\":601") {
+        return Err(format!("the death is not as told: {died}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push((
+        "the revived and the dead".to_owned(),
+        hash_text(&format!("{c}{second}")),
+    ));
+    Ok(())
+}
+
 /// A tick script counts every tick and uses its count to place a marker every three ticks.
 pub fn tick_scripts(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(World::new("tick-scripts", 34));
@@ -3441,6 +4262,823 @@ pub fn tick_scripts(hashes: &mut Hashes) -> Result<(), String> {
             ));
         }
         play.checkpoint()?;
+    }
+    Ok(())
+}
+
+/// Two teams of three guards on a flat field, 60 m apart, in three lines of sight
+/// (`docs/design/ai.md`): red is skilled (the numbers at their best: known in half a second,
+/// a steady aim), blue is not (a quarter of the skill and the precision, three seconds to be
+/// known). The third red guard also looks for cover behind a wall: it hides and steps out to
+/// fire. The hash every 10 ticks for ten seconds, what the first guard of each team knew at
+/// tick 30 (`ai.inspect`), the cover the third red guard chose by then, and the tick of each
+/// team's first hit: the skilled team must know more at tick 30, choose cover, and hit first,
+/// or the scenario stops.
+pub fn ai_skill(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("ai-skill", 22));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let skilled = json!({"type": "behaviour", "mode": "guard", "view_range_m": 100, "reaction_s": 0.3,
+                         "spot_time_s": 0.5, "aim_settle_s": 1, "aim_error_mrad": 4,
+                         "aim_error_floor_mrad": 1});
+    let mut unskilled = json!({"type": "behaviour", "mode": "guard", "view_range_m": 100,
+                               "reaction_s": 0.3});
+    if let Some(fields) = unskilled.as_object_mut() {
+        fields.insert("skill".into(), json!(0.25));
+        fields.insert("precision".into(), json!(0.25));
+        fields.insert("spot_time_s".into(), json!(3));
+        fields.insert("aim_settle_s".into(), json!(4));
+        fields.insert("aim_error_floor_mrad".into(), json!(2));
+    }
+    for (x, behaviour) in [(0.0, &skilled), (40.0, &skilled), (80.0, &skilled)] {
+        let mut behaviour = behaviour.clone();
+        if x == 80.0 {
+            if let Some(fields) = behaviour.as_object_mut() {
+                fields.insert("cover_search_m".into(), json!(8));
+                fields.insert("team".into(), json!("red"));
+            }
+        } else if let Some(fields) = behaviour.as_object_mut() {
+            fields.insert("team".into(), json!("red"));
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Red {x}"), "at": [x, 0], "components": [
+                {"type": "character"}, {"type": "health", "max": 500, "current": 500}, rifle.clone(),
+                behaviour, {"type": "tags", "tags": ["team:red"]}]}),
+        )?;
+        let mut behaviour = unskilled.clone();
+        if let Some(fields) = behaviour.as_object_mut() {
+            fields.insert("team".into(), json!("blue"));
+        }
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Blue {x}"), "at": [x, -60], "rotation_y_deg": 180,
+                    "components": [
+                {"type": "character"}, {"type": "health", "max": 500, "current": 500},
+                rifle.clone(), behaviour, {"type": "tags", "tags": ["team:blue"]}]}),
+        )?;
+    }
+    // The wall behind the third red guard, 2 m south of it.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Wall", "at": [80, 2.5], "components": [
+            {"type": "shape", "kind": "box", "size": [3, 2.2, 1], "solid": true}]}),
+    )?;
+    let id = |name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let red: [u64; 3] = [id("Red 0")?, id("Red 40")?, id("Red 80")?];
+    let blue: [u64; 3] = [id("Blue 0")?, id("Blue 40")?, id("Blue 80")?];
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let (mut skilled_hit, mut unskilled_hit) = (None, None);
+    for step in 1..=60_u64 {
+        let tick = step * 10;
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event").and_then(Value::as_str) != Some("hit") {
+                continue;
+            }
+            let target = event.get("target").and_then(Value::as_u64);
+            let tick = event.get("tick").and_then(Value::as_u64).unwrap_or(tick);
+            if red.contains(&target.unwrap_or(u64::MAX)) && unskilled_hit.is_none() {
+                unskilled_hit = Some(tick);
+            }
+            if blue.contains(&target.unwrap_or(u64::MAX)) && skilled_hit.is_none() {
+                skilled_hit = Some(tick);
+            }
+        }
+        checkpoint(&play, hashes)?;
+        if step == 3 {
+            for (label, entity) in [("red's knowledge", "Red 0"), ("blue's knowledge", "Blue 0")] {
+                let v = run(&mut play, "ai.inspect", &json!({"entity": entity}))?;
+                let best = v
+                    .get("knowledge")
+                    .and_then(Value::as_array)
+                    .and_then(|known| {
+                        known
+                            .iter()
+                            .filter_map(|k| k.get("knowledge").and_then(Value::as_f64))
+                            .max_by(|a, b| a.total_cmp(b))
+                    })
+                    .unwrap_or(0.0);
+                if label.starts_with("red") {
+                    if best <= 0.25 {
+                        return Err(format!(
+                            "tick 30: the skilled guard does not know its enemy yet ({best})"
+                        ));
+                    }
+                } else if best >= 1.0 {
+                    return Err(format!(
+                        "tick 30: the unskilled guard is fully known already ({best})"
+                    ));
+                }
+                hashes.push((label.to_owned(), hash_text(&best.to_string())));
+            }
+            let v = run(&mut play, "ai.inspect", &json!({"entity": "Red 80"}))?;
+            let cover = v.get("cover").cloned().unwrap_or(Value::Null);
+            if cover.get("phase").and_then(Value::as_str).is_none() {
+                return Err(format!("tick 30: the third guard chose no cover: {v}"));
+            }
+            hashes.push(("cover at tick 30".to_owned(), hash_text(&cover.to_string())));
+        }
+    }
+    let (skilled_hit, unskilled_hit) = (
+        skilled_hit.ok_or_else(|| "the skilled team never hit".to_owned())?,
+        unskilled_hit.ok_or_else(|| "the unskilled team never hit".to_owned())?,
+    );
+    hashes.push((
+        "skilled team's first hit tick".to_owned(),
+        hash_text(&skilled_hit.to_string()),
+    ));
+    hashes.push((
+        "unskilled team's first hit tick".to_owned(),
+        hash_text(&unskilled_hit.to_string()),
+    ));
+    if skilled_hit >= unskilled_hit {
+        return Err(format!(
+            "the skilled team did not hit first: tick {skilled_hit} against tick {unskilled_hit}"
+        ));
+    }
+    Ok(())
+}
+
+/// Two teams of four on a small flat map (`docs/design/ai.md`, *Teams*): each has a leader
+/// that patrols towards the other side and three followers that keep a file 3 m apart behind
+/// it, and three low walls across its way, a metre and a half ahead of where the leader
+/// stops: cover the team bounds between. The leaders see each other from 30 m on (a walking
+/// character is seen half farther than its 20 m); from there each team takes cover and
+/// bounds, one half at a time, and what a member knows is told to the others after a second.
+/// The hash every 30 ticks for 50 s; at tick 150 every follower's distance to its leader (no
+/// team in contact yet, or the scenario stops); the tick each team came in contact; at tick
+/// 840 each team's overwatch and how many of its members know an enemy they were told of; at
+/// the end who leads each team (nobody, when it is down) and the tick of each team's first
+/// hit (a team that never hit, or never was in contact, stops the scenario).
+pub fn ai_teams(hashes: &mut Hashes) -> Result<(), String> {
+    const END_TICK: u64 = 1500;
+    let mut session = Session::new(World::new("ai-teams", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let numbers = json!({"view_range_m": 20, "reaction_s": 0.5, "spot_time_s": 0.5,
+                         "aim_settle_s": 1, "aim_error_mrad": 4, "aim_error_floor_mrad": 1,
+                         "cover_search_m": 8});
+    // The four places of a team: the leader at the front, the followers 3 m apart behind it.
+    let places: [(f64, &str); 4] = [
+        (0.0, "leader"),
+        (3.0, "first"),
+        (6.0, "second"),
+        (9.0, "third"),
+    ];
+    let mut members: Vec<Vec<u64>> = Vec::new();
+    for (side, sign, tag) in [("red", 1.0, "team:red"), ("blue", -1.0, "team:blue")] {
+        let mut ids = Vec::new();
+        for (behind, role) in places {
+            let name = format!("{side} {role}");
+            let mut behaviour = numbers.clone();
+            let mode = if role == "leader" { "patrol" } else { "idle" };
+            if let Some(fields) = behaviour.as_object_mut() {
+                fields.insert("type".into(), json!("behaviour"));
+                fields.insert("team".into(), json!(side));
+                fields.insert("mode".into(), json!(mode));
+                if role == "leader" {
+                    // The leader walks towards the other side, up to the walls.
+                    fields.insert(
+                        "route".into(),
+                        json!([[0.0, sign * 34.0], [0.0, sign * 9.5]]),
+                    );
+                }
+            }
+            run(
+                &mut session,
+                "entity.add",
+                &json!({"name": name, "at": [0.0, sign * (34.0 + behind)],
+                        "rotation_y_deg": if sign > 0.0 { 0 } else { 180 },
+                        "components": [
+                    {"type": "character"}, {"type": "health", "max": 500, "current": 500},
+                    rifle.clone(), behaviour, {"type": "tags", "tags": [tag]}]}),
+            )?;
+            ids.push(
+                session
+                    .document()
+                    .entities()
+                    .find(|e| e.name == name)
+                    .map(|e| e.id.0)
+                    .ok_or_else(|| format!("no entity named {name}"))?,
+            );
+        }
+        // Three low walls 25 m on, across the leader's way: cover to bound between.
+        for x in [-6.0, 0.0, 6.0] {
+            run(
+                &mut session,
+                "entity.add",
+                &json!({"name": format!("{side} wall {x}"), "at": [x, sign * 9.0], "components": [
+                    {"type": "shape", "kind": "box", "size": [3, 1.5, 1], "solid": true}]}),
+            )?;
+        }
+        run(
+            &mut session,
+            "team.add",
+            &json!({"name": format!("{side} team"), "members": ids,
+                    "leader": ids.first().copied().ok_or("no leader")?,
+                    "spacing_m": 3, "share_delay_s": 1, "bound_s": 6}),
+        )?;
+        members.push(ids);
+    }
+    let [red, blue]: [Vec<u64>; 2] = members.try_into().map_err(|_| "two teams".to_owned())?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let team_id = |play: &Session, name: &str| -> Result<u64, String> {
+        play.document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let (red_team, blue_team) = (team_id(&play, "red team")?, team_id(&play, "blue team")?);
+    // The one team a `team.inspect` with `team` answers.
+    fn one_team(v: &Value) -> Result<&Value, String> {
+        v.get("teams")
+            .and_then(Value::as_array)
+            .and_then(|teams| teams.first())
+            .ok_or_else(|| format!("no team in {v}").to_owned())
+    }
+    // An entity's place on the ground.
+    let xz = |v: &Value| -> Result<(f64, f64), String> {
+        let at = v
+            .get("position")
+            .and_then(Value::as_array)
+            .ok_or("no position")?;
+        Ok((
+            at.first().and_then(Value::as_f64).ok_or("no x")?,
+            at.get(2).and_then(Value::as_f64).ok_or("no z")?,
+        ))
+    };
+    let (mut red_contact, mut blue_contact) = (None, None);
+    let (mut red_hit, mut blue_hit) = (None, None);
+    for step in 1..=END_TICK / 30 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        let tick = step * 30;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if event.get("event").and_then(Value::as_str) != Some("hit") {
+                continue;
+            }
+            let target = event.get("target").and_then(Value::as_u64);
+            let at = event.get("tick").and_then(Value::as_u64).unwrap_or(tick);
+            if blue.contains(&target.unwrap_or(u64::MAX)) && red_hit.is_none() {
+                red_hit = Some(at);
+            }
+            if red.contains(&target.unwrap_or(u64::MAX)) && blue_hit.is_none() {
+                blue_hit = Some(at);
+            }
+        }
+        checkpoint(&play, hashes)?;
+        for (team, contact) in [(red_team, &mut red_contact), (blue_team, &mut blue_contact)] {
+            let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+            if contact.is_none() && one_team(&t)?["contact"] == json!(true) {
+                *contact = Some(tick);
+            }
+        }
+        if step == 5 {
+            // Two and a half seconds in: nobody has seen anybody, and every follower is at
+            // its place in the file behind its walking leader.
+            for (side, team, ids) in [("red", red_team, &red), ("blue", blue_team, &blue)] {
+                let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+                if one_team(&t)?["contact"] == json!(true) {
+                    return Err(format!(
+                        "tick 150: the {side} team is in contact already: {t}"
+                    ));
+                }
+                let leader = run(
+                    &mut play,
+                    "entity.get",
+                    &json!({"id": ids.first().copied().ok_or("no leader")?}),
+                )?;
+                let (lx, lz) = xz(&leader)?;
+                for (rank, &id) in ids.iter().enumerate().skip(1) {
+                    let e = run(&mut play, "entity.get", &json!({"id": id}))?;
+                    let (x, z) = xz(&e)?;
+                    let d = ((x - lx) * (x - lx) + (z - lz) * (z - lz)).sqrt();
+                    let limit = rank as f64 * 3.0 + 3.0;
+                    if d > limit {
+                        return Err(format!(
+                            "tick 150: {side} follower {id} is {d:.2} m from its leader, more \
+                             than {limit} m"
+                        ));
+                    }
+                    hashes.push((
+                        format!("{side} follower {id} behind its leader"),
+                        hash_text(&d.to_string()),
+                    ));
+                }
+            }
+        }
+        if step == 28 {
+            // Fourteen seconds in: both teams in contact, taking cover or bounding, and what
+            // one member saw told to the others.
+            for (side, team, ids) in [("red", red_team, &red), ("blue", blue_team, &blue)] {
+                let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+                let t = one_team(&t)?;
+                if t["contact"] != json!(true) {
+                    return Err(format!("tick 840: the {side} team is not in contact: {t}"));
+                }
+                let phase = t
+                    .get("overwatch")
+                    .and_then(|o| o.get("phase"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if phase != "take_cover" && phase != "bound" {
+                    return Err(format!("tick 840: the {side} team's overwatch is {t}"));
+                }
+                hashes.push((format!("{side} overwatch at tick 840"), hash_text(phase)));
+                let mut told = 0;
+                for &id in ids {
+                    let v = run(&mut play, "ai.inspect", &json!({"entity": id}))?;
+                    let told_of =
+                        v.get("knowledge")
+                            .and_then(Value::as_array)
+                            .is_some_and(|known| {
+                                known
+                                    .iter()
+                                    .any(|k| k.get("from").is_some_and(|f| !f.is_null()))
+                            });
+                    if told_of {
+                        told += 1;
+                    }
+                }
+                hashes.push((
+                    format!("{side} members told by tick 840"),
+                    hash_text(&told.to_string()),
+                ));
+            }
+        }
+    }
+    for (side, team, contact, hit) in [
+        ("red", red_team, red_contact, red_hit),
+        ("blue", blue_team, blue_contact, blue_hit),
+    ] {
+        let contact = contact.ok_or_else(|| format!("the {side} team never came in contact"))?;
+        hashes.push((
+            format!("{side} in contact at tick"),
+            hash_text(&contact.to_string()),
+        ));
+        let hit = hit.ok_or_else(|| format!("the {side} team never hit"))?;
+        hashes.push((
+            format!("{side} team's first hit tick"),
+            hash_text(&hit.to_string()),
+        ));
+        let t = run(&mut play, "team.inspect", &json!({"team": team}))?;
+        // Who leads when the scenario ends: a member's id, or `none` when nobody is left
+        // standing.
+        let leading = one_team(&t)?["leading"]
+            .as_u64()
+            .map_or_else(|| "none".to_owned(), |id| id.to_string());
+        hashes.push((format!("{side} led by at the end"), hash_text(&leading)));
+    }
+    Ok(())
+}
+
+/// The seed of the joints scene.
+const JOINTS_SEED: u64 = 0x6a09_e667_f3bc_c909;
+/// Ticks of the joints scene: ten seconds.
+const JOINTS_TICKS: u64 = 600;
+
+/// A body of `mass_kg` with a shape and a joint, its base at `position`.
+fn jointed(
+    world: &mut World,
+    name: &str,
+    kind: ShapeKind,
+    size: [f64; 3],
+    position: [f64; 3],
+    mass_kg: f64,
+    joint: Joint,
+) -> Result<EntityId, String> {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position,
+            components: vec![
+                Component::Shape(Shape {
+                    kind,
+                    size,
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(mass_kg)),
+                Component::Joint(joint),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("{name} is not a valid entity: {e}"))
+}
+
+/// What the joints scene reads at its checkpoints.
+#[derive(Default)]
+struct Extremes {
+    /// The door's widest angle, degrees.
+    door_deg: f64,
+    /// The rope's longest length, metres.
+    rope_m: f64,
+    /// How far the chain's last link swung from the pivot's vertical, metres.
+    swing_m: f64,
+}
+
+/// A number of an answer.
+fn number(answer: &Value, field: &str) -> Result<f64, String> {
+    answer
+        .get(field)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("`{field}` is not a number in {answer}"))
+}
+
+/// Reads the three joints with `joint.inspect` and the chain's end with `sim.state`, and
+/// keeps the extremes.
+fn read_joints(
+    play: &mut Play<'_>,
+    extremes: &mut Extremes,
+    ids: [EntityId; 3],
+) -> Result<(), String> {
+    let [door, bob, last] = ids;
+    let answer = run(&mut play.session, "joint.inspect", &json!({"entity": door}))?;
+    extremes.door_deg = extremes.door_deg.max(number(&answer, "angle_deg")?);
+    let answer = run(&mut play.session, "joint.inspect", &json!({"entity": bob}))?;
+    extremes.rope_m = extremes.rope_m.max(number(&answer, "length_m")?);
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let body = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .and_then(|bodies| {
+            bodies
+                .iter()
+                .find(|body| body.get("id").and_then(Value::as_u64) == Some(last.0))
+        })
+        .ok_or_else(|| format!("the chain's last link is not a body of the state: {state}"))?;
+    let x = body
+        .get("position")
+        .and_then(|position| position.get(0))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("the chain's last link has no position: {body}"))?;
+    extremes.swing_m = extremes.swing_m.max((x - 4.0).abs());
+    Ok(())
+}
+
+/// A number in thousandths, as text: the same on every target where the number is.
+fn thousandths(value: f64) -> String {
+    ((value * 1000.0).round() as i64).to_string()
+}
+
+/// Joints through the simulation and the commands (`docs/design/physics.md`, *Joints*) on
+/// flat ground: a door on a hinge to the world (a revolute joint about y, 0 to 90 degrees)
+/// pushed open at its free edge at tick 30, a pendulum on a rope (a distance joint to the
+/// world, 2 m, starting 30 degrees from the vertical) and a chain of three boxes (a hinge
+/// about z to the world, two fixed joints) pushed sideways at tick 60; at tick 120 the door's
+/// limits are widened with `joint.set` while it plays. The state hash is recorded every 60
+/// ticks; at every checkpoint the joints are read with `joint.inspect` and the extremes are
+/// recorded in thousandths at the end, with the door's last angle and the problems.
+///
+/// This is the oracle that joints give the same bits on every target: a joint is made where
+/// the bodies stand (sums, products and square roots), the library steps it, the simulation
+/// writes the poses back, and the commands reach it. `cargo xtask wasm-hash` and CI compare
+/// these hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("joints", JOINTS_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    // The door: 1 m wide, 2 m high, 4 cm thick, hanging 2 cm above the ground, its left edge
+    // on the world's y axis; the hinge is that edge.
+    let door = jointed(
+        &mut world,
+        "Door",
+        ShapeKind::Box,
+        [1.0, 2.0, 0.04],
+        [0.5, 0.02, 0.0],
+        20.0,
+        Joint {
+            anchor: [-0.5, 0.0, 0.0],
+            ..Joint::to_world(JointKind::Revolute(Revolute {
+                axis: [0.0, 1.0, 0.0],
+                limits_deg: Some([0.0, 90.0]),
+                motor: None,
+            }))
+        },
+    )?;
+    // The pendulum: a ball of 0.2 m on a 2 m rope from [0, 2, 0], its centre 30 degrees from
+    // the vertical: x = 2 sin 30, y = 2 - 2 cos 30. The base is the centre less the radius.
+    let bob = jointed(
+        &mut world,
+        "Bob",
+        ShapeKind::Sphere,
+        [0.2; 3],
+        [1.0, 2.0 - 3.0_f64.sqrt() - 0.1, 0.0],
+        1.0,
+        Joint {
+            anchor: [0.0, 0.1, 0.0],
+            other_anchor: Some([0.0, 2.0, 0.0]),
+            ..Joint::to_world(JointKind::Distance(Distance {
+                min_m: None,
+                max_m: 2.0,
+            }))
+        },
+    )?;
+    // The chain: three boxes of 0.4 m from a pivot at [4, 4, 0]; the first hangs from a
+    // hinge about z, the others are fixed to the one above.
+    let mut links: Vec<EntityId> = Vec::new();
+    for n in 0..3_usize {
+        let above = n.checked_sub(1).and_then(|n| links.get(n).copied());
+        let joint = match above {
+            None => Joint {
+                anchor: [0.0, 0.4, 0.0],
+                ..Joint::to_world(JointKind::Revolute(Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    limits_deg: None,
+                    motor: None,
+                }))
+            },
+            Some(above) => Joint {
+                anchor: [0.0, 0.4, 0.0],
+                other_anchor: Some([0.0, 0.0, 0.0]),
+                ..Joint::to_entity(JointKind::Fixed(Fixed {}), above)
+            },
+        };
+        let link = jointed(
+            &mut world,
+            &format!("Link {}", n + 1),
+            ShapeKind::Box,
+            [0.4; 3],
+            [4.0, 3.6 - n as f64 * 0.4, 0.0],
+            1.0,
+            joint,
+        )?;
+        links.push(link);
+    }
+    let last_link = *links
+        .last()
+        .ok_or_else(|| "the chain has no last link".to_owned())?;
+    world
+        .validate()
+        .map_err(|e| format!("the joints scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut extremes = Extremes::default();
+    play.step(30)?;
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": door, "impulse_ns": [0.0, 0.0, -40.0], "at": [1.0, 1.0, 0.02]}),
+    )?;
+    play.step(30)?;
+    read_joints(&mut play, &mut extremes, [door, bob, last_link])?;
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": last_link, "impulse_ns": [0.5, 0.0, 0.0]}),
+    )?;
+    play.step(60)?;
+    read_joints(&mut play, &mut extremes, [door, bob, last_link])?;
+    run(
+        &mut play.session,
+        "joint.set",
+        &json!({"entity": door, "limits_deg": [0.0, 120.0]}),
+    )?;
+    for tick in (180..=JOINTS_TICKS).step_by(60) {
+        play.play_to(tick)?;
+        read_joints(&mut play, &mut extremes, [door, bob, last_link])?;
+    }
+    let answer = run(&mut play.session, "joint.inspect", &json!({"entity": door}))?;
+    let end_deg = number(&answer, "angle_deg")?;
+    let problems: Vec<String> = play
+        .session
+        .live()
+        .map(|sim| sim.problems().to_vec())
+        .unwrap_or_default();
+    hashes.push((
+        "widest door angle, thousandths of a degree".to_owned(),
+        thousandths(extremes.door_deg),
+    ));
+    hashes.push((
+        "longest rope, thousandths of a metre".to_owned(),
+        thousandths(extremes.rope_m),
+    ));
+    hashes.push((
+        "widest chain swing, thousandths of a metre".to_owned(),
+        thousandths(extremes.swing_m),
+    ));
+    hashes.push((
+        "door angle at the end, thousandths of a degree".to_owned(),
+        thousandths(end_deg),
+    ));
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    // What the scene promises, or the hashes say nothing.
+    if extremes.door_deg < 85.0 || extremes.door_deg > 91.5 || end_deg < 85.0 {
+        return Err(format!(
+            "the door did not stop at its limit: widest {}, at the end {end_deg}",
+            extremes.door_deg
+        ));
+    }
+    if extremes.rope_m > 2.03 {
+        return Err(format!(
+            "the rope was longer than its length: {}",
+            extremes.rope_m
+        ));
+    }
+    if extremes.swing_m < 0.03 {
+        return Err(format!("the chain did not swing: {}", extremes.swing_m));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the joints scene has problems: {problems:?}"));
+    }
+    Ok(())
+}
+
+/// A sentry that holds its post whatever it sees: one state, held while an enemy is noticed.
+const SENTRY_GRAPH: &str = r#"{
+    "gamecraft_graph": 1, "id": "sentry", "name": "Sentry",
+    "summary": "A guard that never leaves its post.",
+    "start": "guard",
+    "parameters": [{"name": "enemy", "kind": "bool"}],
+    "states": [{"id": "guard", "clip": "guard"}],
+    "transitions": [
+        {"from": "guard", "to": "guard", "when": [{"param": "enemy", "op": "==", "value": true}]}
+    ]
+}"#;
+
+/// A behaviour on a graph that is data (`design/state-machines.md`, *A behaviour's graph*):
+/// four red guards face a blue character 60 m to the north, two of them symmetric about it.
+/// `Own` runs the engine's own graph and `Twin` the same graph under another name, handed
+/// over as a pack's: they decide the same, tick by tick, and a checkpoint where they do not
+/// stops the scenario. `Sentry` runs a pack's one-state graph and holds its post; `Nobody`
+/// names a graph that is not there, said in the problems, and runs the engine's own. Every
+/// ten ticks for six seconds the hash; at tick 30 what `ai.inspect` says of each one's graph;
+/// and the problems of the start.
+pub fn behaviour_graph(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("behaviour-graph", 23));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    let rifle = json!({"type": "launcher", "muzzle_velocity_mps": 800, "rate_s": 1,
+                       "dispersion_mrad": 0.5, "magazine": 30});
+    let guard = |graph: &str| {
+        json!({"type": "behaviour", "mode": "guard", "team": "red", "view_range_m": 150,
+               "reaction_s": 0.5, "spot_time_s": 0.5, "graph": graph})
+    };
+    let who = [
+        ("Own", -30.0, ""),
+        ("Twin", 30.0, "twin"),
+        ("Sentry", 90.0, "sentry"),
+        ("Nobody", 150.0, "nobody"),
+    ];
+    for (name, x, graph) in who {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": [x, 0], "components": [
+                {"type": "character"}, {"type": "health", "max": 5000, "current": 5000},
+                rifle.clone(), guard(graph)]}),
+        )?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Blue", "at": [0, -60], "rotation_y_deg": 180, "components": [
+            {"type": "character"}, {"type": "health", "max": 5000, "current": 5000},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    let id = |name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let [own, twin_id, sentry_id, nobody_id] =
+        [id("Own")?, id("Twin")?, id("Sentry")?, id("Nobody")?];
+    let ids = [own, twin_id, sentry_id, nobody_id];
+    let mut play = Session::new(session.document().clone());
+    let mut twin: Value = serde_json::from_str(builtin_graph_text())
+        .map_err(|e| format!("the engine's own behaviour graph is not JSON: {e}"))?;
+    if let Some(fields) = twin.as_object_mut() {
+        fields.insert("id".into(), json!("twin"));
+    }
+    let machine = |value: &Value, file: &str| {
+        Machine::from_value(value, file)
+            .map(Arc::new)
+            .map_err(|e| e.to_string())
+    };
+    let sentry: Value = serde_json::from_str(SENTRY_GRAPH)
+        .map_err(|e| format!("the sentry graph is not JSON: {e}"))?;
+    play.set_graphs(vec![
+        GraphOf {
+            id: "sentry".to_string(),
+            pack: Some("game".to_string()),
+            machine: machine(&sentry, "graphs/sentry.json")?,
+        },
+        GraphOf {
+            id: "twin".to_string(),
+            pack: Some("game".to_string()),
+            machine: machine(&twin, "graphs/twin.json")?,
+        },
+    ]);
+    let started = run(&mut play, "sim.start", &json!({}))?;
+    let problems = started.get("problems").unwrap_or(&Value::Null).to_string();
+    if !problems.contains("a behaviour names graph `nobody`") || problems.len() > 300 {
+        return Err(format!(
+            "the start was to say the graph that is not there, once: {problems}"
+        ));
+    }
+    hashes.push(("problems at start".to_string(), hash_text(&problems)));
+    checkpoint(&play, hashes)?;
+    let same = |play: &Session, tick: u64| -> Result<(), String> {
+        let sim = play
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+        let state = |id: EntityId| sim.brain(id).map(|b| b.state);
+        if state(own) != state(twin_id) || state(own).is_none() {
+            return Err(format!(
+                "tick {tick}: the engine's own graph under another name decided {:?} where \
+                 the engine's own decided {:?}",
+                state(twin_id),
+                state(own)
+            ));
+        }
+        if state(sentry_id) != Some(BrainState::Guard) {
+            return Err(format!(
+                "tick {tick}: the sentry left its post: {:?}",
+                state(sentry_id)
+            ));
+        }
+        if sim.behaviour_graph(twin_id).is_some_and(|run| run.own)
+            || sim.behaviour_graph(own).is_none_or(|run| !run.own)
+        {
+            return Err("the twin was to be another graph and the own the engine's".to_owned());
+        }
+        Ok(())
+    };
+    for step in 1..=6_u64 {
+        run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        let tick = play
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?
+            .tick();
+        same(&play, tick)?;
+        checkpoint(&play, hashes)?;
+        if step == 3 {
+            for (label, id) in ["own", "twin", "sentry", "nobody"].iter().zip(ids) {
+                let v = run(&mut play, "ai.inspect", &json!({"entity": id.0}))?;
+                hashes.push((
+                    format!("{label}'s graph"),
+                    hash_text(&v.get("graph").unwrap_or(&Value::Null).to_string()),
+                ));
+            }
+        }
     }
     Ok(())
 }

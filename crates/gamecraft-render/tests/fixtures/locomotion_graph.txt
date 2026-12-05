@@ -1,0 +1,724 @@
+# The locomotion graph as it was code (crates/gamecraft-render/src/locomotion.rs before
+# docs/design/state-machines.md), written by tests/locomotion_equiv.rs with
+# GAMECRAFT_DUMP_FIXTURE=1 on the old code path. One line per step of the recorded sequence:
+# the state, what it blends with the shares' bits, the rate's bits, the clock's bits, the
+# crossfade's bits or none, and FNV-1a digests of the head's top and of the palette. The graph
+# the file `locomotion.graph.json` describes gives every line to the bit.
+0 stand idle [idle:3f800000] rate=3f800000 time=0000000000000000 fading=none head=3ae48b85523f313a palette=eb1b0c2a42fcb404
+1 stand idle [idle:3f800000] rate=3f800000 time=3f91111111111111 fading=none head=191a9d3693a4b140 palette=b6aae1955d51ef8e
+2 stand idle [idle:3f800000] rate=3f800000 time=3fa1111111111111 fading=none head=3852794974e0544e palette=5157dfd3416e2cc0
+3 stand idle [idle:3f800000] rate=3f800000 time=3fa1111111111111 fading=none head=3852794974e0544e palette=5157dfd3416e2cc0
+4 stand idle [idle:3f800000] rate=3f800000 time=3fa999999999999a fading=none head=b85212e1f6a51231 palette=33abdabe6cc59450
+5 stand idle [idle:3f800000] rate=3f800000 time=3fb1111111111111 fading=none head=82f2f4ab06d75b67 palette=1a5f4fc0256f58e2
+6 stand idle [idle:3f800000] rate=3f800000 time=3fb5555555555555 fading=none head=8f0eb442559b58a4 palette=d16521d31e8b2bf4
+7 stand idle [idle:3f800000] rate=3f800000 time=3fb9999999999999 fading=none head=1df4391197f3d8ac palette=4111419ff2d0b470
+8 stand idle [idle:3f800000] rate=3f800000 time=3fbddddddddddddd fading=none head=306036bfa1a148e8 palette=a94cb644870658b4
+9 stand idle [idle:3f800000] rate=3f800000 time=3fc1111111111111 fading=none head=d0d20b0c60bfb92d palette=0afd39e55d602274
+10 stand idle [idle:3f800000] rate=3f800000 time=3fc1111111111111 fading=none head=d0d20b0c60bfb92d palette=0afd39e55d602274
+11 stand idle [idle:3f800000] rate=3f800000 time=3fc3333333333333 fading=none head=8f1703d5da6073be palette=5d6ef2831a33c7bb
+12 stand idle [idle:3f800000] rate=3f800000 time=3fc5555555555555 fading=none head=29f1a37a706beeeb palette=4c7cb4310a06004e
+13 stand idle [idle:3f800000] rate=3f800000 time=3fc7777777777777 fading=none head=1270dc758334d268 palette=8b83682c3c7ffd1f
+14 stand idle [idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=1b82a4fd961467ff palette=c858674366933eb9
+15 stand idle [idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=212880947d1b7fb8 palette=8ea95c61c0dae303
+16 stand idle [idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=412c3fa67d2bec24 palette=65ae25c0f08b70d9
+17 stand idle [idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=412c3fa67d2bec24 palette=65ae25c0f08b70d9
+18 stand idle [idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=75d2279ca8255692 palette=0cf54fc3516f1b5b
+19 stand idle [idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=a354ffb666d6f783 palette=7299288ba37fac11
+20 stand idle [idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=5f25a57e1527e749 palette=3e6c66f5edb399d9
+21 stand idle [idle:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=a95dfc18766b9fc2 palette=dffb2081b87a50b3
+22 stand idle [idle:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=e3e1defa31ff2f9f palette=754b6bd6f50c4f14
+23 stand idle [idle:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=a8a79599cbc6fdf3 palette=1e6437abe344cc8c
+24 stand idle [idle:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=a8a79599cbc6fdf3 palette=1e6437abe344cc8c
+25 stand idle [idle:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=82d9b8f7d68b7db2 palette=de2e3a23003221f4
+26 stand idle [idle:3f800000] rate=3f800000 time=3fd7777777777777 fading=none head=d88725b9f45c320a palette=d86164866f81d655
+27 stand idle [idle:3f800000] rate=3f800000 time=3fd8888888888888 fading=none head=2a8d9bcc508c0bbb palette=271b028d348861b6
+28 stand idle [idle:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=c368bab3aa8fd351 palette=fb932b82c0aa76e4
+29 stand idle [idle:3f800000] rate=3f800000 time=3fdaaaaaaaaaaaaa fading=none head=6665756e897c5caa palette=67515d8cf6fb5413
+30 stand walk [idle:3f800000] rate=3f924925 time=0000000000000000 fading=00000000 head=7fffd02a69b53561 palette=e2577ccd321cef90
+31 stand walk [idle:3f800000] rate=3f924925 time=0000000000000000 fading=00000000 head=7fffd02a69b53561 palette=e2577ccd321cef90
+32 stand walk [idle:3f6aaaab walk:3daaaaab] rate=3f924925 time=3f93813822222222 fading=3daaaaab head=7b57fe0408c065ab palette=66b271bf66038d14
+33 stand walk [idle:3f555555 walk:3e2aaaab] rate=3f924925 time=3fa3813822222222 fading=3e2aaaab head=4e04d2289f312a9b palette=d6684953a8de510d
+34 stand walk [idle:3f400000 walk:3e800000] rate=3f924925 time=3fad41d433333333 fading=3e800000 head=a884f95e46d1bbdd palette=5d887a971214f574
+35 stand walk [idle:3f2aaaaa walk:3eaaaaab] rate=3f924925 time=3fb3813822222222 fading=3eaaaaab head=f355a2f49286397e palette=fb5879a61f271f9c
+36 stand walk [idle:3f155556 walk:3ed55555] rate=3f924925 time=3fb861862aaaaaaa fading=3ed55555 head=5e1d56b55a17235e palette=6c952163587f369f
+37 stand walk [idle:3f000000 walk:3f000000] rate=3f924925 time=3fbd41d433333332 fading=3f000000 head=c8502372753f2240 palette=ecf0d065fc055e5c
+38 stand walk [idle:3f000000 walk:3f000000] rate=3f924925 time=3fbd41d433333332 fading=3f000000 head=c8502372753f2240 palette=ecf0d065fc055e5c
+39 stand walk [idle:3ed55556 walk:3f155555] rate=3f924925 time=3fc111111ddddddd fading=3f155555 head=d2e45bb2408e4a33 palette=12105da0250e4cd9
+40 stand walk [idle:3eaaaaaa walk:3f2aaaab] rate=3f924925 time=3fc3813822222221 fading=3f2aaaab head=52ae1d24843c8a6d palette=58ada323fbb1bf5c
+41 stand walk [idle:3e800000 walk:3f400000] rate=3f924925 time=3fc5f15f26666665 fading=3f400000 head=e86a01e220168d29 palette=3106cda0cfcc9790
+42 stand walk [idle:3e2aaaac walk:3f555555] rate=3f924925 time=3fc861862aaaaaa9 fading=3f555555 head=df8b3984bd146c37 palette=579f28823ef4932b
+43 stand walk [idle:3daaaaa8 walk:3f6aaaab] rate=3f924925 time=3fcad1ad2eeeeeed fading=3f6aaaab head=e60254411977a78d palette=ddaeec0fcbfd37ef
+44 stand walk [walk:3f800000] rate=3f924925 time=3fcd41d433333331 fading=none head=5359e7c4b05497b4 palette=7cf310ad59823d14
+45 stand walk [walk:3f800000] rate=3f924925 time=3fcd41d433333331 fading=none head=5359e7c4b05497b4 palette=7cf310ad59823d14
+46 stand walk [walk:3f800000] rate=3f924925 time=3fcfb1fb37777775 fading=none head=12cd119a42ee3556 palette=4d177355fa597769
+47 stand walk [walk:3f800000] rate=3f924925 time=3fd111111ddddddd fading=none head=9fae2981964bb7bc palette=47cc63038b990e07
+48 stand walk [walk:3f800000] rate=3f924925 time=3fd249249fffffff fading=none head=0a918d419038449d palette=b38e9162a08426d7
+49 stand walk [walk:3f800000] rate=3f924925 time=3fd3813822222221 fading=none head=1aebe3910323b39a palette=290250b8ad511eb8
+50 stand walk [walk:3f800000] rate=3f924925 time=3fd4b94ba4444443 fading=none head=a7c3215c8007ac24 palette=f9d89ba3754fd3e3
+51 stand walk [walk:3f800000] rate=3f924925 time=3fd5f15f26666665 fading=none head=f4ca0176d17519ca palette=74b306b20e095e4a
+52 stand walk [walk:3f800000] rate=3f924925 time=3fd5f15f26666665 fading=none head=f4ca0176d17519ca palette=74b306b20e095e4a
+53 stand walk [walk:3f800000] rate=3f924925 time=3fd72972a8888887 fading=none head=defa38c7e09329f7 palette=8b3db295a885f654
+54 stand walk [walk:3f800000] rate=3f924925 time=3fd861862aaaaaa9 fading=none head=94581103c0bcc7c3 palette=6981fe5581be623a
+55 stand walk [walk:3f800000] rate=3f924925 time=3fd99999accccccb fading=none head=0774f5058d067634 palette=5388a7c97e7d6cd4
+56 stand walk [walk:3f800000] rate=3f924925 time=3fdad1ad2eeeeeed fading=none head=da18a398237cc9fb palette=114bfc4514d082f0
+57 stand walk [walk:3f800000] rate=3f924925 time=3fdc09c0b111110f fading=none head=a29f043d2373e6be palette=a5fb270098ad4b8c
+58 stand walk [walk:3f800000] rate=3f924925 time=3fdd41d433333331 fading=none head=63fe5732d3b09924 palette=c5f2cf01317383ca
+59 stand walk [walk:3f800000] rate=3f924925 time=3fdd41d433333331 fading=none head=63fe5732d3b09924 palette=c5f2cf01317383ca
+60 stand walk [walk:3f800000] rate=3f924925 time=3fde79e7b5555553 fading=none head=0a72ec6531a74319 palette=5911f57a1a0d5bf2
+61 stand walk [walk:3f800000] rate=3f924925 time=3fdfb1fb37777775 fading=none head=3281ce1e1977f53f palette=a514b477d41c2178
+62 stand walk [walk:3f800000] rate=3f924925 time=3fe075075ccccccc fading=none head=9c9797112ac6eead palette=82c2e4d3e30d22ac
+63 stand walk [walk:3f800000] rate=3f924925 time=3fe111111ddddddd fading=none head=82a0163d54981fbb palette=292e9a45364d7182
+64 stand walk [walk:3f800000] rate=3f924925 time=3fe1ad1adeeeeeee fading=none head=0f5147ca73e74aff palette=e1867af175d1ae5a
+65 stand walk [walk:3f800000] rate=3f924925 time=3fe249249fffffff fading=none head=cfa658cce421d8f4 palette=7aeb2ae0f23d253f
+66 stand walk [walk:3f800000] rate=3f924925 time=3fe249249fffffff fading=none head=cfa658cce421d8f4 palette=7aeb2ae0f23d253f
+67 stand walk [walk:3f800000] rate=3f924925 time=3fe2e52e61111110 fading=none head=ae1c8c292fec0111 palette=ad7e360820f9ad3c
+68 stand walk [walk:3f800000] rate=3f924925 time=3fe3813822222221 fading=none head=dcd7aa40217ef7f6 palette=f83952ae5eeb7ffd
+69 stand walk [walk:3f800000] rate=3f924925 time=3fe41d41e3333332 fading=none head=b0977796367cb3aa palette=2b3dd9962751eb19
+70 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe4b94ba4444443 fading=none head=52ae175eaf32a50d palette=4dfb1ddfeb6dacfb
+71 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe5555565555554 fading=none head=fc183e936e3e4335 palette=803c6e068cdf751f
+72 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe5f15f26666665 fading=none head=c760a9490338bc1b palette=7b3c25a8bc7e54cc
+73 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe5f15f26666665 fading=none head=c760a9490338bc1b palette=7b3c25a8bc7e54cc
+74 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe68d68e7777776 fading=none head=5a0c5a98d1a0523f palette=4c587efe07af1900
+75 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe72972a8888887 fading=none head=06bfeb43e45ef835 palette=c1077ed1eac64879
+76 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe7c57c69999998 fading=none head=678733fdbda507fe palette=bcfb52969e708851
+77 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe861862aaaaaa9 fading=none head=43924f54582c35b4 palette=4cb7691ee5d685fc
+78 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe8fd8febbbbbba fading=none head=22fea6cafd21394a palette=edd1fa87331f539a
+79 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe99999accccccb fading=none head=6180ee013383a285 palette=ab1b42abfb7fc6ea
+80 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fe99999accccccb fading=none head=6180ee013383a285 palette=ab1b42abfb7fc6ea
+81 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fea35a36ddddddc fading=none head=b54a687ef69e70b9 palette=c1d2acd3b36fe34c
+82 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fead1ad2eeeeeed fading=none head=9cc280a1c887fc8c palette=c0fba5406032aad2
+83 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3feb6db6effffffe fading=none head=f9d77bd760a04794 palette=25a4449857760c74
+84 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fec09c0b111110f fading=none head=a6fc1352c9719fdf palette=f0bce5855c67bcaf
+85 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3feca5ca72222220 fading=none head=bdcc971fd273379f palette=7602efbd25f69adc
+86 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fed41d433333331 fading=none head=3461bb11a6a27a3a palette=a3b9d66dc55dad00
+87 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fed41d433333331 fading=none head=3461bb11a6a27a3a palette=a3b9d66dc55dad00
+88 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fedddddf4444442 fading=none head=df1530bd10e5aa5d palette=01c50a6a193d91aa
+89 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fee79e7b5555553 fading=none head=2fe4f776e193e547 palette=839b5e9cb961707e
+90 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fef15f176666664 fading=none head=0eb6701354387a7c palette=39f8abd07de93099
+91 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fefb1fb37777775 fading=none head=82972c552e1a5e44 palette=dd11fcb82b392598
+92 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3f83813e22222180 fading=none head=5ff34d2425338048 palette=446272cd6bc81978
+93 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3f9d41d7333332e2 fading=none head=3da04611847086ea palette=a5cdcb0410c65bbe
+94 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3f9d41d7333332e2 fading=none head=3da04611847086ea palette=a5cdcb0410c65bbe
+95 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fa86187aaaaaa82 fading=none head=6969ee5b7e219879 palette=7effd0524113f14e
+96 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fb11111ddddddca fading=none head=bfd1c264a3c7ce95 palette=01a9677a67a200ab
+97 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fb5f15fe6666652 fading=none head=31fb4277b50c21b2 palette=2d28dfc91e9d3ce1
+98 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fbad1adeeeeeeda fading=none head=5a2243d11282d4b4 palette=50f62c1ac09b69a8
+99 stand walk [walk_forward_left:3f2aaaaa walk_left:3eaaaaab] rate=3f924925 time=3fbfb1fbf7777762 fading=none head=48cdaff10e35a7fe palette=8721b8f4fb381667
+100 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fc24924fffffff5 fading=none head=0dd19d77a2540c5f palette=1ff2473d51373d2a
+101 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fc24924fffffff5 fading=none head=0dd19d77a2540c5f palette=1ff2473d51373d2a
+102 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fc4b94c04444439 fading=none head=da8e433164993ea0 palette=f0e0b20159d8e02b
+103 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fc729730888887d fading=none head=28d1e32e934cd1bd palette=475bdf0b1226e1fc
+104 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fc9999a0cccccc1 fading=none head=6ba6096ce2e6bacb palette=9ec34db9d3141f8a
+105 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fcc09c111111105 fading=none head=18efc57888583b06 palette=efc5010ab2c5a200
+106 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fce79e815555549 fading=none head=d6e77cf789afb008 palette=ad587faa0f14aece
+107 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd075078cccccc7 fading=none head=7edfffb7872e3ef6 palette=3a8ba3428b2f7c5b
+108 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd075078cccccc7 fading=none head=7edfffb7872e3ef6 palette=3a8ba3428b2f7c5b
+109 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd1ad1b0eeeeee9 fading=none head=72f3948c68cc03fe palette=5cc7830709db80ee
+110 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd2e52e9111110b fading=none head=72646eb6c8f9b99e palette=b80f886a1c7b154e
+111 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd41d421333332d fading=none head=49120bf8513eb7d7 palette=8971f709dcd29444
+112 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd555559555554f fading=none head=0886e604c522c74b palette=df0e014f1d98da86
+113 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd68d6917777771 fading=none head=c952b0f1cc948776 palette=e6678810891ee419
+114 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd7c57c99999993 fading=none head=0c3846ac2e9865fe palette=7cbf1da52a39786b
+115 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd7c57c99999993 fading=none head=0c3846ac2e9865fe palette=7cbf1da52a39786b
+116 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fd8fd901bbbbbb5 fading=none head=fcea299dde7dad19 palette=671fb5e8364d6f9f
+117 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fda35a39dddddd7 fading=none head=ac71a0016bf4247f palette=bac2faec223881db
+118 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fdb6db71ffffff9 fading=none head=3758f789f9ccdcdf palette=adff6d0b6786f25c
+119 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fdca5caa222221b fading=none head=4e5673133f58bc9b palette=f546f318a637f05b
+120 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fddddde2444443d fading=none head=d6752d026162fdff palette=822e397f5295a514
+121 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fdf15f1a666665f fading=none head=56e46ac24ef925fd palette=13cf5e2a04f2a21b
+122 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fdf15f1a666665f fading=none head=56e46ac24ef925fd palette=13cf5e2a04f2a21b
+123 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe0270294444441 fading=none head=f5b5dc9000c644e4 palette=0637db52aeb3fdc3
+124 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe0c30c55555552 fading=none head=0437bd75c911f6a6 palette=e9c405517ed4f1ec
+125 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe15f1616666663 fading=none head=d718a60ed32c58c3 palette=23b1c3c75cf4a8af
+126 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe1fb1fd7777774 fading=none head=729c6c4e3afdeb59 palette=f1f716b67f79bdd8
+127 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe2972998888885 fading=none head=bac79163b69f6b76 palette=dea0bfe6a5497c85
+128 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe3333359999996 fading=none head=2132e4496ee6043e palette=42ae10455781f2d2
+129 stand walk [walk_back_right:3f800000] rate=3f924925 time=3fe3333359999996 fading=none head=2132e4496ee6043e palette=42ae10455781f2d2
+130 stand run [walk:3f800000] rate=3f8ccccd time=3fdc5f92f3a06d26 fading=00000000 head=f6168ee78896bfc8 palette=dfd18c5bf78c0ce9
+131 stand run [walk:3f6aaaab run:3daaaaab] rate=3f8ccccd time=3fdd8bf286d3a059 fading=3daaaaab head=ddb5a8672c8e8228 palette=516387d78268f73b
+132 stand run [walk:3f555555 run:3e2aaaab] rate=3f8ccccd time=3fdeb8521a06d38c fading=3e2aaaab head=71786ce54dd8469f palette=7847893ef069ea94
+133 stand run [walk:3f400000 run:3e800000] rate=3f8ccccd time=3fdfe4b1ad3a06bf fading=3e800000 head=058a1bb18dc57ab4 palette=31f0429ae4114b01
+134 stand run [walk:3f2aaaaa run:3eaaaaab] rate=3f8ccccd time=3fe08888a0369cf9 fading=3eaaaaab head=9624d2b2926f8ac5 palette=990a5bf1ba99a647
+135 stand run [walk:3f155556 run:3ed55555] rate=3f8ccccd time=3fe11eb869d03693 fading=3ed55555 head=758e2fefc8c3ec01 palette=d0b62a2dd395e5a5
+136 stand run [walk:3f155556 run:3ed55555] rate=3f8ccccd time=3fe11eb869d03693 fading=3ed55555 head=758e2fefc8c3ec01 palette=d0b62a2dd395e5a5
+137 stand run [walk:3f000000 run:3f000000] rate=3f8ccccd time=3fe1b4e83369d02d fading=3f000000 head=f2ea987c945ca04a palette=be61f51e0424a8fe
+138 stand run [walk:3ed55556 run:3f155555] rate=3f8ccccd time=3fe24b17fd0369c7 fading=3f155555 head=372a191f5f0a47da palette=bffc8d5020e77c93
+139 stand run [walk:3eaaaaaa run:3f2aaaab] rate=3f8ccccd time=3fe2e147c69d0361 fading=3f2aaaab head=58441e89d9cf6009 palette=eeeeb0f4cb397288
+140 stand run [walk:3e800000 run:3f400000] rate=3f8ccccd time=3fe3777790369cfb fading=3f400000 head=b170336ac7385b32 palette=8a20c6f0ac54ad23
+141 stand run [walk:3e2aaaac run:3f555555] rate=3f8ccccd time=3fe40da759d03695 fading=3f555555 head=32ecb30122d413a2 palette=d33f7aa386fbae64
+142 stand run [walk:3daaaaa8 run:3f6aaaab] rate=3f8ccccd time=3fe4a3d72369d02f fading=3f6aaaab head=5cc7ddd6f243029d palette=85aa778e9532f029
+143 stand run [walk:3daaaaa8 run:3f6aaaab] rate=3f8ccccd time=3fe4a3d72369d02f fading=3f6aaaab head=5cc7ddd6f243029d palette=85aa778e9532f029
+144 stand run [run:3f800000] rate=3f8ccccd time=3fe53a06ed0369c9 fading=none head=cf9d02ef33e03a82 palette=0dd9ac7124572376
+145 stand run [run:3f800000] rate=3f8ccccd time=3fe5d036b69d0363 fading=none head=012b41b225327557 palette=fe18894a8877aa06
+146 stand run [run:3f800000] rate=3f8ccccd time=3e701b4e7e800000 fading=none head=03e0873ea49c2be3 palette=cf6a340515ba294c
+147 stand run [run:3f800000] rate=3f8ccccd time=3f92c5fd3a06d2d3 fading=none head=062dbf5792fa51e0 palette=365c9cc7e1ffe021
+148 stand run [run:3f800000] rate=3f8ccccd time=3fa2c5fb369d0303 fading=none head=deb7d8bec14dea79 palette=81655c8aa041fde9
+149 stand run [run:3f800000] rate=3f8ccccd time=3fac28f7d0369c9c fading=none head=366fbb2e607456dd palette=85341096f9a13132
+150 stand run [run:3f800000] rate=3f8ccccd time=3fac28f7d0369c9c fading=none head=366fbb2e607456dd palette=85341096f9a13132
+151 stand run [run:3f800000] rate=3f8ccccd time=3fb2c5fa34e81b1b fading=none head=ba9d4f21d8673f30 palette=8c72e0f3a643db32
+152 stand run [run:3f800000] rate=3f8ccccd time=3fb7777881b4e7e8 fading=none head=007873917a178d32 palette=67a116856c6f77a2
+153 stand run [run:3f800000] rate=3f8ccccd time=3fbc28f6ce81b4b5 fading=none head=d8c9296188356dbb palette=14741c34f549f5df
+154 stand run [run:3f800000] rate=3f8ccccd time=3fc06d3a8da740c1 fading=none head=1b4c7ce4f42ebf80 palette=a012590465aa61be
+155 stand run [run:3f800000] rate=3f8ccccd time=3fc2c5f9b40da727 fading=none head=12fb38ad2cdead04 palette=4f142b7ff1bc8b4b
+156 stand run [run:3f800000] rate=3f8ccccd time=3fc51eb8da740d8d fading=none head=38a0ccaac3c30789 palette=026dbcb79a611dea
+157 stand run [run:3f800000] rate=3f8ccccd time=3fc51eb8da740d8d fading=none head=38a0ccaac3c30789 palette=026dbcb79a611dea
+158 stand run [run:3f800000] rate=3f8ccccd time=3fc7777800da73f3 fading=none head=1ea46d44ca2138f5 palette=9daa0a57bca214e1
+159 stand run [run:3f800000] rate=3f8ccccd time=3fc9d0372740da59 fading=none head=4442b373f541b2da palette=1e81342f35049df8
+160 stand run [run:3f800000] rate=3f8ccccd time=3fcc28f64da740bf fading=none head=e79c57790881e649 palette=eab79e6331ef193d
+161 stand run [run:3f800000] rate=3f8ccccd time=3fce81b5740da725 fading=none head=6aeb88bbfc100f3b palette=c13d0867ddc21325
+162 stand run [run:3f800000] rate=3f8ccccd time=3fd06d3a4d3a06c6 fading=none head=f8f65b47059fd5df palette=8165851f4a6ffc0b
+163 stand run [run:3f800000] rate=3f8ccccd time=3fd19999e06d39f9 fading=none head=591d1773e00a90a7 palette=42736cbfc814c22a
+164 stand run [run:3f800000] rate=3f8ccccd time=3fd19999e06d39f9 fading=none head=591d1773e00a90a7 palette=42736cbfc814c22a
+165 stand run [run:3f800000] rate=3f8ccccd time=3fd2c5f973a06d2c fading=none head=345132c7ce2f37ce palette=d175e629dcf77ce3
+166 stand run [run:3f800000] rate=3f8ccccd time=3fd3f25906d3a05f fading=none head=df9b64a312def5d6 palette=0a752b05203c2eed
+167 stand run [run:3f800000] rate=3f8ccccd time=3fd51eb89a06d392 fading=none head=6bcd735d7fdcea96 palette=b9ccf2411ea3a7b3
+168 stand run [run:3f800000] rate=3f8ccccd time=3fd64b182d3a06c5 fading=none head=735559816bfe45d0 palette=8d00c26f474db798
+169 stand run [run:3f800000] rate=3f8ccccd time=3fd77777c06d39f8 fading=none head=860fdb4f400b9afd palette=bf4fb7b1c1dceabc
+170 stand walk [run:3f800000] rate=40000000 time=3fe19999d30c30c9 fading=00000000 head=fee99dc3d2817676 palette=b2ed16f8520c42eb
+171 stand walk [run:3f800000] rate=40000000 time=3fe19999d30c30c9 fading=00000000 head=fee99dc3d2817676 palette=b2ed16f8520c42eb
+172 stand walk [run:3f6aaaab walk:3daaaaab] rate=40000000 time=3fe2aaaae41d41da fading=3daaaaab head=1493f2d8875762fe palette=9a90acf5e95fb0c1
+173 stand walk [run:3f555555 walk:3e2aaaab] rate=40000000 time=3fe3bbbbf52e52eb fading=3e2aaaab head=20a83306751f338e palette=6ec5075015124209
+174 stand walk [run:3f400000 walk:3e800000] rate=40000000 time=3fe4cccd063f63fc fading=3e800000 head=c744ecd62ce79f2f palette=9059aff014e2cc9b
+175 stand walk [run:3f2aaaaa walk:3eaaaaab] rate=40000000 time=3fe5ddde1750750d fading=3eaaaaab head=0604423ff380f852 palette=aa6250903511bc6f
+176 stand walk [run:3f155556 walk:3ed55555] rate=40000000 time=3fe6eeef2861861e fading=3ed55555 head=192cd819756cbffe palette=f13d105683bcf3ee
+177 stand walk [run:3f000000 walk:3f000000] rate=40000000 time=3fe800003972972f fading=3f000000 head=480576ad51e5ef07 palette=6b2b137d704838ec
+178 stand walk [run:3f000000 walk:3f000000] rate=40000000 time=3fe800003972972f fading=3f000000 head=480576ad51e5ef07 palette=6b2b137d704838ec
+179 stand walk [run:3ed55556 walk:3f155555] rate=40000000 time=3fe911114a83a840 fading=3f155555 head=7a03c3583a57903b palette=ba88a6caa16c7b5c
+180 stand walk [run:3eaaaaaa walk:3f2aaaab] rate=40000000 time=3fea22225b94b951 fading=3f2aaaab head=fc9f08c6f507032d palette=1ef4e8230fa8d396
+181 stand walk [run:3e800000 walk:3f400000] rate=40000000 time=3feb33336ca5ca62 fading=3f400000 head=e14e88a39883490d palette=6ab193379d78a36a
+182 stand walk [run:3e2aaaac walk:3f555555] rate=40000000 time=3fec44447db6db73 fading=3f555555 head=6f556a8e7acb40ae palette=5ecb6fd0e0b05fbb
+183 stand walk [run:3daaaaa8 walk:3f6aaaab] rate=40000000 time=3fed55558ec7ec84 fading=3f6aaaab head=d66a5050a57fe599 palette=812977fe54b05023
+184 stand walk [walk:3f800000] rate=40000000 time=3fee66669fd8fd95 fading=none head=ed50af8b7f1fc253 palette=6aaa04ef3289ee7d
+185 stand walk [walk:3f800000] rate=40000000 time=3fee66669fd8fd95 fading=none head=ed50af8b7f1fc253 palette=6aaa04ef3289ee7d
+186 stand walk [walk:3f800000] rate=40000000 time=3fef7777b0ea0ea6 fading=none head=3fcbec508ec4ac55 palette=27edb46e6646b8c1
+187 stand walk [walk:3f800000] rate=40000000 time=3f9111183f63f700 fading=none head=08bb95bdeadc72d1 palette=28d9e1b6de455e33
+188 stand walk [walk:3f800000] rate=40000000 time=3fa9999d30c30c91 fading=none head=9e8e5968ea43e9cb palette=c1d6acb9c8de1f61
+189 stand walk [walk:3f800000] rate=40000000 time=3fb5555720ea0ed1 fading=none head=a2216d3c726a707c palette=0e591554d47bfff6
+190 stand walk [walk:3f800000] rate=40000000 time=3fbddddfa972975a fading=none head=59ce96423cc41bd7 palette=726da2d7549f075d
+191 stand walk [walk:3f800000] rate=40000000 time=3fc3333418fd8ff1 fading=none head=0ec5c940a91247f6 palette=a215d887698479c1
+192 stand walk [walk:3f800000] rate=40000000 time=3fc3333418fd8ff1 fading=none head=0ec5c940a91247f6 palette=a215d887698479c1
+193 stand walk [walk:3f800000] rate=40000000 time=3fc777785d41d435 fading=none head=4c72877f76891a7e palette=6095b2a07cbf7f92
+194 stand walk [walk:3f800000] rate=40000000 time=3fcbbbbca1861879 fading=none head=41ddd56a78320434 palette=0a97ac5b993916af
+195 stand walk [walk:3f800000] rate=40000000 time=3fd0000072e52e5f fading=none head=311ea3f665afb189 palette=f1b947f26fb3bc9c
+196 stand walk [walk:3f800000] rate=40000000 time=3fd2222295075081 fading=none head=b765d817db8c24a6 palette=1ab17a3893aa5fb6
+197 stand walk [walk:3f800000] rate=40000000 time=3fd44444b72972a3 fading=none head=4d4a698863484980 palette=f97a6991a86d7582
+198 stand walk [walk:3f800000] rate=40000000 time=3fd66666d94b94c5 fading=none head=c2ae401bdb63ca12 palette=875cdd52a9a5bf23
+199 stand walk [walk:3f800000] rate=40000000 time=3fd66666d94b94c5 fading=none head=c2ae401bdb63ca12 palette=875cdd52a9a5bf23
+200 stand walk [walk:3f800000] rate=3f000000 time=3fd6eeef61d41d4e fading=none head=7b715a49d9722fb7 palette=89143d3f243d996b
+201 stand walk [walk:3f800000] rate=3f000000 time=3fd77777ea5ca5d7 fading=none head=b6a8296454669542 palette=fcca23547844a5b3
+202 stand walk [walk:3f800000] rate=3f000000 time=3fd8000072e52e60 fading=none head=fcb6ebd5e55659cc palette=2b352c201d28d8f4
+203 stand walk [walk:3f800000] rate=3f000000 time=3fd88888fb6db6e9 fading=none head=719bb57358b73214 palette=6da0725ce9006985
+204 stand walk [walk:3f800000] rate=3f000000 time=3fd9111183f63f72 fading=none head=7fd66ca209f3b11c palette=106b3df95c70dca4
+205 stand walk [walk:3f800000] rate=3f000000 time=3fd9999a0c7ec7fb fading=none head=ab4a787c3f4a6588 palette=9871bc0cdcaef535
+206 stand walk [walk:3f800000] rate=3f000000 time=3fd9999a0c7ec7fb fading=none head=ab4a787c3f4a6588 palette=9871bc0cdcaef535
+207 stand walk [walk:3f800000] rate=3f000000 time=3fda222295075084 fading=none head=acd385fec903c263 palette=56d36641d9f6722b
+208 stand walk [walk:3f800000] rate=3f000000 time=3fdaaaab1d8fd90d fading=none head=85621cb408f56f50 palette=a468decd402800b1
+209 stand walk [walk:3f800000] rate=3f000000 time=3fdb3333a6186196 fading=none head=3a0733e85dfdb341 palette=bb1b7c7afeb754ac
+210 stand walk [walk:3f800000] rate=3f000000 time=3fdbbbbc2ea0ea1f fading=none head=5c15db81b656e36c palette=b8a50adf64d1626c
+211 stand walk [walk:3f800000] rate=3f000000 time=3fdc4444b72972a8 fading=none head=d98234f13864566b palette=9220d03e96e3a3b7
+212 stand walk [walk:3f800000] rate=3f000000 time=3fdccccd3fb1fb31 fading=none head=537b83329388db79 palette=4bf8c3b09eec62a8
+213 stand walk [walk:3f800000] rate=3f000000 time=3fdccccd3fb1fb31 fading=none head=537b83329388db79 palette=4bf8c3b09eec62a8
+214 stand walk [walk:3f800000] rate=3f000000 time=3fdd5555c83a83ba fading=none head=8bb6166ed35fabb8 palette=0b19a6754acd8d00
+215 stand walk [walk:3f800000] rate=3f000000 time=3fddddde50c30c43 fading=none head=e47659862a2c505d palette=a6f512c398c82768
+216 stand walk [walk:3f800000] rate=3f000000 time=3fde6666d94b94cc fading=none head=f079a06383fc920a palette=0befc5eee3291990
+217 stand walk [walk:3f800000] rate=3f000000 time=3fdeeeef61d41d55 fading=none head=5a58b288464c2ef6 palette=6d01f637307b8017
+218 stand walk [walk:3f800000] rate=3f000000 time=3fdf7777ea5ca5de fading=none head=8cc897c68294df94 palette=8815715bb1afd59d
+219 stand walk [walk:3f800000] rate=3f000000 time=3fe0000039729733 fading=none head=2f40ffcbea60e0bd palette=337fb681a29f8b23
+220 stand walk [walk:3f800000] rate=3f000000 time=3fe0000039729733 fading=none head=2f40ffcbea60e0bd palette=337fb681a29f8b23
+221 stand walk [walk:3f800000] rate=3f000000 time=3fe044447db6db77 fading=none head=e6feec258983a676 palette=020bd3ba182de65b
+222 stand walk [walk:3f800000] rate=3f000000 time=3fe08888c1fb1fbb fading=none head=c81f78367577794d palette=269f090fdc009107
+223 stand walk [walk:3f800000] rate=3f000000 time=3fe0cccd063f63ff fading=none head=5c60062cce20d3e0 palette=aac5baa451c11d99
+224 stand walk [walk:3f800000] rate=3f000000 time=3fe111114a83a843 fading=none head=fb37af32a24618f7 palette=69b80a9cb18e7318
+225 stand walk [walk:3f800000] rate=3f000000 time=3fe155558ec7ec87 fading=none head=eacdcdbab8357c73 palette=375fa99de4cba8ed
+226 stand walk [walk:3f800000] rate=3f000000 time=3fe19999d30c30cb fading=none head=8695750d80c1709e palette=2cd85b1915d9d9b2
+227 stand walk [walk:3f800000] rate=3f000000 time=3fe19999d30c30cb fading=none head=8695750d80c1709e palette=2cd85b1915d9d9b2
+228 stand walk [walk:3f800000] rate=3f000000 time=3fe1ddde1750750f fading=none head=281b784d0e60512c palette=c840d9a5b3ad4f91
+229 stand walk [walk:3f800000] rate=3f000000 time=3fe222225b94b953 fading=none head=e801c9d05b856343 palette=a7cdaceec48b5524
+230 stand turn left [walk:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=f1ac3beace659d15 palette=3587e950f3c77cae
+231 stand turn left [walk:3f6aaaab turn_l:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=4c4c5d9351a70203 palette=434c7f0d6ab8339d
+232 stand turn left [walk:3f555555 turn_l:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=6f9426ee90cd68b8 palette=40a7a39aa15a3ba7
+233 stand turn left [walk:3f400000 turn_l:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=1456d903dcf7febe palette=9db51d6d45babcf8
+234 stand turn left [walk:3f400000 turn_l:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=1456d903dcf7febe palette=9db51d6d45babcf8
+235 stand turn left [walk:3f2aaaaa turn_l:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=0b475a6890a9328f palette=94ccd734de63aa2a
+236 stand turn left [walk:3f155556 turn_l:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=66876a0706559418 palette=6cca71da0c8b8dd0
+237 stand turn left [walk:3f000000 turn_l:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=d21e9773332f35de palette=0ba27e036e09c991
+238 stand turn left [walk:3ed55556 turn_l:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=8b2c03e80ba9c943 palette=1833acf0383c8c94
+239 stand turn left [walk:3eaaaaaa turn_l:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=d2f16a8832614ee6 palette=b5160b5c9ed6047e
+240 stand turn left [walk:3e800000 turn_l:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=fb470b249c3b2da5 palette=323d002159bec24e
+241 stand turn left [walk:3e800000 turn_l:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=fb470b249c3b2da5 palette=323d002159bec24e
+242 stand turn left [walk:3e2aaaac turn_l:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=bd46834f24a6e9ef palette=40645d0bade7fdad
+243 stand turn left [walk:3daaaaa8 turn_l:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=5837e55c88000005 palette=a4bac679b8772c46
+244 stand turn left [turn_l:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=59a375b46d2bc7f6 palette=1121cf6a5faa461d
+245 stand turn left [turn_l:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=e86a1208db3f81ed palette=c0abfc28fa232108
+246 stand turn left [turn_l:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=e4ec995684605e97 palette=49ee892fd56bf0ff
+247 stand turn left [turn_l:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=e6746ee1ceb7bf76 palette=3723e2d652a86efc
+248 stand turn left [turn_l:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=e6746ee1ceb7bf76 palette=3723e2d652a86efc
+249 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=e4ec995684605e97 palette=1ab97a9cf9d75ea4
+250 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=e86a1208db3f81ed palette=c0abfc28fa232108
+251 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=59a375b46d2bc7f6 palette=a2511c2c93c83265
+252 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=3730d20f01e39c04 palette=e2e63863f6863ed5
+253 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=0ccaab6035a80024 palette=691c6f5e2b28a59d
+254 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=aa871a8e3a2bba4b palette=52b8c50d0c1f93ab
+255 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=aa871a8e3a2bba4b palette=52b8c50d0c1f93ab
+256 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd7777777777777 fading=none head=e2c8db024969e18d palette=5da08d2662ab8a18
+257 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd8888888888888 fading=none head=ac3815df80371d34 palette=69d7d6923d949190
+258 stand turn left [turn_l:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=376ebb5bf27aed19 palette=9fc241e3834e69b1
+259 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdaaaaaaaaaaaaa fading=none head=4ff6ab47ed0b3c57 palette=a6a3c71d4dcbe219
+260 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdbbbbbbbbbbbbb fading=none head=da8d987d6dca52af palette=084b64f44d490941
+261 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdccccccccccccc fading=none head=9e2c423ce1ca9ceb palette=a3f7e9ae5359390d
+262 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdccccccccccccc fading=none head=9e2c423ce1ca9ceb palette=a3f7e9ae5359390d
+263 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdddddddddddddd fading=none head=478acc2af8d6b7d3 palette=807df5ddd5dc8686
+264 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdeeeeeeeeeeeee fading=none head=e54fe45aa6980785 palette=c5e346df54f93b0f
+265 stand turn left [turn_l:3f800000] rate=3f800000 time=3fdfffffffffffff fading=none head=a824a4937e0b47a3 palette=167947362107b328
+266 stand turn left [turn_l:3f800000] rate=3f800000 time=3fe0888888888888 fading=none head=fbc7b19edb37a742 palette=519ca2318ab02a14
+267 stand turn left [turn_l:3f800000] rate=3f800000 time=3fe1111111111111 fading=none head=335e30f4025f5127 palette=0f765ae790e69615
+268 stand turn left [turn_l:3f800000] rate=3f800000 time=3fe199999999999a fading=none head=c3c3cae577df4ecd palette=339aff41415c82f1
+269 stand turn left [turn_l:3f800000] rate=3f800000 time=3fe199999999999a fading=none head=c3c3cae577df4ecd palette=339aff41415c82f1
+270 stand idle [turn_l:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=9a1e3626f0178429 palette=857295175c1b0474
+271 stand idle [turn_l:3f6aaaab idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=29894c8d7554d99d palette=13a4af26d9485332
+272 stand idle [turn_l:3f555555 idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=a985f1cf4211fd38 palette=7591259e021f8f20
+273 stand idle [turn_l:3f400000 idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=491987809ea2c028 palette=1143c27c7ee30a3e
+274 stand idle [turn_l:3f2aaaaa idle:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=0e7a7410e9dc2445 palette=6d6e6f57cf018a49
+275 stand idle [turn_l:3f155556 idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=b90ec6f40c37e284 palette=fedfd4b51909edf7
+276 stand idle [turn_l:3f155556 idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=b90ec6f40c37e284 palette=fedfd4b51909edf7
+277 stand idle [turn_l:3f000000 idle:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=3b37f9886d72b22e palette=cb385ac35372c167
+278 stand idle [turn_l:3ed55556 idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=a81204ecc18f968e palette=47e3a3ea571524af
+279 stand idle [turn_l:3eaaaaaa idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=d659afea05b43886 palette=cebb852d4f20cf00
+280 stand idle [turn_l:3e800000 idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=2d1d490154d54a86 palette=4dd5dcd953716cac
+281 stand idle [turn_l:3e2aaaac idle:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=f4496fc9e98c2703 palette=1ccca814d9c27067
+282 stand idle [turn_l:3daaaaa8 idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=60c9c272bcda635a palette=04ceb2caf4a71c57
+283 stand idle [turn_l:3daaaaa8 idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=60c9c272bcda635a palette=04ceb2caf4a71c57
+284 stand idle [idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=1b82a4fd961467ff palette=c858674366933eb9
+285 stand idle [idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=212880947d1b7fb8 palette=8ea95c61c0dae303
+286 stand idle [idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=412c3fa67d2bec24 palette=65ae25c0f08b70d9
+287 stand idle [idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=75d2279ca8255692 palette=0cf54fc3516f1b5b
+288 stand idle [idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=a354ffb666d6f783 palette=7299288ba37fac11
+289 stand idle [idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=5f25a57e1527e749 palette=3e6c66f5edb399d9
+290 stand turn right [idle:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=5f25a57e1527e749 palette=3e6c66f5edb399d9
+291 stand turn right [idle:3f6aaaab turn_r:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=cbb15bcbd6c4491a palette=633d8f06961e56b6
+292 stand turn right [idle:3f555555 turn_r:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=224beb74df22e3bf palette=e332630de4e00c4f
+293 stand turn right [idle:3f400000 turn_r:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=284e61d6fc3f2167 palette=7161cbab8f0e762c
+294 stand turn right [idle:3f2aaaaa turn_r:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=9e410f4d61b837fd palette=22f7b01a18cb9897
+295 stand turn right [idle:3f155556 turn_r:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=6c110ba6d025ef64 palette=ad9a0a79f7e80576
+296 stand turn right [idle:3f000000 turn_r:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=1fe3417f2d3ea559 palette=0eae2c2fee428d60
+297 stand turn right [idle:3f000000 turn_r:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=1fe3417f2d3ea559 palette=0eae2c2fee428d60
+298 stand turn right [idle:3ed55556 turn_r:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=7d783ea95c0eb9bb palette=fe065ef33e2e0139
+299 stand turn right [idle:3eaaaaaa turn_r:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=9fb506f498217b9b palette=2f1fe1c18a7acc1f
+300 stand turn right [idle:3e800000 turn_r:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=a065cd0e9a2c2fb9 palette=49242d4f5692e8a7
+301 stand turn right [idle:3e2aaaac turn_r:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=7f2edfb62119547c palette=011fa0b88fce4af0
+302 stand turn right [idle:3daaaaa8 turn_r:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=7147e8c228b14dbe palette=0adb5f34b4fa0b2e
+303 stand turn right [turn_r:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=54aba9840798f276 palette=40ad5299fdee3cd5
+304 stand turn right [turn_r:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=54aba9840798f276 palette=40ad5299fdee3cd5
+305 stand turn right [turn_r:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=1bdd45ce5c45f76d palette=4edd2b3c838c1308
+306 stand turn right [turn_r:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=817da9a6ea98c517 palette=8c723eaa1930e20f
+307 stand turn right [turn_r:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=444e6d01b5d820f6 palette=a3406abcc09b31fc
+308 stand turn right [turn_r:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=817da9a6ea98c517 palette=99ecdf96db4b4314
+309 stand turn right [turn_r:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=1bdd45ce5c45f76d palette=4edd2b3c838c1308
+310 stand walk [turn_r:3f800000] rate=3f5b6db8 time=0000000000000000 fading=00000000 head=54aba9840798f276 palette=b6dfa6c9b2ca903d
+311 stand walk [turn_r:3f800000] rate=3f5b6db8 time=0000000000000000 fading=00000000 head=54aba9840798f276 palette=b6dfa6c9b2ca903d
+312 stand walk [turn_r:3f6aaaab walk:3daaaaab] rate=3f5b6db8 time=3f8d41d444444444 fading=3daaaaab head=0e1a96e9874772ff palette=0c51da2a42d66d9d
+313 stand walk [turn_r:3f555555 walk:3e2aaaab] rate=3f5b6db8 time=3f9d41d444444444 fading=3e2aaaab head=a62a2a51fd46d36d palette=058419aee93f9c55
+314 stand walk [turn_r:3f400000 walk:3e800000] rate=3f5b6db8 time=3fa5f15f33333333 fading=3e800000 head=8310fae156eea549 palette=768a5b4161932612
+315 stand walk [turn_r:3f2aaaaa walk:3eaaaaab] rate=3f5b6db8 time=3fad41d444444444 fading=3eaaaaab head=abdc999242e569c1 palette=c11b3dd6d779b33f
+316 stand walk [turn_r:3f155556 walk:3ed55555] rate=3f5b6db8 time=3fb24924aaaaaaaa fading=3ed55555 head=397d244d5d367b76 palette=678159b027a146a1
+317 stand walk [turn_r:3f000000 walk:3f000000] rate=3f5b6db8 time=3fb5f15f33333332 fading=3f000000 head=554478181328b31f palette=b8fe9db9bf35eaec
+318 stand walk [turn_r:3f000000 walk:3f000000] rate=3f5b6db8 time=3fb5f15f33333332 fading=3f000000 head=554478181328b31f palette=b8fe9db9bf35eaec
+319 stand walk [turn_r:3ed55556 walk:3f155555] rate=3f5b6db8 time=3fb99999bbbbbbba fading=3f155555 head=5a99a2aea6208c71 palette=99d4cb8f38b07f39
+320 stand walk [turn_r:3eaaaaaa walk:3f2aaaab] rate=3f5b6db8 time=3fbd41d444444442 fading=3f2aaaab head=2220f3bc95cb06f8 palette=ca7edca5140bc36a
+321 stand walk [turn_r:3e800000 walk:3f400000] rate=3f5b6db8 time=3fc0750766666665 fading=3f400000 head=128eb568911cad22 palette=eee94c85ca37e305
+322 stand walk [turn_r:3e2aaaac walk:3f555555] rate=3f5b6db8 time=3fc24924aaaaaaa9 fading=3f555555 head=d04fb3a7f05a9408 palette=66d4b940c0921fd6
+323 stand walk [turn_r:3daaaaa8 walk:3f6aaaab] rate=3f5b6db8 time=3fc41d41eeeeeeed fading=3f6aaaab head=ebf9c98ddeda1cca palette=e998c377b57b5d10
+324 stand walk [walk:3f800000] rate=3f5b6db8 time=3fc5f15f33333331 fading=none head=346d9a00117bf979 palette=202312d2b9e88910
+325 stand walk [walk:3f800000] rate=3f5b6db8 time=3fc5f15f33333331 fading=none head=346d9a00117bf979 palette=202312d2b9e88910
+326 stand walk [walk:3f800000] rate=3f5b6db8 time=3fc7c57c77777775 fading=none head=a8daf60948aab84c palette=60a1b2a969d3f358
+327 stand walk [walk:3f800000] rate=3f5b6db8 time=3fc99999bbbbbbb9 fading=none head=2990f0c8918a86c0 palette=45dcb16fd1133105
+328 stand walk [walk:3f800000] rate=3f5b6db8 time=3fcb6db6fffffffd fading=none head=0a918d419038449d palette=33fb0e6d46228d87
+329 stand walk [walk:3f800000] rate=3f5b6db8 time=3fcd41d444444441 fading=none head=5359e7c4b05497b4 palette=7cf310ad59823d14
+330 crouch idle [walk:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=86b515f3ca8e4473 palette=850ac09fbaf1e7e5
+331 crouch idle [walk:3f6aaaab crouch_idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=05a1ec338d164d5c palette=f1117ed1bd1b8ff6
+332 crouch idle [walk:3f6aaaab crouch_idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=05a1ec338d164d5c palette=f1117ed1bd1b8ff6
+333 crouch idle [walk:3f555555 crouch_idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=69788d92184c6ce2 palette=7071f63104c79e71
+334 crouch idle [walk:3f400000 crouch_idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=a6fb4824be9f1b3c palette=65c378a30eb853a7
+335 crouch idle [walk:3f2aaaaa crouch_idle:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=ac066d358eebdf4e palette=2f4746c50d5292af
+336 crouch idle [walk:3f155556 crouch_idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=501c7c3ef955c4a0 palette=6b753f420d5e8f24
+337 crouch idle [walk:3f000000 crouch_idle:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=fc806d05ff588fb7 palette=126c22d50fc2502a
+338 crouch idle [walk:3ed55556 crouch_idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=b342f8d30cbf869c palette=4a7011bdce8fea7c
+339 crouch idle [walk:3ed55556 crouch_idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=b342f8d30cbf869c palette=4a7011bdce8fea7c
+340 crouch idle [walk:3eaaaaaa crouch_idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=fb8d51a88a2e5eb8 palette=6e77680d192f675a
+341 crouch idle [walk:3e800000 crouch_idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=faa4bd6cd17c1756 palette=ad744adec1de4085
+342 crouch idle [walk:3e2aaaac crouch_idle:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=fd4462693e9a139d palette=5ff82540571d697a
+343 crouch idle [walk:3daaaaa8 crouch_idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=c83e7ccdf13a6f59 palette=ea7cb5c22cd26064
+344 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=eb4e72314f08107d palette=1100cca167b7436a
+345 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=c8cefbbbb88a77a5 palette=7c642a8a3bfcf26e
+346 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=c8cefbbbb88a77a5 palette=7c642a8a3bfcf26e
+347 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=ceb9a23459629586 palette=f8f1424a3e61feea
+348 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=66eac0e01ca270e9 palette=cd8acc2f8fc3d57d
+349 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=9caa728bcd777b8e palette=f4766c5d2d2578c2
+350 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=499116576c6c40b1 palette=3d95c614d400e5f5
+351 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=8cacefced87aff47 palette=3cbd7529e5f02bf6
+352 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=4bdd94f3d57ab174 palette=1d65f62dcb6ff564
+353 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=4bdd94f3d57ab174 palette=1d65f62dcb6ff564
+354 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=6e1ce73505675176 palette=6699a8d013570019
+355 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=68da09c918910bc9 palette=2a565a50509c4eb9
+356 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd7777777777777 fading=none head=b5eb01044ed63d0c palette=66b75b3133180a76
+357 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd8888888888888 fading=none head=0956990942f44d56 palette=9cbcc311bb02286a
+358 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=b25d03c21f4e03dc palette=bc2bad142666ca4c
+359 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fdaaaaaaaaaaaaa fading=none head=6a110b1c56819311 palette=ec609cb7a729b3c7
+360 crouch walk [crouch_idle:3f800000] rate=3f8ccccd time=0000000000000000 fading=00000000 head=6a110b1c56819311 palette=ec609cb7a729b3c7
+361 crouch walk [crouch_idle:3f6aaaab crouch_walk:3daaaaab] rate=3f8ccccd time=3f92c5f933333333 fading=3daaaaab head=ea1e301ff01e9e07 palette=fa9c2658a411b447
+362 crouch walk [crouch_idle:3f555555 crouch_walk:3e2aaaab] rate=3f8ccccd time=3fa2c5f933333333 fading=3e2aaaab head=8581e6ca4379e3ba palette=596d97a875af61d3
+363 crouch walk [crouch_idle:3f400000 crouch_walk:3e800000] rate=3f8ccccd time=3fac28f5cccccccc fading=3e800000 head=980c8a36c735046d palette=a130b4439c16bd81
+364 crouch walk [crouch_idle:3f2aaaaa crouch_walk:3eaaaaab] rate=3f8ccccd time=3fb2c5f933333333 fading=3eaaaaab head=529bcafec73dfa04 palette=80efdba8d50acb66
+365 crouch walk [crouch_idle:3f155556 crouch_walk:3ed55555] rate=3f8ccccd time=3fb7777780000000 fading=3ed55555 head=0f5f80207369d30d palette=381443916dedab11
+366 crouch walk [crouch_idle:3f000000 crouch_walk:3f000000] rate=3f8ccccd time=3fbc28f5cccccccd fading=3f000000 head=099d404beb77e27d palette=b84b70ccd68e783b
+367 crouch walk [crouch_idle:3f000000 crouch_walk:3f000000] rate=3f8ccccd time=3fbc28f5cccccccd fading=3f000000 head=099d404beb77e27d palette=b84b70ccd68e783b
+368 crouch walk [crouch_idle:3ed55556 crouch_walk:3f155555] rate=3f8ccccd time=3fc06d3a0ccccccd fading=3f155555 head=1c35759a5c3768e5 palette=503d4ff3c95f8968
+369 crouch walk [crouch_idle:3eaaaaaa crouch_walk:3f2aaaab] rate=3f8ccccd time=3fc2c5f933333333 fading=3f2aaaab head=a0022a76c7a90747 palette=a7eeccc7603f1925
+370 crouch walk [crouch_idle:3e800000 crouch_walk:3f400000] rate=3f8ccccd time=3fc51eb859999999 fading=3f400000 head=7eccc7d73b0ef866 palette=35a35e8830258923
+371 crouch walk [crouch_idle:3e2aaaac crouch_walk:3f555555] rate=3f8ccccd time=3fc777777fffffff fading=3f555555 head=ad383fd2c6665855 palette=cfb924fe90f62e2d
+372 crouch walk [crouch_idle:3daaaaa8 crouch_walk:3f6aaaab] rate=3f8ccccd time=3fc9d036a6666665 fading=3f6aaaab head=90860fb6905513e4 palette=80144e691334e0b1
+373 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fcc28f5cccccccb fading=none head=d1749e63d845525d palette=eaafc5064a5485a0
+374 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fcc28f5cccccccb fading=none head=d1749e63d845525d palette=eaafc5064a5485a0
+375 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fce81b4f3333331 fading=none head=d53e1fbf9fca4225 palette=46860f86cee44d26
+376 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd06d3a0ccccccc fading=none head=49f4c94790d02354 palette=b0724f509bbbce5e
+377 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd199999fffffff fading=none head=70021bda982fa2e3 palette=a1dd4bb574635cf7
+378 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd2c5f933333332 fading=none head=22a64ba7ace50df5 palette=9de7f5c2a72a84f9
+379 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd3f258c6666665 fading=none head=13f39832769b5f13 palette=1f32aa5fae6d89dd
+380 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd51eb859999998 fading=none head=290f9560ffa5852e palette=84eb502749542dc5
+381 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd51eb859999998 fading=none head=290f9560ffa5852e palette=84eb502749542dc5
+382 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd64b17eccccccb fading=none head=e0e76c452cec9550 palette=45f88f756213d3c8
+383 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd777777ffffffe fading=none head=6661e98d3a343de7 palette=28ef869eb38563f3
+384 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd8a3d713333331 fading=none head=61ff078ea699f51a palette=08d80874a84c4513
+385 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fd9d036a6666664 fading=none head=de47417500b0b391 palette=eb18979c2c369fda
+386 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fdafc9639999997 fading=none head=1bc1803413e177aa palette=71dc47c3cc576fa4
+387 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fdc28f5ccccccca fading=none head=71e15ecb87abeecf palette=10e02a72bf4ad423
+388 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fdc28f5ccccccca fading=none head=71e15ecb87abeecf palette=10e02a72bf4ad423
+389 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fdd55555ffffffd fading=none head=45d06a62df74662a palette=81c2e01e2b25c94b
+390 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fde81b4f3333330 fading=none head=00d517d50fbf376f palette=3313abc8586badba
+391 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fdfae1486666663 fading=none head=bb2d0369c077607e palette=41be17828a3d1db2
+392 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe06d3a0ccccccb fading=none head=7abc7607f250f4b8 palette=55b1259a81c434f4
+393 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe10369d6666665 fading=none head=0a8ac955155ddfec palette=0af13d86cb278fdb
+394 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe199999fffffff fading=none head=9fe0123570185b25 palette=43de84cb02af9756
+395 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe199999fffffff fading=none head=9fe0123570185b25 palette=43de84cb02af9756
+396 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe22fc969999999 fading=none head=34e81ace68b80fac palette=58aa9b2fd060ce3d
+397 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe2c5f933333333 fading=none head=c7d7d0afb786c0ae palette=80332d54f69b4e71
+398 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe35c28fccccccd fading=none head=48460bc602bed438 palette=0e7ea99712cab711
+399 crouch walk [crouch_walk:3f800000] rate=3f8ccccd time=3fe3f258c6666667 fading=none head=8252566ee904b829 palette=f76d3f14d8daa48e
+400 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fe50369d7777778 fading=none head=117a7d5e5d58a767 palette=f8252dcdea4cbfd2
+401 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fe6147ae8888889 fading=none head=25b312c2e02bfcd1 palette=99af6dde9054d3e6
+402 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fe6147ae8888889 fading=none head=25b312c2e02bfcd1 palette=99af6dde9054d3e6
+403 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fe7258bf999999a fading=none head=eef586d9dd6696b1 palette=b3c855553105a9ab
+404 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fe8369d0aaaaaab fading=none head=e085823a9fb8fa55 palette=46295f9830a9b50b
+405 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fe947ae1bbbbbbc fading=none head=d0eb33edc06b7dab palette=1e9e9b0f78a72a3f
+406 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fea58bf2ccccccd fading=none head=8b3d618a4977ab75 palette=ae71c91b2689d44d
+407 crouch walk [crouch_walk:3f800000] rate=40000000 time=3feb69d03dddddde fading=none head=b0378095e1e8d88e palette=c3b443a0993cf46d
+408 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fec7ae14eeeeeef fading=none head=7fedb0de9223f1d9 palette=9e85887cdd0095a3
+409 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fec7ae14eeeeeef fading=none head=7fedb0de9223f1d9 palette=9e85887cdd0095a3
+410 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fed8bf260000000 fading=none head=8e1d25630903daf0 palette=b9738204b0d78fc0
+411 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fee9d0371111111 fading=none head=6f731513acd2a33f palette=2055dd6a283e7c14
+412 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fefae1482222222 fading=none head=d360089893373f3b palette=9c758849a1d2c6cc
+413 crouch walk [crouch_walk:3f800000] rate=40000000 time=3ff05f92c999999a fading=none head=e4950b73207b5947 palette=291bfac58e87780d
+414 crouch walk [crouch_walk:3f800000] rate=40000000 time=3ff0e81b52222223 fading=none head=a2f6ab83632e29f0 palette=0eba347f28d7204c
+415 crouch walk [crouch_walk:3f800000] rate=40000000 time=3ff170a3daaaaaac fading=none head=da244918dbf98181 palette=7c6d283c7c2e539a
+416 crouch walk [crouch_walk:3f800000] rate=40000000 time=3ff170a3daaaaaac fading=none head=da244918dbf98181 palette=7c6d283c7c2e539a
+417 crouch walk [crouch_walk:3f800000] rate=40000000 time=3f97e4b0cccccd40 fading=none head=cde1374115f77cc5 palette=b9f1a8656a6a2916
+418 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fad0369777777b1 fading=none head=9519f26a5cb8a503 palette=93cb1c18a9327e8c
+419 crouch walk [crouch_walk:3f800000] rate=40000000 time=3fb70a3d44444461 fading=none head=c879c258f616f192 palette=8225c9348133f2ed
+420 prone idle [crouch_walk:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=bb60fd605d3172ad palette=8abf9ee2817c0b65
+421 prone idle [crouch_walk:3f6aaaab prone_idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=89228d4943604340 palette=5512c688783f2813
+422 prone idle [crouch_walk:3f555555 prone_idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=465a7df490f436f8 palette=5c696df246243db9
+423 prone idle [crouch_walk:3f555555 prone_idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=465a7df490f436f8 palette=5c696df246243db9
+424 prone idle [crouch_walk:3f400000 prone_idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=e18097c73c259bc6 palette=4d750da28986c56c
+425 prone idle [crouch_walk:3f2aaaaa prone_idle:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=1ecd26eb59c3d3c6 palette=f242a725840ed2ad
+426 prone idle [crouch_walk:3f155556 prone_idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=b76ee66e1383b014 palette=37e820a44661c122
+427 prone idle [crouch_walk:3f000000 prone_idle:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=5570d36aa31c6ad7 palette=afcdad64d8db539f
+428 prone idle [crouch_walk:3ed55556 prone_idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=5b49bacb4bf1955d palette=0f17c2e359b64833
+429 prone idle [crouch_walk:3eaaaaaa prone_idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=e657a26dc59bbeee palette=e274e07f9ee48fbf
+430 prone idle [crouch_walk:3eaaaaaa prone_idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=e657a26dc59bbeee palette=e274e07f9ee48fbf
+431 prone idle [crouch_walk:3e800000 prone_idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=f4680beafb266b0c palette=74c2663526db0cfe
+432 prone idle [crouch_walk:3e2aaaac prone_idle:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=948bc33a479e4a32 palette=4a4ce6aaa5853da4
+433 prone idle [crouch_walk:3daaaaa8 prone_idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=832f1b188146fd04 palette=1ad36e16cadb4a9b
+434 prone idle [prone_idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=61fbb365426b9acd palette=17b56bf94469ecb6
+435 prone idle [prone_idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=10c8b9df0e9516e8 palette=28ed3a3c005d49d4
+436 prone idle [prone_idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=0eeac71dffb50e70 palette=c2692d6a165de03b
+437 prone idle [prone_idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=0eeac71dffb50e70 palette=c2692d6a165de03b
+438 prone idle [prone_idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=d52c5c65efbac043 palette=1c193ff210b3df4b
+439 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=c6f639ace5b478f6 palette=9c2fd3f2692dda22
+440 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=a29f09b7c5c250ba palette=e784244d47ddff89
+441 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=0f1eddf1ac0e404f palette=d3b79d5d57fd6c6a
+442 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=202b103663f7c342 palette=3b208b0357b3051b
+443 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=24f14b6b2e032b3c palette=172313bcc83f3f84
+444 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=24f14b6b2e032b3c palette=172313bcc83f3f84
+445 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=53f7630e946ac49e palette=80572a6b51b2a8e0
+446 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd7777777777777 fading=none head=b4edc14450000e56 palette=94cd0967b66272a1
+447 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd8888888888888 fading=none head=ee7eaf5f0f971dde palette=dca0458bedd112e8
+448 prone idle [prone_idle:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=5acdbaf64bc1a18e palette=1aab0288e5e1111f
+449 prone idle [prone_idle:3f800000] rate=3f800000 time=3fdaaaaaaaaaaaaa fading=none head=4243cf020d1efa15 palette=3d4e352d56bbf200
+450 prone crawl [prone_idle:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=4e3828c0e9e03e9b palette=60fc595948ad43f8
+451 prone crawl [prone_idle:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=4e3828c0e9e03e9b palette=60fc595948ad43f8
+452 prone crawl [prone_idle:3f6aaaab crawl:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=5a3e4c7a71bdf55c palette=1e1ae217d294da8e
+453 prone crawl [prone_idle:3f555555 crawl:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=4753a50064c719dc palette=8ae76734f4a5a8ff
+454 prone crawl [prone_idle:3f400000 crawl:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=d8b5a5c44c6c7ddc palette=fc14d1f2cb477787
+455 prone crawl [prone_idle:3f2aaaaa crawl:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=0de102ca031c9872 palette=6e937f6a8ae586af
+456 prone crawl [prone_idle:3f155556 crawl:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=577021db9df4a1f4 palette=536d1fb4509075ae
+457 prone crawl [prone_idle:3f000000 crawl:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=5e67cd5fe26bf09c palette=a958daeae68c02ca
+458 prone crawl [prone_idle:3f000000 crawl:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=5e67cd5fe26bf09c palette=a958daeae68c02ca
+459 prone crawl [prone_idle:3ed55556 crawl:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=bd87c10280790020 palette=ae179c05dff987c8
+460 prone crawl [prone_idle:3eaaaaaa crawl:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=a8efc08e2217df64 palette=9d5b4330876a4ddb
+461 prone crawl [prone_idle:3e800000 crawl:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=af8fa8aaeddf429e palette=bdd7e835b65076c8
+462 prone crawl [prone_idle:3e2aaaac crawl:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=dd3f5764f2a8ad26 palette=9fae323901939e58
+463 prone crawl [prone_idle:3daaaaa8 crawl:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=04ad5a5077351705 palette=3f50032b037ccb46
+464 prone crawl [crawl:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=6e14bcc0e57fbce3 palette=48859abf61731e08
+465 prone crawl [crawl:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=6e14bcc0e57fbce3 palette=48859abf61731e08
+466 prone crawl [crawl:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=ac55b4d9be994fc9 palette=ceecb5ab74dbae0f
+467 prone crawl [crawl:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=685f7098f41bf71c palette=6c9552c9791e84cb
+468 prone crawl [crawl:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=b43a544c9b3b177f palette=36b4812e644812c0
+469 prone crawl [crawl:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=db7955dc9e51cdc0 palette=c6c990ad3050d6eb
+470 prone crawl [crawl:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=059c0826344415fd palette=2f7b4c971c7e8efa
+471 prone crawl [crawl:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=8888f744aeec0ec1 palette=b44d86e6791e287c
+472 prone crawl [crawl:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=8888f744aeec0ec1 palette=b44d86e6791e287c
+473 prone crawl [crawl:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=eaad05e595f15a0c palette=e9c37fcc80bcebd7
+474 prone crawl [crawl:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=2b2067c2119ffdbc palette=82c06fa6dbc14ee1
+475 prone crawl [crawl:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=be6d98b6b65b5237 palette=7ad0b21aaea82545
+476 prone crawl [crawl:3f800000] rate=3f800000 time=3fd7777777777777 fading=none head=fca76b8ab4f8d9e7 palette=a409b6b23daf4bf0
+477 prone crawl [crawl:3f800000] rate=3f800000 time=3fd8888888888888 fading=none head=419673f74500ea7a palette=e46375cf9c9b3283
+478 prone crawl [crawl:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=67bc49e6ff5b72db palette=de9f1df447d23966
+479 prone crawl [crawl:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=67bc49e6ff5b72db palette=de9f1df447d23966
+480 prone crawl [crawl:3f800000] rate=3f800000 time=3fdaaaaaaaaaaaaa fading=none head=f58bf591c74099da palette=0e08d7467f8e81f0
+481 prone crawl [crawl:3f800000] rate=3f800000 time=3fdbbbbbbbbbbbbb fading=none head=6cbe8a1c08f70ada palette=9c6682e0fb779dac
+482 prone crawl [crawl:3f800000] rate=3f800000 time=3fdccccccccccccc fading=none head=d4370e240ac2a515 palette=98574793a56ecada
+483 prone crawl [crawl:3f800000] rate=3f800000 time=3fdddddddddddddd fading=none head=1bdc3067251d651d palette=eddba1970ba7ab23
+484 prone crawl [crawl:3f800000] rate=3f800000 time=3fdeeeeeeeeeeeee fading=none head=bc8050a11cfb429c palette=790c3a9c4f11f861
+485 prone crawl [crawl:3f800000] rate=3f800000 time=3fdfffffffffffff fading=none head=c45473e165fc78ec palette=c13b4a94ee55fbd7
+486 prone crawl [crawl:3f800000] rate=3f800000 time=3fdfffffffffffff fading=none head=c45473e165fc78ec palette=c13b4a94ee55fbd7
+487 prone crawl [crawl:3f800000] rate=3f800000 time=3fe0888888888888 fading=none head=2a5f40c1be73fa86 palette=3986b685755dc773
+488 prone crawl [crawl:3f800000] rate=3f800000 time=3fe1111111111111 fading=none head=96beff550843e77b palette=1c3d120aa06c14e3
+489 prone crawl [crawl:3f800000] rate=3f800000 time=3fe199999999999a fading=none head=7842ccd5929b0f82 palette=83f9919f52eb55e1
+490 crouch walk [crawl:3f800000] rate=3f4ccccd time=3fd9aaaaad955555 fading=00000000 head=ee5121554c65b2f4 palette=90e32da890ada0c2
+491 crouch walk [crawl:3f6aaaab crouch_walk:3daaaaab] rate=3f4ccccd time=3fda851ebb733333 fading=3daaaaab head=e81bc77a607b47df palette=6f4c8ab4e693e674
+492 crouch walk [crawl:3f555555 crouch_walk:3e2aaaab] rate=3f4ccccd time=3fdb5f92c9511111 fading=3e2aaaab head=a215adb39a1ede1c palette=df7c32b7d4486bc8
+493 crouch walk [crawl:3f555555 crouch_walk:3e2aaaab] rate=3f4ccccd time=3fdb5f92c9511111 fading=3e2aaaab head=a215adb39a1ede1c palette=df7c32b7d4486bc8
+494 crouch walk [crawl:3f400000 crouch_walk:3e800000] rate=3f4ccccd time=3fdc3a06d72eeeef fading=3e800000 head=57b9177ba31d1a2a palette=d1c8bec1ac0f41fd
+495 crouch walk [crawl:3f2aaaaa crouch_walk:3eaaaaab] rate=3f4ccccd time=3fdd147ae50ccccd fading=3eaaaaab head=f838cd25493714b5 palette=9c32b209113765ea
+496 crouch walk [crawl:3f155556 crouch_walk:3ed55555] rate=3f4ccccd time=3fddeeeef2eaaaab fading=3ed55555 head=2ac40b1e2ccbf9d8 palette=897f858e62130696
+497 crouch walk [crawl:3f000000 crouch_walk:3f000000] rate=3f4ccccd time=3fdec96300c88889 fading=3f000000 head=3f36770589031867 palette=b0895f070d526fc9
+498 crouch walk [crawl:3ed55556 crouch_walk:3f155555] rate=3f4ccccd time=3fdfa3d70ea66667 fading=3f155555 head=a416852ebc1e8fd7 palette=f15f4f7e8192f630
+499 crouch walk [crawl:3eaaaaaa crouch_walk:3f2aaaab] rate=3f4ccccd time=3fe03f258e422222 fading=3f2aaaab head=d51e0ac6241e2fb8 palette=aed08b4d185fa7e3
+500 crouch walk [crawl:3eaaaaaa crouch_walk:3f2aaaab] rate=3f4ccccd time=3fe03f258e422222 fading=3f2aaaab head=d51e0ac6241e2fb8 palette=aed08b4d185fa7e3
+501 crouch walk [crawl:3e800000 crouch_walk:3f400000] rate=3f4ccccd time=3fe0ac5f95311111 fading=3f400000 head=4bee7ee119ec2edd palette=359748f5bfac5eb7
+502 crouch walk [crawl:3e2aaaac crouch_walk:3f555555] rate=3f4ccccd time=3fe119999c200000 fading=3f555555 head=26a5d45bba38c225 palette=e128b77ce84a834f
+503 crouch walk [crawl:3daaaaa8 crouch_walk:3f6aaaab] rate=3f4ccccd time=3fe186d3a30eeeef fading=3f6aaaab head=75bc8cd3baa47b72 palette=08213b25cea25ba2
+504 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe1f40da9fdddde fading=none head=accc432151271af2 palette=eaca5a309fc6bb52
+505 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe26147b0eccccd fading=none head=ca665ecc05f2b87d palette=d9b0e2c33b7592d8
+506 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe2ce81b7dbbbbc fading=none head=56e59be9b9db3fe5 palette=5db0b2fa1949ce00
+507 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe2ce81b7dbbbbc fading=none head=56e59be9b9db3fe5 palette=5db0b2fa1949ce00
+508 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe33bbbbecaaaab fading=none head=48a7a2e533c3a618 palette=d6f19032c98561ee
+509 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe3a8f5c5b9999a fading=none head=af272cd9156b81cd palette=7a76b023a9f55c10
+510 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe4162fcca88889 fading=none head=f35c1f872a142f02 palette=bb51fb78f36b5c23
+511 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe48369d3977778 fading=none head=d847236fe14432e5 palette=1071c3a2bf5c778b
+512 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe4f0a3da866667 fading=none head=1a9bae2c98790cc7 palette=6bd2e771ad91d233
+513 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe55ddde1755556 fading=none head=c8b766ec94180693 palette=3f27765821113ce3
+514 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe55ddde1755556 fading=none head=c8b766ec94180693 palette=3f27765821113ce3
+515 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe5cb17e8644445 fading=none head=b7f2af532754d709 palette=5398a39beef7823e
+516 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe63851ef533334 fading=none head=35ae4ba988c99342 palette=8892585f30f8e678
+517 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe6a58bf6422223 fading=none head=53dae241945210ab palette=d920b4b42d344671
+518 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe712c5fd311112 fading=none head=9a74da55866bdfff palette=75de15b88394a559
+519 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe7800004200001 fading=none head=efa593fcbfe82a19 palette=f9850bb313d06276
+520 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe7ed3a0b0eeef0 fading=none head=50e0f08d32e5f19e palette=06914164cba1899b
+521 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe7ed3a0b0eeef0 fading=none head=50e0f08d32e5f19e palette=06914164cba1899b
+522 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe85a7411fddddf fading=none head=ce2846530ab1ece0 palette=61b9792701e54a4d
+523 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe8c7ae18ecccce fading=none head=bb0d6cb2b01cdb18 palette=9d78119520339c7c
+524 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe934e81fdbbbbd fading=none head=a6cccc8b5350e4b2 palette=aefec84a8f6928b2
+525 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fe9a22226caaaac fading=none head=4736fb1b401019bf palette=705be9121c4b1998
+526 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fea0f5c2db9999b fading=none head=05b7ffeb79e0c9b2 palette=01d7769702a30e29
+527 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fea7c9634a8888a fading=none head=7429a6632e6fd614 palette=9d1dd8caa5895c35
+528 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3fea7c9634a8888a fading=none head=7429a6632e6fd614 palette=9d1dd8caa5895c35
+529 crouch walk [crouch_walk:3f800000] rate=3f4ccccd time=3feae9d03b977779 fading=none head=94f3ab4bb8649d36 palette=b6374a4bf1c78947
+530 prone crawl [crouch_walk:3f800000] rate=40000000 time=3ff3e235ff93ad12 fading=00000000 head=1d766ea647b2d062 palette=6caa9eaf3658ef75
+531 prone crawl [crouch_walk:3f6aaaab crawl:3daaaaab] rate=40000000 time=3ff46abe881c359b fading=3daaaaab head=9a70f6779db5766d palette=c5158f3a4d679449
+532 prone crawl [crouch_walk:3f555555 crawl:3e2aaaab] rate=40000000 time=3ff4f34710a4be24 fading=3e2aaaab head=126343494037c3c3 palette=9ea43423b5278f92
+533 prone crawl [crouch_walk:3f400000 crawl:3e800000] rate=40000000 time=3ff57bcf992d46ad fading=3e800000 head=adf0b0a016c1f3a2 palette=8d63ce5ff4adc256
+534 prone crawl [crouch_walk:3f2aaaaa crawl:3eaaaaab] rate=40000000 time=3ff6045821b5cf36 fading=3eaaaaab head=80f96ab0a8619461 palette=4202c2ef8a4705d4
+535 prone crawl [crouch_walk:3f2aaaaa crawl:3eaaaaab] rate=40000000 time=3ff6045821b5cf36 fading=3eaaaaab head=80f96ab0a8619461 palette=4202c2ef8a4705d4
+536 prone crawl [crouch_walk:3f155556 crawl:3ed55555] rate=40000000 time=3ff68ce0aa3e57bf fading=3ed55555 head=f99be7156eed3071 palette=eea74fff4e7f9870
+537 prone crawl [crouch_walk:3f000000 crawl:3f000000] rate=40000000 time=3ff7156932c6e048 fading=3f000000 head=22beffec9ab8d20b palette=2fdaef159984f2dd
+538 prone crawl [crouch_walk:3ed55556 crawl:3f155555] rate=40000000 time=3ff79df1bb4f68d1 fading=3f155555 head=ff8507d398f64050 palette=b3407d952e57d376
+539 prone crawl [crouch_walk:3eaaaaaa crawl:3f2aaaab] rate=40000000 time=3ff8267a43d7f15a fading=3f2aaaab head=c90aceea394bb079 palette=9851084e17e066cb
+540 prone crawl [crouch_walk:3e800000 crawl:3f400000] rate=40000000 time=3ff8af02cc6079e3 fading=3f400000 head=9632073bb9d8dc24 palette=7039c8ff65f78ff0
+541 prone crawl [crouch_walk:3e2aaaac crawl:3f555555] rate=40000000 time=3ff9378b54e9026c fading=3f555555 head=fe622cfb51c9b5b5 palette=54dd8b830aa512a8
+542 prone crawl [crouch_walk:3e2aaaac crawl:3f555555] rate=40000000 time=3ff9378b54e9026c fading=3f555555 head=fe622cfb51c9b5b5 palette=54dd8b830aa512a8
+543 prone crawl [crouch_walk:3daaaaa8 crawl:3f6aaaab] rate=40000000 time=3f833d1eb8c57a80 fading=3f6aaaab head=524103e91c2cf6da palette=38ce0ad77ea5bd41
+544 prone crawl [crawl:3f800000] rate=40000000 time=3fa5e058bf426fb1 fading=none head=96077bd57f3f14f9 palette=4b08b7210a7b11cb
+545 prone crawl [crawl:3f800000] rate=40000000 time=3fb378b4e829c061 fading=none head=65049c28b34464ae palette=1e56f71a8da64d1c
+546 prone crawl [crawl:3f800000] rate=40000000 time=3fbc013d70b248ea fading=none head=43d402e726e6b76d palette=0a280efd5432c74e
+547 prone crawl [crawl:3f800000] rate=40000000 time=3fc244e2fc9d68b9 fading=none head=3b4df2ced9bda383 palette=d60098cf4be8822e
+548 prone crawl [crawl:3f800000] rate=40000000 time=3fc6892740e1acfd fading=none head=ed55f86d31a71df6 palette=36afb5d8aa5ff5d7
+549 prone crawl [crawl:3f800000] rate=40000000 time=3fc6892740e1acfd fading=none head=ed55f86d31a71df6 palette=36afb5d8aa5ff5d7
+550 crouch idle [crawl:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=883cfc845187789d palette=2f9473173e1b675c
+551 crouch idle [crawl:3f6aaaab crouch_idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=0e0ee76de4b16d2d palette=f120bab5bb3a94b6
+552 crouch idle [crawl:3f555555 crouch_idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=0a2c4d62c958639c palette=42bb72aacc07fce6
+553 crouch idle [crawl:3f400000 crouch_idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=62754141c03a63fe palette=9b022ebadd67bf98
+554 crouch idle [crawl:3f2aaaaa crouch_idle:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=a5b4aefb7e4bafad palette=0aea0566d5446ecc
+555 crouch idle [crawl:3f155556 crouch_idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=2fb7bd845af8af5d palette=ac003866dc4e15c6
+556 crouch idle [crawl:3f155556 crouch_idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=2fb7bd845af8af5d palette=ac003866dc4e15c6
+557 crouch idle [crawl:3f000000 crouch_idle:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=03b232ef5d4f03d1 palette=f33c2a235ec28e80
+558 crouch idle [crawl:3ed55556 crouch_idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=c6358c750564216c palette=31a7c04ec3449c2c
+559 crouch idle [crawl:3eaaaaaa crouch_idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=ffc3c3bde5ba4eb1 palette=4babf662eb69f31a
+560 crouch idle [crawl:3e800000 crouch_idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=c067054b9df8d136 palette=6c36d383302a2ac2
+561 crouch idle [crawl:3e2aaaac crouch_idle:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=bb47bb949f712c04 palette=4fbbae03342b2abf
+562 crouch idle [crawl:3daaaaa8 crouch_idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=8667f617b796df82 palette=0100c30e516baf6f
+563 crouch idle [crawl:3daaaaa8 crouch_idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=8667f617b796df82 palette=0100c30e516baf6f
+564 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=eb4e72314f08107d palette=1100cca167b7436a
+565 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=c8cefbbbb88a77a5 palette=7c642a8a3bfcf26e
+566 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=ceb9a23459629586 palette=f8f1424a3e61feea
+567 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=66eac0e01ca270e9 palette=cd8acc2f8fc3d57d
+568 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=9caa728bcd777b8e palette=f4766c5d2d2578c2
+569 crouch idle [crouch_idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=499116576c6c40b1 palette=3d95c614d400e5f5
+570 jump [crouch_idle:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=499116576c6c40b1 palette=3d95c614d400e5f5
+571 jump [crouch_idle:3f6aaaab jump:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=320bd67a2acdb81c palette=fecd80315a66ad5e
+572 jump [crouch_idle:3f555555 jump:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=6ba16b7a1a527f6f palette=b19f5e2ab13b9406
+573 jump [crouch_idle:3f400000 jump:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=2f8a7f88dc048a52 palette=6c0a63dff0ef8f7b
+574 jump [crouch_idle:3f2aaaaa jump:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=7b3ed30fd8a374dd palette=d9c4a62fc5a23e8d
+575 jump [crouch_idle:3f155556 jump:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=53ac23ea8417a18b palette=4648d7dbb0baa763
+576 jump [crouch_idle:3f000000 jump:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=05ab0415a11f655b palette=ad39c621838bc7b2
+577 jump [crouch_idle:3f000000 jump:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=05ab0415a11f655b palette=ad39c621838bc7b2
+578 jump [crouch_idle:3ed55556 jump:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=040f4bb5877b146d palette=c706375269750696
+579 jump [crouch_idle:3eaaaaaa jump:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=d05fa30f2efdc561 palette=d793af2196f0422c
+580 jump [crouch_idle:3e800000 jump:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=d7a6d56d448a36eb palette=e35529133a873efd
+581 jump [crouch_idle:3e2aaaac jump:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=19ec3affee1e0b8f palette=72f278781acff93c
+582 land [crouch_idle:3daaaaa8 jump:3f6aaaab] rate=3f800000 time=0000000000000000 fading=00000000 head=ab6e430bf9604629 palette=eff2355ede29ea64
+583 land [jump:3f6aaaab land:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=cc96381af948b7f7 palette=3f458c2e6dbe4950
+584 land [jump:3f6aaaab land:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=cc96381af948b7f7 palette=3f458c2e6dbe4950
+585 land [jump:3f555555 land:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=9bf9098662c25df2 palette=efc5bed79f322bd8
+586 land [jump:3f400000 land:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=6b9d1a13d95c6631 palette=aae58db57dbee648
+587 land [jump:3f2aaaaa land:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=33cf1eed249bf5e1 palette=f9901176103aeeac
+588 land [jump:3f155556 land:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=951620e3ab79c16c palette=77698b89d46ad91c
+589 land [jump:3f000000 land:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=4ec65e4550105530 palette=78eeb2058ad7e4e0
+590 land [jump:3ed55556 land:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=ea04c5c63f79e7f3 palette=f7946ad7310c5f84
+591 land [jump:3ed55556 land:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=ea04c5c63f79e7f3 palette=f7946ad7310c5f84
+592 land [jump:3eaaaaaa land:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=551bbc45049ca93c palette=ba530795c8a846a8
+593 land [jump:3e800000 land:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=2b63165ca5a8c27e palette=071c7ff8247d1890
+594 land [jump:3e2aaaac land:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=10266750f7eb6541 palette=6a71df99d111c5eb
+595 land [jump:3daaaaa8 land:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=4498410b73fe7e4f palette=3ebb4547585c9b60
+596 land [land:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=f7e5f604309d7c61 palette=f2a4919c5c9834e4
+597 land [land:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=c359d4ffff6e3936 palette=35e8280572441e84
+598 land [land:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=c359d4ffff6e3936 palette=35e8280572441e84
+599 land [land:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=ddbe4c93575929d2 palette=ea83671aeb4c1b6c
+600 land [land:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=b42e6b704a8a154e palette=581c53e429379c0f
+601 land [land:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=862f87b388f4ac14 palette=e66c37288be3c004
+602 land [land:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=5797a1ff35c12f77 palette=fdb0c4d6b2b98813
+603 land [land:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=3ae48b85523f313a palette=dce9ed3d6747ce24
+604 stand walk [land:3f800000] rate=3f36db6e time=0000000000000000 fading=00000000 head=3ae48b85523f313a palette=dce9ed3d6747ce24
+605 stand walk [land:3f800000] rate=3f36db6e time=0000000000000000 fading=00000000 head=3ae48b85523f313a palette=dce9ed3d6747ce24
+606 stand walk [land:3f6aaaab walk:3daaaaab] rate=3f36db6e time=3f88618622222222 fading=3daaaaab head=779f88ad6145b9e9 palette=0655ae1dbb6f21ec
+607 stand walk [land:3f555555 walk:3e2aaaab] rate=3f36db6e time=3f98618622222222 fading=3e2aaaab head=76dc498999f19f24 palette=bd54377757cdd7c5
+608 stand walk [land:3f400000 walk:3e800000] rate=3f36db6e time=3fa249249999999a fading=3e800000 head=0db459b593cfa578 palette=b32c4e9b400b25c6
+609 stand walk [land:3f2aaaaa walk:3eaaaaab] rate=3f36db6e time=3fa8618622222222 fading=3eaaaaab head=0cf2235357f411b9 palette=d0f07a117a2e6a47
+610 stand walk [land:3f155556 walk:3ed55555] rate=3f36db6e time=3fae79e7aaaaaaaa fading=3ed55555 head=9a199cdd199422d0 palette=3da55ee50b4749d0
+611 stand walk [land:3f000000 walk:3f000000] rate=3f36db6e time=3fb2492499999999 fading=3f000000 head=a6898f82e4e00b41 palette=10255412b8952b06
+612 stand walk [land:3f000000 walk:3f000000] rate=3f36db6e time=3fb2492499999999 fading=3f000000 head=a6898f82e4e00b41 palette=10255412b8952b06
+613 stand walk [land:3ed55556 walk:3f155555] rate=3f36db6e time=3fb555555ddddddd fading=3f155555 head=d805328710994d9d palette=3d8827ee4ed2ce4a
+614 stand walk [land:3eaaaaaa walk:3f2aaaab] rate=3f36db6e time=3fb8618622222221 fading=3f2aaaab head=f7e80ff541d4b684 palette=7ec2242aed4c3885
+615 stand walk [land:3e800000 walk:3f400000] rate=3f36db6e time=3fbb6db6e6666665 fading=3f400000 head=63f077253c00c3fa palette=05765ea1c3ab07c3
+616 stand walk [land:3e2aaaac walk:3f555555] rate=3f36db6e time=3fbe79e7aaaaaaa9 fading=3f555555 head=71c04a24886358d7 palette=17ae87838d05fff3
+617 stand walk [land:3daaaaa8 walk:3f6aaaab] rate=3f36db6e time=3fc0c30c37777777 fading=3f6aaaab head=b3305300795c7d80 palette=64c8241428d78f30
+618 jump [walk:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=2433b9c245f73c7c palette=da3fa9547328e42a
+619 jump [walk:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=2433b9c245f73c7c palette=da3fa9547328e42a
+620 jump [walk:3f6aaaab jump:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=e3944be496a7d5ce palette=977895ff6e6f7c16
+621 jump [walk:3f555555 jump:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=7050a3e8f278ab7f palette=e28d6a721b2b5f27
+622 jump [walk:3f400000 jump:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=10192229212e1e8c palette=38b60b24c4d5bb97
+623 land [walk:3f2aaaaa jump:3eaaaaab] rate=3f800000 time=0000000000000000 fading=00000000 head=ef4d31e1e030a658 palette=270dc86786d284e1
+624 land [walk:3f08e38f jump:3ec38e39 land:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=dc7e3497ed96ce64 palette=c947a71d0c6085b3
+625 land [walk:3ed55555 jump:3ed55555 land:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=1d1ed6a9117b7ca3 palette=44a67153312004d0
+626 land [walk:3ed55555 jump:3ed55555 land:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=1d1ed6a9117b7ca3 palette=44a67153312004d0
+627 land [walk:3ea00000 jump:3ee00000 land:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=7a23df670acea2aa palette=e048673a7d7d5a89
+628 land [walk:3e638e37 jump:3ee38e38 land:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=43ff548981dc83ea palette=1d433ea00e631745
+629 land [walk:3e155556 jump:3ee00001 land:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=15232f7315cb65ad palette=4dfb905355329f0e
+630 land [walk:3daaaaac jump:3ed55555 land:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=bc7723cec0afd673 palette=845dc519b3a3c892
+631 land [walk:3d0e38e2 jump:3ec38e3a land:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=5f3baf15745015f9 palette=e6a03e4b783d87ea
+632 land [jump:3eaaaaaa land:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=bc7a86165d55dd21 palette=961ebb02bad4d9b4
+633 land [jump:3eaaaaaa land:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=bc7a86165d55dd21 palette=961ebb02bad4d9b4
+634 land [jump:3e800000 land:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=9b9f86ea838654df palette=28998b8ac8450248
+635 land [jump:3e2aaaac land:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=7c5ad7e46da3e6ca palette=fc3ca13ea0685f28
+636 land [jump:3daaaaa8 land:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=97de4c426c3f44f2 palette=bf8357d4089d65ab
+637 land [land:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=f7e5f604309d7c61 palette=f2a4919c5c9834e4
+638 land [land:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=c359d4ffff6e3936 palette=35e8280572441e84
+639 land [land:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=ddbe4c93575929d2 palette=ea83671aeb4c1b6c
+640 land [land:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=ddbe4c93575929d2 palette=ea83671aeb4c1b6c
+641 land [land:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=b42e6b704a8a154e palette=581c53e429379c0f
+642 land [land:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=862f87b388f4ac14 palette=e66c37288be3c004
+643 land [land:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=5797a1ff35c12f77 palette=fdb0c4d6b2b98813
+644 land [land:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=3ae48b85523f313a palette=dce9ed3d6747ce24
+645 stand idle [land:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=3ae48b85523f313a palette=dce9ed3d6747ce24
+646 stand idle [land:3f6aaaab idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=bacb4e456ef69fd8 palette=990b8404e8792947
+647 stand idle [land:3f6aaaab idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=bacb4e456ef69fd8 palette=990b8404e8792947
+648 stand idle [land:3f555555 idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=c4a309798081a447 palette=d551ca18b955249e
+649 stand idle [land:3f400000 idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=62e743dfd658017b palette=9ba054511b6904d0
+650 stand idle [land:3f2aaaaa idle:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=a7a8c1a65fc12dab palette=ebc28891ea3ec5ee
+651 stand idle [land:3f155556 idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=feae4dd34ca867da palette=daf2352a0fe4a437
+652 stand idle [land:3f000000 idle:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=4bce97261045db87 palette=8df9fa59ed633aa0
+653 stand idle [land:3ed55556 idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=b8bcf457d33da6f6 palette=395f5b1a1189007f
+654 stand idle [land:3ed55556 idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=b8bcf457d33da6f6 palette=395f5b1a1189007f
+655 stand idle [land:3eaaaaaa idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=9345b69e82328d9f palette=c66054cfe7a92f41
+656 stand idle [land:3e800000 idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=6a99a991244f7e2b palette=6b5367094c97be22
+657 stand idle [land:3e2aaaac idle:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=448c8a0e5455214d palette=16e09ef48608584d
+658 stand idle [land:3daaaaa8 idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=d4f96622e7b14dde palette=9929cd41a09c43e1
+659 stand idle [idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=1b82a4fd961467ff palette=c858674366933eb9
+660 stand idle [idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=212880947d1b7fb8 palette=8ea95c61c0dae303
+661 stand idle [idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=212880947d1b7fb8 palette=8ea95c61c0dae303
+662 stand idle [idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=412c3fa67d2bec24 palette=65ae25c0f08b70d9
+663 stand idle [idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=75d2279ca8255692 palette=0cf54fc3516f1b5b
+664 stand idle [idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=a354ffb666d6f783 palette=7299288ba37fac11
+665 stand idle [idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=5f25a57e1527e749 palette=3e6c66f5edb399d9
+666 stand idle [idle:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=a95dfc18766b9fc2 palette=dffb2081b87a50b3
+667 stand idle [idle:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=e3e1defa31ff2f9f palette=754b6bd6f50c4f14
+668 stand turn left [idle:3f800000] rate=3f800000 time=0000000000000000 fading=00000000 head=e3e1defa31ff2f9f palette=754b6bd6f50c4f14
+669 stand turn left [idle:3f6aaaab turn_l:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=5708349b21b0172c palette=d045a6263f7ca26e
+670 stand turn left [idle:3f555555 turn_l:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=7feb1d1b5c59dd14 palette=48c96c7cba717cc8
+671 stand turn left [idle:3f400000 turn_l:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=f0b4a38c0d12fd4e palette=f64e49582954dbfd
+672 stand turn left [idle:3f2aaaaa turn_l:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=2010d91e9d1675af palette=2434c3b6e3fc1263
+673 stand turn left [idle:3f155556 turn_l:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=e4fd2019c3df6c56 palette=d5c33b32b04b8c4e
+674 stand turn left [idle:3f000000 turn_l:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=5abdf6d89b35764b palette=b379507b633d93ed
+675 stand turn left [idle:3f000000 turn_l:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=5abdf6d89b35764b palette=b379507b633d93ed
+676 stand turn left [idle:3ed55556 turn_l:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=040ce8d9f54967c3 palette=158bac5dbda4beb2
+677 stand turn left [idle:3eaaaaaa turn_l:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=bf97877c3bcb3d1e palette=18030ad37301f469
+678 stand idle [idle:3e800000 turn_l:3f400000] rate=3f800000 time=0000000000000000 fading=00000000 head=5aa568ec2e47837b palette=769740cdaffa4f15
+679 stand idle [idle:3e1c71c9 turn_l:3f438e39 idle:3daaaaab] rate=3f800000 time=3f91111111111111 fading=3daaaaab head=e9901642976fbb38 palette=6ab45e4b236d0fe7
+680 stand idle [idle:3d8e38e1 turn_l:3f438e39 idle:3e2aaaab] rate=3f800000 time=3fa1111111111111 fading=3e2aaaab head=932fecbbf178438c palette=675dad4f9201b1f7
+681 stand idle [turn_l:3f400000 idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=f84264a4be45be11 palette=4f154488ee494557
+682 stand idle [turn_l:3f400000 idle:3e800000] rate=3f800000 time=3fa999999999999a fading=3e800000 head=f84264a4be45be11 palette=4f154488ee494557
+683 stand idle [turn_l:3f2aaaaa idle:3eaaaaab] rate=3f800000 time=3fb1111111111111 fading=3eaaaaab head=258dbdee852537ea palette=3eee50fa92876901
+684 stand idle [turn_l:3f155556 idle:3ed55555] rate=3f800000 time=3fb5555555555555 fading=3ed55555 head=7038f92e6b59e7ff palette=351ad6d25cbf2d99
+685 stand idle [turn_l:3f000000 idle:3f000000] rate=3f800000 time=3fb9999999999999 fading=3f000000 head=89c3e2a0fed832f1 palette=1f940da8275452fb
+686 stand idle [turn_l:3ed55556 idle:3f155555] rate=3f800000 time=3fbddddddddddddd fading=3f155555 head=d68dced91eec9665 palette=57edbe1b8e1ca635
+687 stand idle [turn_l:3eaaaaaa idle:3f2aaaab] rate=3f800000 time=3fc1111111111111 fading=3f2aaaab head=a70f68f4e3b83b89 palette=7d1399b374b5a9bc
+688 stand idle [turn_l:3e800000 idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=25cbd708d62e8c36 palette=5df2e65fbbe70365
+689 stand idle [turn_l:3e800000 idle:3f400000] rate=3f800000 time=3fc3333333333333 fading=3f400000 head=25cbd708d62e8c36 palette=5df2e65fbbe70365
+690 stand idle [turn_l:3e2aaaac idle:3f555555] rate=3f800000 time=3fc5555555555555 fading=3f555555 head=80581b51dd44105d palette=2e3a26928c41e4a5
+691 stand idle [turn_l:3daaaaa8 idle:3f6aaaab] rate=3f800000 time=3fc7777777777777 fading=3f6aaaab head=9ba1a46e2e140e4f palette=29478525938c461b
+692 stand idle [idle:3f800000] rate=3f800000 time=3fc9999999999999 fading=none head=1b82a4fd961467ff palette=c858674366933eb9
+693 stand idle [idle:3f800000] rate=3f800000 time=3fcbbbbbbbbbbbbb fading=none head=212880947d1b7fb8 palette=8ea95c61c0dae303
+694 stand idle [idle:3f800000] rate=3f800000 time=3fcddddddddddddd fading=none head=412c3fa67d2bec24 palette=65ae25c0f08b70d9
+695 stand idle [idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=75d2279ca8255692 palette=0cf54fc3516f1b5b
+696 stand idle [idle:3f800000] rate=3f800000 time=3fcfffffffffffff fading=none head=75d2279ca8255692 palette=0cf54fc3516f1b5b
+697 stand idle [idle:3f800000] rate=3f800000 time=3fd1111111111111 fading=none head=a354ffb666d6f783 palette=7299288ba37fac11
+698 stand idle [idle:3f800000] rate=3f800000 time=3fd2222222222222 fading=none head=5f25a57e1527e749 palette=3e6c66f5edb399d9
+699 stand idle [idle:3f800000] rate=3f800000 time=3fd3333333333333 fading=none head=a95dfc18766b9fc2 palette=dffb2081b87a50b3
+700 stand idle [idle:3f800000] rate=3f800000 time=3fd4444444444444 fading=none head=e3e1defa31ff2f9f palette=754b6bd6f50c4f14
+701 stand idle [idle:3f800000] rate=3f800000 time=3fd5555555555555 fading=none head=a8a79599cbc6fdf3 palette=1e6437abe344cc8c
+702 stand idle [idle:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=82d9b8f7d68b7db2 palette=de2e3a23003221f4
+703 stand idle [idle:3f800000] rate=3f800000 time=3fd6666666666666 fading=none head=82d9b8f7d68b7db2 palette=de2e3a23003221f4
+704 stand idle [idle:3f800000] rate=3f800000 time=3fd7777777777777 fading=none head=d88725b9f45c320a palette=d86164866f81d655
+705 stand idle [idle:3f800000] rate=3f800000 time=3fd8888888888888 fading=none head=2a8d9bcc508c0bbb palette=271b028d348861b6
+706 stand idle [idle:3f800000] rate=3f800000 time=3fd9999999999999 fading=none head=c368bab3aa8fd351 palette=fb932b82c0aa76e4
+707 stand idle [idle:3f800000] rate=3f800000 time=3fdaaaaaaaaaaaaa fading=none head=6665756e897c5caa palette=67515d8cf6fb5413
+708 stand walk [idle:3f800000] rate=3f000000 time=0000000000000000 fading=00000000 head=7fffd02a69b53561 palette=e2577ccd321cef90
+709 stand walk [idle:3f6aaaab walk:3daaaaab] rate=3f000000 time=3f81111111111111 fading=3daaaaab head=3980de2ac0ce75b5 palette=4659b95a381832c3
+710 stand walk [idle:3f6aaaab walk:3daaaaab] rate=3f000000 time=3f81111111111111 fading=3daaaaab head=3980de2ac0ce75b5 palette=4659b95a381832c3
+711 stand walk [idle:3f555555 walk:3e2aaaab] rate=3f000000 time=3f91111111111111 fading=3e2aaaab head=a43672ace8e64dd7 palette=28a10d7f7c8fa7ed
+712 stand walk [idle:3f400000 walk:3e800000] rate=3f000000 time=3f9999999999999a fading=3e800000 head=1bd10acbb966c12e palette=0ddd90d43be59d20
+713 stand walk [idle:3f2aaaaa walk:3eaaaaab] rate=3f000000 time=3fa1111111111111 fading=3eaaaaab head=3a0b0b05bf86adac palette=6bb713c242453177
+714 stand walk [idle:3f155556 walk:3ed55555] rate=3f000000 time=3fa5555555555555 fading=3ed55555 head=593de9082bb88ff3 palette=dd47e8793b45c662
+715 stand walk [idle:3f000000 walk:3f000000] rate=3f000000 time=3fa9999999999999 fading=3f000000 head=3fbb0c2ce282bd49 palette=6b30dcdec929c7d4
+716 stand walk [idle:3ed55556 walk:3f155555] rate=3f000000 time=3faddddddddddddd fading=3f155555 head=f372137d8b4a8363 palette=e365a663f953a7cd
+717 stand walk [idle:3ed55556 walk:3f155555] rate=3f000000 time=3faddddddddddddd fading=3f155555 head=f372137d8b4a8363 palette=e365a663f953a7cd

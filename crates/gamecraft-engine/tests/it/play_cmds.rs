@@ -323,6 +323,27 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if name == "audio.bus.remove" {
+            // Its example names a bus the example world has not: it gets one first.
+            s.run("audio.bus.add", &json!({"name": example["bus"]}))
+                .unwrap();
+        }
+        if name == "audio.duck.remove" {
+            // Its example names a duck the example world has not: it gets one first.
+            s.run(
+                "audio.duck",
+                &json!({"bus": example["bus"], "under": example["under"], "amount_db": -12,
+                        "attack_s": 0.2, "release_s": 1.0}),
+            )
+            .unwrap();
+        }
+        if name == "music.remove" {
+            s.run(
+                "music.add",
+                &json!({"id": example["id"], "files": ["assets/music/menu.ogg"]}),
+            )
+            .unwrap();
+        }
         if name == "script.remove" {
             s.run(
                 "script.add",
@@ -334,11 +355,33 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if matches!(name.as_str(), "team.set" | "team.remove") {
+            // Its example names a team the example world has not (tests/examples.rs gives it
+            // one): it gets one first.
+            s.run(
+                "team.add",
+                &serde_json::json!({"name": "Section", "members": ["Scout"]}),
+            )
+            .unwrap();
+        }
         if name == "body.remove" {
             // Its example takes the body off the example world's crate, which has none
             // (giving it one would change its hash): it gets one first.
             s.run("body.add", &serde_json::json!({"entity": "Crate"}))
                 .unwrap();
+        }
+        if name.starts_with("joint.") {
+            // Their examples joint the example world's crate, which has no body and no
+            // joint: it gets both first.
+            s.run("body.add", &serde_json::json!({"entity": "Crate"}))
+                .unwrap();
+            s.run(
+                "joint.add",
+                &serde_json::json!({"entity": "Crate", "kind": "fixed"}),
+            )
+            .unwrap();
+        } else if name == "camera.clear" {
+            s.run("camera.set", &json!({"mode": "fixed"})).unwrap();
         }
         let doc = s.document().clone();
         let running = s.live().unwrap().world().clone();

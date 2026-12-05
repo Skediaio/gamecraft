@@ -24,6 +24,8 @@
 //! - [`Skeleton::in_posture`]: the same posture (the lean, the look, a lying body's eyes at the
 //!   simulation's reach, the character's height) on a pose that came from a clip, as the
 //!   locomotion graph's clips do (`crate::locomotion`), planting and shifting nothing.
+//! - After either, [`crate::foot_ik`] plants the feet on uneven ground, as the host hands it
+//!   over; what it did is in the [`StanceReport`] too.
 //!
 //! Everything is `f32` `glam` with `libm`, as `keyframes` is, so the same inputs give the same
 //! palette on every platform. Nothing here is hashed, written to a document or fed back: the
@@ -54,6 +56,8 @@ pub const POSE_CROUCH: &str = "pose_crouch";
 pub const POSE_PRONE: &str = "pose_prone";
 pub const POSE_PRONE_FLAT: &str = "pose_prone_flat";
 pub const POSE_STAND_UPRIGHT: f32 = 1.0;
+/// How much a hidden joint's skin shrinks ([`Skeleton::palette_hiding`]): a point wide.
+pub const HIDDEN_SCALE: f32 = 1e-3;
 pub const POSE_CROUCH_UPRIGHT: f32 = 0.55;
 pub const POSE_PRONE_UPRIGHT: f32 = 0.2;
 pub const POSE_PRONE_FLAT_UPRIGHT: f32 = 0.1;
@@ -134,7 +138,7 @@ impl Default for Limits {
 /// The nodes (indices into the rig) of the joints a posture acts on, each `None` when the
 /// file names no such joint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Joints {
+pub(crate) struct Joints {
     hips: Option<usize>,
     chest: Option<usize>,
     head: Option<usize>,
@@ -346,6 +350,12 @@ pub struct StanceReport {
     pub eye_miss_m: f32,
     /// Each leg's ankle, from the foot its clip planted.
     pub foot_miss_m: Vec<f32>,
+    /// The feet on uneven ground ([`crate::foot_ik`], [`Skeleton::feet_on`]): one entry per leg
+    /// in the order of the roles, once the feet were corrected; empty otherwise.
+    pub feet: Vec<crate::foot_ik::FootCorrection>,
+    /// How far the pelvis came down so that the foot on the lowest ground reaches, metres at
+    /// the character's size; 0 when it did not.
+    pub pelvis_drop_m: f32,
     /// The head was asked to turn further than [`Limits`] allows, and stopped there.
     pub head_limited: bool,
     /// The lean asked for more roll than [`Limits`] allows.
@@ -491,6 +501,76 @@ impl Skeleton {
             .enumerate()
             .map(|(i, j)| fit * matrix(globals, i) * j.inverse_bind)
             .collect()
+    }
+
+    /// The palette as [`Skeleton::palette_with`] gives it, with the joints flagged in `hidden`
+    /// drawn as nothing: the row of each shrinks what is bound to it into a point at the
+    /// joint's own posed place ([`HIDDEN_SCALE`]), so the skin over it closes on itself instead
+    /// of leaving an open shell: the viewer's own body in the first person is drawn this way.
+    pub fn palette_hiding(&self, globals: &[Mat4], fit: Mat4, hidden: &[bool]) -> Vec<Mat4> {
+        self.joints
+            .iter()
+            .enumerate()
+            .map(|(i, j)| {
+                let row = fit * matrix(globals, i) * j.inverse_bind;
+                if hidden.get(i) == Some(&true) {
+                    let at = row.w_axis.truncate();
+                    Mat4::from_translation(at)
+                        * Mat4::from_scale(Vec3::splat(HIDDEN_SCALE))
+                        * Mat4::from_translation(-at)
+                        * row
+                } else {
+                    row
+                }
+            })
+            .collect()
+    }
+
+    /// The joints of the subtree `root` is the top of, `root` the first: every joint whose
+    /// parent chain in the rig passes through `root`'s node.
+    pub fn under(&self, root: usize) -> Vec<usize> {
+        let Some(top) = self.joints.get(root).map(|j| j.node) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, j) in self.joints.iter().enumerate() {
+            // Up the chain from the joint, through nodes that are no joint too, a step per
+            // node of the rig at most.
+            let mut at = Some(j.node);
+            for _ in 0..=self.rig.parents.len() {
+                if at == Some(top) {
+                    out.push(i);
+                    break;
+                }
+                at = at.and_then(|node| self.rig.parents.get(node).copied().flatten());
+            }
+        }
+        out
+    }
+
+    /// The joints from `below` up the parent chain to the one under `above` (that joint
+    /// itself not included), `below` the first; empty when `above` is not above it.
+    pub fn chain_under(&self, above: usize, below: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let top = self.joints.get(above).map(|j| j.node);
+        let mut at = self
+            .joints
+            .get(below)
+            .map(|j| j.node)
+            .and_then(|node| self.rig.parents.get(node).copied().flatten());
+        for _ in 0..=self.rig.parents.len() {
+            let Some(node) = at else {
+                break;
+            };
+            if Some(node) == top {
+                return out;
+            }
+            if let Some(i) = self.joints.iter().position(|j| j.node == node) {
+                out.push(i);
+            }
+            at = self.rig.parents.get(node).copied().flatten();
+        }
+        Vec::new()
     }
 
     /// Where the joint `joint` is in model space: the fit times its matrix in `globals`.
@@ -1032,7 +1112,7 @@ impl Skeleton {
     /// The model's scale for a character `height_m` tall (0 or not finite: the model's own
     /// height): the height the character is drawn at, and the uniform scale that makes the
     /// model's stand height it (1 when the model has no stand height to speak of).
-    fn scale_for(&self, height_m: f32) -> (f32, f32) {
+    pub(crate) fn scale_for(&self, height_m: f32) -> (f32, f32) {
         let stand = self.stand_height();
         let height = if height_m > 0.0 { height_m } else { stand };
         let scale = if stand.is_finite() && stand > 1e-3 && height.is_finite() && height > 0.0 {
@@ -1045,7 +1125,7 @@ impl Skeleton {
 
     /// The nodes of the joints a posture acts on, each `None` when the file names no such
     /// joint or the joint is beyond the rig.
-    fn joints(&self) -> Joints {
+    pub(crate) fn joints(&self) -> Joints {
         Joints {
             hips: self.node(self.roles.hips),
             chest: self.node(self.roles.chest),
@@ -1165,7 +1245,7 @@ impl Skeleton {
     /// the head (a sphere: its centre carried by the head's joint, or the hips without a
     /// head, plus its radius) from `upright` times `height` over the feet, and the eye joint
     /// from the simulation's eye ([`Motion::eye`]). 0 where there is no such joint.
-    fn misses(
+    pub(crate) fn misses(
         &self,
         globals: &[Mat4],
         fit: Mat4,

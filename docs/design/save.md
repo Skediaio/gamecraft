@@ -12,13 +12,21 @@ The top-level object contains `gamecraft_save`, `world`, `tick`, `time_s`, `inpu
 journal is the versioned command history through that tick, including the initial
 world and ammunition catalog. The simulation derives its random draws from the world
 seed and deterministic counters such as the tick, shot and projectile IDs.
-JSON object keys have stable ordering.
+Object keys have a stable order.
+
+The file is on the one framework of every file the engine reads (`formats.md`): the key
+`gamecraft_save` says its version and is written first; a file without the key is version 1,
+and a file of a newer version is refused whole, before anything else of it is read, by the
+sentence that names the version found, the newest version this engine reads and the engine
+itself (`gamecraft_engine::save::SAVE_FILE_FORMAT`). The journal inside is a journal file,
+with its own `gamecraft_journal` version.
 
 Version 1 reconstructs the running state from the journal. This restores such things
 as velocities, contact history, projectiles, reloads, behaviour state and timers
 through the same simulation path as uninterrupted play. Load checks stored hashes
 and compares the reconstructed tick, world, inputs and elapsed time before replacing
-the running session. An unknown schema version is refused with its number. A
+the running session. A schema version this engine does not read, or a value that is not a
+version, is refused by the framework's sentence. A
 truncated journal or one extending beyond the ten-hour tick limit cannot be saved.
 Loading takes time proportional to the history and world work. A host must keep its
 pack data equivalent throughout the run. A changed ammunition catalog prevents saving.

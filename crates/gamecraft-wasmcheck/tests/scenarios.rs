@@ -24,6 +24,34 @@ fn labels(outcome: &Outcome) -> Vec<&str> {
     outcome.hashes.iter().map(|(l, _)| l.as_str()).collect()
 }
 
+/// `tick N` for the checkpoints of a play, by N / 60.
+const TICK_LABELS: [&str; 24] = [
+    "tick 0",
+    "tick 60",
+    "tick 120",
+    "tick 180",
+    "tick 240",
+    "tick 300",
+    "tick 360",
+    "tick 420",
+    "tick 480",
+    "tick 540",
+    "tick 600",
+    "tick 660",
+    "tick 720",
+    "tick 780",
+    "tick 840",
+    "tick 900",
+    "tick 960",
+    "tick 1020",
+    "tick 1080",
+    "tick 1140",
+    "tick 1200",
+    "tick 1260",
+    "tick 1320",
+    "tick 1380",
+];
+
 #[test]
 fn the_scenarios_are_the_ones_the_brief_names() {
     let names: Vec<&str> = SCENARIOS.iter().map(|s| s.name).collect();
@@ -33,6 +61,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "example-600-ticks",
             "lantern-playthrough",
             "skirmish-playthrough",
+            "hollow-bell-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -40,6 +69,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "navigation",
             "walk-the-mesh",
             "steer-the-mesh",
+            "steer-offmesh",
             "loot-and-load",
             "physics-600-ticks",
             "scatter-slope",
@@ -48,6 +78,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "hit-zones",
             "sound-heard",
             "bodies-600-ticks",
+            "joints-hinge-rope-chain",
             "character-body-lanes",
             "vault-wall",
             "hurting-fall",
@@ -60,9 +91,94 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "weapon-kit-chamber",
             "weapon-downed",
             "plate-worn",
+            "ai-skill",
+            "treat-wounds",
+            "ai-teams",
+            "revive-downed",
+            "behaviour-graph",
             "save-resume",
         ]
     );
+}
+
+/// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance
+/// to its leader at tick 150, both teams' overwatch and told members at tick 840, and at the
+/// end when each came in contact, each team's first hit and who leads.
+#[test]
+fn the_ai_teams_scenario_hashes_the_file_the_overwatch_and_the_telling() {
+    let outcome = outcome("ai-teams");
+    let labels = labels(&outcome);
+    let mut expected: Vec<String> = (0..=50).map(|i| format!("tick {}", i * 30)).collect();
+    // The distances come after the checkpoint of tick 150; they carry the follower's id.
+    let behind: Vec<String> = labels
+        .iter()
+        .skip(6)
+        .take_while(|l| l.ends_with("behind its leader"))
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(behind.len(), 6, "{behind:?}: {labels:?}");
+    expected.splice(6..6, behind);
+    expected.splice(
+        35..35,
+        [
+            "red overwatch at tick 840".to_owned(),
+            "red members told by tick 840".to_owned(),
+            "blue overwatch at tick 840".to_owned(),
+            "blue members told by tick 840".to_owned(),
+        ],
+    );
+    expected.extend([
+        "red in contact at tick".to_owned(),
+        "red team's first hit tick".to_owned(),
+        "red led by at the end".to_owned(),
+        "blue in contact at tick".to_owned(),
+        "blue team's first hit tick".to_owned(),
+        "blue led by at the end".to_owned(),
+    ]);
+    assert_eq!(labels, expected);
+}
+
+/// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what
+/// the first guard of each knew at tick 30, the cover the third red guard chose by then, and
+/// the tick of each team's first hit (the skilled team hits first, or the scenario stops).
+#[test]
+fn the_ai_skill_scenario_hashes_each_ten_ticks_knowledge_cover_and_the_first_hits() {
+    let mut expected: Vec<String> = (0..=60).map(|i| format!("tick {}", i * 10)).collect();
+    // The knowledge and the cover come after the checkpoint of tick 30.
+    expected.splice(
+        4..4,
+        [
+            "red's knowledge".to_owned(),
+            "blue's knowledge".to_owned(),
+            "cover at tick 30".to_owned(),
+        ],
+    );
+    expected.extend([
+        "skilled team's first hit tick".to_owned(),
+        "unskilled team's first hit tick".to_owned(),
+    ]);
+    assert_eq!(labels(&outcome("ai-skill")), expected);
+}
+
+/// The patrol over the off-mesh links ( `steer-offmesh`) hashes the three paths, the links
+/// listed and counted, the order, the state every second for 24 s and the overview at the end.
+#[test]
+fn the_offmesh_scenario_hashes_the_paths_the_links_and_the_patrol() {
+    let mut expected: Vec<String> = [
+        "path from the top",
+        "path onto the top",
+        "the walker's path",
+        "links listed",
+        "links counted",
+        "tick 0",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    expected.push("patrol ordered".to_owned());
+    expected.extend((1..=24).map(|i| format!("tick {}", i * 60)));
+    expected.push("overview".to_owned());
+    assert_eq!(labels(&outcome("steer-offmesh")), expected);
 }
 
 /// The two plays with weapons as items hash what they say: the ticks every second, the burst,
@@ -489,6 +605,16 @@ fn the_skirmish_playthrough_is_won() {
 }
 
 #[test]
+fn the_hollow_bell_playthrough_is_won() {
+    let o = outcome("hollow-bell-playthrough");
+    assert_eq!(o.hashes.len(), 50 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[48].0, "tick 2880");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective escape");
+    assert_eq!(won, "done");
+}
+
+#[test]
 fn every_aim_answer_is_hashed() {
     let o = outcome("query-aim");
     assert!(o.hashes.len() >= 6, "{:?}", labels(&o));
@@ -733,6 +859,192 @@ fn tick_scripts_checkpoint_each_tick() {
             "tick 0", "tick 1", "tick 2", "tick 3", "tick 4", "tick 5", "tick 6", "tick 7"
         ]
     );
+}
+
+/// The treatments (`treat-wounds`) tell their story in order: a hash after each one, the
+/// checkpoints before and after, then the events and the wounds.
+#[test]
+fn the_treat_wounds_scenario_dresses_splints_heals_ties_and_unties_and_is_interrupted() {
+    let o = outcome("treat-wounds");
+    let labels = labels(&o);
+    let mut told: Vec<&str> = (0..=10)
+        .map(|i| match i {
+            0 => "tick 0",
+            1 => "tick 60",
+            2 => "tick 120",
+            3 => "tick 180",
+            4 => "tick 240",
+            5 => "tick 300",
+            6 => "tick 360",
+            7 => "tick 420",
+            8 => "tick 480",
+            9 => "tick 540",
+            _ => "tick 600",
+        })
+        .collect();
+    told.extend([
+        "dressing on",
+        "leg splinted",
+        "healed",
+        "tourniquet on",
+        "tourniquet off",
+        "interrupted",
+        "tick 2340",
+        "tick 2400",
+        "tick 2460",
+        "tick 2520",
+        "tick 2580",
+        "tick 2640",
+        "tick 2700",
+        "tick 2760",
+        "tick 2820",
+        "tick 2880",
+        "12 events",
+        "wounds",
+    ]);
+    assert_eq!(labels, told, "{o:?}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16), "{o:?}");
+}
+
+/// The hashes of the treatments are pinned: what a dressing, a splint, a heal and a removal
+/// do, and what is hashed of them, moves them on purpose, natively and in wasm alike.
+#[test]
+fn the_treat_wounds_scenario_hashes_as_pinned() {
+    let o = outcome("treat-wounds");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .filter(|(l, _)| !l.starts_with("tick ") || l == "tick 600")
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    let pinned: [(&str, &str); 9] = [
+        ("tick 600", "f81a885dc67b29ec"),
+        ("dressing on", "f18a28e00c518e81"),
+        ("leg splinted", "f63bc52ed3b99f37"),
+        ("healed", "c9e7cf1e181a32af"),
+        ("tourniquet on", "0893bbc78adbdcf9"),
+        ("tourniquet off", "d2e60a96beb54ee0"),
+        ("interrupted", "6e04a223c32b97bd"),
+        ("12 events", "7da8ceea4fd95df5"),
+        ("wounds", "2fd0161a57fd1bb4"),
+    ];
+    assert_eq!(got, pinned, "{got:?}");
+}
+
+/// Down, revive and die (`revive-downed`) tell their story in order: down and alive at once,
+/// a hash after each treatment and after the second died, with the checkpoints of the last
+/// ten seconds, then the events and the state of the revived and the dead.
+#[test]
+fn the_revive_downed_scenario_stabilises_unstabilises_heals_revives_and_lets_one_die() {
+    let o = outcome("revive-downed");
+    let labels = labels(&o);
+    let mut told: Vec<&str> = [
+        "tick 0",
+        "down and alive",
+        "tourniquet on",
+        "tourniquet off",
+        "healed",
+        "revived",
+    ]
+    .to_vec();
+    told.extend((14..=23).map(|i| TICK_LABELS[i]));
+    told.extend(["the second died", "17 events", "the revived and the dead"]);
+    assert_eq!(labels, told, "{o:?}");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16), "{o:?}");
+}
+
+/// The hashes of the incapacitation are pinned: what a tourniquet, its removal, a heal and
+/// a revive do to a character down and alive, and what is hashed of them, moves them on
+/// purpose, natively and in wasm alike.
+#[test]
+fn the_revive_downed_scenario_hashes_as_pinned() {
+    let o = outcome("revive-downed");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .filter(|(l, _)| !l.starts_with("tick ") || l == "tick 1380")
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    let pinned: [(&str, &str); 9] = [
+        ("down and alive", "27ec38eb008d5806"),
+        ("tourniquet on", "19041003eb297950"),
+        ("tourniquet off", "fc562e06e3baebf6"),
+        ("healed", "2cfd332a74ff7d06"),
+        ("revived", "4b1274763012d7e2"),
+        ("tick 1380", "bdcd8d3ba61c1a77"),
+        ("the second died", "d5dee39a2ace67d2"),
+        ("17 events", "21aec0c2c6f7e363"),
+        ("the revived and the dead", "ffd95b45fe735079"),
+    ];
+    assert_eq!(got, pinned, "{got:?}");
+}
+
+/// The joints scene's checkpoints, every 60 ticks for ten seconds. They move only when the
+/// Rapier version moves (the root `Cargo.toml`) or when joints, the body commands or the tick
+/// change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const JOINTS_HASHES: [&str; 11] = [
+    "6defb18156c884d5",
+    "3bf26e3d23cc8100",
+    "91e647e9307d220e",
+    "8f98cc87d239de80",
+    "a152a74488d65b0e",
+    "4772b1d586ec4aad",
+    "fe2010c09b93a9a9",
+    "16e9f202f43882b8",
+    "437aa7504b4d8163",
+    "e643a6cf54e7d3b9",
+    "daf250d433bb9edd",
+];
+
+#[test]
+fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
+    let o = outcome("joints-hinge-rope-chain");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        [
+            "widest door angle, thousandths of a degree",
+            "longest rope, thousandths of a metre",
+            "widest chain swing, thousandths of a metre",
+            "door angle at the end, thousandths of a degree",
+            "problems"
+        ],
+        "{labels:?}"
+    );
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, JOINTS_HASHES, "golden hash changed");
+    // The door slammed to its limit (a little past it) and stayed open; the rope never
+    // passed its length; the chain swung; nothing went wrong.
+    let widest: i64 = o.hashes[11].1.parse().unwrap();
+    let end: i64 = o.hashes[14].1.parse().unwrap();
+    assert!((85_000..=91_500).contains(&widest), "{widest}");
+    assert!(end >= 85_000, "{end}");
+    let rope: i64 = o.hashes[12].1.parse().unwrap();
+    assert!(rope <= 2_030, "{rope}");
+    let swing: i64 = o.hashes[13].1.parse().unwrap();
+    assert!(swing >= 30, "{swing}");
+    assert_eq!(o.hashes[15].1, "", "{:?}", o.hashes[15]);
+}
+
+/// The guards on their graphs (`behaviour-graph`) hash the problems of the start, every ten
+/// ticks for six seconds, and at tick 30 what `ai.inspect` says of each one's graph.
+#[test]
+fn the_behaviour_graph_scenario_hashes_the_start_the_ticks_and_the_graphs() {
+    let mut expected = vec!["problems at start".to_owned(), "tick 0".to_owned()];
+    expected.extend((1..=6).map(|i| format!("tick {}", i * 10)));
+    // What `ai.inspect` says comes after the checkpoint of tick 30.
+    expected.splice(
+        5..5,
+        [
+            "own's graph".to_owned(),
+            "twin's graph".to_owned(),
+            "sentry's graph".to_owned(),
+            "nobody's graph".to_owned(),
+        ],
+    );
+    assert_eq!(labels(&outcome("behaviour-graph")), expected);
 }
 
 #[test]

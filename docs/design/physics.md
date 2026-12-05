@@ -417,7 +417,11 @@ height.
 current posture. The walking controller blocks against bodies of any mass. The capsule only
 contacts bodies of up to 100 kg, so walking cannot impart a solver impulse to heavier bodies.
 A blocked step can also impart an explicit horizontal impulse to a body of up to 100 kg,
-applied at its centre of mass. It brings the body toward the requested movement speed with a
+applied at its centre of mass. **As built (2026-12-04, with the collision layers):** a body
+over `CHARACTER_PUSH_MASS_KG` (100 kg) is put on the upper copy of the layer bits and a
+capsule's filter names the lower half only, so the two never form a pair: nothing is pushed,
+nudged or woken. (Solver groups with a hook on pair creation were tried first and removed: the
+library adds and removes a pair when a filter changes, and that wakes bodies.) It brings the body toward the requested movement speed with a
 per-character limit of 250 N for that tick. Capsules are placed once per tick, with a separate
 budget of 65 536 capsules in entity id order. The walking controller still checks moving
 solids for characters beyond that budget.
@@ -480,12 +484,160 @@ example, a test of what it does, a test that bad parameters name the parameter a
   sleeping flag, and what touches it. **As built (2026-11-29):** `sim.start`, `sim.step` and
   `sim.state` list `bodies` (id, name, position, the three angles, `velocity_mps`,
   `angular_velocity_dps`, `sleeping`) and `problems` (what could not be done, each sentence
-  once, at most 100; `problems_omitted` counts the rest). What touches a body waits for
-  `query.contacts`.
+  once, at most 100; `problems_omitted` counts the rest). **Done 2026-12-04:** `query.raycast`
+  meets the rigid bodies and the characters while a simulation runs (`layers`, *Queries*
+  below), `query.shape_cast {from, to, shape, rotation?, layers?}`, `query.overlap {at, shape,
+  rotation?, layers?}` and `query.contacts {entity}` exist, and a body with `events: true`
+  raises `hit` events (*Queries*).
 
 During play they act on the running world between two ticks (rule 6): the adapter inserts and
 removes at tick boundaries, in journal order. A body's contacts raise `hit` events as projectiles
 do, for a pack that wants a sound or damage.
+
+### Collision layers (2026-12-04)
+
+The table is document data, like the sound settings: `physics.set {layers?, enabled?}` writes
+`physics: {layers: [names]}` and the running world takes it over at once. `default` is always
+the first layer and bit 0; up to 15 names follow in their order, each the next bit. A
+`collision` component, `{layer?, collides_with?}`, puts an entity's colliders on one layer and
+names those they collide with; without one an entity is on `default` and collides with every
+layer. **Two colliders meet only when each lets the other through:** the library's rule,
+`(A.memberships & B.filter) != 0 && (B.memberships & A.filter) != 0`. It holds for bodies
+against bodies, solids and the terrain, for a character's capsule against a body, and for the
+walking controller: a body the layers keep from a character is no obstacle for its circle, so
+the character neither stops at it nor pushes it (`Sim::walked_through`, which leaves those
+bodies out of the solids for that character's step only). Queries are not bodies: `layers`
+asks what a collider is on, never what it lets through.
+
+**What a character's collisions pass over is one public rule** (2026-12-05):
+`gamecraft_sim::collisions_pass_over(world, layers, character, id)`. The walk decides by it
+(`Sim::walked_through` for the bodies among the solids), and so does a host that asks on the
+character's behalf, the ground under its feet (`design/animation.md`, *Feet on uneven
+ground*) and a held weapon's ray, so the two cannot disagree. Passed over: the character
+itself, another character (characters do not collide with each other), anything that is no
+collider at all (a `shape` that is not solid, a `nav_link`, a trigger, a zone, a model without
+boxes), a body whose `collision` component and the character's do not let each other through,
+and what is not in the world. Met: a body on a layer they share, and a fixed solid whatever
+its layer: the walk's circle stops at a solid shape as the solids hold it, whether or not the
+capsule's pairs would let it through (`bodies.rs`, *one rule*).
+
+- **Sixteen layers, not thirty-two.** The library's groups are 32 bits. The lower 16 are the
+  layers; the upper 16 carry a heavy body's copy (above). `MAX_LAYERS` is 16, and
+  `physics.set` says so.
+- **The hash.** The table and the `collision` components are text of the document, so they are
+  in the running world's text (and the state hash) while they are there, like the triggers.
+  A world that names no layer anywhere hashes as it did before this step: every pinned hash
+  stayed.
+- **Validation.** A layer is 1 to 64 ASCII letters, digits, `-` and `_`. A component may name
+  layers of the table only (an unknown one is refused naming the ones there are);
+  `collides_with: []` collides with nothing (a ghost). A layer an entity still names cannot
+  go: the error names the entity and the field.
+
+### Queries (2026-12-04)
+
+`query.raycast`, `query.shape_cast` and `query.overlap` answer while a simulation runs from
+the physics' own colliders, `query.contacts` from the solver's manifolds after a step:
+
+- **Candidates.** The spatial index gives what is around the query (a box for a sweep or an
+  overlap, the ground projection for a ray); every rigid body and every character is added
+  (the index does not hold a character, and a body teleported between two steps is where it
+  stands now, not where the index last put it). They are visited in id order and the first
+  hit wins a tie, so the lowest id does, and an entity wins one with the terrain: the same
+  world and the same question give the same answer everywhere.
+- **Poses.** A body is asked at the pose it has at this moment (`Physics::standing`), a
+  character as the capsule of its stance where it stands, a solid as the collider the physics
+  holds for it.
+- **A world nothing moves in.** The physics holds no collider while a world has no dynamic
+  body (*When the fixed colliders exist*), and the queries still answer: solids from the
+  shapes the document gives them (`Physics::sweep_standing`, `overlaps_standing`: what
+  `add_fixed` would have inserted, to the bit) and the terrain from a copy kept apart from
+  the physics world (`Sim::keep_spare_terrain`), never inserted in it. Inserting there on a
+  query would give the colliders another order than the replay of the same history without
+  the query, and the solver's order is the bits.
+- **A sweep that starts inside.** The library's cast is not to be relied on for shapes that
+  overlap at the start (it answers one way and not the other), so the probe is tested against
+  the collider first (`contact`, prediction 0): overlapping is a hit at once, the point where
+  the probe stands and the normal the way back out. Otherwise the cast stops when they touch,
+  and the point and the normal come from the collider's own frame (its surface, the normal out
+  of it). The same `contact` test is the overlap: the plain intersection test has no pair for
+  a height field.
+- **Contacts.** `Physics::touching` walks the contact pairs after the step. A contact point
+  counts when the solver gave it an impulse or the two overlap; one at a distance without an
+  impulse is only predicted. Per pair: how far they overlap, the whole normal impulse summed
+  over the points (a body at rest on the ground: its weight over a tick, `m x g / 60`), and
+  the point and the push of the deepest. The library's manifold normal points from the first
+  collider towards the second, the way the second is pushed. Bodies and solids only: the
+  capsules of characters are left out, since they are not bodies.
+- **Events.** `body.add {events: true, events_above_impulse_ns?}`: on the tick a contact of
+  the body begins (it did not touch after the tick before), one `hit` event per body of the
+  pair that asks, when the impulse is at least the bar (50 N.s by default), with `who` the
+  body, `target` the other entity or null for the terrain, the point, the normal, the depth
+  and the impulse. What touched after the tick before is remembered; a resting contact is
+  not a new one. The event is a `hit` as a projectile's is, told apart by its `impulse_ns`.
+
+### Joints (2026-12-04)
+
+A joint is a component, document data like the body it needs: `{"type": "joint", "kind": ...}`
+holds the entity's `body` to the `body` of `other` (an id) or, without `other`, to the world.
+The kinds are `fixed`, `revolute` (`axis`, `limits_deg`, `motor`), `prismatic` (`axis`,
+`limits_m`), `spherical` (`cone_deg`, `axis`) and `distance` (`min_m`, `max_m`: a rope has no
+`min_m`). `anchor` is the joint's point in the entity's own frame and `other_anchor` the same
+point in the other's, or in the world. `joint.add`, `joint.set` and `joint.remove` edit the
+document (and the running world, from the next tick); `joint.inspect` reads what a joint
+measures and carries. Angles in degrees at the commands, radians in the adapter.
+
+- **Made where the bodies stand.** The simulation makes a joint the first time it sees it:
+  satisfied at the poses of that moment, its second frame derived from the first
+  (`frame2 = R2^-1 R1 frame1`), so nothing snaps and a hinge's angle, a slider's offset and a
+  cone's swing are 0 there. `other_anchor` left out (`null` in the document, as a component
+  writes an optional field it has not) is the point that meets `anchor`. The library counts
+  body 2 relative to body 1, so the joint's own entity is its second body and the other (or
+  the world) its first: a door's angle and its motor's turn are the door's, relative to what
+  holds it.
+- **The world is a fixed body.** This version of the library has no joint to the world
+  (`ImpulseJointSet::insert` takes two handles), so the adapter makes one fixed body at the
+  origin, without a collider, when the first joint to the world is, and every such joint holds
+  on to it. It is one of the cap's bodies.
+- **Limits.** A hinge's and a slider's are the library's `JointLimits` on the frame's x. A cone
+  is two coupled angular axes (x and y of a frame whose z is the cone's middle): the library's
+  coupled limit is the angle between the frames' z, a true cone. A rope is the three linear
+  axes coupled with `[min, max]`: the distance between the anchors.
+- **The motor.** A hinge's motor is force-based: its damping and its maximum are the
+  document's newton-metres, whatever the mass it drives, so `max_torque_nm` means what it
+  says. The closed form (clamped at the maximum until the error is a radian per second, then an
+  exponential approach with `tau = I / max_torque_nm`) is a test to a tenth of a degree.
+- **What it measures stays.** A change to a body's entity starts the body again at rest where
+  it stands (the rule for bodies), and the library takes a body's joints with it. The
+  simulation remembers each joint's frames from one take-over to the next while its anchors,
+  axis and `other` stay the same, and hands them back when the joint is made again: a limit
+  given to a swinging door counts from where it was hinged. With another anchor, axis, kind or
+  other the joint is made again satisfied where the bodies stand. The take-over of a change is
+  the whole take-over to the bit.
+- **The hash.** A joint is text of the document: it enters the state hash as such, and through
+  the poses of the bodies it moves. A world without a joint hashes as before: every pinned
+  hash stayed. The scene `joints-hinge-rope-chain` of `gamecraft-wasmcheck` (a door on a
+  hinge pushed open, a pendulum on a rope, a chain of three boxes, a `joint.set` while it
+  plays) is the oracle that joints give the same bits natively and in wasm.
+- **What is read back.** `joint.inspect`: the angle (-180 to 180 as the library counts it), the
+  offset, the swing, the distance between the anchors, and the force and the torque the joint
+  carried in the last substep: the library runs its four solver iterations as substeps of
+  `dt / 4` and keeps a joint's impulses of the last one, so the force is that impulse over
+  `dt / 4`. A body hanging at rest from a joint to the world reads its weight.
+- **What the library does to a pin.** A body already moving when it is jointed is pinned where
+  it stands: a door spun about its own centre while hinged at its edge keeps
+  `I / (I + m r^2)` of its spin after the first step, as a real pin takes the rest. To swing a
+  hinged body, push it with `body.impulse` at a point off the hinge. A limit is not infinitely
+  stiff: a door slammed at 6 rad/s goes under a degree past 90 and comes back.
+- **Validation.** The entity needs a `body`, and so does `other`; `other` is not the entity
+  itself; an axis is a unit vector (within 1e-6; the nearest one is named); limits are -360 to
+  360 degrees with the second above the first; a motor's speed is -2700 to 2700 degrees per
+  second and its torque above 0; a cone is 0 to 180 and goes with its axis. The adapter checks
+  the same at its fence. An entity that goes takes the joints that held on to it along, and a
+  body that is lost takes its own joint and those that held other bodies to it, so the running
+  world stays one a document may hold.
+- **Open.** A joint's zero pose is not in the document: a kept world's joints start again at
+  zero where the bodies then stand. A document-level reference pose (or writing the derived
+  frames into the document at `sim.stop {keep}`) is a decision for the orchestrator.
 
 ### Never crash
 

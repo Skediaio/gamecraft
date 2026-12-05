@@ -3,9 +3,9 @@
 use crate::error::{CommandError, bad, failed};
 use crate::journal::{Journal, JournalEnd, JournalStart, Replay, hash_text, records};
 use crate::params::Params;
+use crate::save::{SAVE_FORMAT, Save};
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_sim::save::{SAVE_FORMAT, Save};
 use gamecraft_world::World;
 use serde_json::{Value, json};
 
@@ -101,7 +101,7 @@ fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     prefix.started_from = None;
     let text = prefix.to_json_with_end(Some(&end)).map_err(failed)?;
     let history = serde_json::from_str(&text).map_err(failed)?;
-    serde_json::to_value(sim.save(history).map_err(failed)?).map_err(failed)
+    serde_json::to_value(Save::of(sim, history).map_err(failed)?).map_err(failed)
 }
 
 fn load(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -127,14 +127,9 @@ fn boundary(checkpoint: &Save, prefix: &Journal) -> JournalStart {
 }
 
 fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), CommandError> {
-    let version = value.get("gamecraft_save").unwrap_or(&Value::Null);
-    if version.as_u64() != Some(u64::from(SAVE_FORMAT)) {
-        return Err(invalid(format!(
-            "`gamecraft_save` is {}; this engine reads version {SAVE_FORMAT}",
-            crate::spec::excerpt(&version.to_string())
-        )));
-    }
-    let checkpoint: Save = serde_json::from_value(value.clone()).map_err(invalid)?;
+    // The format version first ([`crate::save::SAVE_FILE_FORMAT`]): a save of a newer engine
+    // is refused by the framework's sentence, before anything else of it is read.
+    let checkpoint = Save::read(value).map_err(invalid)?;
     let prefix = Journal::from_json(&checkpoint.journal.to_string()).map_err(invalid)?;
     if checkpoint.tick > MAX_RESTORE_TICKS || prefix.truncated || prefix.started_from.is_some() {
         return Err(invalid(
@@ -177,7 +172,7 @@ fn reconstruct(host: &World, value: &Value) -> Result<(Save, Journal, Session), 
         .session
         .live()
         .ok_or_else(|| invalid("replay did not start playing"))?;
-    let actual = sim.save(Value::Null).map_err(invalid)?;
+    let actual = Save::of(sim, Value::Null).map_err(invalid)?;
     if actual.world != checkpoint.world {
         return Err(invalid("world does not match the replayed state"));
     }

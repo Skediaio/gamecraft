@@ -1,0 +1,280 @@
+//! The window's side of a menu (`docs/design/ui.md`): opening and closing it, the pointer on
+//! it, and what a click, the wheel or a key on it asks for. Hooks of [`Game`]; what the menu
+//! shows is the engine's and the host's (`gamecraft_engine::menu`, `gamecraft_automation`),
+//! its file a pack's or the engine's (`menus/<id>.json`), its layout and drawing the
+//! renderer's (`gamecraft_render::menu`).
+//!
+//! **The keys.** Escape opens the pause menu and closes whatever menu is open; the key that
+//! opens the inventory screen closes the menu instead. While a rebind waits, the next key or
+//! button pressed is bound to its action. While a menu is open the pointer is free, the
+//! character stands still and does not fire (the window sends no movement), and the simulation
+//! runs on: the session has no pause, so a menu over a running world is what there is (the
+//! window's own pause, `P`, is separate).
+//!
+//! **The mouse.** A click on a row sends the row's `ui.act` (what `ui.state` gives for it): a
+//! button its own operation, a HUD profile or a language chooses it, the text size and the
+//! colours step to the next choice, reduced motion turns on or off, a control makes the menu
+//! wait for its key, a slider of the volumes sets it where the pointer is (and keeps setting
+//! it while the button is held), Quit asks the window to close. The wheel scrolls the bindings
+//! list, three rows a notch, and no further than its last row (and a column of settings too,
+//! at a text size of 200 %, where they do not all fit). Every one of these is sent as `ui.act`
+//! to the host: a profile is `hud.set`, a setting is `ui.setting`, a rebind is `input.bind` and
+//! a volume is `audio.player.set`, as an agent would send them. The menu has no other door.
+
+use super::Game;
+use gamecraft_engine::controls::Input;
+use gamecraft_project::menu::{ElementKind, MenuOp, PAUSE_ID};
+use gamecraft_render::menu::{MenuFrame, Placed, place};
+use serde_json::{Map, Value};
+use std::sync::Arc;
+
+/// How far one notch of the wheel scrolls the bindings list, in rows.
+pub const WHEEL_ROWS: i64 = 3;
+
+/// The window's state of the menu: where the pointer is. Whether a menu is open, what it
+/// shows and whether a rebind waits are the session's (`ui.open`, `ui.state`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Menu {
+    /// The cursor, in the window's logical pixels, and the window's logical size.
+    cursor: Option<([f64; 2], [f64; 2])>,
+    /// The picture's size in pixels as the renderer last drew the menu.
+    picture: [f64; 2],
+    /// The slider whose button is held, and the volume last asked for it.
+    dragging: Option<(String, f64)>,
+}
+
+impl Game {
+    /// Whether a menu is open.
+    pub fn menu_open(&self) -> bool {
+        self.session().menu_open()
+    }
+
+    /// The action whose key the menu waits for, when a rebind is under way.
+    pub fn menu_rebinding(&self) -> Option<String> {
+        self.session().menu_rebinding().map(|s| s.to_string())
+    }
+
+    /// Escape: closes the open menu, or opens the pause menu.
+    pub(super) fn menu_pressed(&mut self) {
+        if self.menu_open() {
+            self.menu_op(&MenuOp::Resume).ok();
+            return;
+        }
+        self.session_mut().ui_open_menu(PAUSE_ID, None).ok();
+    }
+
+    /// The cursor moved: where it is, in the window's logical pixels and its size. On a
+    /// slider whose button is held, the volume follows the pointer.
+    pub(super) fn menu_cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if x.is_finite() && y.is_finite() {
+            self.menu.cursor = Some(([x, y], [width, height]));
+        }
+        self.menu_drag();
+    }
+
+    /// The slider that is held, if any, takes the volume at the pointer (a change of a
+    /// hundredth at least).
+    fn menu_drag(&mut self) {
+        let Some((bus, last)) = self.menu.dragging.clone() else {
+            return;
+        };
+        let Some(at) = self.menu_cursor_px() else {
+            return;
+        };
+        let Some(volume) = self
+            .menu_placed()
+            .and_then(|placed| placed.slider_volume(&bus, [at[0] as f32, at[1] as f32]))
+        else {
+            return;
+        };
+        let volume = (volume * 100.0).round() / 100.0;
+        if (volume - last).abs() < 0.005 {
+            return;
+        }
+        self.menu.dragging = Some((bus.clone(), volume));
+        self.menu_op(&MenuOp::Volume { bus, volume }).ok();
+    }
+
+    /// The key or button pressed while a rebind waits: bound to the waiting action, and taken
+    /// (nothing else reads it). A release is nobody's.
+    pub(super) fn menu_takes_key(&mut self, input: Input, pressed: bool) -> bool {
+        if !pressed || self.menu_rebinding().is_none() {
+            return false;
+        }
+        // Escape calls the rebind off and keeps the menu open; any other key or button is bound.
+        if input == Input::Escape {
+            self.menu_op(&MenuOp::CancelRebind).ok();
+            return true;
+        }
+        self.menu_press(input);
+        true
+    }
+
+    /// The key or button pressed while a rebind waits: bound to the waiting action as
+    /// `input.bind` binds it, and the answer of `ui.act` (a key that is no input is refused
+    /// there: the menu shows why). The window's controls follow the host's map. `None` when
+    /// no rebind waits.
+    pub fn menu_press(&mut self, input: Input) -> Option<Value> {
+        let pressed = self.host.press_for_rebind(input.name())?;
+        self.refresh_controls();
+        self.player_stale = true;
+        Some(pressed)
+    }
+
+    /// A mouse button while a menu is open: whether the menu took it (a click of the left
+    /// button on a row is the row's operation).
+    pub(super) fn menu_button(&mut self, input: Input, pressed: bool) -> bool {
+        if !self.menu_open() {
+            return false;
+        }
+        if input != Input::MouseLeft {
+            return true;
+        }
+        if !pressed {
+            // The slider is let go of.
+            self.menu.dragging = None;
+            return true;
+        }
+        if let Some(at) = self.menu_cursor_px() {
+            self.menu_click(at).map(Result::ok);
+        }
+        true
+    }
+
+    /// A click of the left button at `at` (pixels of the picture) on the open menu: whether
+    /// the menu took it, and the answer of the row's operation (`ui.act`'s). The operation is
+    /// the row's own as `ui.state` gives it; a slider takes the volume at the pointer; the
+    /// control whose rebind waits calls it off.
+    pub fn menu_click(&mut self, at: [f64; 2]) -> Option<Result<Value, String>> {
+        if !self.menu_open() {
+            return None;
+        }
+        let placed = self.menu_placed()?;
+        let view = self.host.menu_view()?;
+        // Off every row the click is still the menu's: nothing happens, nobody else reads it.
+        let hit = placed.hit([at[0] as f32, at[1] as f32]);
+        let Some(hit) = hit else {
+            return Some(Ok(Value::Null));
+        };
+        let drawn = placed.elements.get(hit.element)?;
+        let row = drawn.rows.get(hit.row)?;
+        let element = view.element(&drawn.id)?;
+        let act = if element.kind == ElementKind::Slider {
+            let bus = element.bus.clone()?;
+            let volume = placed.slider_volume(&bus, [at[0] as f32, at[1] as f32])?;
+            let volume = (volume * 100.0).round() / 100.0;
+            self.menu.dragging = Some((bus.clone(), volume));
+            MenuOp::Volume { bus, volume }.to_value()
+        } else if element.kind == ElementKind::Bindings
+            && self.menu_rebinding().as_deref() == Some(row.id.as_str())
+        {
+            // A control: the menu waits for its key; the same control again calls it off.
+            MenuOp::CancelRebind.to_value()
+        } else {
+            element.rows.get(row.index)?.act.clone()?
+        };
+        let Some(act) = act.as_object().cloned() else {
+            return Some(Ok(Value::Null));
+        };
+        Some(self.menu_act(&act))
+    }
+
+    /// Does `op` on the open menu, as `ui.act` to the host.
+    pub fn menu_op(&mut self, op: &MenuOp) -> Result<Value, String> {
+        match op.to_value() {
+            Value::Object(act) => self.menu_act(&act),
+            // Every operation is an object with its `op`: this arm is not reached.
+            other => Err(format!("the operation is not an object: {other}")),
+        }
+    }
+
+    /// Sends `act` as `ui.act` to the host: the host sends `hud.set`, `input.bind` and
+    /// `audio.player.set` as an agent would, and the window's controls and volumes follow the
+    /// host. The answer is the command's (what was sent, under `sent`); a refusal in it is the
+    /// menu's to show, and anything else that goes wrong is told.
+    fn menu_act(&mut self, act: &Map<String, Value>) -> Result<Value, String> {
+        let answer = self.host.execute("ui.act", &Value::Object(act.clone()));
+        if let Err(why) = &answer {
+            self.told.push(format!("The menu: {why}"));
+        }
+        self.refresh_controls();
+        self.player_stale = true;
+        answer
+    }
+
+    /// One notch of the wheel while a menu is open: the bindings list moves [`WHEEL_ROWS`]
+    /// rows (up: towards its top), and no further than the row that puts its last row at the
+    /// bottom of the list, or than the scroll that brings a column's last block into view
+    /// where they do not all fit. The pace's axis does not step meanwhile.
+    pub(super) fn menu_wheel(&mut self, up: bool) {
+        let Some(placed) = self.menu_placed() else {
+            return;
+        };
+        let window = placed.list;
+        let max = window.max_scroll().max(placed.blocks.max_scroll()) as i64;
+        let now = window.first as i64;
+        let to = if up {
+            now - WHEEL_ROWS
+        } else {
+            now + WHEEL_ROWS
+        }
+        .clamp(0, max);
+        if to != now {
+            self.menu_op(&MenuOp::Scroll { by: to - now }).ok();
+        }
+    }
+
+    /// The menu laid out on the picture as the renderer last drew it; `None` while closed.
+    pub fn menu_placed(&self) -> Option<Placed> {
+        if !self.menu_open() {
+            return None;
+        }
+        let view = self.host.menu_view()?;
+        let size = self.menu.picture;
+        if !(size[0] > 0.0 && size[1] > 0.0) {
+            return None;
+        }
+        Some(place(
+            &view,
+            [size[0] as f32, size[1] as f32],
+            &self.theme(),
+        ))
+    }
+
+    /// What the renderer draws of the menu on a picture of `width` x `height` pixels, with the
+    /// pointer; `None` while it is closed.
+    pub fn menu_frame(&mut self, width: u32, height: u32) -> Option<MenuFrame> {
+        self.menu.picture = [f64::from(width.max(1)), f64::from(height.max(1))];
+        if !self.menu_open() {
+            return None;
+        }
+        Some(MenuFrame {
+            view: Arc::new(self.host.menu_view()?),
+            pointer: self.menu_cursor_px().map(|p| [p[0] as f32, p[1] as f32]),
+        })
+    }
+
+    /// Whether the menu asked the window to close (Quit), once.
+    pub fn take_quit(&mut self) -> bool {
+        self.session_mut().take_quit()
+    }
+
+    /// What the menu shows, for a test or a tool: `ui.state`'s answer.
+    pub fn menu_state(&mut self) -> Value {
+        self.host
+            .execute("ui.state", &serde_json::json!({}))
+            .unwrap_or(Value::Null)
+    }
+
+    /// The cursor in pixels of the picture.
+    fn menu_cursor_px(&self) -> Option<[f64; 2]> {
+        let (at, window) = self.menu.cursor?;
+        if !(window[0] > 0.0 && window[1] > 0.0) {
+            return None;
+        }
+        Some([
+            at[0] * self.menu.picture[0] / window[0],
+            at[1] * self.menu.picture[1] / window[1],
+        ])
+    }
+}

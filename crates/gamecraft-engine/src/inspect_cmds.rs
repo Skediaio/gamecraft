@@ -23,7 +23,7 @@ fn inspect_spec() -> CommandSpec {
         "Inspect World",
         "Describes the current world (the running world while playing): name, seed, terrain, \
          environment, sun, moon and sidereal time, the view it is played in, the materials, its sound settings \
-         (sound.set), the prefabs, the scenario's variables, objectives and trigger count \
+         (sound.set), its collision layers (collision_layers: default first; physics.set), the prefabs, the scenario's variables, objectives and trigger count \
          (scenario.inspect has the triggers), and its entities in id order, a page at a time.",
         vec![
             param(
@@ -46,8 +46,8 @@ fn inspect_spec() -> CommandSpec {
          {azimuth_deg, elevation_deg, direction, above_horizon}, moon: {azimuth_deg, \
          elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
          sidereal_deg, view: {start, third_person, \
-         crosshair, game_master}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
-         walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
+         crosshair, game_master, hud_profiles?, fov_y_deg?, camera?}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
+         walk_db, run_db, crouch_db, prone_db}, impact_db, flyby_m}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
          instance_count}], entities: [{id, name, \
          position, rotation_y_deg, pitch_deg? and roll_deg? (only when they are not 0, as in \
@@ -124,6 +124,8 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "environment": crate::world_cmds::environment_json(&world.environment)?,
         "view": crate::view_cmds::view_json(&world.view),
         "sound": crate::sound_cmds::sound_of(world),
+        "audio": crate::audio_cmds::audio_of(world),
+        "collision_layers": crate::physics_cmds::layers_json(world),
         "sun": {
             "azimuth_deg": sun.azimuth_deg,
             "elevation_deg": sun.elevation_deg,

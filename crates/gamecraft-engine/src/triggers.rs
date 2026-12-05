@@ -6,7 +6,8 @@
 //! session hands every event, in order, to [`happen`]: each enabled trigger of the running
 //! world that waits for it, whose references match and whose condition holds, runs its
 //! commands in order as one all-or-nothing transaction on the running world: world commands,
-//! `message.show`, and `timer.start` and `timer.stop`. A trigger with
+//! `message.show`, `timer.start` and `timer.stop`, the music and a sound a command starts
+//! (`sound.emit`). A trigger with
 //! `once` is disabled when it has run successfully. Variables changed by a trigger's commands
 //! are `var` events run in the same pass, depth first, at most [`MAX_TRIGGER_DEPTH`] deep.
 //! A failing trigger leaves the world as it was before it and is reported, never fatal.
@@ -26,6 +27,7 @@
 use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
 use crate::spec::Scope;
+use gamecraft_project::locale::Translate;
 use gamecraft_sim::{Event, EventKind, Sim};
 use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
@@ -46,9 +48,17 @@ pub(crate) const MAX_RECENT_EVENTS: usize = 50;
 pub(crate) const MAX_MESSAGES: usize = 100;
 /// The command a trigger may run besides world commands, to talk to the players.
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
-/// The commands a trigger may run besides world commands: a message, and starting or stopping
-/// a timer.
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 3] = ["message.show", "timer.start", "timer.stop"];
+/// The commands a trigger may run besides world commands: a message, starting or stopping
+/// a timer, and playing or stopping the music (not simulation state: a game master starts the
+/// alarm music, AGENTS.md rule 6).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 6] = [
+    "message.show",
+    "timer.start",
+    "timer.stop",
+    "music.play",
+    "music.stop",
+    "sound.emit",
+];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
 pub(crate) fn runs_in_a_trigger(command: &str) -> bool {
@@ -95,7 +105,12 @@ impl Recipient {
 /// A line shown to the players.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Message {
+    /// The words as shown when the message was shown; a message by key resolves them anew in
+    /// the language in use whenever it is listed.
     pub(crate) text: String,
+    /// The key and arguments the words came from (`message.show` with a text by key,
+    /// `docs/design/locale.md`).
+    pub(crate) by_key: Option<Keyed>,
     /// Who it is for; everyone when `None`.
     pub(crate) to: Option<Recipient>,
     pub(crate) shown_at_s: f64,
@@ -104,14 +119,38 @@ pub(crate) struct Message {
     pub(crate) until_tick: u64,
 }
 
+/// A message's text by key: the key and its arguments, as `message.show` gave them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Keyed {
+    pub(crate) key: String,
+    pub(crate) args: Vec<(String, Value)>,
+}
+
 impl Message {
-    /// `{text, to, recipients, shown_at_s, until_s}`: `to` is an id, `"tag:<tag>"` or null
-    /// (everyone); `recipients` the characters of `world` it reaches, null for everyone.
-    /// `characters` are the ids of the world's characters, in id order.
+    /// The words in the language `texts` gives: the message's own, or its key's.
+    pub(crate) fn words(&self, texts: &dyn Translate) -> String {
+        match &self.by_key {
+            None => self.text.clone(),
+            Some(keyed) => {
+                let args: Vec<(&str, Value)> = keyed
+                    .args
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), v.clone()))
+                    .collect();
+                texts.text(&keyed.key, &args)
+            }
+        }
+    }
+
+    /// `{text, key?, args?, to, recipients, shown_at_s, until_s}`: `to` is an id,
+    /// `"tag:<tag>"` or null (everyone); `recipients` the characters of `world` it reaches,
+    /// null for everyone. `characters` are the ids of the world's characters, in id order.
+    /// `text` is in the language `texts` gives.
     pub(crate) fn to_json(
         &self,
         world: &World,
         characters: impl Iterator<Item = EntityId>,
+        texts: &dyn Translate,
     ) -> Value {
         let (to, recipients) = match &self.to {
             None => (Value::Null, Value::Null),
@@ -123,13 +162,19 @@ impl Message {
                 json!(r.characters(world, characters)),
             ),
         };
-        json!({
-            "text": self.text,
+        let mut out = json!({
+            "text": self.words(texts),
             "to": to,
             "recipients": recipients,
             "shown_at_s": self.shown_at_s,
             "until_s": self.until_s,
-        })
+        });
+        if let (Some(keyed), Value::Object(map)) = (&self.by_key, &mut out) {
+            let args: Map<String, Value> = keyed.args.iter().cloned().collect();
+            map.insert("key".into(), json!(keyed.key));
+            map.insert("args".into(), Value::Object(args));
+        }
+        out
     }
 
     /// Whether `entity` sees this message.
@@ -190,6 +235,10 @@ pub(crate) struct PlayLog {
 
 /// Something triggers wait for.
 #[derive(Clone, Debug, PartialEq)]
+// `EventKind` is one wide value by design: it is handed on by value, never queued, and its
+// `heard` event carries all a listener is told. That it is far wider than the others is no
+// reason to box every event a trigger sees.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Happening {
     /// An event of the simulation.
     Sim(EventKind),
@@ -232,6 +281,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Interact { .. }), When::Interact { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
+            | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
+            | (Happening::Sim(EventKind::Revived { .. }), When::Revived { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
@@ -240,6 +291,10 @@ impl Happening {
             | (Happening::Sim(EventKind::Wounded { .. }), When::Wounded { .. })
             | (Happening::Sim(EventKind::Bleeding { .. }), When::Bleeding { .. })
             | (Happening::Sim(EventKind::Treated { .. }), When::Treated { .. })
+            | (
+                Happening::Sim(EventKind::TreatmentInterrupted { .. }),
+                When::TreatmentInterrupted { .. },
+            )
             | (Happening::Sim(EventKind::Lamp { .. }), When::Lamp { .. })
             | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
             | (Happening::Sim(EventKind::ItemMoved { .. }), When::ItemMoved { .. })
@@ -617,7 +672,7 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             Some(_) => {
                 return Err(format!(
                     "step {}: a script cannot run `{command}`; use a world command, message.show, \
-                     timer.start or timer.stop",
+                     timer.start, timer.stop, music.play, music.stop or sound.emit",
                     index + 1
                 ));
             }
@@ -786,6 +841,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Hit { who, target }
         | When::Down { who, target }
+        | When::Died { who, target }
+        | When::Revived { who, target }
         | When::Heard { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
@@ -793,7 +850,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Vault { who, target }
         | When::Wounded { who, target }
         | When::Bleeding { who, target }
-        | When::Treated { who, target } => (target.as_ref(), who.as_ref(), "target"),
+        | When::Treated { who, target }
+        | When::TreatmentInterrupted { who, target } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };
     let turned = match kind {

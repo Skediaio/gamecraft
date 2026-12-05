@@ -398,7 +398,7 @@ impl Gm {
         effects
     }
 
-    /// A new start of the simulation (F5): the mode is on and playing, and the camera, the
+    /// A new start of the simulation (F6): the mode is on and playing, and the camera, the
     /// selection and what was being placed are forgotten.
     pub fn restart(&mut self) {
         let on = self.state.is_on();

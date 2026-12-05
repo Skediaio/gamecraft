@@ -1236,9 +1236,12 @@ dependencies = [
  "gamecraft-automation",
  "gamecraft-engine",
  "gamecraft-index",
+ "gamecraft-math",
  "gamecraft-project",
  "gamecraft-render",
+ "gamecraft-sim",
  "gamecraft-world",
+ "glam 0.30.10",
  "png 0.17.16",
  "serde_json",
 ]
@@ -1345,6 +1348,7 @@ version = "0.1.0"
 dependencies = [
  "gamecraft-engine",
  "gamecraft-math",
+ "gamecraft-project",
  "gamecraft-sim",
  "gamecraft-world",
  "serde_json",

@@ -8,7 +8,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_project::{MapNotes, MapSheet, Project};
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_world::{CameraMode, EntityId, HeightField, World, WorldCamera};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,15 @@ impl Access {
 pub enum CameraRequest {
     /// The whole world framed, from a default angle chosen by the renderer.
     Framing,
+    /// The world's camera settings or the picture's override.
+    Configured {
+        /// Validated camera settings.
+        settings: Box<WorldCamera>,
+        /// The resolved target, if this view follows one.
+        entity: Option<EntityId>,
+        /// The live eye pose of a first-person view.
+        eye: Option<Eye>,
+    },
     /// A camera at `position` looking at `target`, metres, with a vertical field of view.
     LookAt {
         /// Where the camera is, `[x, y, z]`.
@@ -142,15 +151,26 @@ impl PictureShadowFilter {
     }
 }
 
-/// The frame a window shows, for `view.screenshot`: the window gives its host the picture of
-/// its latest frame, drawn as the person at the window sees it. A host without one (the
-/// command line, the browser) cannot take one, and says so.
+/// The frame a window shows: for `view.screenshot` the window gives its host the picture of
+/// its latest frame, drawn as the person at the window sees it, and for `graph.state` what
+/// that frame played for a character's locomotion. A host without one (the command line, the
+/// browser) cannot take one, and says so.
 pub trait Frame {
     /// The window's latest frame: the PNG in [`Rendered::png`], and in
     /// [`Rendered::info`] what the window says of it (its `view`, whom it `follows`,
     /// its `time_s`; the width and height come from the PNG). The error says why there is
     /// no frame yet.
     fn frame(&mut self) -> Result<Rendered, String>;
+
+    /// What the window's latest frame played for the locomotion of the character `entity`:
+    /// the same JSON [`Pictures::locomotion_state`] answers, for `graph.state`
+    /// (`docs/design/state-machines.md`). `None` when the frame did not pose the entity by a
+    /// locomotion graph (not a character's model with locomotion clips, or no frame yet).
+    /// The default knows nothing.
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let _ = entity;
+        None
+    }
 }
 
 /// The character whose body a picture leaves out: the one the camera is in the eyes of, since
@@ -329,6 +349,11 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_lamps` and `set_lamp_look`.
     pub lamps: BTreeMap<EntityId, bool>,
     pub lamp_look: Option<(EntityId, [f64; 3])>,
+    /// The surfaces the echoes of commanded sounds showed, still shown at `tick`
+    /// (`gamecraft_sim::Sim::reveals`), while the world plays; empty when nothing plays or
+    /// nothing was echoed. A renderer applies them as
+    /// `gamecraft_render::WorldRenderer::set_reveals`.
+    pub reveals: Vec<gamecraft_sim::sound::Reveal>,
     /// What the simulation has of the launchers' separable parts
     /// (`gamecraft_engine::PartsState`): held by state, loose in the world, and the nodes of
     /// a weapon's model that are out. A renderer applies it as
@@ -352,22 +377,38 @@ pub struct RenderRequest {
     /// for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hud`.
     pub hud: Option<HudRequest>,
+    /// Session annotations to draw over this picture.
+    pub debug_shapes: std::sync::Arc<[gamecraft_world::debug_draw::Shape]>,
     /// `view.render`'s `ui`: the inventory screen over the picture (what it shows, worked out
     /// by the engine, [`gamecraft_engine::Session::ui_view_for`], and the pack's layout);
     /// `None` for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_inventory`.
     pub ui: Option<UiRequest>,
-    /// `view.render`'s `ui: "pause"`: the pause menu over the picture (what it shows with the
-    /// host's controls, [`crate::Host::pause_view`]); `None` for a picture without one. A
-    /// renderer applies it as `gamecraft_render::WorldRenderer::set_pause`.
-    pub pause: Option<PauseRequest>,
+    /// `view.render`'s `ui: "<menu>"`: a menu over the picture (what it shows with the host's
+    /// controls, [`crate::Host::menu_view_of`]); `None` for a picture without one. A renderer
+    /// applies it as `gamecraft_render::WorldRenderer::set_menu`.
+    pub menu: Option<MenuRequest>,
+    /// How the interface looks and speaks beyond the packs when a HUD, a screen or the menu
+    /// is drawn: the player's settings (the palette, the text size) and the engine's own words
+    /// in the language in use (`docs/design/locale.md`); `None` for a picture without
+    /// interface. A renderer applies it as `gamecraft_render::WorldRenderer::set_ui`.
+    pub look: Option<UiLook>,
 }
 
-/// The pause menu over a picture.
+/// The interface's look and language for a picture ([`RenderRequest::look`]).
 #[derive(Clone, Debug, PartialEq)]
-pub struct PauseRequest {
+pub struct UiLook {
+    /// The player's settings.
+    pub settings: gamecraft_project::Settings,
+    /// The engine's strings under the packs', and the language in use.
+    pub texts: std::sync::Arc<gamecraft_project::locale::CatalogTexts>,
+}
+
+/// A menu over a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuRequest {
     /// What the menu shows.
-    pub view: gamecraft_project::pause_ui::PauseView,
+    pub view: gamecraft_project::menu::MenuView,
 }
 
 /// The inventory screen over a picture.
@@ -441,6 +482,38 @@ pub struct Rendered {
     pub info: Value,
 }
 
+/// A frame in the world: where its origin is, world metres, and its turn as a unit quaternion
+/// `[x, y, z, w]`, as the documents write a rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SocketFrame {
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+/// What `attachment.posed` asks a renderer: for each character, the sockets of its own model
+/// it wants the frames of (`None` for all of them), and the frame of the weapon it holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseRequest<'a> {
+    /// The character, and the sockets of its model asked for by name; `None`: every socket
+    /// its model has.
+    pub entity: EntityId,
+    pub sockets: Option<&'a [String]>,
+}
+
+/// What a renderer answers [`Pictures::pose`]: per character, each socket asked for with its
+/// frame as the last picture would have posed the body (missing when the model has no such
+/// socket or the body was not posed), and the frame of the weapon in its hands.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PoseAnswer {
+    /// The posed frame of each socket, by name, in world axes.
+    pub sockets: BTreeMap<String, Option<SocketFrame>>,
+    /// The frame the weapon in the character's hands is drawn at; `None` when it holds none.
+    pub weapon: Option<SocketFrame>,
+    /// Whether the body was posed by a rig (a model skinned on the canonical skeleton); a
+    /// rigid model's sockets have their rest frames.
+    pub posed: bool,
+}
+
 /// Draws pictures for a [`Host`] (the CLI's is `gamecraft-render` on a headless GPU device).
 pub trait Pictures {
     /// Draws `world` with its height field (`None` without terrain). `view_revision` changes
@@ -453,15 +526,49 @@ pub trait Pictures {
         request: &RenderRequest,
     ) -> Result<Rendered, String>;
 
+    /// Poses `world` as a picture drawn with `request` now would (the same bodies, hands and
+    /// clock; nothing is kept as a picture) and gives the frames [`PoseRequest`] asks for:
+    /// a socket's as the animation and the weapon pose put it, beside which the host gives the
+    /// document's rest frame. The default refuses: a renderer that does not pose bodies
+    /// cannot say.
+    fn pose(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+        ask: &PoseRequest<'_>,
+    ) -> Result<PoseAnswer, String> {
+        let _ = (world, heights, view_revision, request, ask);
+        Err(
+            "this host's renderer does not pose sockets; run gamecraft-cli on a machine with a \
+             GPU adapter, which sets one up"
+                .into(),
+        )
+    }
+
     /// Hands over the bytes of an asset file the world's models need, by its path inside a
     /// pack's `assets/` folder (`models/crate.glb`; a `.gltf`'s buffers and images under their
-    /// own paths). The host calls it before [`Pictures::render`] for every model asset the
-    /// world shows that it has not handed over yet, and again for a model whose files changed
+    /// own paths), and of a state machine graph the project has, by its path in a pack
+    /// (`graphs/<id>.json`; `docs/design/state-machines.md`). The host calls it before
+    /// [`Pictures::render`] for every model asset the world shows that it has not handed over
+    /// yet, and again for a model whose files changed
     /// on disk since (`asset.reimport` rewrites a pack's models in place): a picture after
     /// that shows the model as its new bytes read, which a reimport makes the same picture.
     /// The default keeps nothing.
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let _ = (path, bytes);
+    }
+
+    /// What the pictures played for the locomotion of the character `entity` at their last
+    /// picture or frame ([`Pictures::render`]): the graph, the states still playing with
+    /// their shares and clocks, and the parameters it was fed, as JSON for `graph.state`
+    /// (`docs/design/state-machines.md`). `None` when the pictures do not pose the entity by
+    /// a locomotion graph (not a character's model with locomotion clips, or nothing drawn
+    /// yet). The default knows nothing.
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let _ = entity;
+        None
     }
 
     /// Names where the cooked far levels of the open project are kept: the folder
@@ -481,6 +588,9 @@ impl CameraRequest {
         match self {
             CameraRequest::FirstPerson { entity, .. } => Some((*entity, true)),
             CameraRequest::ThirdPerson { entity, .. } => Some((*entity, false)),
+            CameraRequest::Configured {
+                settings, entity, ..
+            } => entity.map(|id| (id, settings.mode == CameraMode::FirstPerson)),
             CameraRequest::Framing
             | CameraRequest::LookAt { .. }
             | CameraRequest::Stored { .. } => None,

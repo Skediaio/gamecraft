@@ -17,16 +17,18 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 28] = [
+const HOST_COMMANDS: [&str; 30] = [
     "asset.credits",
     "asset.import",
     "asset.list",
     "asset.reimport",
+    "attachment.posed",
     "edit.redo",
     "edit.undo",
     "file.new",
     "file.open",
     "file.save",
+    "graph.state",
     "input.actions",
     "input.bind",
     "input.conflicts",
@@ -330,6 +332,51 @@ fn every_listed_example_runs() {
             });
             fresh.session_mut().replace_document(world);
         }
+        // The team examples of team.set, team.remove and team.inspect name the team `Section`
+        // (as tests/examples.rs gives it), which the example world has not (giving it one
+        // would change its hash): the session gets one first.
+        if matches!(id, "team.set" | "team.remove" | "team.inspect") {
+            ok(
+                &mut fresh,
+                "team.add",
+                json!({"name": "Section", "members": ["Scout"]}),
+            );
+        }
+        // The audio.bus.remove example names a bus the example world has not (adding one would
+        // change its hash): the session gets one first.
+        if id == "audio.bus.remove" {
+            ok(
+                &mut fresh,
+                "audio.bus.add",
+                json!({"name": c["example"]["bus"]}),
+            );
+        }
+        // The audio.duck.remove example names a duck the example world has not: it gets one.
+        if id == "audio.duck.remove" {
+            ok(
+                &mut fresh,
+                "audio.duck",
+                json!({"bus": c["example"]["bus"], "under": c["example"]["under"],
+                       "amount_db": -12, "attack_s": 0.2, "release_s": 1.0}),
+            );
+        }
+        // The music commands' examples name the track `menu`: it is added first, and play
+        // and stop need a game that plays.
+        if id.starts_with("music.") && id != "music.add" {
+            let track = c["example"]
+                .get("id")
+                .or_else(|| c["example"].get("track"))
+                .cloned()
+                .unwrap_or(json!("menu"));
+            ok(
+                &mut fresh,
+                "music.add",
+                json!({"id": track, "files": ["assets/music/menu.ogg"]}),
+            );
+            if matches!(id, "music.play" | "music.stop") {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
         // The script.remove example needs a script in the active world.
         if id == "script.remove" {
             ok(
@@ -402,6 +449,10 @@ fn every_listed_example_runs() {
                 json!({"id": loose["id"], "name": "Loose Magazine"}),
             );
         }
+        // The graph.state example needs a picture that posed the character first.
+        if id == "graph.state" {
+            ok(&mut fresh, "view.render", json!({}));
+        }
         // `ui.act` acts on an open screen.
         if id == "ui.act" {
             ok(
@@ -410,19 +461,27 @@ fn every_listed_example_runs() {
                 json!({"screen": "inventory", "for": "Scout"}),
             );
         }
+        // The sound.emit example needs sound settings, which the example world has not
+        // (giving it some would change its hash).
+        if id == "sound.emit" {
+            ok(&mut fresh, "sound.set", json!({}));
+        }
         // Play commands other than sim.start need a running simulation.
         if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
             || id == "message.show"
             || id == "hud.check"
             || id == "timer.start"
             || id == "timer.stop"
+            || id == "query.shape_cast"
+            || id == "query.overlap"
+            || id == "sound.emit"
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
         // The body commands' examples need a body on the example world's crate (the
         // example world has none: giving it one would change its hash), and the play
-        // ones a running simulation.
-        if id.starts_with("body.") {
+        // ones a running simulation; so does `query.contacts`.
+        if id.starts_with("body.") || id == "query.contacts" {
             let mut world = fresh.session().document().clone();
             world
                 .entity_mut(gamecraft_world::EntityId(1))
@@ -431,7 +490,33 @@ fn every_listed_example_runs() {
                     gamecraft_world::Body::default(),
                 ));
             fresh.session_mut().replace_document(world);
-            if matches!(id, "body.set_velocity" | "body.impulse" | "body.teleport") {
+            if matches!(
+                id,
+                "body.set_velocity" | "body.impulse" | "body.teleport" | "query.contacts"
+            ) {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
+        // The joint commands' examples need a joint on that body (hinged to the world),
+        // given to the document the same way; `joint.inspect` a running simulation.
+        if id.starts_with("joint.") {
+            let mut world = fresh.session().document().clone();
+            let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+            crate_.set_component(gamecraft_world::Component::Body(
+                gamecraft_world::Body::default(),
+            ));
+            crate_.set_component(gamecraft_world::Component::Joint(gamecraft_world::Joint {
+                anchor: [-0.5, 0.0, 0.0],
+                ..gamecraft_world::Joint::to_world(gamecraft_world::JointKind::Revolute(
+                    gamecraft_world::joint::Revolute {
+                        axis: [0.0, 1.0, 0.0],
+                        limits_deg: Some([0.0, 90.0]),
+                        motor: None,
+                    },
+                ))
+            }));
+            fresh.session_mut().replace_document(world);
+            if id == "joint.inspect" {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }

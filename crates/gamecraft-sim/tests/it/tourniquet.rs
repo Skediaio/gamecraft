@@ -106,6 +106,7 @@ fn blood(max: f64, volume_ml: Option<f64>, share: Option<f64>) -> Health {
         armor: 0.0,
         blood_volume_ml: volume_ml,
         bleed_down_share: share,
+        incapacitation: None,
     }
 }
 
@@ -121,12 +122,7 @@ fn default_zone(name: &str, change: impl FnOnce(&mut HitZone)) -> HitZone {
 
 /// A treatment of `seconds` by `treater` on `zone` of `target`.
 fn tourniquet(target: EntityId, zone: &str, seconds: f64) -> Treat {
-    Treat {
-        target,
-        zone: zone.to_owned(),
-        kind: TreatKind::Tourniquet,
-        duration_s: seconds,
-    }
+    Treat::tourniquet(target, zone, seconds)
 }
 
 /// Fires `gun` level, along `yaw_deg`, between two ticks.
@@ -171,6 +167,10 @@ const THIGH_X_M: f64 = 0.105;
 const ABDOMEN_M: f64 = 1.152;
 /// The head's sphere.
 const HEAD_M: f64 = 1.674;
+
+/// Where a medic stands from the one it treats, at [0, 0, -10]: within the reach (2 m from
+/// its eye) without touching (a body is 0.3 m wide).
+const WITHIN_REACH_M: f64 = 1.5;
 
 /// The whole microlitres a minute of a rate in millilitres per minute.
 fn ul(ml_per_min: f64) -> u64 {
@@ -257,6 +257,16 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
         )
     );
     assert_eq!(601 * ul(200.0) / TICKS_PER_MINUTE, 33_388);
+    // Self-aid while walking is refused: one does not tie a tourniquet on the move. The
+    // input stays what it was.
+    let err = sim
+        .treat(target, tourniquet(target, "leg_right", 30.0))
+        .expect_err("treating on the move");
+    let msg = err.to_string();
+    assert!(msg.contains("`entity`") && msg.contains("to move"), "{msg}");
+    assert!(sim.take_events().is_empty());
+    assert_eq!(sim.input(target).map(|i| i.forward), Some(1.0));
+    sim.set_input(target, Input::default()).unwrap();
     // Self-aid: the application is said at once, with the tick it will be done at.
     sim.treat(target, tourniquet(target, "leg_right", 30.0))
         .unwrap();
@@ -273,6 +283,7 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             done_at_tick: 2_401,
         }
     );
@@ -280,9 +291,12 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
         sim.treating(target),
         Some(Treating {
             treater: target,
+            target,
             kind: TreatKind::Tourniquet,
             zone: "leg_right".into(),
+            started_tick: 601,
             done_at_tick: 2_401,
+            remove: false,
         })
     );
     assert_eq!(sim.tourniquets(target).count(), 0);
@@ -309,6 +323,7 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: None,
         }
     );
@@ -316,7 +331,15 @@ fn a_self_aided_tourniquet_stops_the_thigh_at_its_tick_and_nothing_ever_downs_th
     assert_eq!(sim.tourniquets(target).collect::<Vec<_>>(), ["leg_right"]);
     assert!(sim.treating(target).is_none());
     assert_eq!(names(&log), ["hit", "bleeding", "treated"]);
-    // On to tick 40000: it walks, keeps its health, and no `down` ever comes.
+    // On to tick 40000: it walks on, keeps its health, and no `down` ever comes.
+    sim.set_input(
+        target,
+        Input {
+            forward: 1.0,
+            ..Input::default()
+        },
+    )
+    .unwrap();
     let before = health(&sim, target);
     assert!((900.0..1000.0).contains(&before), "{before}");
     run(&mut sim, u32::try_from(40_000 - 2_401).unwrap(), &mut log);
@@ -361,7 +384,12 @@ fn a_tourniquet_on_one_wound_moves_the_down_of_the_other_to_the_arithmetic_tick(
         vec![thigh, gut],
         blood(1000.0, Some(5000.0), Some(0.35)),
     );
-    let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+    let medic = add_body(
+        &mut w,
+        [WITHIN_REACH_M, 0.0, -10.0],
+        vec![],
+        blood(1000.0, None, None),
+    );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
     fire(&mut sim, leg_gun, 0.0);
@@ -397,6 +425,7 @@ fn a_tourniquet_on_one_wound_moves_the_down_of_the_other_to_the_arithmetic_tick(
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(23_581),
         }
     );
@@ -440,14 +469,19 @@ fn a_tourniquet_is_refused_where_it_cannot_go_and_covers_its_zone_alone() {
     let leg_gun = add_gun(&mut w, [THIGH_X_M, 0.0, 0.0], m855(Some(0.2)), THIGH_M);
     let left_gun = add_gun(&mut w, [-THIGH_X_M, 0.0, 0.0], m855(Some(0.2)), THIGH_M);
     let head_gun = add_gun(&mut w, [0.0, 0.0, 0.0], m855(Some(0.2)), HEAD_M);
-    let medic_head_gun = add_gun(&mut w, [3.0, 0.0, 0.0], m855(Some(0.2)), HEAD_M);
+    let medic_head_gun = add_gun(&mut w, [WITHIN_REACH_M, 0.0, 0.0], m855(Some(0.2)), HEAD_M);
     let target = add_body(
         &mut w,
         [0.0, 0.0, -10.0],
         vec![thigh, left],
         blood(1000.0, None, None),
     );
-    let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+    let medic = add_body(
+        &mut w,
+        [WITHIN_REACH_M, 0.0, -10.0],
+        vec![],
+        blood(1000.0, None, None),
+    );
     let second = add_body(&mut w, [4.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
     let prop = add_gun(&mut w, [6.0, 0.0, -10.0], m855(Some(0.2)), 1.0);
     let bare = w
@@ -667,14 +701,19 @@ fn an_application_is_dropped_when_the_treater_or_the_target_goes_down_or_leaves(
         let mut w = range();
         let leg_gun = add_gun(&mut w, [THIGH_X_M, 0.0, 0.0], m855(Some(0.2)), THIGH_M);
         let head_gun = add_gun(&mut w, [0.0, 0.0, 0.0], m855(Some(0.2)), HEAD_M);
-        let medic_head_gun = add_gun(&mut w, [3.0, 0.0, 0.0], m855(Some(0.2)), HEAD_M);
+        let medic_head_gun = add_gun(&mut w, [WITHIN_REACH_M, 0.0, 0.0], m855(Some(0.2)), HEAD_M);
         let target = add_body(
             &mut w,
             [0.0, 0.0, -10.0],
             vec![thigh.clone()],
             blood(1000.0, None, None),
         );
-        let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+        let medic = add_body(
+            &mut w,
+            [WITHIN_REACH_M, 0.0, -10.0],
+            vec![],
+            blood(1000.0, None, None),
+        );
         (w, leg_gun, head_gun, medic_head_gun, target, medic)
     };
     let dropped = |who: EntityId, target: EntityId, zone: &str, reason: DropReason| {
@@ -683,6 +722,7 @@ fn an_application_is_dropped_when_the_treater_or_the_target_goes_down_or_leaves(
             target,
             zone: zone.into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             reason,
         }
     };
@@ -868,7 +908,12 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
         vec![thigh, left],
         blood(1000.0, None, None),
     );
-    let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+    let medic = add_body(
+        &mut w,
+        [WITHIN_REACH_M, 0.0, -10.0],
+        vec![],
+        blood(1000.0, None, None),
+    );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
     fire(&mut sim, leg_gun, 0.0);
@@ -896,6 +941,7 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             reason: DropReason::Replaced,
         }
     );
@@ -908,6 +954,7 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
                 target,
                 zone: "leg_left".into(),
                 kind: TreatKind::Tourniquet,
+                remove: false,
                 done_at_tick: 130,
             }
         )
@@ -928,6 +975,7 @@ fn a_new_treatment_of_the_same_treater_replaces_the_one_in_progress() {
             target,
             zone: "leg_left".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(31_372),
         }
     );
@@ -957,7 +1005,12 @@ fn a_zone_clock_s_slot_is_left_alone_by_a_tourniquet_and_its_down_comes_at_its_t
         vec![thigh, chest],
         blood(1000.0, None, None),
     );
-    let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+    let medic = add_body(
+        &mut w,
+        [WITHIN_REACH_M, 0.0, -10.0],
+        vec![],
+        blood(1000.0, None, None),
+    );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
     fire(&mut sim, chest_gun, 0.0);
@@ -984,6 +1037,7 @@ fn a_zone_clock_s_slot_is_left_alone_by_a_tourniquet_and_its_down_comes_at_its_t
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(601),
         }
     );
@@ -1034,7 +1088,12 @@ fn a_tourniquet_due_in_the_tick_a_bleed_downs_the_character_loses_from_that_down
         vec![thigh],
         blood(1000.0, None, None),
     );
-    let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+    let medic = add_body(
+        &mut w,
+        [WITHIN_REACH_M, 0.0, -10.0],
+        vec![],
+        blood(1000.0, None, None),
+    );
     let mut sim = Sim::new(w).unwrap();
     let mut log = Vec::new();
     fire(&mut sim, leg_gun, 0.0);
@@ -1058,6 +1117,7 @@ fn a_tourniquet_due_in_the_tick_a_bleed_downs_the_character_loses_from_that_down
             target,
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             reason: DropReason::Down,
         }
     );
@@ -1080,7 +1140,12 @@ fn the_same_inputs_give_the_same_events_and_hashes_and_a_treatment_is_in_the_has
             vec![thigh, gut],
             blood(1000.0, None, None),
         );
-        let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+        let medic = add_body(
+            &mut w,
+            [WITHIN_REACH_M, 0.0, -10.0],
+            vec![],
+            blood(1000.0, None, None),
+        );
         (w, leg_gun, gut_gun, target, medic)
     }
     // The thigh bleeds from tick 1, the abdomen from tick 301, and at tick 601 the medic
@@ -1147,7 +1212,12 @@ fn a_tourniquet_on_an_unwounded_limb_is_marked_and_hashes_apart() {
     // wound there opens nothing. The mark is state: another hash from the tick it went on.
     let mut w = range();
     let target = add_body(&mut w, [0.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
-    let medic = add_body(&mut w, [3.0, 0.0, -10.0], vec![], blood(1000.0, None, None));
+    let medic = add_body(
+        &mut w,
+        [WITHIN_REACH_M, 0.0, -10.0],
+        vec![],
+        blood(1000.0, None, None),
+    );
     let play = |treat: bool| {
         let w = w.clone();
         let mut sim = Sim::new(w).unwrap();
@@ -1183,6 +1253,7 @@ fn the_events_are_written_as_documented() {
             target: EntityId(7),
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             done_at_tick: 2_401,
         }),
         serde_json::json!({"tick": 1, "event": "treating", "who": 5, "target": 7,
@@ -1194,6 +1265,7 @@ fn the_events_are_written_as_documented() {
             target: EntityId(7),
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: None,
         }),
         serde_json::json!({"tick": 1, "event": "treated", "who": 5, "target": 7,
@@ -1205,6 +1277,7 @@ fn the_events_are_written_as_documented() {
             target: EntityId(7),
             zone: "leg_right".into(),
             kind: TreatKind::Tourniquet,
+            remove: false,
             down_at_tick: Some(23_581),
         }),
         serde_json::json!({"tick": 1, "event": "treated", "who": 5, "target": 7,
@@ -1221,6 +1294,7 @@ fn the_events_are_written_as_documented() {
                 target: EntityId(7),
                 zone: "leg_right".into(),
                 kind: TreatKind::Tourniquet,
+                remove: false,
                 reason,
             }),
             serde_json::json!({"tick": 1, "event": "treatment_dropped", "who": 5, "target": 7,

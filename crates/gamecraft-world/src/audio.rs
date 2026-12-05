@@ -26,6 +26,38 @@ pub const HDR_WINDOW_MAX_DB: f64 = 120.0;
 /// Most the release may be, seconds.
 pub const HDR_RELEASE_MAX_S: f64 = 30.0;
 
+/// The environment at `point` in `world`: that of the `audio_zone` holding it with the
+/// highest `priority` (the lower entity id on a tie), else the world's default outside every
+/// zone ([`environment_outside_zones`]). Every zone is asked in turn: the window keeps a
+/// grid for a world of many, and both give the same answer.
+pub fn environment_at(world: &crate::World, point: [f64; 3]) -> &str {
+    let best = world
+        .entities()
+        .filter_map(|entity| entity.audio_zone().map(|zone| (entity, zone)))
+        .filter(|(entity, zone)| {
+            zone.contains(
+                entity.position,
+                entity.rotation_y_deg,
+                [entity.scale.x, entity.scale.y, entity.scale.z],
+                point,
+            )
+        })
+        .max_by_key(|(entity, zone)| (zone.priority, usize::MAX - entity.id.0 as usize));
+    best.map_or_else(
+        || environment_outside_zones(world),
+        |(_, zone)| zone.environment.as_str(),
+    )
+}
+
+/// The environment outside every zone of `world`: its `audio_environment`'s, else
+/// [`ENVIRONMENT_DEFAULT`].
+pub fn environment_outside_zones(world: &crate::World) -> &str {
+    world
+        .audio_environment
+        .as_ref()
+        .map_or(ENVIRONMENT_DEFAULT, |a| a.environment.as_str())
+}
+
 /// A volume with an environment: where a listener inside it hears the layers of a sound event
 /// tagged with that environment (`docs/design/sound.md`, *Zones*). A box turned by the entity's
 /// yaw, or a polygon on the ground, from `depth_m` below the entity's position to `height_m`

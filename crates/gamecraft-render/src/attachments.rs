@@ -21,6 +21,24 @@ pub(crate) fn frame(world: &World, e: &Entity, model: &Model, path: &[String]) -
     Some(Mat4::from_cols_array(&matrix))
 }
 
+/// The frame of the socket `name` of `e`'s own model relative to the entity's model frame
+/// ([`attachments::entity_frame`]), mounted on or not: what the animation and the body's fit
+/// move to say where the socket is posed. `None` when it was not measured.
+pub(crate) fn socket_relative(
+    world: &World,
+    e: &Entity,
+    model: &Model,
+    name: &str,
+) -> Option<DMat4> {
+    let placed = attachments::socket_place(
+        e,
+        model,
+        world.all_model_sockets(),
+        std::slice::from_ref(&name.to_owned()),
+    )?;
+    Some(attachments::entity_frame(e, model).inverse() * DMat4::from_cols_array(&placed.matrix))
+}
+
 /// The instance matrix of the attachment at `path` below `e`'s `model`, drawn on `own`: the
 /// frame in which the item draws the entity's own model (standing or lying, scaled as that
 /// item scales it). The chain is the one the engine composes ([`attachments::place`]), taken

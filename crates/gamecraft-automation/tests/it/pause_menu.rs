@@ -50,6 +50,46 @@ fn open(h: &mut gamecraft_automation::Host) -> Value {
     ok(h, "ui.open", json!({"screen": "pause"}))
 }
 
+/// A volume set in the menu is `audio.player.set`, sent as an agent would, and the menu
+/// shows the player's volumes.
+#[test]
+fn a_volume_in_the_menu_is_the_player_s_own_and_the_command_an_agent_would_send() {
+    let mut h = host();
+    open(&mut h);
+    let state = state(&mut h);
+    assert_eq!(state["mixer"][0]["bus"], json!("master"));
+    assert_eq!(state["mixer"][1]["volume"], json!(1.0));
+    let r = act(
+        &mut h,
+        json!({"op": "volume", "bus": "music", "volume": 0.25}),
+    );
+    assert_eq!(
+        r["sent"][0],
+        json!({"command": "audio.player.set", "params": {"bus": "music", "volume": 0.25},
+               "ok": true, "result": {"bus": "music", "volume": 0.25}})
+    );
+    assert_eq!(r["mixer"][1]["volume"], json!(0.25));
+    assert_eq!(r["refusal"], json!(null));
+    assert_eq!(h.session().player_volume("music"), 0.25);
+    assert!(h.session().document().audio.is_none(), "never the world's");
+    assert_eq!(h.menu_view().unwrap().mixer.len(), 4);
+    // What the command refuses is the menu's refusal.
+    let r = act(
+        &mut h,
+        json!({"op": "volume", "bus": "nope", "volume": 0.5}),
+    );
+    assert_eq!(r["sent"][0]["ok"], json!(false), "{r}");
+    assert!(r["refusal"].as_str().unwrap().contains("`bus`"), "{r}");
+    let e = err(
+        &mut h,
+        "ui.act",
+        json!({"op": "volume", "bus": "music", "volume": 2}),
+    );
+    assert!(e.contains("`volume`"), "{e}");
+    let e = err(&mut h, "ui.act", json!({"op": "volume", "volume": 0.5}));
+    assert!(e.contains("`bus`"), "{e}");
+}
+
 fn act(h: &mut gamecraft_automation::Host, params: Value) -> Value {
     ok(h, "ui.act", params)
 }
@@ -226,7 +266,10 @@ fn a_rebind_in_the_menu_is_what_input_bind_does() {
 fn the_menu_lists_the_controls_scrolls_and_quits_once() {
     let mut h = host();
     let shown = open(&mut h);
-    assert_eq!(shown["actions"], Value::Null, "the engine alone lists none");
+    assert!(
+        shown["actions"].as_array().is_some_and(|a| !a.is_empty()),
+        "the host lists the controls in ui.open's answer too: {shown}"
+    );
     let shown = state(&mut h);
     let jump = find(&shown, "jump");
     assert_eq!(
@@ -252,7 +295,7 @@ fn the_menu_lists_the_controls_scrolls_and_quits_once() {
     let closed = act(&mut h, json!({"op": "resume"}));
     assert_eq!(closed["open"], json!(false));
     assert_eq!(closed["screen"], Value::Null);
-    assert!(!h.session().pause_open());
+    assert!(!h.session().menu_open());
     let e = err(&mut h, "ui.act", json!({"op": "resume"}));
     assert!(
         e.contains("resume") && e.contains("take_all"),
@@ -284,10 +327,11 @@ fn a_picture_of_the_menu_is_view_render_with_ui_pause() {
         json!({"width": 1280, "height": 720, "ui": "pause"}),
     );
     assert_eq!(picture["ui"]["screen"], json!("pause"));
+    assert_eq!(picture["ui"]["menu"], json!("pause"));
     let request = seen.borrow().last().unwrap().request.clone();
     assert!(request.ui.is_none(), "one screen on a picture");
     let menu = request
-        .pause
+        .menu
         .as_ref()
         .expect("the pause menu over the picture");
     assert_eq!(menu.view.screen, "pause");
@@ -304,12 +348,15 @@ fn a_picture_of_the_menu_is_view_render_with_ui_pause() {
     );
     let request = seen.borrow().last().unwrap().request.clone();
     let menu = request
-        .pause
+        .menu
         .as_ref()
         .expect("the pause menu over the picture");
     assert_eq!(menu.view.rebinding.as_deref(), Some("jump"));
     assert_eq!(menu.view.scroll, 2);
-    assert_eq!(menu.view.actions.len(), h.controls().listed().len());
+    assert_eq!(
+        menu.view.actions.as_ref().unwrap().len(),
+        h.controls().listed().len()
+    );
     let e = err(
         &mut h,
         "view.render",
@@ -321,5 +368,5 @@ fn a_picture_of_the_menu_is_view_render_with_ui_pause() {
         "view.render",
         json!({"width": 1280, "height": 720, "ui": "nope"}),
     );
-    assert!(e.contains("\"pause\""), "{e}");
+    assert!(e.contains("`ui` is") && e.contains("pause"), "{e}");
 }

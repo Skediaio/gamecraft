@@ -61,6 +61,34 @@ fn session_with_body(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a joint: as the body commands', and with the crate hinged to
+/// the world about Y at the middle of its bottom edge (`joint.add` replaces that joint,
+/// `joint.set` changes it, `joint.inspect` reads it).
+const NEEDS_JOINT: &str = "joint.";
+
+fn session_with_joint(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let crate_ = world.entity_mut(gamecraft_world::EntityId(1)).unwrap();
+    crate_.set_component(gamecraft_world::Component::Body(
+        gamecraft_world::Body::default(),
+    ));
+    crate_.set_component(gamecraft_world::Component::Joint(gamecraft_world::Joint {
+        anchor: [-0.5, 0.0, 0.0],
+        ..gamecraft_world::Joint::to_world(gamecraft_world::JointKind::Revolute(
+            gamecraft_world::joint::Revolute {
+                axis: [0.0, 1.0, 0.0],
+                limits_deg: Some([0.0, 90.0]),
+                motor: None,
+            },
+        ))
+    }));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a plate that wears: the example world's Scout wears none
 /// (giving it one would change its hash), so they run on the example world with a `ceramic`
 /// material that wears in the table and a plate of it over Scout's thorax added to the
@@ -143,15 +171,103 @@ fn session_with_parts(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a world with its own bus, a duck and a track: the example
+/// world has none (giving it them would change its hash), so they run on the example world
+/// with the bus `ambience`, the duck of `music` under `voice` and the track `menu` added to
+/// the document before the session starts, which is no undo step.
+const NEEDS_MIXER: [&str; 5] = [
+    "audio.bus.remove",
+    "audio.duck.remove",
+    "music.remove",
+    "music.play",
+    "music.stop",
+];
+
+fn session_with_mixer(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world.audio = Some(gamecraft_world::Audio {
+        buses: vec![gamecraft_world::Bus::named(
+            "ambience",
+            Some("music"),
+            -6.0,
+            false,
+        )],
+        music: vec![gamecraft_world::Track {
+            id: "menu".into(),
+            files: vec!["assets/music/menu.ogg".into()],
+            ..gamecraft_world::Track::default()
+        }],
+        ducks: vec![gamecraft_world::Duck {
+            bus: "music".into(),
+            under: "voice".into(),
+            amount_db: -12.0,
+            attack_s: 0.2,
+            release_s: 1.0,
+        }],
+    });
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
+/// Commands whose example needs a team: the example world has none (giving it one would
+/// change its hash), so they run on the example world with a team `Section` of Scout added to
+/// the document before the session starts, which is no undo step. `team.add`'s own example
+/// adds a team called `Squad`.
+const NEEDS_TEAM: &str = "team.";
+
+fn session_with_team(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    let scout = gamecraft_world::EntityId(3);
+    if let Some(entity) = world.entity_mut(scout)
+        && entity.behaviour().is_none()
+    {
+        entity.set_component(gamecraft_world::Component::Behaviour(
+            gamecraft_world::Behaviour::default(),
+        ));
+    }
+    world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "Section".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![gamecraft_world::Component::Team(gamecraft_world::Team::of(
+                vec![scout],
+            ))],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a container with an item in it (`common::with_inventory`).
 const NEEDS_INVENTORY: &str = "inventory.";
 
 /// Commands of the window's screens: they need a character with an inventory.
 const NEEDS_SCREEN: &str = "ui.";
 
+/// A playing world with sound settings: the `sound.emit` example needs them, and the example
+/// world has none (giving it some would change its hash).
+fn with_sound_playing() -> Session {
+    let mut world = example().document().clone();
+    world.sound = Some(gamecraft_world::Sound::default());
+    let mut s = Session::new(world);
+    s.run("sim.start", &serde_json::json!({})).unwrap();
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
-    if name == "script.remove" {
+    if name == "camera.clear" {
+        let mut world = example().document().clone();
+        world.view.camera = Some(gamecraft_world::WorldCamera::default());
+        Session::new(world)
+    } else if name == "script.remove" {
         let mut world = example().document().clone();
         world.scripts.push(gamecraft_world::Script {
             id: "count".into(),
@@ -176,10 +292,18 @@ fn session_for(name: &str, scope: Scope) -> Session {
         s
     } else if name.starts_with(NEEDS_PARTS) {
         session_with_parts(scope == Scope::Play)
-    } else if name.starts_with(NEEDS_BODY) {
+    } else if name.starts_with(NEEDS_TEAM) && name != "team.add" {
+        session_with_team(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_JOINT) {
+        session_with_joint(scope == Scope::Play)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
+    } else if NEEDS_MIXER.contains(&name) {
+        session_with_mixer(scope == Scope::Play)
+    } else if name == "sound.emit" {
+        with_sound_playing()
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {
@@ -246,6 +370,8 @@ fn queries_change_nothing() {
     for spec in base.specs().into_iter().filter(|s| s.scope == Scope::Query) {
         let sessions = if spec.name.starts_with(NEEDS_INVENTORY) {
             [common::with_inventory(false), common::with_inventory(true)]
+        } else if spec.name.starts_with(NEEDS_TEAM) {
+            [session_with_team(false), session_with_team(true)]
         } else {
             [example(), playing()]
         };

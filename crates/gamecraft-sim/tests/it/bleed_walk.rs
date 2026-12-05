@@ -138,6 +138,7 @@ fn add_body(w: &mut World, rates: &[(&str, f64)]) -> EntityId {
                 armor: 0.0,
                 blood_volume_ml: Some(5000.0),
                 bleed_down_share: Some(0.35),
+                incapacitation: None,
             }),
             Component::HitZones(HitZones {
                 zones: rates

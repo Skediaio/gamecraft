@@ -19,6 +19,23 @@
 //!   solid shapes and models of a world. They never move; dynamic bodies land on them.
 //! - **Grounds** ([`Physics::add_fixed_trimesh`]): a fixed triangle mesh that is nobody's
 //!   collider, the physics spike's ground.
+//! - **Collision layers** ([`Groups`]): the layers a collider is on and those it collides
+//!   with, one bit a layer; two colliders meet only when each lets the other through. The
+//!   character capsules take theirs from the character, and they meet light bodies only
+//!   ([`HIGH`]).
+//! - **Queries** ([`Physics::ray_against`], [`Physics::sweep_against`], [`Physics::overlaps`]
+//!   and the character and terrain versions): the library's own tests of a ray, a swept
+//!   shape or a placed shape against one collider at a time; the simulation picks the
+//!   candidates and the first hit, in id order. [`Physics::touching`] reads what the last
+//!   step's solver saw touching.
+//! - **Joints** ([`Physics::set_joint`]): what holds a dynamic body to another, or to the
+//!   world. The joint's own entity is the library's second body and the other (or the world)
+//!   its first, so the library counts a hinge's angle, a slider's offset and a motor's turn
+//!   as the entity's relative to what holds it. A joint is made satisfied where the bodies
+//!   stand ([`JointSpec`]); the library has no joint to the world in this version, so the
+//!   world is one fixed body at the origin of the physics world, made when a joint to the
+//!   world is, that every such joint holds on to. Its limits, its motor and the impulse it
+//!   carried are the library's own.
 //!
 //! # The fence
 //!
@@ -41,19 +58,27 @@
 //! keeps, finite or not. The simulation checks the poses after every step before it writes
 //! them into the world, and takes such a body out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use gamecraft_math::StateHasher;
+use gamecraft_math::{Portable, StateHasher, rad_to_deg};
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
-use gamecraft_world::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
-use rapier::dynamics::{RigidBody, RigidBodyBuilder, RigidBodyHandle};
+use gamecraft_world::limits::{
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M,
+};
+use rapier::dynamics::{
+    GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, RigidBody,
+    RigidBodyBuilder, RigidBodyHandle,
+};
+use rapier::geometry::InteractionTestMode;
 use rapier::geometry::{
-    Array2, ColliderBuilder, ColliderHandle, Group, HeightField as LibraryHeightField,
+    Array2, Collider, ColliderBuilder, ColliderHandle, Group, HeightField as LibraryHeightField,
     HeightFieldCellStatus, HeightFieldFlags, InteractionGroups, Ray, RayCast, SharedShape,
 };
-use rapier::math::{Rotation, Vector};
+use rapier::math::{Pose as LibraryPose, Rotation, Vector};
+use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
+use rapier::parry::shape::Shape as LibraryShape;
 use rapier::pipeline::PhysicsWorld;
 use rapier3d_f64 as rapier;
 
@@ -99,10 +124,18 @@ pub const TERRAIN_FRICTION: f64 = 0.5;
 const CHARACTER_PUSH_MASS_KG: f64 = 100.0;
 /// Upper bound on the force a blocked walking character applies to a body.
 const CHARACTER_PUSH_FORCE_N: f64 = 250.0;
-/// Collision groups between the kinematic capsules and bodies they can move.
-const CHARACTER_GROUP: Group = Group::GROUP_1;
-const PUSHABLE_GROUP: Group = Group::GROUP_2;
-const HEAVY_GROUP: Group = Group::GROUP_3;
+/// Who may push a body, in its collision groups: a character's capsule (kinematic) meets
+/// pushable bodies only. A body too heavy to push is on a second copy of the layer bits, the
+/// upper half of the groups ([`HIGH`]), which the capsule's filter never names: the library
+/// then forms no pair at all for them, so a heavy body is neither pushed, nor nudged, nor
+/// woken by a capsule that walks into it (its own walk stops at the body), to the bit. That
+/// copy is why a world has at most 16 layers ([`gamecraft_world::MAX_LAYERS`]): the
+/// library's groups are 32 bits wide.
+///
+/// The layers of the colliders a capsule may meet: the low half of the groups.
+const LOW: u32 = 0x0000_FFFF;
+/// The layers of the bodies too heavy to push: the high half.
+const HIGH: u32 = 0xFFFF_0000;
 
 /// The components of a vector, then a quaternion's `w`, for the sentences.
 const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
@@ -186,6 +219,219 @@ pub struct Material {
     pub restitution: f64,
 }
 
+/// The collision layers of one collider: the layers it is on and the layers it collides with,
+/// a bit a layer ([`crate::Layers`]). Two colliders meet only when each lets the other
+/// through: a bit of one's `on` is in the other's `with`, both ways.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Groups {
+    /// The layers it is on, a bit a layer.
+    pub on: u32,
+    /// The layers it collides with, a bit a layer.
+    pub with: u32,
+}
+
+impl Groups {
+    /// On every layer, colliding with every layer: what a collider has that names none.
+    pub const EVERYWHERE: Groups = Groups {
+        on: u32::MAX,
+        with: u32::MAX,
+    };
+
+    /// On one layer (`bit`), colliding with the layers of `with`.
+    pub const fn on_bit(bit: u32, with: u32) -> Groups {
+        Groups { on: 1 << bit, with }
+    }
+
+    /// As the library's groups for a body or a fixed collider: on its layers, or on the
+    /// upper copy of them when it is too heavy for a character to push; colliding with its
+    /// layers and with their upper copy (so it meets a heavy body on a layer it lets
+    /// through).
+    fn interaction(self, heavy: bool) -> InteractionGroups {
+        let (on, with) = (self.on & LOW, self.with & LOW);
+        InteractionGroups::new(
+            Group::from_bits_truncate(if heavy { on << 16 } else { on }),
+            Group::from_bits_truncate(with | (with << 16)),
+            InteractionTestMode::And,
+        )
+    }
+
+    /// As the library's groups for a character's capsule: on its layer, colliding with its
+    /// layers only, so never with the upper copy a heavy body is on.
+    fn capsule(self) -> InteractionGroups {
+        InteractionGroups::new(
+            Group::from_bits_truncate(self.on & LOW),
+            Group::from_bits_truncate(self.with & LOW),
+            InteractionTestMode::And,
+        )
+    }
+}
+
+/// Whether a collider of `a` meets one of `b`: each lets the other through.
+pub fn meet(a: Groups, b: Groups) -> bool {
+    a.on & b.with != 0 && b.on & a.with != 0
+}
+
+/// Whether a collider of `collider`'s layers is on a layer the query `query` asks for. A
+/// query is not a body: it does not ask what the collider lets through, so a collider that
+/// collides with nothing is still found on its own layer.
+pub fn on_layers(query: Groups, collider: Groups) -> bool {
+    collider.on & query.on != 0
+}
+
+/// A shape a query sweeps or places: a box, a ball or an upright capsule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Probe {
+    /// A box: half its extents along its own x, y and z, metres.
+    Box {
+        /// The half extents, metres, each above 0.
+        half: [f64; 3],
+    },
+    /// A ball of this radius.
+    Ball {
+        /// The radius, metres, above 0.
+        radius: f64,
+    },
+    /// A capsule standing on its own y axis.
+    Capsule {
+        /// Half the length of its axis segment, metres, above 0.
+        half_height: f64,
+        /// The radius, metres, above 0.
+        radius: f64,
+    },
+}
+
+impl Probe {
+    /// The sizes, each checked: finite, within the world and above 0. A refusal says the
+    /// shape and the size, never an entity: a query's shape is nobody's.
+    pub(crate) fn check(&self) -> Result<(), SimError> {
+        for (field, value) in match *self {
+            Probe::Box { half } => [
+                ("half extent", Some(half[0])),
+                ("half extent", Some(half[1])),
+                ("half extent", Some(half[2])),
+                ("", None),
+            ],
+            Probe::Ball { radius } => {
+                [("radius", Some(radius)), ("", None), ("", None), ("", None)]
+            }
+            Probe::Capsule {
+                half_height,
+                radius,
+            } => [
+                ("half height", Some(half_height)),
+                ("radius", Some(radius)),
+                ("", None),
+                ("", None),
+            ],
+        } {
+            if let Some(value) = value {
+                check_probe_length(field, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The library's shape, at its own origin.
+    fn shape(&self) -> SharedShape {
+        match *self {
+            Probe::Box { half: [hx, hy, hz] } => SharedShape::cuboid(hx, hy, hz),
+            Probe::Ball { radius } => SharedShape::ball(radius),
+            Probe::Capsule {
+                half_height,
+                radius,
+            } => SharedShape::capsule_y(half_height, radius),
+        }
+    }
+}
+
+/// A collider as the queries test it: its shape and the place it stands at.
+type Part<'a> = (&'a dyn LibraryShape, LibraryPose);
+
+/// A solid entity's colliders as the document gives them, for a query in a world the physics
+/// holds no collider for (nothing moves in it yet): what [`Physics::add_fixed`] and
+/// [`Physics::add_fixed_cuboids`] would have inserted, to the bit.
+#[derive(Clone, Debug)]
+pub(crate) enum Standing {
+    /// One shape, and the place it stands at.
+    One {
+        /// The shape.
+        shape: SharedShape,
+        /// Where it stands.
+        at: LibraryPose,
+    },
+    /// Cuboids, each with the place it stands at.
+    Boxes(Vec<(SharedShape, LibraryPose)>),
+}
+
+impl Standing {
+    /// The one shape of an entity: the collider standing on the base of its `pose`, its
+    /// centre at `at` in that frame.
+    pub(crate) fn one(pose: Pose, shape: Shape, at: [f64; 3]) -> Standing {
+        Standing::One {
+            shape: shape.shared(),
+            at: library_pose(pose) * LibraryPose::from_translation(vector(at)),
+        }
+    }
+
+    /// The cuboids of a model's collider, each with its centre at its `pose` and its half
+    /// extents.
+    pub(crate) fn boxes(boxes: &[(Pose, [f64; 3])]) -> Standing {
+        Standing::Boxes(
+            boxes
+                .iter()
+                .map(|(pose, half)| {
+                    (
+                        SharedShape::cuboid(half[0], half[1], half[2]),
+                        library_pose(*pose),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The shapes with the places they stand at.
+    fn parts(&self) -> Vec<Part<'_>> {
+        match self {
+            Standing::One { shape, at } => vec![(&**shape, *at)],
+            Standing::Boxes(boxes) => boxes.iter().map(|(shape, at)| (&**shape, *at)).collect(),
+        }
+    }
+}
+
+/// Where a ray or a swept shape first meets a collider.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strike {
+    /// How far along: metres along a ray; for a sweep, the share of the way from 0 (where it
+    /// starts) to 1 (where it ends).
+    pub at: f64,
+    /// The point met, metres on the world axes.
+    pub point: [f64; 3],
+    /// The surface normal at that point, out of the collider met, a unit vector.
+    pub normal: [f64; 3],
+    /// The time of impact is 0: the ray or the shape started inside the collider, or on its
+    /// surface. The normal then points where its surface is nearest.
+    pub inside: bool,
+}
+
+/// Two colliders that touch after a step, as the solver saw them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    /// The one with the lower id, or the entity when the other is the terrain.
+    pub a: EntityId,
+    /// The other entity; `None` for the terrain.
+    pub b: Option<EntityId>,
+    /// How far the two overlap, metres: the deepest contact of the pair (0 for one merely
+    /// touching).
+    pub depth_m: f64,
+    /// The normal impulse the solver applied between the two in that step, over all their
+    /// contacts: newton-seconds, 0 or more (the weight of a resting body times the step).
+    pub impulse_ns: f64,
+    /// Where they meet most, metres on the world axes.
+    pub point: [f64; 3],
+    /// The direction `a` is pushed there, in the world: away from `b` (a unit vector).
+    pub normal: [f64; 3],
+}
+
 /// What a collider is shaped like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
@@ -224,6 +470,18 @@ impl Shape {
                 radius,
             }
             .volume_m3(),
+        }
+    }
+
+    /// The library's shape, at its own origin.
+    fn shared(&self) -> SharedShape {
+        match *self {
+            Shape::Cuboid { half: [hx, hy, hz] } => SharedShape::cuboid(hx, hy, hz),
+            Shape::Ball { radius } => SharedShape::ball(radius),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => SharedShape::cylinder(half_height, radius),
         }
     }
 
@@ -282,6 +540,215 @@ pub struct Rigid {
     pub sleeping: bool,
 }
 
+/// What a joint lets its two bodies do, in the terms the library takes: radians and metres,
+/// counted from the pose the joint was made at (a [`Link`]'s angle, offset and swing are 0
+/// there).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Link {
+    /// Nothing relative to each other: they keep the pose they had.
+    Fixed,
+    /// They turn about one axis, a unit vector in the joint entity's own frame, each way as
+    /// far as `limits` (radians) say when given; a `motor` turns the entity toward a speed.
+    Revolute {
+        /// The hinge's axis, in the joint entity's frame.
+        axis: [f64; 3],
+        /// `[min, max]` in radians; `None` turns freely.
+        limits: Option<[f64; 2]>,
+        /// Its motor, when it has one.
+        motor: Option<Drive>,
+    },
+    /// They slide along one axis, a unit vector in the joint entity's own frame, each way as
+    /// far as `limits` (metres) say when given.
+    Prismatic {
+        /// The slider's axis, in the joint entity's frame.
+        axis: [f64; 3],
+        /// `[min, max]` in metres; `None` slides freely.
+        limits: Option<[f64; 2]>,
+    },
+    /// They turn freely about the anchors, within `cone` (radians) of `axis` (in the joint
+    /// entity's frame, its zero swing) when a cone is given.
+    Spherical {
+        /// The middle of the cone, in the joint entity's frame.
+        axis: [f64; 3],
+        /// The cone's half-angle, radians; `None` turns freely.
+        cone: Option<f64>,
+    },
+    /// Their anchors stay `limits` metres apart: `[min, max]`, 0 for `min` a rope.
+    Distance {
+        /// `[min, max]` in metres.
+        limits: [f64; 2],
+    },
+}
+
+/// The motor of a hinge: it turns the joint entity toward a speed, with at most a torque.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drive {
+    /// Radians per second about the hinge's axis, the entity's relative to what holds it.
+    pub target_radps: f64,
+    /// Newton-metres. The motor pulls with this much at a speed error of a radian per second
+    /// or more, and proportionally less near the target.
+    pub max_torque_nm: f64,
+}
+
+/// A joint as the simulation hands it over: what it lets the bodies do, and where it holds
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointSpec {
+    /// What it lets the two bodies do.
+    pub link: Link,
+    /// The joint's point in the joint entity's own frame, metres.
+    pub anchor: [f64; 3],
+    /// The joint's point in the other entity's own frame, or in the world; `None` is the
+    /// point that meets `anchor` where the two stand when the joint is made.
+    pub other_anchor: Option<[f64; 3]>,
+}
+
+/// The two frames a joint was made with: its frame in the holder's own frame (the other
+/// entity's, or the world's) and in the joint entity's own. A joint made again with them
+/// measures from the same pose as before ([`Physics::set_joint`]); the simulation keeps them
+/// from one take-over to the next while the joint's anchors, axis and other stay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frames {
+    /// In the holder's frame.
+    pub holder: Pose,
+    /// In the joint entity's frame.
+    pub entity: Pose,
+}
+
+/// A joint as the simulation reads it back after a step: where the two bodies are relative to
+/// each other, counted from the pose the joint was made at, and what the joint carried in the
+/// last substep (a quarter of a tick).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointState {
+    /// A hinge: its angle, degrees, -180 to 180 as the library counts it (one turned past a
+    /// half turn reads the short way). 0 for every other kind.
+    pub angle_deg: f64,
+    /// A slider: its offset along its axis, metres. 0 for every other kind.
+    pub offset_m: f64,
+    /// A ball joint: its swing from the middle of its cone, degrees. 0 for every other kind.
+    pub swing_deg: f64,
+    /// How far the two anchors are apart, metres.
+    pub length_m: f64,
+    /// The force the joint carried in the last substep, newtons: the length of the impulse it
+    /// applied over that substep's length. A body hanging at rest from a joint to the world
+    /// carries its weight.
+    pub force_n: f64,
+    /// The torque it carried, newton-metres, the same way.
+    pub torque_nm: f64,
+}
+
+/// The world as a joint to the world holds on to: a fixed body at the origin, without a
+/// collider, standing for the world's frame.
+fn world_anchor(world: &mut PhysicsWorld) -> RigidBodyHandle {
+    world.insert_body(fixed_body(rest()))
+}
+
+/// The handle of entity `id`'s body for a joint of its own: a dynamic one. A fixed body is
+/// held to, not jointed.
+fn jointed_handle(physics: &Physics, id: EntityId) -> Result<RigidBodyHandle, SimError> {
+    match physics.kind(id) {
+        Some(Kind::Dynamic) => physics.bodies.get(&id).copied().ok_or(SimError::NoBody(id)),
+        Some(Kind::Fixed) => Err(SimError::BadInput(format!(
+            "entity {id} has a fixed body in the physics world, and a joint moves a dynamic \
+             one: joint the other entity to it, or make this one dynamic"
+        ))),
+        None => Err(SimError::NoBody(id)),
+    }
+}
+
+/// The length of one substep of a step, seconds: the library runs its solver iterations as
+/// substeps of the step's `dt`, and a joint's impulses are those of the last substep.
+fn substep_dt(world: &PhysicsWorld) -> f64 {
+    let substeps = world.integration_parameters.num_solver_iterations.max(1);
+    world.integration_parameters.dt / substeps as f64
+}
+
+/// The library's joint of `link` between `frame1` (in the first body's frame: the other
+/// entity's, or the world's) and `frame2` (in the joint entity's frame). Everything it does
+/// not limit or drive is the library's default.
+fn library_joint(link: &Link, frame1: LibraryPose, frame2: LibraryPose) -> GenericJoint {
+    // The axes whose limits are one measure: the two at right angles to a cone's middle (one
+    // limit is the swing, a true cone), or the three of a distance.
+    let coupled = match *link {
+        Link::Spherical { cone: Some(_), .. } => JointAxesMask::ANG_X | JointAxesMask::ANG_Y,
+        Link::Distance { .. } => JointAxesMask::LIN_AXES,
+        _ => JointAxesMask::empty(),
+    };
+    let mut data = GenericJoint {
+        coupled_axes: coupled,
+        ..GenericJoint::default()
+    };
+    data.set_local_frame1(frame1);
+    data.set_local_frame2(frame2);
+    match *link {
+        Link::Fixed => {
+            data.lock_axes(JointAxesMask::LOCKED_FIXED_AXES);
+        }
+        Link::Revolute { limits, motor, .. } => {
+            data.lock_axes(JointAxesMask::LOCKED_REVOLUTE_AXES);
+            if let Some([min, max]) = limits {
+                data.set_limits(JointAxis::AngX, [min, max]);
+            }
+            if let Some(drive) = motor {
+                // A force-based motor: its damping and its maximum are in newton-metres, the
+                // document's units, whatever the mass it drives.
+                data.set_motor_model(JointAxis::AngX, MotorModel::ForceBased);
+                data.set_motor_velocity(JointAxis::AngX, drive.target_radps, drive.max_torque_nm);
+                data.set_motor_max_force(JointAxis::AngX, drive.max_torque_nm);
+            }
+        }
+        Link::Prismatic { limits, .. } => {
+            data.lock_axes(JointAxesMask::LOCKED_PRISMATIC_AXES);
+            if let Some([min, max]) = limits {
+                data.set_limits(JointAxis::LinX, [min, max]);
+            }
+        }
+        Link::Spherical { cone, .. } => {
+            data.lock_axes(JointAxesMask::LOCKED_SPHERICAL_AXES);
+            if let Some(cone) = cone {
+                data.set_limits(JointAxis::AngX, [0.0, cone]);
+            }
+        }
+        Link::Distance { limits } => {
+            data.set_limits(JointAxis::LinX, limits);
+        }
+    }
+    data
+}
+
+/// The joint's frame in the joint entity's own frame, turned so that what the link measures
+/// lies along the axis the library measures it on: a hinge turns about the frame's x, a slider
+/// slides along it, and a ball's cone is about the frame's z. The frame is the smallest
+/// rotation taking that axis to the link's own (the library's own completion, by sums and
+/// square roots only).
+fn entity_frame(link: &Link, anchor: [f64; 3]) -> LibraryPose {
+    let rotation = match *link {
+        Link::Revolute { axis, .. } | Link::Prismatic { axis, .. } => {
+            Rotation::from_rotation_arc(Vector::X, vector(axis).normalize())
+        }
+        Link::Spherical {
+            cone: Some(_),
+            axis,
+        } => Rotation::from_rotation_arc(Vector::Z, vector(axis).normalize()),
+        Link::Spherical { .. } | Link::Fixed | Link::Distance { .. } => Rotation::IDENTITY,
+    };
+    LibraryPose::from_parts(vector(anchor), rotation)
+}
+
+/// A hinge's angle from the two joint frames in the world, radians in -pi to pi, as the
+/// library counts it ([`GenericJoint`]'s own measure): twice the arcsine of the x of the
+/// rotation taking the first frame to the second, its sign turned where the two quaternions
+/// are more than a half turn apart.
+fn hinge_angle(world1: LibraryPose, world2: LibraryPose) -> f64 {
+    let between = world1.rotation.inverse() * world2.rotation;
+    let x = if world1.rotation.dot(world2.rotation) < 0.0 {
+        -between.x
+    } else {
+        between.x
+    };
+    2.0 * x.clamp(-1.0, 1.0).pasin()
+}
+
 /// A rigid-body world: the library's sets behind entity ids.
 pub struct Physics {
     world: PhysicsWorld,
@@ -293,6 +760,11 @@ pub struct Physics {
     grounds: BTreeMap<EntityId, ColliderHandle>,
     /// The terrain, one fixed collider that is nobody's: the ground under everything.
     terrain: Option<ColliderHandle>,
+    /// Every joint by the entity whose it is: the library's second body of it.
+    joints: BTreeMap<EntityId, ImpulseJointHandle>,
+    /// The world, as a joint to the world holds on to: a fixed body at the origin with no
+    /// collider, made when the first such joint is ([`Physics::world_anchor`]).
+    anchor: Option<RigidBodyHandle>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// For the tests of the simulation's fence around the terrain
@@ -307,6 +779,8 @@ struct CharacterCollider {
     collider: ColliderHandle,
     radius: f64,
     half_segment: f64,
+    /// The character's collision layers, as last set.
+    groups: Groups,
 }
 
 impl Default for Physics {
@@ -322,13 +796,14 @@ impl fmt::Debug for Physics {
             .field("dynamic", &self.dynamic)
             .field("grounds", &self.grounds.len())
             .field("terrain", &self.terrain.is_some())
+            .field("joints", &self.joints.len())
             .finish()
     }
 }
 
 // The library's world is not `Clone` as a whole: its pipelines hold workspace that every step
-// makes again, and its joint sets are not cloned here (this adapter has no joints). Everything
-// the steps read is cloned field by field, so a copy steps exactly as its original.
+// makes again. Everything the steps read is cloned field by field, joints and all, so a copy
+// steps exactly as its original.
 impl Clone for Physics {
     fn clone(&self) -> Self {
         let from = &self.world;
@@ -340,6 +815,7 @@ impl Clone for Physics {
         world.narrow_phase = from.narrow_phase.clone();
         world.bodies = from.bodies.clone();
         world.colliders = from.colliders.clone();
+        world.impulse_joints = from.impulse_joints.clone();
         world.multibody_joints = from.multibody_joints.clone();
         world.soft_bodies = from.soft_bodies.clone();
         world.ccd_solver = from.ccd_solver.clone();
@@ -349,6 +825,8 @@ impl Clone for Physics {
             characters: self.characters.clone(),
             grounds: self.grounds.clone(),
             terrain: self.terrain,
+            joints: self.joints.clone(),
+            anchor: self.anchor,
             dynamic: self.dynamic,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
@@ -370,6 +848,8 @@ impl Physics {
             characters: BTreeMap::new(),
             grounds: BTreeMap::new(),
             terrain: None,
+            joints: BTreeMap::new(),
+            anchor: None,
             dynamic: 0,
             #[cfg(test)]
             refuse_terrain: false,
@@ -604,62 +1084,26 @@ impl Physics {
                 "the terrain was refused, as a test of the simulation asked".to_string(),
             ));
         }
-        let (rows, cols) = (field.rows(), field.cols());
-        if rows < 2 || cols < 2 {
-            return Err(SimError::BadInput(format!(
-                "the terrain has {cols} samples along x and {rows} along z; a ground needs at \
-                 least two on each side"
-            )));
-        }
-        let most = gamecraft_world::limits::TERRAIN_MAX_SAMPLES_PER_SIDE;
-        if rows > most || cols > most {
-            return Err(SimError::BadInput(format!(
-                "the terrain has {cols} samples along x and {rows} along z, and the most is \
-                 {most} on a side; a ground cannot be built from it"
-            )));
-        }
-        let cell = field.cell_m();
-        let heights = field.heights();
-        // The library keeps its samples column by column (a row along z, a column along x).
-        let mut data = Vec::with_capacity(rows.saturating_mul(cols));
-        for col in 0..cols {
-            for row in 0..rows {
-                let sample = heights.get(row.saturating_mul(cols).saturating_add(col));
-                let Some(sample) = sample else {
-                    return Err(SimError::BadInput(format!(
-                        "the terrain's height field has no sample ({col}, {row}); a ground \
-                         cannot be built from it"
-                    )));
-                };
-                if !sample.is_finite() {
-                    return Err(SimError::BadInput(format!(
-                        "sample ({col}, {row}) of the terrain's height field is not a finite \
-                         number ({sample}); a ground cannot be built from it"
-                    )));
-                }
-                data.push(f64::from(*sample));
-            }
-        }
-        let scale = Vector::new((cols - 1) as f64 * cell, 1.0, (rows - 1) as f64 * cell);
-        let mut shape = LibraryHeightField::with_flags(
-            Array2::new(rows, cols, data),
-            scale,
-            HeightFieldFlags::FIX_INTERNAL_EDGES,
-        );
-        for row in 0..rows - 1 {
-            for col in 0..cols - 1 {
-                shape.set_cell_status(row, col, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
-            }
-        }
-        let [x0, z0] = field.min();
-        let centre = Vector::new(x0 + scale.x * 0.5, 0.0, z0 + scale.z * 0.5);
-        let collider = ColliderBuilder::new(SharedShape::new(shape))
+        let (shape, centre) = terrain_of(field)?;
+        let collider = ColliderBuilder::new(shape)
             .translation(centre)
             .friction(TERRAIN_FRICTION)
             .restitution(0.0);
         self.remove_terrain();
         self.terrain = Some(self.world.insert_collider(collider, None));
         Ok(())
+    }
+
+    /// The terrain for a query in a world the physics holds no collider for (nothing moves in
+    /// it yet): the very shape [`Physics::set_terrain`] would have inserted, where it would
+    /// have stood, kept apart from the world so that nothing is inserted behind the
+    /// simulation's back.
+    pub(crate) fn spare_terrain(field: &HeightField) -> Result<Standing, SimError> {
+        let (shape, at) = terrain_of(field)?;
+        Ok(Standing::One {
+            shape,
+            at: LibraryPose::from_translation(at),
+        })
     }
 
     /// Takes the terrain out of the world.
@@ -683,7 +1127,11 @@ impl Physics {
                 .bodies
                 .get(handle)
                 .is_some_and(RigidBody::is_dynamic);
+            // The library takes the joints of the body along, this entity's own and those
+            // that held another to it: their handles go from the map.
             self.world.remove_body(handle);
+            self.joints
+                .retain(|_, joint| self.world.impulse_joints.contains(*joint));
             if was_dynamic {
                 self.dynamic = self.dynamic.saturating_sub(1);
             }
@@ -709,7 +1157,9 @@ impl Physics {
 
     /// Whether entity `id` may get one more body: the world is not full.
     pub fn has_room(&self) -> bool {
-        self.bodies.len().saturating_add(self.grounds.len()) + usize::from(self.terrain.is_some())
+        self.bodies.len().saturating_add(self.grounds.len())
+            + usize::from(self.terrain.is_some())
+            + usize::from(self.anchor.is_some())
             < MAX_BODIES
     }
 
@@ -780,13 +1230,16 @@ impl Physics {
     }
 
     /// Keep a position-based kinematic capsule at the current character pose. Use the
-    /// same posture height as the walker, shrinking the radius when the posture is low.
+    /// same posture height as the walker, shrinking the radius when the posture is low. Its
+    /// collision layers are the character's `groups`, which let it meet pushable bodies only
+    /// ([`HIGH`]).
     pub(crate) fn place_character(
         &mut self,
         id: EntityId,
         feet: [f64; 3],
         radius: f64,
         height: f64,
+        groups: Groups,
     ) {
         let radius = radius.min(height * 0.5);
         let half_segment = height * 0.5 - radius;
@@ -803,6 +1256,12 @@ impl Physics {
                 capsule.radius = radius;
                 capsule.half_segment = half_segment;
             }
+            if capsule.groups != groups
+                && let Some(collider) = self.world.colliders.get_mut(capsule.collider)
+            {
+                collider.set_collision_groups(groups.capsule());
+                capsule.groups = groups;
+            }
             if let Some(body) = self.world.bodies.get_mut(capsule.body)
                 && body.translation() != translation
             {
@@ -817,11 +1276,7 @@ impl Physics {
             .translation(translation)
             .build();
         let collider = ColliderBuilder::capsule_y(half_segment, radius)
-            .collision_groups(
-                InteractionGroups::all()
-                    .with_memberships(CHARACTER_GROUP)
-                    .with_filter(PUSHABLE_GROUP),
-            )
+            .collision_groups(groups.capsule())
             .friction(0.0)
             .build();
         let (body, collider) = self.world.insert(body, collider);
@@ -832,6 +1287,7 @@ impl Physics {
                 collider,
                 radius,
                 half_segment,
+                groups,
             },
         );
     }
@@ -847,7 +1303,7 @@ impl Physics {
             .get(handle)
             .and_then(|body| body.colliders().first())
             .and_then(|&collider| self.world.colliders.get(collider))
-            .is_some_and(|collider| collider.collision_groups().memberships == PUSHABLE_GROUP);
+            .is_some_and(|collider| collider.collision_groups().memberships.bits() & LOW != 0);
         if !pushable {
             return;
         }
@@ -1048,6 +1504,428 @@ impl Physics {
         )
     }
 
+    /// Gives the colliders of entity `id`, fixed or dynamic, their collision layers, from now
+    /// on: what they meet is what lets them through, both ways. Called right after the body
+    /// is added, or when a running world's layers change.
+    pub fn set_groups(&mut self, id: EntityId, groups: Groups) -> Result<(), SimError> {
+        let handle = *self.bodies.get(&id).ok_or(SimError::NoBody(id))?;
+        let Some(body) = self.world.bodies.get(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        let is_dynamic = body.is_dynamic();
+        let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
+        for collider in colliders {
+            if let Some(collider) = self.world.colliders.get_mut(collider) {
+                // A body too heavy to push stays on the upper copy: [`Physics::add_dynamic`]
+                // put it there. A fixed collider never is.
+                let heavy =
+                    is_dynamic && collider.collision_groups().memberships.bits() & HIGH != 0;
+                collider.set_collision_groups(groups.interaction(heavy));
+            }
+        }
+        Ok(())
+    }
+
+    /// The collision layers of entity `id`'s first collider, as the library holds them.
+    pub fn groups(&self, id: EntityId) -> Result<Groups, SimError> {
+        let body = self.body(id)?;
+        let collider = body
+            .colliders()
+            .first()
+            .and_then(|handle| self.world.colliders.get(*handle))
+            .ok_or(SimError::NoBody(id))?;
+        Ok(groups_of(collider))
+    }
+
+    /// Whether the capsule of character `id` has the collision layers `groups`.
+    pub(crate) fn character_has_groups(&self, id: EntityId, groups: Groups) -> bool {
+        self.characters
+            .get(&id)
+            .is_some_and(|capsule| capsule.groups == groups)
+    }
+
+    /// Where a ray from `origin` along `direction` (of any length) first meets the colliders
+    /// of entity `id` within `max_m` metres, when the entity's layers and the ray's `groups`
+    /// let each other through; `None` for a miss, a body the entity does not have, or bad
+    /// input (a number that is not finite, a direction of 0, `max_m` not above 0).
+    pub fn ray_against(
+        &self,
+        id: EntityId,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        max_m: f64,
+        groups: Groups,
+    ) -> Option<Strike> {
+        let (ray, unit) = ray_of(origin, direction, max_m)?;
+        let Ok(body) = self.body(id) else {
+            return None;
+        };
+        let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
+        self.ray_parts(&self.parts(&colliders, groups), &ray, unit, origin, max_m)
+    }
+
+    /// [`Physics::ray_against`] for the capsule of character `id`.
+    pub fn ray_against_character(
+        &self,
+        id: EntityId,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        max_m: f64,
+        groups: Groups,
+    ) -> Option<Strike> {
+        let (ray, unit) = ray_of(origin, direction, max_m)?;
+        let capsule = self.characters.get(&id)?;
+        self.ray_parts(
+            &self.parts(std::slice::from_ref(&capsule.collider), groups),
+            &ray,
+            unit,
+            origin,
+            max_m,
+        )
+    }
+
+    /// Where a collider stands now, in the world: on the pose its body has at this moment
+    /// (one moved between two steps included) and its own offset. What the queries read, so
+    /// that they answer for the world as it is, not as the last step left it.
+    fn standing(&self, collider: &Collider) -> LibraryPose {
+        match collider
+            .parent()
+            .and_then(|parent| self.world.bodies.get(parent))
+            .zip(collider.position_wrt_parent())
+        {
+            Some((body, offset)) => {
+                LibraryPose::from_parts(body.translation(), *body.rotation()) * *offset
+            }
+            None => *collider.position(),
+        }
+    }
+
+    /// The colliders among `colliders` that are on the layers `groups` asks for, each with
+    /// the place it stands at.
+    fn parts(&self, colliders: &[ColliderHandle], groups: Groups) -> Vec<Part<'_>> {
+        colliders
+            .iter()
+            .filter_map(|handle| self.world.colliders.get(*handle))
+            .filter(|collider| on_layers(groups, groups_of(collider)))
+            .map(|collider| (collider.shape(), self.standing(collider)))
+            .collect()
+    }
+
+    /// The first strike of `ray` among `parts`, in their order: the nearest.
+    fn ray_parts(
+        &self,
+        parts: &[Part<'_>],
+        ray: &Ray,
+        unit: [f64; 3],
+        origin: [f64; 3],
+        max_m: f64,
+    ) -> Option<Strike> {
+        let mut best: Option<Strike> = None;
+        for (shape, at) in parts {
+            let Some(hit) = shape.cast_ray_and_get_normal(at, ray, max_m, true) else {
+                continue;
+            };
+            let normal = [hit.normal.x, hit.normal.y, hit.normal.z];
+            let normal = if normal.iter().all(|v| v.is_finite()) && normal != [0.0; 3] {
+                unit_length(normal)
+            } else {
+                // A ray that starts inside a solid: its surface is behind the ray.
+                [-unit[0], -unit[1], -unit[2]]
+            };
+            let inside = hit.time_of_impact <= 0.0;
+            let point = [
+                origin[0] + unit[0] * hit.time_of_impact,
+                origin[1] + unit[1] * hit.time_of_impact,
+                origin[2] + unit[2] * hit.time_of_impact,
+            ];
+            let strike = Strike {
+                at: hit.time_of_impact,
+                point,
+                normal,
+                inside,
+            };
+            if best.is_none_or(|before| strike.at < before.at) {
+                best = Some(strike);
+            }
+        }
+        best
+    }
+
+    /// Where the `probe` shape, standing at `pose` and moving straight to `to` (its rotation
+    /// stays), first meets the colliders of entity `id`: the share of the way ([`Strike::at`],
+    /// 0 where it starts, 1 where it ends), the point and the normal. `Ok(None)` for a miss or
+    /// a body the entity does not have; an error for bad input, or for a pair of shapes the
+    /// library has no test for.
+    pub fn sweep_against(
+        &self,
+        id: EntityId,
+        probe: &Probe,
+        pose: Pose,
+        to: [f64; 3],
+        groups: Groups,
+    ) -> Result<Option<Strike>, SimError> {
+        let (from, travel) = sweep_of(probe, pose, to)?;
+        let body = self.body(id)?;
+        let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
+        self.sweep_parts(&self.parts(&colliders, groups), probe, &from, travel)
+    }
+
+    /// [`Physics::sweep_against`] against the terrain.
+    pub fn sweep_against_terrain(
+        &self,
+        probe: &Probe,
+        pose: Pose,
+        to: [f64; 3],
+        groups: Groups,
+    ) -> Result<Option<Strike>, SimError> {
+        let (from, travel) = sweep_of(probe, pose, to)?;
+        let Some(terrain) = self.terrain else {
+            return Ok(None);
+        };
+        self.sweep_parts(
+            &self.parts(std::slice::from_ref(&terrain), groups),
+            probe,
+            &from,
+            travel,
+        )
+    }
+
+    /// [`Physics::sweep_against`] for the colliders of a solid the physics holds none for.
+    pub(crate) fn sweep_standing(
+        &self,
+        standing: &Standing,
+        probe: &Probe,
+        pose: Pose,
+        to: [f64; 3],
+    ) -> Result<Option<Strike>, SimError> {
+        let (from, travel) = sweep_of(probe, pose, to)?;
+        self.sweep_parts(&standing.parts(), probe, &from, travel)
+    }
+
+    /// [`Physics::sweep_against`] for the capsule of character `id`.
+    pub fn sweep_against_character(
+        &self,
+        id: EntityId,
+        probe: &Probe,
+        pose: Pose,
+        to: [f64; 3],
+        groups: Groups,
+    ) -> Result<Option<Strike>, SimError> {
+        let (from, travel) = sweep_of(probe, pose, to)?;
+        let capsule = self.characters.get(&id).ok_or(SimError::NoBody(id))?;
+        self.sweep_parts(
+            &self.parts(std::slice::from_ref(&capsule.collider), groups),
+            probe,
+            &from,
+            travel,
+        )
+    }
+
+    /// The first strike of the sweep among `parts`, in their order; at a tie the first.
+    fn sweep_parts(
+        &self,
+        parts: &[Part<'_>],
+        probe: &Probe,
+        from: &LibraryPose,
+        travel: Vector,
+    ) -> Result<Option<Strike>, SimError> {
+        let mut best: Option<Strike> = None;
+        for (shape, at) in parts {
+            let Some(strike) = sweep_shape(probe, from, travel, *shape, at)? else {
+                continue;
+            };
+            if best.is_none_or(|before| strike.at < before.at) {
+                best = Some(strike);
+            }
+        }
+        Ok(best)
+    }
+
+    /// Whether the `probe` shape, standing at `pose`, overlaps any collider of entity `id`
+    /// whose layers and the probe's `groups` let each other through. An error for a bad
+    /// shape, or a pair of shapes the library has no test for.
+    pub fn overlaps(
+        &self,
+        id: EntityId,
+        probe: &Probe,
+        pose: Pose,
+        groups: Groups,
+    ) -> Result<bool, SimError> {
+        let body = self.body(id)?;
+        let colliders: Vec<ColliderHandle> = body.colliders().to_vec();
+        self.overlaps_parts(&self.parts(&colliders, groups), probe, pose)
+    }
+
+    /// [`Physics::overlaps`] against the terrain; `None` without a terrain.
+    pub fn overlaps_terrain(
+        &self,
+        probe: &Probe,
+        pose: Pose,
+        groups: Groups,
+    ) -> Result<Option<bool>, SimError> {
+        let Some(terrain) = self.terrain else {
+            return Ok(None);
+        };
+        self.overlaps_parts(
+            &self.parts(std::slice::from_ref(&terrain), groups),
+            probe,
+            pose,
+        )
+        .map(Some)
+    }
+
+    /// [`Physics::overlaps`] for the colliders of a solid the physics holds none for.
+    pub(crate) fn overlaps_standing(
+        &self,
+        standing: &Standing,
+        probe: &Probe,
+        pose: Pose,
+    ) -> Result<bool, SimError> {
+        self.overlaps_parts(&standing.parts(), probe, pose)
+    }
+
+    /// [`Physics::overlaps`] for the capsule of character `id`; `None` without a capsule.
+    pub fn overlaps_character(
+        &self,
+        id: EntityId,
+        probe: &Probe,
+        pose: Pose,
+        groups: Groups,
+    ) -> Result<Option<bool>, SimError> {
+        let Some(capsule) = self.characters.get(&id) else {
+            return Ok(None);
+        };
+        self.overlaps_parts(
+            &self.parts(std::slice::from_ref(&capsule.collider), groups),
+            probe,
+            pose,
+        )
+        .map(Some)
+    }
+
+    /// Whether the probe overlaps any of `parts`.
+    fn overlaps_parts(
+        &self,
+        parts: &[Part<'_>],
+        probe: &Probe,
+        pose: Pose,
+    ) -> Result<bool, SimError> {
+        probe.check()?;
+        let pose = check_probe_pose(pose)?;
+        let shape = probe.shape();
+        for (other, at) in parts {
+            if overlapping(&library_pose(pose), &*shape, at, *other)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// What the last step's solver saw touching, body against body, against a fixed
+    /// collider or against the terrain: per pair how far they overlap (0 for one merely
+    /// touching), the whole normal impulse of their contacts in that step, and the point and
+    /// the push direction of the deepest. A contact counts when the solver gave it an impulse
+    /// or the two overlap; one at a distance without an impulse is only predicted, and left
+    /// out, as are the capsules of characters. Sorted by the entities, the terrain after any
+    /// entity.
+    pub fn touching(&self) -> Vec<Touch> {
+        let mut owners: HashMap<RigidBodyHandle, EntityId> = HashMap::new();
+        for (id, handle) in &self.bodies {
+            owners.insert(*handle, *id);
+        }
+        let capsules: HashSet<RigidBodyHandle> = self
+            .characters
+            .values()
+            .map(|capsule| capsule.body)
+            .collect();
+        // `Some(Some(id))`: a collider of entity `id`; `Some(None)`: the terrain;
+        // `None`: anything else (a ground, a capsule).
+        let owner = |collider: ColliderHandle| -> Option<Option<EntityId>> {
+            let found = self.world.colliders.get(collider)?;
+            match found.parent() {
+                Some(parent) if capsules.contains(&parent) => None,
+                Some(parent) => owners.get(&parent).copied().map(Some),
+                None if self.terrain == Some(collider) => Some(None),
+                None => None,
+            }
+        };
+        let mut out: Vec<Touch> = Vec::new();
+        for pair in self.world.narrow_phase.contact_pairs() {
+            let (Some(first), Some(second)) = (owner(pair.collider1), owner(pair.collider2)) else {
+                continue;
+            };
+            if first.is_none() && second.is_none() {
+                continue;
+            }
+            let Some(rigid) = pair.rigid() else {
+                continue;
+            };
+            // The deepest of the contacts: where, and the push on the second collider there
+            // (the library's manifold normal points from the first collider towards the
+            // second, the way the second is pushed out of the first).
+            let mut depth: f64 = f64::NEG_INFINITY;
+            let mut impulse: f64 = 0.0;
+            let mut deepest: Option<([f64; 3], Vector)> = None;
+            for manifold in rigid.solver_manifolds() {
+                for contact in &manifold.points {
+                    // A contact acts when the solver gave it an impulse or the two overlap;
+                    // one at a distance without an impulse is only predicted.
+                    if !contact.dist.is_finite() || !contact.data.impulse.is_finite() {
+                        continue;
+                    }
+                    let acts = contact.data.impulse > 0.0 || contact.dist <= 0.0;
+                    if !acts {
+                        continue;
+                    }
+                    impulse += contact.data.impulse;
+                    if -contact.dist >= depth {
+                        depth = -contact.dist;
+                        deepest = self.world.colliders.get(pair.collider1).map(|collider| {
+                            let world = collider.position().transform_point(contact.local_p1);
+                            ([world.x, world.y, world.z], manifold.data.normal)
+                        });
+                    }
+                }
+            }
+            let Some((point, push_on_second)) =
+                deepest.filter(|(p, _)| p.iter().all(|v| v.is_finite()))
+            else {
+                continue;
+            };
+            // Merely touching, with the solver holding them apart: no overlap.
+            let depth = depth.max(0.0);
+            // The lower id first, the terrain last; the push on that one.
+            let ((a, b), push_on_a) = match (first, second) {
+                (Some(first), Some(second)) if first <= second => {
+                    ((first, Some(second)), -push_on_second)
+                }
+                (Some(first), Some(second)) => ((second, Some(first)), push_on_second),
+                (Some(entity), None) => ((entity, None), -push_on_second),
+                (None, Some(entity)) => ((entity, None), push_on_second),
+                (None, None) => continue,
+            };
+            let normal = unit_length([push_on_a.x, push_on_a.y, push_on_a.z]);
+            if let Some(there) = out.iter_mut().find(|touch| touch.a == a && touch.b == b) {
+                there.impulse_ns += impulse;
+                if depth >= there.depth_m {
+                    there.depth_m = depth;
+                    there.point = point;
+                    there.normal = normal;
+                }
+            } else {
+                out.push(Touch {
+                    a,
+                    b,
+                    depth_m: depth,
+                    impulse_ns: impulse,
+                    point,
+                    normal,
+                });
+            }
+        }
+        out.sort_by_key(|touch| (touch.a, touch.b.is_none(), touch.b.map_or(0, |id| id.0)));
+        out
+    }
     /// For the tests of the simulation's fence around the terrain: the next
     /// [`Self::set_terrain`] is refused, as a field the terrain's own rules never let through
     /// would be (every refusal of a valid document's ground is caught before this adapter).
@@ -1094,6 +1972,207 @@ impl Physics {
         }
     }
 
+    /// Makes the joint of entity `id`: it holds the entity's dynamic body to the body of
+    /// `other` (dynamic or fixed), or to the world when `other` is `None`, as `spec` says. The joint is
+    /// the library's second body the entity and its first the other (or the world), so what
+    /// it measures is the entity's relative to what holds it.
+    ///
+    /// Where the bodies stand when this runs is where the joint is satisfied: its point is
+    /// `spec.anchor` in the entity's frame and `spec.other_anchor` in the other's (or the
+    /// world's), or when that is left out the point that meets the first; its frames are
+    /// turned so that a hinge's angle, a slider's offset and a cone's swing are 0 there. With
+    /// `keep_frame`, a joint the entity already has keeps the frames it was made with (what
+    /// it measures stays counted from where it was made) and takes only the link's limits and
+    /// motor; without, a joint it had is replaced. With `frames` (what [`Physics::joint_frames`]
+    /// gave for a joint of the same anchors, axis and other) the joint is made with those
+    /// frames, so what it measures goes on counted from where it was first made. Both bodies
+    /// wake. Every number is checked before anything changes: an entity without a body, or
+    /// a joint entity without a dynamic one, is [`SimError::NoBody`].
+    pub fn set_joint(
+        &mut self,
+        id: EntityId,
+        other: Option<EntityId>,
+        spec: JointSpec,
+        frames: Option<Frames>,
+    ) -> Result<(), SimError> {
+        check_joint(id, &spec)?;
+        let frames =
+            frames.map(|frames| (library_pose(frames.holder), library_pose(frames.entity)));
+        let (holder, entity) = match other {
+            Some(other) => {
+                let holder = self
+                    .bodies
+                    .get(&other)
+                    .copied()
+                    .ok_or(SimError::NoBody(other))?;
+                (holder, jointed_handle(self, id)?)
+            }
+            None => {
+                let entity = jointed_handle(self, id)?;
+                let anchor = match self.anchor {
+                    Some(anchor) => anchor,
+                    None => {
+                        if !self.has_room() {
+                            return Err(too_full(id));
+                        }
+                        let anchor = world_anchor(&mut self.world);
+                        self.anchor = Some(anchor);
+                        anchor
+                    }
+                };
+                (anchor, entity)
+            }
+        };
+        let (frame1, frame2) = match frames {
+            Some(frames) => frames,
+            None => {
+                let frame2 = entity_frame(&spec.link, spec.anchor);
+                let of_entity = library_pose(pose_of(self.body(id)?));
+                let of_holder = match other {
+                    Some(other) => library_pose(pose_of(self.body(other)?)),
+                    None => library_pose(rest()),
+                };
+                let made = of_holder.inverse() * of_entity * frame2;
+                let frame1 = match spec.other_anchor {
+                    Some(at) => LibraryPose::from_parts(vector(at), made.rotation),
+                    None => made,
+                };
+                (frame1, frame2)
+            }
+        };
+        let data = library_joint(&spec.link, frame1, frame2);
+        self.remove_joint(id);
+        let handle = self.world.impulse_joints.insert(holder, entity, data, true);
+        self.joints.insert(id, handle);
+        Ok(())
+    }
+
+    /// The frames the joint of entity `id` was made with ([`Frames`]); `None` without a
+    /// joint.
+    pub fn joint_frames(&self, id: EntityId) -> Option<Frames> {
+        let handle = self.joints.get(&id).copied()?;
+        let joint = self.world.impulse_joints.get(handle)?;
+        let first = joint.data.local_frame1;
+        let second = joint.data.local_frame2;
+        Some(Frames {
+            holder: Pose {
+                position: [
+                    first.translation.x,
+                    first.translation.y,
+                    first.translation.z,
+                ],
+                rotation: [
+                    first.rotation.x,
+                    first.rotation.y,
+                    first.rotation.z,
+                    first.rotation.w,
+                ],
+            },
+            entity: Pose {
+                position: [
+                    second.translation.x,
+                    second.translation.y,
+                    second.translation.z,
+                ],
+                rotation: [
+                    second.rotation.x,
+                    second.rotation.y,
+                    second.rotation.z,
+                    second.rotation.w,
+                ],
+            },
+        })
+    }
+
+    /// Takes the joint of entity `id` out of the world, waking what it held. Whether there
+    /// was one.
+    pub fn remove_joint(&mut self, id: EntityId) -> bool {
+        let Some(handle) = self.joints.remove(&id) else {
+            return false;
+        };
+        if !self.world.impulse_joints.contains(handle) {
+            return false;
+        }
+        self.world.impulse_joints.remove(handle, true);
+        true
+    }
+
+    /// The entities with a joint in the world, in id order.
+    pub fn joint_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.joints
+            .iter()
+            .filter(|(_, handle)| self.world.impulse_joints.contains(**handle))
+            .map(|(id, _)| *id)
+    }
+
+    /// Whether entity `id` has a joint in the world.
+    pub fn has_joint(&self, id: EntityId) -> bool {
+        self.joints
+            .get(&id)
+            .is_some_and(|handle| self.world.impulse_joints.contains(*handle))
+    }
+
+    /// The joint of entity `id` as the last substep left it: what it measures and what it
+    /// carried ([`JointState`]). Before the first step it carried nothing.
+    pub fn joint(&self, id: EntityId) -> Result<JointState, SimError> {
+        let handle = self.joints.get(&id).copied().ok_or(SimError::NoJoint(id))?;
+        let Some(joint) = self.world.impulse_joints.get(handle) else {
+            return Err(SimError::NoJoint(id));
+        };
+        let (Some(first), Some(second)) = (
+            self.world.bodies.get(joint.body1()),
+            self.world.bodies.get(joint.body2()),
+        ) else {
+            return Err(SimError::NoJoint(id));
+        };
+        let world1 = library_pose(pose_of(first)) * joint.data.local_frame1;
+        let world2 = library_pose(pose_of(second)) * joint.data.local_frame2;
+        let between = world2.translation - world1.translation;
+        // The library's impulses are those of the last substep it took.
+        let dt = substep_dt(&self.world);
+        let carried = |from: usize| {
+            joint
+                .impulses
+                .iter()
+                .skip(from)
+                .take(3)
+                .map(|v| v * v)
+                .sum::<f64>()
+                .sqrt()
+                / dt
+        };
+        let state = JointState {
+            angle_deg: rad_to_deg(hinge_angle(world1, world2)),
+            offset_m: between.dot(world1.rotation.mul_vec3(Vector::X)),
+            swing_deg: rad_to_deg(
+                world1
+                    .rotation
+                    .mul_vec3(Vector::Z)
+                    .dot(world2.rotation.mul_vec3(Vector::Z))
+                    .clamp(-1.0, 1.0)
+                    .pacos(),
+            ),
+            length_m: between.length(),
+            force_n: carried(0),
+            torque_nm: carried(3),
+        };
+        let finite = [
+            state.angle_deg,
+            state.offset_m,
+            state.swing_deg,
+            state.length_m,
+            state.force_n,
+            state.torque_nm,
+        ];
+        if finite.iter().all(|v| v.is_finite()) {
+            Ok(state)
+        } else {
+            Err(SimError::BadInput(format!(
+                "the joint of entity {id} is not at finite places; nothing can be read from it"
+            )))
+        }
+    }
+
     /// Checks everything about a new body, then inserts `collider` at `at` on a body for
     /// `id` at `pose`: a fixed one, or with `dynamic` a dynamic one of that mass, starting
     /// with that velocity. Nothing is inserted until everything checked out.
@@ -1134,14 +2213,15 @@ impl Physics {
                         shape.volume_m3()
                     )));
                 }
-                let group = if mass_kg <= CHARACTER_PUSH_MASS_KG {
-                    PUSHABLE_GROUP
-                } else {
-                    HEAVY_GROUP
+                // What it meets: every layer, on the upper copy when it is too heavy for a
+                // character to push ([`HIGH`]); [`Physics::set_groups`] gives it its own.
+                let everywhere = Groups {
+                    on: LOW,
+                    with: u32::MAX,
                 };
                 collider = collider
                     .density(density)
-                    .collision_groups(InteractionGroups::all().with_memberships(group));
+                    .collision_groups(everywhere.interaction(mass_kg > CHARACTER_PUSH_MASS_KG));
                 dynamic_body(pose, velocity)
             }
         };
@@ -1182,6 +2262,338 @@ impl Physics {
             None => Err(SimError::NoBody(id)),
         }
     }
+}
+
+/// A character's capsule where it stands: the shape and the pose the queries give it, from
+/// its feet, its radius and the height of its posture (the radius shrinks when the posture is
+/// too low to hold it, as [`Physics::place_character`] does).
+fn capsule_at(feet: [f64; 3], radius: f64, height: f64) -> Option<(SharedShape, LibraryPose)> {
+    let radius = radius.min(height * 0.5);
+    let half_segment = height * 0.5 - radius;
+    let [x, y, z] = feet;
+    if ![x, y, z, radius, half_segment]
+        .iter()
+        .all(|v| v.is_finite())
+        || radius <= 0.0
+    {
+        return None;
+    }
+    let pose = LibraryPose::from_translation(vector([x, y + height * 0.5, z]));
+    Some((SharedShape::capsule_y(half_segment, radius), pose))
+}
+
+/// Where a ray meets the capsule of a character standing with its feet at `feet`, `radius`
+/// wide and `height` tall, within `max_m` metres; `None` for a miss or bad input. The
+/// character's layers are `groups`' concern: the simulation asks only for a character its
+/// layers let a query meet.
+pub fn ray_character(
+    feet: [f64; 3],
+    radius: f64,
+    height: f64,
+    origin: [f64; 3],
+    direction: [f64; 3],
+    max_m: f64,
+) -> Option<Strike> {
+    let (shape, pose) = capsule_at(feet, radius, height)?;
+    let (ray, unit) = ray_of(origin, direction, max_m)?;
+    let hit = shape.cast_ray_and_get_normal(&pose, &ray, max_m, true)?;
+    let inside = hit.time_of_impact <= 0.0;
+    Some(Strike {
+        at: hit.time_of_impact,
+        point: [
+            origin[0] + unit[0] * hit.time_of_impact,
+            origin[1] + unit[1] * hit.time_of_impact,
+            origin[2] + unit[2] * hit.time_of_impact,
+        ],
+        normal: if inside {
+            [-unit[0], -unit[1], -unit[2]]
+        } else {
+            unit_length([hit.normal.x, hit.normal.y, hit.normal.z])
+        },
+        inside,
+    })
+}
+
+/// [`Physics::sweep_against`] for the capsule of a character standing at `feet`.
+pub fn sweep_character(
+    feet: [f64; 3],
+    radius: f64,
+    height: f64,
+    probe: &Probe,
+    pose: Pose,
+    to: [f64; 3],
+) -> Result<Option<Strike>, SimError> {
+    let (capsule, at) = capsule_at(feet, radius, height)
+        .ok_or_else(|| SimError::BadInput("the character has no finite place".to_string()))?;
+    let (from, travel) = sweep_of(probe, pose, to)?;
+    sweep_shape(probe, &from, travel, &*capsule, &at)
+}
+
+/// [`Physics::overlaps`] for the capsule of a character standing at `feet`.
+pub fn overlaps_character(
+    feet: [f64; 3],
+    radius: f64,
+    height: f64,
+    probe: &Probe,
+    pose: Pose,
+) -> Result<bool, SimError> {
+    probe.check()?;
+    let pose = check_probe_pose(pose)?;
+    let (capsule, at) = capsule_at(feet, radius, height)
+        .ok_or_else(|| SimError::BadInput("the character has no finite place".to_string()))?;
+    overlapping(&library_pose(pose), &*probe.shape(), &at, &*capsule)
+}
+
+/// Whether two shapes overlap: further into each other than merely touching. Asked of the
+/// library's contact test, which knows every pair a query meets here (the terrain's
+/// triangles included); its plain intersection test does not know the terrain.
+fn overlapping(
+    first: &LibraryPose,
+    shape: &dyn LibraryShape,
+    second: &LibraryPose,
+    other: &dyn LibraryShape,
+) -> Result<bool, SimError> {
+    // No prediction: what is at a distance is not overlapping.
+    contact(first, shape, second, other, 0.0)
+        .map(|contact| contact.is_some_and(|contact| contact.dist < 0.0))
+        .map_err(|_| unsupported_cast())
+}
+
+/// The first strike of a sweep of `probe` from `from` (travelling `travel`) against one shape
+/// at `at`: a probe that starts inside is met at once.
+fn sweep_shape(
+    probe: &Probe,
+    from: &LibraryPose,
+    travel: Vector,
+    shape: &dyn LibraryShape,
+    at: &LibraryPose,
+) -> Result<Option<Strike>, SimError> {
+    probe.check()?;
+    let way = unit_length([travel.x, travel.y, travel.z]);
+    // Started inside the collider: met where it stands, at once, and the way back out is
+    // the normal (the library's cast is not to be relied on for shapes that overlap).
+    if overlapping(from, &*probe.shape(), at, shape)? {
+        let centre = from.translation;
+        return Ok(Some(Strike {
+            at: 0.0,
+            point: [centre.x, centre.y, centre.z],
+            normal: [-way[0], -way[1], -way[2]],
+            inside: true,
+        }));
+    }
+    let options = ShapeCastOptions {
+        // The whole way, as one unit of time.
+        max_time_of_impact: 1.0,
+        // As soon as they touch.
+        stop_at_penetration: true,
+        ..ShapeCastOptions::default()
+    };
+    let hit = cast_shapes(
+        from,
+        travel,
+        &*probe.shape(),
+        at,
+        Vector::ZERO,
+        shape,
+        options,
+    )
+    .map_err(|_| unsupported_cast())?;
+    let Some(hit) = hit else {
+        return Ok(None);
+    };
+    if !hit.time_of_impact.is_finite() || !(0.0..=1.0).contains(&hit.time_of_impact) {
+        return Ok(None);
+    }
+    // Where, on the surface of the collider it met, and the normal pointing out of it,
+    // towards the probe: both in that collider's own frame.
+    let point = at * hit.witness2;
+    let normal = at.rotation * hit.normal2;
+    let point = [point.x, point.y, point.z];
+    let normal = [normal.x, normal.y, normal.z];
+    if !point.iter().chain(&normal).all(|v| v.is_finite()) {
+        return Ok(None);
+    }
+    Ok(Some(Strike {
+        at: hit.time_of_impact,
+        point,
+        normal: unit_length(normal),
+        inside: false,
+    }))
+}
+
+/// The terrain's collider as [`Physics::set_terrain`] builds it: its shape, and the centre
+/// of where it stands.
+fn terrain_of(field: &HeightField) -> Result<(SharedShape, Vector), SimError> {
+    let (rows, cols) = (field.rows(), field.cols());
+    if rows < 2 || cols < 2 {
+        return Err(SimError::BadInput(format!(
+            "the terrain has {cols} samples along x and {rows} along z; a ground needs at \
+             least two on each side"
+        )));
+    }
+    let most = gamecraft_world::limits::TERRAIN_MAX_SAMPLES_PER_SIDE;
+    if rows > most || cols > most {
+        return Err(SimError::BadInput(format!(
+            "the terrain has {cols} samples along x and {rows} along z, and the most is \
+             {most} on a side; a ground cannot be built from it"
+        )));
+    }
+    let cell = field.cell_m();
+    let heights = field.heights();
+    // The library keeps its samples column by column (a row along z, a column along x).
+    let mut data = Vec::with_capacity(rows.saturating_mul(cols));
+    for col in 0..cols {
+        for row in 0..rows {
+            let sample = heights.get(row.saturating_mul(cols).saturating_add(col));
+            let Some(sample) = sample else {
+                return Err(SimError::BadInput(format!(
+                    "the terrain's height field has no sample ({col}, {row}); a ground \
+                     cannot be built from it"
+                )));
+            };
+            if !sample.is_finite() {
+                return Err(SimError::BadInput(format!(
+                    "sample ({col}, {row}) of the terrain's height field is not a finite \
+                     number ({sample}); a ground cannot be built from it"
+                )));
+            }
+            data.push(f64::from(*sample));
+        }
+    }
+    let scale = Vector::new((cols - 1) as f64 * cell, 1.0, (rows - 1) as f64 * cell);
+    let mut shape = LibraryHeightField::with_flags(
+        Array2::new(rows, cols, data),
+        scale,
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    );
+    for row in 0..rows - 1 {
+        for col in 0..cols - 1 {
+            shape.set_cell_status(row, col, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+        }
+    }
+    let [x0, z0] = field.min();
+    let centre = Vector::new(x0 + scale.x * 0.5, 0.0, z0 + scale.z * 0.5);
+    Ok((SharedShape::new(shape), centre))
+}
+
+/// The collision layers of a collider: as the library holds them, with a heavy body's upper
+/// copy back on the layers themselves.
+fn groups_of(collider: &Collider) -> Groups {
+    let groups = collider.collision_groups();
+    let on = groups.memberships.bits();
+    Groups {
+        on: if on & LOW != 0 { on & LOW } else { on >> 16 },
+        with: groups.filter.bits() & LOW,
+    }
+}
+
+/// The library's pose of `pose`.
+fn library_pose(pose: Pose) -> LibraryPose {
+    LibraryPose::from_parts(vector(pose.position), rotation(pose.rotation))
+}
+
+/// A unit vector in the direction of `v`, which is finite and not 0.
+fn unit_length(v: [f64; 3]) -> [f64; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if length.is_finite() && length > 0.0 {
+        [v[0] / length, v[1] / length, v[2] / length]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+/// The pose of a query's shape: every number finite, the position within the world, the
+/// rotation a unit quaternion. The sentence names no entity.
+fn check_probe_pose(pose: Pose) -> Result<Pose, SimError> {
+    for (component, value) in COMPONENTS.into_iter().zip(pose.rotation) {
+        if !value.is_finite() {
+            return Err(SimError::BadInput(format!(
+                "the rotation of the shape is not a unit quaternion ({component} is {value}); give \
+                 (x, y, z, w) of length 1, such as (0, 0, 0, 1) for no rotation"
+            )));
+        }
+    }
+    for (axis, value) in ["x", "y", "z"].into_iter().zip(pose.position) {
+        if !value.is_finite() || value.abs() > MAX_COORDINATE_M {
+            return Err(SimError::BadInput(format!(
+                "the position of the shape is {value} m on {axis}, and a point of a world is a \
+                 finite number up to {MAX_COORDINATE_M} m from the origin; give a point within the \
+                 world"
+            )));
+        }
+    }
+    let norm_squared: f64 = pose.rotation.into_iter().map(|v| v * v).sum();
+    if !norm_squared.is_finite() || (norm_squared - 1.0).abs() > MAX_ROTATION_NORM_ERROR {
+        return Err(SimError::BadInput(format!(
+            "the rotation of the shape is not a unit quaternion (the squared length of its (x, y, \
+             z, w) is {norm_squared}); give (x, y, z, w) of length 1, such as (0, 0, 0, 1) for no \
+             rotation"
+        )));
+    }
+    Ok(pose)
+}
+
+/// The library's ray of a query: `origin` along `direction` (of any length), and the unit
+/// direction; `None` for bad input (a number that is not finite, a direction of 0, a reach
+/// that is not above 0).
+fn ray_of(origin: [f64; 3], direction: [f64; 3], max_m: f64) -> Option<(Ray, [f64; 3])> {
+    if !origin.iter().chain(&direction).all(|v| v.is_finite()) || !max_m.is_finite() || max_m <= 0.0
+    {
+        return None;
+    }
+    let length =
+        (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
+            .sqrt();
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let unit = [
+        direction[0] / length,
+        direction[1] / length,
+        direction[2] / length,
+    ];
+    Some((
+        Ray::new(vector(origin), Vector::new(unit[0], unit[1], unit[2])),
+        unit,
+    ))
+}
+
+/// The sweep of a query: the pose the probe starts at and the whole way it travels, checked.
+fn sweep_of(probe: &Probe, pose: Pose, to: [f64; 3]) -> Result<(LibraryPose, Vector), SimError> {
+    probe.check()?;
+    let pose = check_probe_pose(pose)?;
+    for (axis, value) in ["x", "y", "z"].into_iter().zip(to) {
+        if !value.is_finite() || value.abs() > MAX_COORDINATE_M {
+            return Err(SimError::BadInput(format!(
+                "the end of the sweep is {value} m on {axis}, and a point of a world is a finite \
+                 number up to {MAX_COORDINATE_M} m from the origin; give a point within the world"
+            )));
+        }
+    }
+    let travel = [
+        to[0] - pose.position[0],
+        to[1] - pose.position[1],
+        to[2] - pose.position[2],
+    ];
+    let length = (travel[0] * travel[0] + travel[1] * travel[1] + travel[2] * travel[2]).sqrt();
+    // A way shorter than this is no way: the shape would stand still.
+    if !length.is_finite() || length <= MAX_COORDINATE_M * f64::EPSILON {
+        return Err(SimError::BadInput(
+            "`from` and `to` are the same point, so the shape would not move; give two different \
+             points"
+                .to_string(),
+        ));
+    }
+    Ok((library_pose(pose), vector(travel)))
+}
+
+/// The sentence for a pair of shapes the library has no test for.
+fn unsupported_cast() -> SimError {
+    SimError::BadInput(
+        "the library has no test for this shape against that collider; give a box, a sphere \
+         or a capsule"
+            .to_string(),
+    )
 }
 
 /// The pose of a body, in the engine's terms.
@@ -1226,6 +2638,112 @@ fn at_box(n: usize, e: SimError) -> SimError {
         SimError::BadInput(why) => SimError::BadInput(format!("collider box {n}: {why}")),
         other => other,
     }
+}
+
+/// A joint as the simulation hands it over, checked: its anchors finite and within the
+/// world, its axes unit vectors, its limits finite with the second above the first, its
+/// motor's speed finite and its torque above 0. The document checked the same; the fence
+/// trusts nothing it is handed.
+fn check_joint(id: EntityId, spec: &JointSpec) -> Result<(), SimError> {
+    within(
+        id,
+        "joint anchor",
+        "m",
+        spec.anchor,
+        MAX_COORDINATE_M,
+        "give a smaller offset",
+    )?;
+    if let Some(at) = spec.other_anchor {
+        within(
+            id,
+            "joint other anchor",
+            "m",
+            at,
+            MAX_COORDINATE_M,
+            "give a smaller offset",
+        )?;
+    }
+    let axis = |field: &str, axis: [f64; 3]| -> Result<(), SimError> {
+        finite(id, field, "a unit vector", axis)?;
+        let length = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if (length - 1.0).abs() > JOINT_AXIS_UNIT_ERROR {
+            return Err(SimError::BadInput(format!(
+                "the {field} of entity {id} is not a unit vector (its length is {length}); give \
+                 [x, y, z] of length 1"
+            )));
+        }
+        Ok(())
+    };
+    let pair = |field: &str, pair: [f64; 2]| -> Result<(), SimError> {
+        finite(id, field, "two numbers, the least then the most", pair)?;
+        let [least, most] = pair;
+        if least >= most {
+            return Err(SimError::BadInput(format!(
+                "the {field} of entity {id}'s joint are [{least}, {most}], and the second must \
+                 be above the first"
+            )));
+        }
+        Ok(())
+    };
+    match spec.link {
+        Link::Fixed => {}
+        Link::Revolute {
+            axis: of_axis,
+            limits,
+            motor,
+        } => {
+            axis("joint axis", of_axis)?;
+            if let Some(limits) = limits {
+                pair("limits", limits)?;
+            }
+            if let Some(drive) = motor {
+                finite(
+                    id,
+                    "motor target speed",
+                    "radians per second",
+                    [drive.target_radps, 0.0, 0.0],
+                )?;
+                finite(
+                    id,
+                    "motor max torque",
+                    "newton-metres above 0",
+                    [drive.max_torque_nm, 0.0, 0.0],
+                )?;
+                if drive.max_torque_nm <= 0.0 {
+                    return Err(SimError::BadInput(format!(
+                        "the motor max torque of entity {id}'s joint is {}; give a number \
+                         above 0, in newton-metres",
+                        drive.max_torque_nm
+                    )));
+                }
+            }
+        }
+        Link::Prismatic {
+            axis: of_axis,
+            limits,
+        } => {
+            axis("joint axis", of_axis)?;
+            if let Some(limits) = limits {
+                pair("limits", limits)?;
+            }
+        }
+        Link::Spherical {
+            axis: of_axis,
+            cone,
+        } => {
+            axis("joint axis", of_axis)?;
+            if let Some(cone) = cone {
+                finite(
+                    id,
+                    "joint cone",
+                    "radians, at least 0 and under a half turn",
+                    [cone, 0.0, 0.0],
+                )?;
+            }
+        }
+        Link::Distance { limits } => pair("limits", limits)?,
+    }
+    Ok(())
 }
 
 /// The pose of `pose` when a body may start there: every number finite, the position within
@@ -1293,6 +2811,27 @@ fn check_length(id: EntityId, field: &str, value: f64, give: &str) -> Result<f64
     if value > MAX_COORDINATE_M {
         return Err(SimError::BadInput(format!(
             "the {field} of entity {id} is {value} m, and nothing in a world is larger than {MAX_COORDINATE_M} m; give a smaller one"
+        )));
+    }
+    Ok(value)
+}
+
+/// One size of a query's shape: a finite number of metres, greater than 0 and no larger than
+/// the world. The sentence names no entity.
+fn check_probe_length(field: &str, value: f64) -> Result<f64, SimError> {
+    if !value.is_finite() {
+        return Err(SimError::BadInput(format!(
+            "the {field} of the shape is not a finite number ({value}); give metres"
+        )));
+    }
+    if value <= 0.0 {
+        return Err(SimError::BadInput(format!(
+            "the {field} of the shape is {value} m, and it must be greater than 0"
+        )));
+    }
+    if value > MAX_COORDINATE_M {
+        return Err(SimError::BadInput(format!(
+            "the {field} of the shape is {value} m, and nothing in a world is larger than {MAX_COORDINATE_M} m; give a smaller one"
         )));
     }
     Ok(value)
@@ -1509,7 +3048,7 @@ fn dynamic_body(pose: Pose, velocity: Velocity) -> RigidBody {
 mod tests {
     use super::*;
     use crate::{DT, GRAVITY_MPS2, SimError};
-    use gamecraft_math::StateHasher;
+    use gamecraft_math::{StateHasher, deg_to_rad};
 
     /// The floor of the tests, and the box that falls onto it.
     const FLOOR: EntityId = EntityId(1);
@@ -2830,5 +4369,532 @@ mod tests {
             original.is_sleeping(EntityId(20))
         );
         let _ = format!("{copy:?}");
+    }
+
+    // ---- Joints -------------------------------------------------------------
+
+    /// A door in the joint tests: 1 m wide, 2 m high, 4 cm thick, 20 kg, its base (the body's
+    /// pose) at its centre. Hinged to the world about Y at its left edge, `x = -0.5`, which
+    /// stands at `[0, 0, 0]` in the world; `spin_radps` about the hinge is its start: the door
+    /// swings about the edge, so its centre moves with it (a body spun about its own centre
+    /// while it is pinned at its edge loses most of its spin in the first step, as a real pin
+    /// takes it).
+    const DOOR: EntityId = EntityId(7);
+    /// A door frame in the joint tests: a fixed body the door can be hinged to.
+    const FRAME: EntityId = EntityId(8);
+
+    fn door(
+        physics: &mut Physics,
+        other: Option<EntityId>,
+        limits_deg: Option<[f64; 2]>,
+        spin_radps: f64,
+    ) {
+        physics
+            .add_dynamic_cuboid(
+                DOOR,
+                upright([0.5, 1.0, 0.0]),
+                [0.5, 1.0, 0.02],
+                20.0,
+                Velocity {
+                    linear: [0.0, 0.0, -0.5 * spin_radps],
+                    angular: [0.0, spin_radps, 0.0],
+                },
+                material(),
+            )
+            .expect("the door");
+        physics
+            .set_joint(
+                DOOR,
+                other,
+                JointSpec {
+                    link: Link::Revolute {
+                        axis: [0.0, 1.0, 0.0],
+                        limits: limits_deg
+                            .map(|[least, most]| [deg_to_rad(least), deg_to_rad(most)]),
+                        motor: None,
+                    },
+                    anchor: [-0.5, -1.0, 0.0],
+                    other_anchor: Some([0.0, 0.0, 0.0]),
+                },
+                None,
+            )
+            .expect("the hinge");
+    }
+
+    fn ticks(physics: &mut Physics, n: usize) {
+        for _ in 0..n {
+            physics.step();
+        }
+    }
+
+    #[test]
+    fn a_door_on_a_hinge_turns_to_its_limit_and_stops_there() {
+        let mut physics = Physics::new();
+        door(&mut physics, None, Some([0.0, 90.0]), 3.0);
+        assert_eq!(physics.joint_ids().collect::<Vec<_>>(), vec![DOOR]);
+        let start = physics.joint(DOOR).expect("the hinge");
+        assert!(start.angle_deg.abs() < 1e-6, "{}", start.angle_deg);
+        let mut widest: f64 = 0.0;
+        for _ in 0..100 {
+            physics.step();
+            let now = physics.joint(DOOR).expect("the hinge");
+            widest = widest.max(now.angle_deg);
+        }
+        let now = physics.joint(DOOR).expect("the hinge");
+        // 3 rad/s is 172 deg/s: the door reaches 90 degrees in 0.52 s and stops there.
+        assert!(now.angle_deg > 85.0 && now.angle_deg <= 90.5, "{now:?}");
+        assert!(widest <= 90.5, "never past its limit: {widest}");
+        assert!(now.offset_m.abs() < 1e-3 && now.length_m < 1e-3, "{now:?}");
+        // The hinge carries the door's weight: 20 kg at 9.81 m/s2.
+        assert!((now.force_n - 20.0 * GRAVITY_MPS2).abs() < 2.0, "{now:?}");
+        assert!(now.torque_nm < 1.0, "{now:?}");
+    }
+
+    #[test]
+    fn a_motor_turns_a_hinge_toward_its_speed() {
+        let mut physics = Physics::new();
+        physics
+            .add_dynamic_cuboid(
+                DOOR,
+                upright([0.5, 1.0, 0.0]),
+                [0.5, 1.0, 0.02],
+                20.0,
+                Velocity::ZERO,
+                material(),
+            )
+            .expect("the door");
+        physics
+            .set_joint(
+                DOOR,
+                None,
+                JointSpec {
+                    link: Link::Revolute {
+                        axis: [0.0, 1.0, 0.0],
+                        limits: None,
+                        motor: Some(Drive {
+                            target_radps: deg_to_rad(90.0),
+                            max_torque_nm: 50.0,
+                        }),
+                    },
+                    anchor: [-0.5, -1.0, 0.0],
+                    other_anchor: Some([0.0, 0.0, 0.0]),
+                },
+                None,
+            )
+            .expect("the hinge");
+        let seconds = 75.0 * DT;
+        ticks(&mut physics, 75);
+        let velocity = physics.velocity(DOOR).expect("the door");
+        // The closed form. The motor pulls with 50 N·m per rad/s of error, at most 50 N·m;
+        // the door's inertia about the hinge is its own about Y (m/12 times width squared
+        // plus thickness squared) plus m times the half width squared: 6.67 kg·m2. So it
+        // accelerates at 7.5 rad/s2 while the error is more than 1 rad/s (0.076 s), then
+        // closes on the target with a time constant of 6.67 / 50 = 0.133 s.
+        let target = deg_to_rad(90.0);
+        let torque = 50.0;
+        let (mass, width, thickness, half_width) = (20.0, 1.0, 0.04, 0.5);
+        let inertia =
+            mass / 12.0 * (width * width + thickness * thickness) + mass * half_width * half_width;
+        let acceleration = torque / inertia;
+        let t1 = (target - 1.0) / acceleration;
+        let theta1 = 0.5 * acceleration * t1 * t1;
+        let tau = inertia / torque;
+        let t2 = seconds - t1;
+        let closed_form = theta1 + target * t2 - 1.0 * tau * (1.0 - (-t2 / tau).pexp());
+        let now = physics.joint(DOOR).expect("the hinge");
+        assert!(
+            (rad_to_deg(closed_form) - now.angle_deg).abs() < 1.0,
+            "after {seconds} s the door turned {} degrees, the closed form says {}",
+            now.angle_deg,
+            rad_to_deg(closed_form)
+        );
+        assert!((target - velocity.angular[1]).abs() < 0.01, "{velocity:?}");
+        // Nothing resists the motor at a steady speed.
+        assert!(now.torque_nm < 5.0, "{now:?}");
+    }
+
+    #[test]
+    fn a_pendulum_on_a_rope_stays_on_its_circle_and_swings_to_the_other_side() {
+        let length = 2.0;
+        let pivot = [0.0, 2.0, 0.0];
+        // 30 degrees from the vertical: x = L sin(30), y = pivot - L cos(30).
+        let at = [1.0, 2.0 - 3.0f64.sqrt(), 0.0];
+        let mut physics = Physics::new();
+        physics
+            .add_dynamic_ball(DOOR, upright(at), 0.1, 1.0, Velocity::ZERO, material())
+            .expect("the ball");
+        physics
+            .set_joint(
+                DOOR,
+                None,
+                JointSpec {
+                    link: Link::Distance {
+                        limits: [0.0, length],
+                    },
+                    anchor: [0.0; 3],
+                    other_anchor: Some(pivot),
+                },
+                None,
+            )
+            .expect("the rope");
+        let mut longest: f64 = 0.0;
+        let mut lowest = f64::MAX;
+        for _ in 0..72 {
+            physics.step();
+            let now = physics.joint(DOOR).expect("the rope");
+            longest = longest.max(now.length_m);
+            lowest = lowest.min(now.length_m);
+        }
+        // A half period of a 2 m pendulum is 1.42 s (a little longer at 30 degrees): the
+        // ball is at the other side, as high as it started, and never left the circle.
+        let end = physics.pose(DOOR).expect("the ball").position;
+        assert!(end[0] < -0.8, "{end:?}");
+        assert!(end[1] > at[1] - 0.15, "{end:?} from {at:?}");
+        assert!(longest <= length + 0.03, "never past its length: {longest}");
+        assert!(
+            lowest > length - 0.5,
+            "a rope taut from 30 degrees: {lowest}"
+        );
+        let now = physics.joint(DOOR).expect("the rope");
+        assert!(now.angle_deg.abs() < 1e-6, "{now:?}");
+    }
+
+    #[test]
+    fn a_chain_of_three_boxes_swings_as_one() {
+        const A: EntityId = EntityId(11);
+        const B: EntityId = EntityId(12);
+        const C: EntityId = EntityId(13);
+        fn distance(physics: &Physics, a: EntityId, b: EntityId) -> f64 {
+            let a = physics.pose(a).expect("a box").position;
+            let b = physics.pose(b).expect("a box").position;
+            let between = sub(a, b);
+            between.iter().map(|v| v * v).sum::<f64>().sqrt()
+        }
+        let mut physics = Physics::new();
+        for (id, y) in [(A, -0.2), (B, -0.6), (C, -1.0)] {
+            physics
+                .add_dynamic_cuboid(
+                    id,
+                    upright([0.0, y, 0.0]),
+                    [0.2; 3],
+                    1.0,
+                    Velocity::ZERO,
+                    material(),
+                )
+                .expect("a box");
+        }
+        // A hangs from the pivot by a hinge about Z; B and C are fixed to the one above.
+        physics
+            .set_joint(
+                A,
+                None,
+                JointSpec {
+                    link: Link::Revolute {
+                        axis: [0.0, 0.0, 1.0],
+                        limits: None,
+                        motor: None,
+                    },
+                    anchor: [0.0, 0.2, 0.0],
+                    other_anchor: Some([0.0, 0.0, 0.0]),
+                },
+                None,
+            )
+            .expect("the pivot");
+        for (below, above) in [(B, A), (C, B)] {
+            physics
+                .set_joint(
+                    below,
+                    Some(above),
+                    JointSpec {
+                        link: Link::Fixed,
+                        anchor: [0.0, 0.2, 0.0],
+                        other_anchor: Some([0.0, -0.2, 0.0]),
+                    },
+                    None,
+                )
+                .expect("a link");
+        }
+        assert_eq!(physics.joint_ids().collect::<Vec<_>>(), vec![A, B, C]);
+        physics
+            .apply_impulse(
+                C,
+                Impulse {
+                    linear: [0.5, 0.0, 0.0],
+                    torque: [0.0; 3],
+                    at: None,
+                },
+            )
+            .expect("a push on C");
+        let mut swung = 0.0f64;
+        for _ in 0..60 {
+            physics.step();
+            assert!((distance(&physics, A, B) - 0.4).abs() < 0.01, "A to B");
+            assert!((distance(&physics, B, C) - 0.4).abs() < 0.01, "B to C");
+            swung = swung.max(physics.pose(C).expect("a box").position[0].abs());
+        }
+        let a = physics.pose(A).expect("a box").position;
+        assert!(
+            (a[1] + 0.2).abs() < 0.02 && a[0].abs() < 0.02,
+            "A's top stays at the pivot: {a:?}"
+        );
+        // 0.5 N·s a metre below the pivot is 0.34 rad/s: a swing of a few degrees, back
+        // and forth in under 2 s.
+        assert!(swung > 0.03 && swung < 0.2, "the chain's swing: {swung}");
+        let _ = physics.joint(A).expect("the pivot");
+        // A body out takes its joints along, its own and those that held others to it.
+        assert!(physics.remove(A));
+        assert_eq!(
+            physics.joint_ids().collect::<Vec<_>>(),
+            vec![C],
+            "C on B stays; B's joint to A went with A"
+        );
+        assert!(!physics.remove_joint(B), "B's joint went with A already");
+        assert!(physics.has_joint(C));
+        assert!(physics.remove_joint(C));
+        assert_eq!(physics.joint_ids().count(), 0);
+        assert_eq!(
+            physics.joint(C),
+            Err(SimError::NoJoint(C)),
+            "nothing to read from a joint that is gone"
+        );
+    }
+
+    #[test]
+    fn a_ball_joint_holds_its_cone() {
+        let mut physics = Physics::new();
+        physics
+            .add_dynamic_cuboid(
+                DOOR,
+                upright([0.0, 3.0, 0.0]),
+                [0.2; 3],
+                1.0,
+                Velocity {
+                    linear: [0.0; 3],
+                    angular: [5.0, 0.0, 0.0],
+                },
+                material(),
+            )
+            .expect("the box");
+        physics
+            .set_joint(
+                DOOR,
+                None,
+                JointSpec {
+                    link: Link::Spherical {
+                        axis: [0.0, 1.0, 0.0],
+                        cone: Some(deg_to_rad(30.0)),
+                    },
+                    anchor: [0.0; 3],
+                    other_anchor: Some([0.0, 3.0, 0.0]),
+                },
+                None,
+            )
+            .expect("the ball joint");
+        let mut widest: f64 = 0.0;
+        for _ in 0..60 {
+            physics.step();
+            let now = physics.joint(DOOR).expect("the ball joint");
+            widest = widest.max(now.swing_deg);
+            assert!(now.length_m < 1e-3, "held at its anchor: {now:?}");
+        }
+        assert!(widest > 25.0 && widest <= 30.5, "the cone: {widest}");
+        let position = physics.pose(DOOR).expect("the box").position;
+        assert!(
+            position[0].abs() < 1e-3 && (position[1] - 3.0).abs() < 1e-3,
+            "{position:?}"
+        );
+    }
+
+    #[test]
+    fn a_slider_stops_at_its_limit_and_carries_the_weight() {
+        let mut physics = Physics::new();
+        physics
+            .add_dynamic_cuboid(
+                DOOR,
+                upright([0.0, 2.0, 0.0]),
+                [0.2; 3],
+                1.0,
+                Velocity {
+                    linear: [5.0, 0.0, 0.0],
+                    angular: [0.0; 3],
+                },
+                material(),
+            )
+            .expect("the box");
+        physics
+            .set_joint(
+                DOOR,
+                None,
+                JointSpec {
+                    link: Link::Prismatic {
+                        axis: [1.0, 0.0, 0.0],
+                        limits: Some([-0.5, 0.5]),
+                    },
+                    anchor: [0.0; 3],
+                    other_anchor: Some([0.0, 2.0, 0.0]),
+                },
+                None,
+            )
+            .expect("the slider");
+        ticks(&mut physics, 30);
+        let now = physics.joint(DOOR).expect("the slider");
+        assert!((now.offset_m - 0.5).abs() < 0.01, "{now:?}");
+        assert!(
+            (now.force_n - GRAVITY_MPS2).abs() < 0.5,
+            "1 kg on the slider: {now:?}"
+        );
+        let position = physics.pose(DOOR).expect("the box").position;
+        assert!(
+            (position[1] - 2.0).abs() < 1e-3 && position[2].abs() < 1e-3,
+            "the slider holds its height: {position:?}"
+        );
+    }
+
+    #[test]
+    fn a_joint_is_refused_with_a_sentence_for_what_the_library_must_not_see() {
+        let mut physics = floor_and_cube(1.0);
+        let hinge = |axis, limits| JointSpec {
+            link: Link::Revolute {
+                axis,
+                limits,
+                motor: None,
+            },
+            anchor: [0.0; 3],
+            other_anchor: None,
+        };
+        let sentence = |r: Result<(), SimError>| match r {
+            Err(SimError::BadInput(why)) => why,
+            Err(other) => panic!("not the sentence: {other}"),
+            Ok(()) => panic!("refused nothing"),
+        };
+        let why = sentence(physics.set_joint(FLOOR, None, hinge([0.0, 1.0, 0.0], None), None));
+        assert!(
+            why.contains("fixed body"),
+            "a fixed body is held to, not jointed: {why}"
+        );
+        assert_eq!(
+            physics.set_joint(BOX, Some(EntityId(99)), hinge([0.0, 1.0, 0.0], None), None),
+            Err(SimError::NoBody(EntityId(99)))
+        );
+        let why = sentence(physics.set_joint(BOX, None, hinge([0.0, 1.0, 2.0], None), None));
+        assert!(
+            why.contains("joint axis") && why.contains("unit vector"),
+            "{why}"
+        );
+        let why =
+            sentence(physics.set_joint(BOX, None, hinge([0.0, 1.0, 0.0], Some([1.0, 0.0])), None));
+        assert!(why.contains("second must be above the first"), "{why}");
+        let why = sentence(physics.set_joint(
+            BOX,
+            None,
+            JointSpec {
+                link: Link::Revolute {
+                    axis: [0.0, 1.0, 0.0],
+                    limits: None,
+                    motor: Some(Drive {
+                        target_radps: 1.0,
+                        max_torque_nm: 0.0,
+                    }),
+                },
+                anchor: [0.0; 3],
+                other_anchor: None,
+            },
+            None,
+        ));
+        assert!(why.contains("above 0"), "{why}");
+        let why = sentence(physics.set_joint(
+            BOX,
+            None,
+            JointSpec {
+                link: Link::Fixed,
+                anchor: [f64::NAN, 0.0, 0.0],
+                other_anchor: None,
+            },
+            None,
+        ));
+        assert!(why.contains("not a finite number"), "{why}");
+        assert!(!physics.has_joint(BOX), "nothing was made");
+        assert_eq!(physics.joint_ids().count(), 0);
+        assert!(!physics.remove_joint(BOX));
+    }
+
+    #[test]
+    fn a_joint_made_again_with_its_frames_measures_from_the_same_pose() {
+        let mut physics = Physics::new();
+        door(&mut physics, None, None, 1.0);
+        ticks(&mut physics, 20);
+        let swung = physics.joint(DOOR).expect("the hinge").angle_deg;
+        assert!(swung > 15.0, "{swung}");
+        let frames = physics.joint_frames(DOOR).expect("the frames");
+        let again = JointSpec {
+            link: Link::Revolute {
+                axis: [0.0, 1.0, 0.0],
+                limits: Some([deg_to_rad(-90.0), deg_to_rad(90.0)]),
+                motor: None,
+            },
+            anchor: [-0.5, -1.0, 0.0],
+            other_anchor: Some([0.0, 0.0, 0.0]),
+        };
+        physics
+            .set_joint(DOOR, None, again, Some(frames))
+            .expect("the hinge again");
+        let kept = physics.joint(DOOR).expect("the hinge").angle_deg;
+        assert!((kept - swung).abs() < 0.5, "{kept} against {swung}");
+        physics
+            .set_joint(DOOR, None, again, None)
+            .expect("the hinge anew");
+        let fresh = physics.joint(DOOR).expect("the hinge").angle_deg;
+        assert!(fresh.abs() < 0.5, "made where it stands: {fresh}");
+        let shown = format!("{physics:?}");
+        assert!(shown.contains("joints: 1"), "{shown}");
+    }
+
+    #[test]
+    fn two_runs_of_a_jointed_scene_give_the_same_hash_and_the_same_readings() {
+        let run = |copy: bool| {
+            let mut physics = Physics::new();
+            door(&mut physics, None, Some([0.0, 90.0]), 3.0);
+            physics
+                .add_dynamic_ball(
+                    FRAME,
+                    upright([1.0, 0.2679, 0.0]),
+                    0.1,
+                    1.0,
+                    Velocity::ZERO,
+                    material(),
+                )
+                .expect("the ball");
+            physics
+                .set_joint(
+                    FRAME,
+                    None,
+                    JointSpec {
+                        link: Link::Distance { limits: [0.0, 2.0] },
+                        anchor: [0.0; 3],
+                        other_anchor: Some([0.0, 2.0, 0.0]),
+                    },
+                    None,
+                )
+                .expect("the rope");
+            let mut copy = copy.then(|| physics.clone());
+            let mut readings = Vec::new();
+            let mut hashes = Vec::new();
+            for _ in 0..100 {
+                physics.step();
+                if let Some(copy) = copy.as_mut() {
+                    copy.step();
+                    assert_eq!(hash(copy), hash(&physics), "the copy steps as its original");
+                }
+                readings.push((
+                    physics.joint(DOOR).expect("the hinge"),
+                    physics.joint(FRAME).expect("the rope"),
+                ));
+                let mut hasher = StateHasher::new();
+                physics.write_state(&mut hasher);
+                hashes.push(hasher.finish());
+            }
+            (readings, hashes)
+        };
+        assert_eq!(run(false), run(true));
     }
 }

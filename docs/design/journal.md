@@ -12,7 +12,8 @@ changes the running world or the simulation:
 
 - every world command (scope `world`: `entity.*`, `environment.set`, `prefab.spawn`,
   `var.set`, `objective.set`, ...),
-- `sim.input`, `sim.fire`, `sim.release`, `sim.listen`, `message.show`, `timer.start`, `timer.stop` and `sim.step`.
+- `sim.input`, `sim.fire`, `sim.release`, `sim.listen`, `message.show`, `timer.start`, `timer.stop`,
+  `sound.emit` and `sim.step`.
 
 Each entry is `{tick, command, params, end_tick?, hash}`: the tick at which it took effect (for
 `sim.step` the tick it started from), the command and its parameters exactly as sent, for a step

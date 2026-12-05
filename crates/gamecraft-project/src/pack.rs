@@ -8,9 +8,27 @@ use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
 use crate::{AMMO_FILE, AmmoCatalog, ProjectError};
+use gamecraft_world::format::Format;
 use gamecraft_world::{Component, Prefab, TerrainEdit, validate_ammo_refs};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The key that holds the format version of a prefab file.
+pub const PREFAB_KEY: &str = "gamecraft_prefab";
+/// The version of the prefab file format this engine reads and writes (`gamecraft_prefab`).
+pub const PREFAB_VERSION: u32 = 1;
+
+/// The prefab file format: its version key, the version this engine writes
+/// ([`PREFAB_VERSION`]) and the steps from older versions. Every file ever written is version
+/// 1, so there are no steps; a file without the key is version 1 too (`docs/design/formats.md`).
+/// The version is the file's, not the prefab's: a prefab is the same, without a key of its
+/// own, in the world document, which has its version.
+pub const PREFAB_FILE_FORMAT: Format = Format {
+    kind: "a prefab file",
+    key: PREFAB_KEY,
+    current: PREFAB_VERSION,
+    steps: &[],
+};
 
 /// Most layer files in one world of one pack.
 pub const MAX_LAYERS: usize = 1024;
@@ -68,6 +86,15 @@ pub(crate) struct Pack {
     pub hud: Vec<std::sync::Arc<Profile>>,
     /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
     pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
+    /// The pack's language files (`lang/<bcp47>.json`, `docs/design/locale.md`), parsed: a
+    /// language tag to its texts. Empty when the pack has none.
+    pub locale: BTreeMap<String, crate::locale::Table>,
+    /// The state machines the pack gives (`graphs/<id>.json`), by id, with the removals
+    /// ([`crate::graphs`]).
+    pub graphs: BTreeMap<String, crate::graphs::GraphEntry>,
+    /// The menus the pack gives (`menus/<id>.json`, `docs/design/ui.md`), parsed, in the
+    /// order of their ids; a later pack's menu of the same id replaces an earlier one's.
+    pub menus: Vec<std::sync::Arc<crate::menu::Menu>>,
 }
 
 impl Pack {
@@ -122,6 +149,9 @@ pub(crate) fn parse_pack(
         },
         hud: Vec::new(),
         inventory_ui: None,
+        locale: crate::locale::pack_tables(&source.files, &source.location)?,
+        graphs: BTreeMap::new(),
+        menus: Vec::new(),
     };
     if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
         let file = pack.file(crate::inventory_ui::LAYOUT_FILE);
@@ -158,6 +188,40 @@ pub(crate) fn parse_pack(
         }
         match classify(path, &source.location)? {
             FileKind::Manifest | FileKind::Other => {}
+            FileKind::Menu(id) => {
+                let menu = crate::menu::Menu::parse(text, &file)?;
+                if menu.id != id {
+                    return Err(ProjectError::in_file(
+                        &file,
+                        format!(
+                            "the menu's id is `{}`, but its file is named after the menu `{id}`; \
+                             a menu's file is `menus/<its id>.json`",
+                            menu.id
+                        ),
+                    ));
+                }
+                if pack.menus.len() >= crate::menu::MAX_MENUS {
+                    return Err(ProjectError::in_file(
+                        &file,
+                        format!("a pack gives at most {} menus", crate::menu::MAX_MENUS),
+                    ));
+                }
+                pack.menus.push(std::sync::Arc::new(menu));
+            }
+            FileKind::Graph(id) => {
+                if pack.graphs.len() >= crate::graphs::MAX_GRAPHS && !pack.graphs.contains_key(&id)
+                {
+                    return Err(ProjectError::in_file(
+                        &file,
+                        format!(
+                            "a pack gives at most {} state machines",
+                            crate::graphs::MAX_GRAPHS
+                        ),
+                    ));
+                }
+                let entry = crate::graphs::graph_entry(text, &file, &id)?;
+                pack.graphs.insert(id, entry);
+            }
             FileKind::Prefab(id) => {
                 let entry = prefab_entry(text, &file, &id)?;
                 if pack.prefabs.len() >= gamecraft_world::limits::MAX_PREFABS {
@@ -245,17 +309,28 @@ pub(crate) fn parse_pack(
     Ok(pack)
 }
 
-/// A prefab file whose name says `id`.
+/// A prefab file whose name says `id`: its format version first ([`PREFAB_FILE_FORMAT`]: a
+/// file without the key is version 1, a newer one is refused whole), then a marker that removes
+/// the prefab, or the prefab itself as the world document holds it, without the key.
 fn prefab_entry(text: &str, file: &str, id: &str) -> Result<PrefabEntry, ProjectError> {
-    let value: Value = serde_json::from_str(text)
+    let mut value: Value = serde_json::from_str(text)
         .map_err(|e| ProjectError::in_file(file, format!("not valid JSON: {e}")))?;
+    if let Value::Object(map) = &mut value {
+        PREFAB_FILE_FORMAT
+            .read(map)
+            .map_err(|e| ProjectError::in_file(file, e))?;
+        map.remove(PREFAB_KEY);
+    }
     if let Some(removed) = value.get("removed") {
         let only_id = value.as_object().is_some_and(|m| m.len() == 2)
             && value.get("id").and_then(Value::as_str) == Some(id);
         if removed != &Value::Bool(true) || !only_id {
             return Err(ProjectError::in_file(
                 file,
-                format!("a removal is exactly {{\"id\": \"{id}\", \"removed\": true}}"),
+                format!(
+                    "a removal is exactly {{\"id\": \"{id}\", \"removed\": true}}, besides \
+                     the format key `{PREFAB_KEY}`"
+                ),
             ));
         }
         return Ok(PrefabEntry::Removed);

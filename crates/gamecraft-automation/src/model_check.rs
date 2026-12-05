@@ -271,13 +271,16 @@ impl Host {
             hands: Default::default(),
             lamps: Default::default(),
             lamp_look: None,
+            reveals: Vec::new(),
             parts: Default::default(),
             tracers: Vec::new(),
             marks: Vec::new(),
             tick: 0,
             hud: None,
+            debug_shapes: Default::default(),
             ui: None,
-            pause: None,
+            menu: None,
+            look: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.
         let revision = u64::MAX ^ gamecraft_project::content_hash(bytes);

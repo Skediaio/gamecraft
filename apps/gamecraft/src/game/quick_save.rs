@@ -174,14 +174,15 @@ pub(super) fn with_notice(
     frame: Option<gamecraft_render::hud::HudFrame>,
     notice: &str,
 ) -> gamecraft_render::hud::HudFrame {
-    use gamecraft_project::hud::{Anchor, Kind, Profile, Shown, Widget};
+    use gamecraft_project::hud::{Anchor, Kind, Profile, Shown, Widget, Words};
     use gamecraft_render::hud::HudFrame;
     use std::sync::Arc;
 
     let mut frame = frame.unwrap_or_else(|| HudFrame {
         profile: Arc::new(Profile {
             id: "quick-save".into(),
-            name: "Quick save".into(),
+            // The window's own words, as the notice's.
+            name: Words::Literal("Quick save".into()),
             inventory_rounds: false,
             widgets: Vec::new(),
         }),
@@ -194,6 +195,8 @@ pub(super) fn with_notice(
             format: None,
             bands: Vec::new(),
             color: [1.0; 4],
+            // The window's own words, not a pack's: white under every palette.
+            role: None,
             backing: Some([0.0, 0.0, 0.0, 0.7]),
         },
         anchor: Anchor::Top,
@@ -209,6 +212,7 @@ pub(super) fn with_notice(
         bind: None,
         value: Value::Null,
         text: Some(notice.into()),
+        text_key: None,
         image: None,
         strength: None,
         key: None,

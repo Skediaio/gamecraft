@@ -17,8 +17,16 @@
 //! for: when the route changes, the walk is dropped ([`Sim::replace_world`]) until the engine
 //! plans again. While the character fights, searches or returns, the walk waits where it was
 //! and resumes when it patrols again: those states walk their own ways ([`crate::steer`]).
+//!
+//! A corner may be the start of an **off-mesh link** ([`Stretch::kinds`],
+//! `docs/design/navigation.md`, *Off-mesh links*): a jump down, a ladder or a vault, whose
+//! landing is the corner after it. The behaviour writes the matching input there and the
+//! simulation carries the character across ([`crate::climb`] for a ladder); the walk keeps
+//! the link it is crossing ([`Crossing`]), and when the character is not past its landing
+//! within [`LINK_TRY_TICKS`] the stretch is blocked with the reason ([`Walk::block_at`]), so
+//! the engine plans again when the world changes.
 
-use gamecraft_world::{BehaviourMode, EntityId};
+use gamecraft_world::{BehaviourMode, EntityId, LinkKind};
 
 use crate::{Sim, SimError};
 
@@ -26,6 +34,38 @@ use crate::{Sim, SimError};
 pub const MAX_WALK_CORNERS: usize = 4096;
 /// Most characters of the reason a blocked stretch carries.
 pub const MAX_WALK_REASON_CHARS: usize = 500;
+/// How close to the start of a link, metres, a character must be to cross it.
+pub const LINK_REACH_M: f64 = 0.5;
+/// How close to the height of a link's landing, metres, a character at its place on the
+/// ground plane must be to have crossed it: on the ground there, not still above it.
+pub const LINK_ARRIVE_M: f64 = 0.05;
+/// How many ticks a character may take to get past the landing of a link it reached before the
+/// stretch is blocked, for a jump down or a vault: three seconds.
+pub const LINK_TRY_TICKS: u64 = 3 * crate::TICK_HZ as u64;
+/// How many ticks more than the climb of a ladder takes (at
+/// [`crate::climb::CLIMB_SPEED_MPS`], with its wait at the top) a character may take to get
+/// past its landing before the stretch is blocked.
+pub const CLIMB_TRY_EXTRA_TICKS: u64 = 2 * crate::TICK_HZ as u64;
+
+/// How many ticks a character may take to get past the landing of a link of `kind` that is
+/// `length_m` long before its stretch is blocked ([`crossing_failed`]).
+pub fn try_ticks(kind: LinkKind, length_m: f64) -> u64 {
+    let seconds = match kind {
+        LinkKind::Ladder => {
+            length_m / crate::climb::CLIMB_SPEED_MPS
+                + f64::from(crate::climb::CLIMB_TOP_TICKS) / crate::TICK_HZ as f64
+                + CLIMB_TRY_EXTRA_TICKS as f64 / crate::TICK_HZ as f64
+        }
+        LinkKind::Drop | LinkKind::Vault => LINK_TRY_TICKS as f64 / crate::TICK_HZ as f64,
+    };
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return LINK_TRY_TICKS;
+    }
+    ((seconds * crate::TICK_HZ as f64).ceil() as u64).clamp(LINK_TRY_TICKS, MAX_TRY_TICKS)
+}
+
+/// Most ticks a link may take, however long: the longest link at a ladder's speed.
+pub const MAX_TRY_TICKS: u64 = 64 * 60 * crate::TICK_HZ as u64;
 
 /// One stretch of a [`Walk`]: the corners to one point of the route.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,9 +74,129 @@ pub struct Stretch {
     pub to: usize,
     /// The corners `[x, z]` to walk past in order, the last one at (or near) the route point.
     pub corners: Vec<[f64; 2]>,
+    /// For each corner, the off-mesh link that starts there, or `None` for a corner that is
+    /// walked on from; the corner after a link's start is where it lands. No longer than
+    /// `corners` (a corner without an entry is walked on from); empty for no links.
+    pub kinds: Vec<Option<LinkStart>>,
     /// Why there is no way, when the engine found none: the stretch has no corners then, and
     /// the character holds when it gets there.
     pub blocked: Option<String>,
+}
+
+/// Where a link on a route starts and where it lands: what the behaviour needs to cross it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkStart {
+    /// What crosses it.
+    pub kind: LinkKind,
+    /// Where it lands, with the height of the ground there.
+    pub landing: [f64; 3],
+}
+
+impl Stretch {
+    /// A stretch of `corners` that lead to route point `to`, walking all the way; a stretch
+    /// of no corners with a `reason` is blocked ([`Sim::set_walk`] checks both).
+    pub fn walking(to: usize, corners: Vec<[f64; 2]>) -> Stretch {
+        Stretch {
+            to,
+            corners,
+            kinds: Vec::new(),
+            blocked: None,
+        }
+    }
+
+    /// A stretch of `corners` that lead to route point `to`, each corner `i` with the link
+    /// `kinds[i]` starting there (`None` for a corner that is walked on from); `kinds` may be
+    /// shorter than `corners`. [`Sim::set_walk`] checks that a link has a corner to land on.
+    pub fn linked(to: usize, corners: Vec<[f64; 2]>, kinds: Vec<Option<LinkStart>>) -> Stretch {
+        Stretch {
+            to,
+            corners,
+            kinds,
+            blocked: None,
+        }
+    }
+
+    /// The link that starts at corner `index`, if any.
+    pub fn kind(&self, index: usize) -> Option<LinkStart> {
+        self.kinds.get(index).copied().flatten()
+    }
+
+    /// How many links the stretch crosses.
+    pub fn link_count(&self) -> usize {
+        self.kinds.iter().flatten().count()
+    }
+
+    /// The kinds of the links the stretch crosses, in the order of their corners.
+    pub fn link_kinds(&self) -> Vec<LinkKind> {
+        self.kinds.iter().flatten().map(|l| l.kind).collect()
+    }
+
+    /// A stretch without a way: no corners and the reason.
+    pub fn blocked_stretch(to: usize, reason: &str) -> Stretch {
+        Stretch {
+            to,
+            corners: Vec::new(),
+            kinds: Vec::new(),
+            blocked: Some(reason.to_owned()),
+        }
+    }
+}
+
+/// The link a character is crossing: the corner it starts from, and the tick the character
+/// reached that corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crossing {
+    /// The corner the link starts from, into the stretch's corners.
+    pub corner: usize,
+    /// The tick the character reached it.
+    pub since: u64,
+}
+
+/// Why a link could not be crossed: the reason a stretch (or a steer) is blocked with after
+/// [`try_ticks`]. Numbers are rounded to centimetres and whole seconds: the reason is short.
+pub fn crossing_failed(kind: LinkKind, at: [f64; 2], ticks: u64) -> String {
+    format!(
+        "the {} at [{:.2}, {:.2}] was not crossed in {} s: the character does not reach its \
+         landing (the way is held, the obstacle is not where the link says, or the simulation \
+         refuses); order `path: \"straight\"` to walk it anyway",
+        kind.name(),
+        at[0],
+        at[1],
+        ticks / u64::from(crate::TICK_HZ),
+    )
+}
+
+/// A route's `kinds` against its `corners` ([`Stretch::linked`]): no more kinds than corners,
+/// and a link has a corner after it to land on. `Err` names `what` (the route, as the caller
+/// says it).
+pub(crate) fn check_links(
+    kinds: &[Option<LinkStart>],
+    corners: &[[f64; 2]],
+    what: &str,
+) -> Result<(), SimError> {
+    if kinds.len() > corners.len() {
+        return Err(SimError::BadWalk(format!(
+            "{what} has {} link kinds for {} corners",
+            kinds.len(),
+            corners.len()
+        )));
+    }
+    for (j, link) in kinds.iter().enumerate() {
+        let Some(link) = link else {
+            continue;
+        };
+        if j + 1 >= corners.len() {
+            return Err(SimError::BadWalk(format!(
+                "{what}.corners[{j}] starts a link and has no corner after it to land on"
+            )));
+        }
+        if link.landing.iter().any(|v| !v.is_finite()) {
+            return Err(SimError::BadWalk(format!(
+                "{what}.corners[{j}] starts a link whose landing is not a finite place"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A route of corners a character was handed to walk (the crate docs).
@@ -50,6 +210,8 @@ pub struct Walk {
     pub(crate) next: usize,
     /// The corner of it to walk to next, into its corners.
     pub(crate) corner: usize,
+    /// The link being crossed, while the character is between its start and its landing.
+    pub(crate) crossing: Option<Crossing>,
 }
 
 impl Walk {
@@ -61,6 +223,48 @@ impl Walk {
             stretches,
             next: 0,
             corner: 0,
+            crossing: None,
+        }
+    }
+
+    /// The link that starts at the corner to walk to next, if any.
+    pub fn link(&self) -> Option<LinkStart> {
+        let stretch = self.current();
+        (stretch.blocked.is_none())
+            .then(|| stretch.kind(self.corner))
+            .flatten()
+    }
+
+    /// The link that starts at corner `index` of the stretch being walked, if any.
+    pub fn link_at(&self, index: usize) -> Option<LinkStart> {
+        self.current().kind(index)
+    }
+
+    /// The link the character is crossing, if any.
+    pub fn crossing(&self) -> Option<Crossing> {
+        self.crossing
+    }
+
+    /// Notes that the character reached the corner `corner`, the start of a link, in `tick`:
+    /// from here the crossing is timed.
+    pub(crate) fn crossing_from(&mut self, corner: usize, tick: u64) {
+        self.crossing = Some(Crossing {
+            corner,
+            since: tick,
+        });
+    }
+
+    /// The link is crossed: the character is past its landing.
+    pub(crate) fn crossed(&mut self) {
+        self.crossing = None;
+    }
+
+    /// Blocks the current stretch with `reason` (a link that was not crossed in time): the
+    /// character holds and says why, as for a stretch the engine found no way for.
+    pub(crate) fn block_with(&mut self, reason: String) {
+        self.crossing = None;
+        if let Some(stretch) = self.stretches.get_mut(self.next) {
+            stretch.blocked = Some(reason);
         }
     }
 
@@ -217,12 +421,18 @@ impl Walk {
     pub fn corner_count(&self) -> usize {
         self.stretches.iter().map(|s| s.corners.len()).sum()
     }
+
+    /// How many off-mesh links the route crosses, over all its stretches.
+    pub fn link_count(&self) -> usize {
+        self.stretches.iter().map(|s| s.link_count()).sum()
+    }
 }
 
 /// What [`Walk::current`] gives for a walk without stretches (never made by [`Sim::set_walk`]).
 static EMPTY: Stretch = Stretch {
     to: 0,
     corners: Vec::new(),
+    kinds: Vec::new(),
     blocked: None,
 };
 
@@ -263,6 +473,7 @@ impl Sim {
                     stretch.corners.len()
                 )));
             }
+            check_links(&stretch.kinds, &stretch.corners, &format!("stretches[{i}]"))?;
             if stretch
                 .blocked
                 .as_ref()

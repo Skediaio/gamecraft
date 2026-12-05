@@ -27,8 +27,9 @@
 use crate::nav_cmds::{Source, character_agent, ground_place, standing_place};
 use crate::session::Session;
 use gamecraft_nav::AgentKey;
+use gamecraft_nav::path::Found;
 use gamecraft_nav::path::{self, DEFAULT_SNAP_M, PathResult};
-use gamecraft_sim::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Sim, Stretch};
+use gamecraft_sim::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Sim, Stretch};
 use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, WalkStyle};
 use std::collections::BTreeSet;
 
@@ -239,29 +240,49 @@ fn stretch(
         );
     };
     match path::find_path(src, key, from, to_place, DEFAULT_SNAP_M) {
-        PathResult::Found(found) => Stretch {
-            to: index,
-            corners: found
-                .points
-                .iter()
-                .map(|p| {
-                    let [x, _, z] = p.metres();
-                    [x, z]
-                })
-                .collect(),
-            blocked: None,
-        },
+        PathResult::Found(found) => Stretch::linked(index, corners(&found), link_starts(&found)),
         PathResult::NotFound(miss) => blocked(index, &miss.reason),
     }
 }
 
+/// The corners of a found path, as a walk or a steer takes them: `[x, z]` per point.
+pub(crate) fn corners(found: &Found) -> Vec<[f64; 2]> {
+    found
+        .points
+        .iter()
+        .map(|p| {
+            let [x, _, z] = p.metres();
+            [x, z]
+        })
+        .collect()
+}
+
+/// The links of a found path as a walk or a steer takes them: per corner, the link that
+/// starts there with where it lands, or `None` for a corner walked on from. Shorter than the
+/// corners when the last ones start none.
+pub(crate) fn link_starts(found: &Found) -> Vec<Option<LinkStart>> {
+    let mut kinds: Vec<Option<LinkStart>> = vec![None; found.points.len()];
+    for link in &found.links {
+        let landing = link.to.metres();
+        if let Some(slot) = kinds.get_mut(link.at) {
+            *slot = Some(LinkStart {
+                kind: link.kind,
+                landing,
+            });
+        }
+    }
+    kinds.truncate(
+        kinds
+            .iter()
+            .rposition(|k| k.is_some())
+            .map_or(0, |last| last + 1),
+    );
+    kinds
+}
+
 /// A stretch without a way, its reason cut to the length the simulation takes.
 fn blocked(index: usize, reason: &str) -> Stretch {
-    Stretch {
-        to: index,
-        corners: Vec::new(),
-        blocked: Some(cut_reason(reason)),
-    }
+    Stretch::blocked_stretch(index, &cut_reason(reason))
 }
 
 /// A reason cut to the most characters the simulation takes, on a character boundary.

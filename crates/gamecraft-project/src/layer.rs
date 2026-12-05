@@ -1,9 +1,15 @@
 //! Layer files (`worlds/<world>/layers/<layer>.json`): a list of entities with string ids, one
 //! per line, and markers that remove an entity of an earlier pack.
+//!
+//! The file says its format version in `gamecraft_layer` ([`LAYER_FILE_FORMAT`],
+//! `docs/design/formats.md`): a file without the key is version 1, an older one is brought up
+//! by the format's steps on read, and a newer one is refused whole, naming both versions and
+//! the engine, before any entity line is looked at.
 
 use crate::ProjectError;
 use crate::cells::Cell;
 use crate::paths::{MAX_ENTITY_KEY_CHARS, is_entity_key};
+use gamecraft_world::format::{Format, Read};
 use gamecraft_world::{Component, Entity, EntityFile, EntityId, Scale, World};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -20,6 +26,16 @@ thread_local! {
 
 /// The version of the layer file format (`gamecraft_layer`).
 pub const LAYER_FORMAT: u32 = 1;
+
+/// The layer file format: its version key, the version this engine writes ([`LAYER_FORMAT`])
+/// and the steps from older versions. Every file ever written is version 1, so there are no
+/// steps; a file without the key is version 1 too (`docs/design/formats.md`).
+pub const LAYER_FILE_FORMAT: Format = Format {
+    kind: "a layer file",
+    key: "gamecraft_layer",
+    current: LAYER_FORMAT,
+    steps: &[],
+};
 
 fn default_scale() -> Scale {
     Scale::ONE
@@ -193,7 +209,8 @@ pub(crate) struct Layer {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, bound = "'de: 'a")]
 struct LayerLines<'a> {
-    gamecraft_layer: Value,
+    #[serde(default, deserialize_with = "gamecraft_world::format::present")]
+    gamecraft_layer: Option<Value>,
     #[serde(default)]
     replace: bool,
     #[serde(default, deserialize_with = "borrowed_lines")]
@@ -208,11 +225,20 @@ fn borrowed_lines<'de, D: serde::Deserializer<'de>>(
     Vec::<&'de RawValue>::deserialize(deserializer)
 }
 
+/// Reads only the format version of a layer file, ignoring everything else, so a file of
+/// another version is refused as such rather than as a list of unknown fields.
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default, deserialize_with = "gamecraft_world::format::present")]
+    gamecraft_layer: Option<Value>,
+}
+
 /// A layer file as the value reader holds it: every entity a JSON value.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ValueLayerFile {
-    gamecraft_layer: Value,
+    #[serde(default, deserialize_with = "gamecraft_world::format::present")]
+    gamecraft_layer: Option<Value>,
     #[serde(default)]
     replace: bool,
     #[serde(default)]
@@ -227,11 +253,19 @@ impl Layer {
     /// such an entity (a removal, an unknown field, a duplicate key, a wrong type, a number no
     /// parser reads, a nesting too deep), so each refusal keeps the sentence it always had.
     /// The first pass only skips the lines to find them; it takes what no parser does.
+    ///
+    /// The format version comes first ([`LAYER_FILE_FORMAT`]), so a file of another
+    /// version is refused as such, never as an unknown field; a file without the key is
+    /// version 1. A file the typed reader reads is checked on its key; one it cannot read
+    /// is refused by its version first when that is what is wrong with it
+    /// ([`Layer::refused`]).
     pub(crate) fn parse(text: &str, file: &str) -> Result<Layer, ProjectError> {
         let Ok(lines) = serde_json::from_str::<LayerLines<'_>>(text) else {
             return Layer::from_values(text, file);
         };
-        check_version(&lines.gamecraft_layer, file)?;
+        if let Read::Older(from) = read_version(lines.gamecraft_layer.as_ref(), file)? {
+            return Layer::brought_up(text, file, from);
+        }
         let mut entries = Vec::with_capacity(lines.entities.len());
         for line in lines.entities.iter() {
             let Ok(entry) = read_line(line.get()) else {
@@ -249,16 +283,40 @@ impl Layer {
     /// same layer and the same refusals as [`Layer::parse`], slower. The reader of every file
     /// the typed one does not vouch for, and the one the typed reader is tested against.
     pub(crate) fn from_values(text: &str, file: &str) -> Result<Layer, ProjectError> {
-        let raw: ValueLayerFile = serde_json::from_str(text).map_err(|e| {
-            ProjectError::in_file(
-                file,
-                format!(
-                    "not a valid layer file: {e}; a layer file is {{\"gamecraft_layer\": 1, \
-                     \"entities\": [...]}}"
-                ),
-            )
-        })?;
-        check_version(&raw.gamecraft_layer, file)?;
+        let raw: ValueLayerFile = match serde_json::from_str(text) {
+            Ok(raw) => raw,
+            Err(e) => return Layer::refused(text, file, e),
+        };
+        if let Read::Older(from) = read_version(raw.gamecraft_layer.as_ref(), file)? {
+            return Layer::brought_up(text, file, from);
+        }
+        Layer::from_raw(raw, file)
+    }
+
+    /// Why a layer file the value reader cannot type is refused: its format version, when
+    /// that is what is wrong with it. A newer file is refused with the framework's sentence,
+    /// whatever else is the matter with it, and a value that is not a version likewise; an
+    /// older one is brought up ([`Layer::brought_up`]). Else the reader's own sentence, as it
+    /// always was. The typed reader ([`Layer::parse`]) reads a well-formed file in one pass;
+    /// only a file that is refused anyway costs this second look.
+    fn refused(text: &str, file: &str, error: serde_json::Error) -> Result<Layer, ProjectError> {
+        if let Ok(probe) = serde_json::from_str::<VersionProbe>(text)
+            && let Read::Older(from) = read_version(probe.gamecraft_layer.as_ref(), file)?
+        {
+            return Layer::brought_up(text, file, from);
+        }
+        Err(ProjectError::in_file(
+            file,
+            format!(
+                "not a valid layer file: {error}; a layer file is {{\"gamecraft_layer\": 1, \
+                 \"entities\": [...]}}"
+            ),
+        ))
+    }
+
+    /// The layer of a layer file as the value reader holds it: each entity read from its own
+    /// value.
+    fn from_raw(raw: ValueLayerFile, file: &str) -> Result<Layer, ProjectError> {
         let mut entries = Vec::with_capacity(raw.entities.len());
         for (i, value) in raw.entities.into_iter().enumerate() {
             entries.push(entry(value, i, file)?);
@@ -267,6 +325,32 @@ impl Layer {
             replace: raw.replace,
             entries,
         })
+    }
+
+    /// A layer file of an older format version, brought up on read: the whole file as a
+    /// value, the format's steps ([`LAYER_FILE_FORMAT`]), then read as the value reader reads
+    /// it. No version older than the one this engine writes exists, so no file takes this path
+    /// today; it is here so that a step, the day one is written, runs for both readers.
+    fn brought_up(text: &str, file: &str, from: u32) -> Result<Layer, ProjectError> {
+        let not_valid = |why: String| {
+            ProjectError::in_file(
+                file,
+                format!(
+                    "not a valid layer file: {why}; a layer file is {{\"gamecraft_layer\": 1, \
+                     \"entities\": [...]}}"
+                ),
+            )
+        };
+        let value: Value = serde_json::from_str(text).map_err(|e| not_valid(e.to_string()))?;
+        let Value::Object(mut map) = value else {
+            return Err(not_valid(format!("a layer file is an object, not {value}")));
+        };
+        LAYER_FILE_FORMAT
+            .migrate(&mut map, from)
+            .map_err(|e| ProjectError::in_file(file, e))?;
+        let raw: ValueLayerFile =
+            serde_json::from_value(Value::Object(map)).map_err(|e| not_valid(e.to_string()))?;
+        Layer::from_raw(raw, file)
     }
 
     /// The file's text: one entity per line, so a diff shows exactly what changed.
@@ -380,15 +464,14 @@ impl<'a> Iterator for Lines<'a> {
     }
 }
 
-/// `gamecraft_layer` must be the version this engine reads.
-fn check_version(version: &Value, file: &str) -> Result<(), ProjectError> {
-    if version.as_u64() != Some(u64::from(LAYER_FORMAT)) {
-        return Err(ProjectError::in_file(
-            file,
-            format!("`gamecraft_layer` must be {LAYER_FORMAT}, the layer format this engine reads"),
-        ));
-    }
-    Ok(())
+/// The version of a layer file, read before anything else of it ([`LAYER_FILE_FORMAT`]):
+/// `version` is what its `gamecraft_layer` holds, `None` when the file has no such key
+/// (version 1). A file of a newer version is refused with the framework's sentence; one of
+/// an older version is [`Read::Older`], for `Layer::brought_up`.
+fn read_version(version: Option<&Value>, file: &str) -> Result<Read, ProjectError> {
+    LAYER_FILE_FORMAT
+        .check(version)
+        .map_err(|e| ProjectError::in_file(file, e))
 }
 
 /// The entity of one line of a layer file: read straight into a [`LayerEntity`]. `Err` for
@@ -533,6 +616,8 @@ mod tests {
             r#"{"gamecraft_layer":1,"entities":[]}"#,
             r#"{"gamecraft_layer": 1}"#,
             "{\n\"gamecraft_layer\": 1,\n\"entities\": [\n]\n}",
+            // Without its key: version 1.
+            r#"{"entities": []}"#,
             r#"{"entities": [{"id":"a","name":"A","position":[1e2,0.5E-3,-0.0],"rotation_y_deg":1e2}],"gamecraft_layer":1}"#,
             r#"{"gamecraft_layer": 1, "replace": false, "entities": [
                 {
@@ -557,7 +642,6 @@ mod tests {
             r#"{"gamecraft_layer": "1", "entities": []}"#,
             r#"{"gamecraft_layer": 1.0, "entities": []}"#,
             r#"{"gamecraft_layer": null, "entities": []}"#,
-            r#"{"entities": []}"#,
             r#"{"gamecraft_layer": 1, "replace": 1, "entities": []}"#,
             r#"{"gamecraft_layer": 1, "foo": [], "entities": []}"#,
             r#"{"gamecraft_layer": 1, "entities": null}"#,

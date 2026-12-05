@@ -3,8 +3,9 @@
 The controls are data. A person or an agent asks for an *action* by name (`jump`, `fire`,
 `move_forward`, `stance_adjust`), and an *action map* says which device input does it: the
 engine's built-in defaults, a pack's `controls.json`, and the user's own overrides, in that
-order. The same commands read and change the map for the window, for the controls menu that
-M10 will draw, and for an agent. Decided 2026-11-28 (`decisions.md`, *Controls are data*).
+order. The same commands read and change the map for the window, for the key-binding list of
+its menus (`design/ui.md`, *Menus as data*), and for an agent. Decided 2026-11-28
+(`decisions.md`, *Controls are data*).
 
 ## Actions
 
@@ -300,11 +301,12 @@ Every entry is checked before anything is taken from a file; an error names it:
 `input.reset {action?}` and `input.conflicts` are host commands (`control-protocol.md`, *The
 host's commands*): the map is the host's, not the document's, so it is never written into a
 world, never hashed and never in a journal. `input.actions` says the hold's time too
-(`hold_ms`); no command changes it yet: a file does (the controls menu to come, M10). An agent
+(`hold_ms`); no command changes it yet: a file does, and no menu either. An agent
 drives them over a window's control
 channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
-browser nothing changes the map until the controls menu exists (M10); the page keeps what it
-is given.
+browser the page keeps the map it is given: rebinding there through the menu is not tried
+yet. The window's menu changes the map only through `input.bind`, and refuses a key another
+action has (`design/ui.md`, *A conflict is refused*).
 
 ### A pack's own actions
 

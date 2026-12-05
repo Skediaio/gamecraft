@@ -1,0 +1,302 @@
+{
+  "gamecraft_graph": 1,
+  "id": "behaviour",
+  "name": "Behaviour",
+  "summary": "How a character's behaviour decides what it does, tick by tick: the graph the simulation's code always had, written as a state machine. A state names what it does in `clip` (idle, patrol, guard, alert, engage, search, return) and the simulation does it; the transitions read what the simulation feeds each tick from what the character perceives, knows and remembers. A behaviour that names no graph runs this one; a pack replaces it by giving graphs/behaviour.json.",
+  "start": "idle",
+  "parameters": [
+    {
+      "name": "enemy",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether it notices an enemy this tick: the nearest one it sees and knows well enough to react to."
+    },
+    {
+      "name": "spotted",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether the enemy it notices is spotted (known well enough to fire at). False when it notices none."
+    },
+    {
+      "name": "same_target",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether it is on the alert for that same enemy already: its wait counts on; for another enemy it starts over."
+    },
+    {
+      "name": "alert_left_s",
+      "kind": "number",
+      "default": 0,
+      "unit": "s",
+      "doc": "Seconds left of its reaction wait once this tick has passed, while it is on the alert; 0 otherwise."
+    },
+    {
+      "name": "reaction_s",
+      "kind": "number",
+      "default": 0.6,
+      "unit": "s",
+      "doc": "Its reaction time as it is now: the behaviour's, longer at a lower skill."
+    },
+    {
+      "name": "heard",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether it heard a shot since its last decision."
+    },
+    {
+      "name": "search_left_s",
+      "kind": "number",
+      "default": 0,
+      "unit": "s",
+      "doc": "Seconds left of its search once this tick has passed, while it searches; 0 otherwise."
+    },
+    {
+      "name": "at_home",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether it is at its post, or at the next point of its route: where a return ends."
+    },
+    {
+      "name": "mode",
+      "kind": "number",
+      "default": 0,
+      "doc": "What it does when nothing has its attention: 0 idle, 1 patrol, 2 guard (the behaviour's `mode`)."
+    },
+    {
+      "name": "follows",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether it keeps its place in its team's file this tick (a follower out of contact with no enemy noticed)."
+    },
+    {
+      "name": "overwatch",
+      "kind": "bool",
+      "default": false,
+      "doc": "Whether its team is in contact, so it does what its half does rather than what its own state says."
+    },
+    {
+      "name": "enemy_distance_m",
+      "kind": "number",
+      "default": 0,
+      "unit": "m",
+      "doc": "How far the enemy it notices is, metres over the ground; 0 when it notices none."
+    },
+    {
+      "name": "health",
+      "kind": "number",
+      "default": 1,
+      "doc": "The share of its health it has left, 0 to 1; 1 without a `health` component."
+    },
+    {
+      "name": "rounds_left",
+      "kind": "number",
+      "default": 0,
+      "doc": "The rounds left in the magazine of the launcher in its hands; 0 without one."
+    },
+    {
+      "name": "stress",
+      "kind": "number",
+      "default": 0,
+      "doc": "Its stress from near misses, 0 to 1 (0 for a behaviour without the AI numbers)."
+    },
+    {
+      "name": "knows",
+      "kind": "number",
+      "default": 0,
+      "doc": "How well it knows the enemy it knows best, 0 to 1 (0 for a behaviour without the AI numbers)."
+    }
+  ],
+  "states": [
+    {
+      "id": "idle",
+      "clip": "idle",
+      "doc": "Stands where it is, facing as it does."
+    },
+    {
+      "id": "patrol",
+      "clip": "patrol",
+      "doc": "Walks its route, point after point, and starts again at the first."
+    },
+    {
+      "id": "guard",
+      "clip": "guard",
+      "doc": "Stands at its post, facing the way it faced at the start."
+    },
+    {
+      "id": "alert",
+      "clip": "alert",
+      "doc": "Has noticed an enemy: stands, turns to it and waits its reaction time before engaging. For another enemy the wait starts over."
+    },
+    {
+      "id": "engage",
+      "clip": "engage",
+      "doc": "Fires at the enemy when it is spotted, or runs towards it when it is out of range."
+    },
+    {
+      "id": "search",
+      "clip": "search",
+      "min_time_s": "tick",
+      "doc": "Runs to where it last saw the enemy or heard the shot, and looks around there for the behaviour's search time. Never given up on the tick it begins; a shot heard starts it over at the shot."
+    },
+    {
+      "id": "return",
+      "clip": "return",
+      "doc": "Walks back to its post or to its route; the tick it arrives it stands, and from the next tick it does what its mode says."
+    }
+  ],
+  "transitions": [
+    {
+      "from": "alert",
+      "to": "engage",
+      "priority": 3,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true},
+        {"param": "same_target", "op": "==", "value": true},
+        {"param": "alert_left_s", "op": "<=", "value": 0},
+        {"param": "spotted", "op": "==", "value": true}
+      ],
+      "doc": "Its wait for this enemy is over and the enemy is spotted: it engages."
+    },
+    {
+      "from": "alert",
+      "to": "engage",
+      "priority": 3,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true},
+        {"param": "same_target", "op": "==", "value": false},
+        {"param": "reaction_s", "op": "<=", "value": 0},
+        {"param": "spotted", "op": "==", "value": true}
+      ],
+      "doc": "Another enemy, with no reaction time to wait: it engages at once."
+    },
+    {
+      "from": "engage",
+      "to": "alert",
+      "priority": 3,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true},
+        {"param": "spotted", "op": "==", "value": false}
+      ],
+      "doc": "It loses the enemy from knowledge while still reacting to it: back on the alert, with nothing left to wait."
+    },
+    {
+      "from": "alert",
+      "to": "alert",
+      "priority": 2,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true}
+      ],
+      "doc": "Holds the alert: the wait counts down for the same enemy, or starts over for another."
+    },
+    {
+      "from": "engage",
+      "to": "engage",
+      "priority": 2,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true}
+      ],
+      "doc": "Holds, on the enemy it notices."
+    },
+    {
+      "from": "*",
+      "to": "engage",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true},
+        {"param": "reaction_s", "op": "<=", "value": 0},
+        {"param": "spotted", "op": "==", "value": true}
+      ],
+      "doc": "An enemy with no reaction time to wait, spotted: it engages at once, whatever it was doing."
+    },
+    {
+      "from": "*",
+      "to": "alert",
+      "priority": 0,
+      "when": [
+        {"param": "enemy", "op": "==", "value": true}
+      ],
+      "doc": "An enemy noticed: it turns to it and waits its reaction time."
+    },
+    {
+      "from": "alert",
+      "to": "search",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false}
+      ],
+      "doc": "It lost the enemy: it searches where it last saw it."
+    },
+    {
+      "from": "engage",
+      "to": "search",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false}
+      ],
+      "doc": "It lost the enemy: it searches where it last saw it."
+    },
+    {
+      "from": "*",
+      "to": "search",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false},
+        {"param": "heard", "op": "==", "value": true}
+      ],
+      "doc": "A shot heard while it notices no enemy: it searches towards the shot, from wherever it was."
+    },
+    {
+      "from": "search",
+      "to": "return",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false},
+        {"param": "heard", "op": "==", "value": false},
+        {"param": "search_left_s", "op": "<=", "value": 0}
+      ],
+      "doc": "The search time is up with nothing noticed and nothing heard: it goes back."
+    },
+    {
+      "from": "return",
+      "to": "idle",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false},
+        {"param": "heard", "op": "==", "value": false},
+        {"param": "at_home", "op": "==", "value": true},
+        {"param": "follows", "op": "==", "value": false},
+        {"param": "overwatch", "op": "==", "value": false},
+        {"param": "mode", "op": "==", "value": 0}
+      ],
+      "doc": "Home, with nothing else having it act: an idle character stands."
+    },
+    {
+      "from": "return",
+      "to": "patrol",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false},
+        {"param": "heard", "op": "==", "value": false},
+        {"param": "at_home", "op": "==", "value": true},
+        {"param": "follows", "op": "==", "value": false},
+        {"param": "overwatch", "op": "==", "value": false},
+        {"param": "mode", "op": "==", "value": 1}
+      ],
+      "doc": "Home, with nothing else having it act: a patrol walks on."
+    },
+    {
+      "from": "return",
+      "to": "guard",
+      "priority": 1,
+      "when": [
+        {"param": "enemy", "op": "==", "value": false},
+        {"param": "heard", "op": "==", "value": false},
+        {"param": "at_home", "op": "==", "value": true},
+        {"param": "follows", "op": "==", "value": false},
+        {"param": "overwatch", "op": "==", "value": false},
+        {"param": "mode", "op": "==", "value": 2}
+      ],
+      "doc": "Home, with nothing else having it act: a guard stands at its post."
+    }
+  ]
+}

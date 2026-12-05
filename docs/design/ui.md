@@ -112,7 +112,8 @@ Optional. Without it the panes are plain lists of slots and items. With it:
 - `reasons`: the words for a refusal's reason: one for each of the twelve the engine names
   (`not_accepted`, `full_count`, `full_volume`, `full_mass`, `cycle`, `too_deep`, `out_of_reach`,
   `not_lootable`, `down`, `busy`, `moving`, `missing`); a reason without words shows the
-  engine's sentence. A test in `gamecraft-automation` keeps this list the parser's
+  engine's sentence; by key (`{"key": "inventory.busy"}`) the words come from the language in
+  use (`design/locale.md`). A test in `gamecraft-automation` keeps this list the parser's
   (`gamecraft_project::inventory_ui::REASONS`).
 
 `gamecraft-project` parses and validates the file when the project loads: unknown keys, bad
@@ -140,70 +141,215 @@ last pack that has one lays the screen out.
   the boxes do not.
 - A stack is moved whole; splitting a stack on the screen is not built.
 
-# The pause menu
+# Menus
 
-A small menu on Escape, on the same egui layer as the inventory
-screen and the HUD, driven only by commands an agent can send. Status: built 2026-12-04.
+Every menu the window shows is a **file**: `menus/<id>.json` in a pack, or one of the engine's
+own. A menu on Escape, the start menu and the settings menu are the engine's files
+(`crates/gamecraft-project/src/menus/`); a pack replaces one by giving a menu of the same id,
+or adds its own. The window, the CLI and an agent all read the same view of them (`ui.state`),
+and one layout draws them all, on the same egui layer as the inventory screen and the HUD.
+Status: the pause menu built 2026-12-04; menus as data, with the key bindings in the menu,
+built 2026-12-05.
 
-## What it shows
+## Menus as data
 
-A panel in the middle of the picture, the rest dimmed:
+A menu is a document like a HUD profile or a language: text, in a stable order, read from a
+pack and layered by id. What it says is what is drawn and what `ui.state` answers; nothing of
+a menu is derived, so nothing of it is in the world, the state hash or the journal.
 
-- **Resume**, which closes the menu.
-- **HUD profile**: one row per profile the world allows (`hud.list`'s `profiles`), the one in
-  use marked; a row's name is the profile's.
-- **Controls**: every action of the host's controls (`input.actions`) as a row, its label at
-  the left and what is bound to it at the right as a person reads it (`W / S / PadLeftStickY`,
-  `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is scrolled. The action
-  whose key is being pressed waits in a lit row that says `press a key`.
-- The last refusal, in red, in its own words (`hud.set: ...`, `input.bind: ...`).
-- **Quit**, which asks the window to close.
+**The file**, `menus/<id>.json` (the file's name is the menu's id):
 
-`ui.state` reports all of this as JSON; the renderer draws exactly that (`view.render` with
-`ui: "pause"`). The menu is **window state**: in neither the document, the state hash nor the
-journal. A host has one screen: the menu and the inventory screen replace each other.
+```json
+{
+  "gamecraft_menu": 1,
+  "id": "settings",
+  "screens": [
+    {
+      "id": "settings",
+      "title": {"key": "menu.settings"},
+      "columns": [
+        {
+          "width": 0.4,
+          "items": [
+            {"kind": "choice", "id": "text_size", "setting": "text_size", "heading": {"key": "menu.text_size"}},
+            {"kind": "slider", "id": "master", "bus": "master", "heading": {"key": "menu.volume"}},
+            {"kind": "button", "id": "back", "text": {"key": "menu.back"}, "act": {"op": "back"}}
+          ]
+        }
+      ],
+      "foot": {"refusal": false, "items": []}
+    }
+  ]
+}
+```
+
+- A menu has up to 8 screens, each with an `id` (`main` when left out) and a `title` (a key),
+  up to 4 columns of up to 96 items together, and a `foot`: whether the last refusal is shown
+  over it (`refusal`) and its buttons. A column's `width` is its share of the panel (0.05 to 1;
+  equal shares when left out).
+- Every word is a **key** (`design/locale.md`), in `{"key": "..."}`; a `text` item's key may
+  take plain `args`. A file is at most 64 KiB, a pack gives at most 16 menus, a list at most
+  64 rows.
+- An item's `id` is left out when no row need be found by it: it is then its kind and its
+  place in the screen (`button2`, `text0`). A `heading` (a key) is a band in small capitals
+  over the item; `space` (0 to 8 capitals) is the gap before it instead of the layout's.
+
+| Kind | Fields | What it shows, what a click sends |
+|---|---|---|
+| `button` | `text`, `act` | One row; a click sends `act` as `ui.act` |
+| `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
+| `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
+| `bindings` | `heading?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}` |
+| `text` | `text` | A line of words; a click does nothing |
+
+**The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
+
+| `op` | Fields | What the host does |
+|---|---|---|
+| `resume` | | Closes the menu (`ui.close`) |
+| `open` | `menu`, `screen?` | Opens that menu at that screen; it must be one the project has |
+| `back` | | Returns to the menu this one replaced, at its screen; closes it when there was none |
+| `command` | `command`, `params?` | Sends it as an agent would; a refusal is the menu's |
+| `hud`, `language`, `text_size`, `palette`, `reduce_motion` | `profile`, `lang`, `ui_scale`, `palette`, `on` | Chooses it (`hud.set`, `ui.setting`) |
+| `rebind`, `cancel_rebind` | `action`, `key?` | Makes the menu wait for the key of `action`, or calls it off |
+| `volume` | `bus`, `volume` | `audio.player.set` |
+| `scroll` | `by` | Moves the lists by so many rows |
+| `quit` | | Asks the window to close |
+
+**Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
+of the same id replaces one in its place, and a pack's own ids come after them. Every `open`
+names a menu and a screen the project has: it is checked when the project is opened (and by
+`menu.check`), and a `command` button too, against the host's commands; a wrong field, a file
+not named after its menu or a missing word refuse the project naming the file and the path
+(`pack/menus/x.json: screens[0].columns[1].items[2].text: ...`).
+
+**One layout** for every menu (`gamecraft_render::menu::place`): the panel, the title, the
+columns with their widths, the foot. Down a column, each item takes its gap, its heading band
+and its rows; a slider is a short row (two lines where the column is narrower than 13
+capitals). A column's **lists share the rows its other items leave** above the foot, in order:
+a list that would get fewer rows than its `min_rows` gives way with its heading (the profiles
+do, under three rows); else it takes the least of its rows, its `max_rows`, and what is left
+less the minimums of the lists after it. The `bindings` list is the one that fills the column:
+it is never dropped while it has a row, and it scrolls with the menu's `scroll` (its heading
+says `3-14 of 66`). A column without a list whose items do not all fit (the settings at
+200 %) moves by **blocks**, a block starting at the first item and at each item with a
+heading: from the top while the scroll is 0, else the first block from which all the rest fit,
+so the last block is reached with one notch of the wheel. The foot's buttons are stacked at the
+bottom of the last column, the last at the bottom; the refusal is one line across the panel
+over them; nothing crosses into the foot.
+
+**Commands** (`docs/control-protocol.md`): `menu.list` gives the menus of the project with
+their screens and the pack each came from; `menu.get {id}` a menu as its file writes it;
+`menu.check {id}` or `{menu}` (a menu as JSON) says what is wrong with one, as sentences
+naming the field; `ui.open {menu, screen?}` opens one (`ui.open {screen: "pause"}` still opens
+the pause menu, `{screen: "inventory"}` the inventory screen); `ui.state` answers `menu` with
+the screen; `ui.act` takes the operations above; `view.render {ui: "<id>"}` draws a picture
+with that menu over it, open or not.
+
+**The engine's menus.** `start`: Play (`resume`), Settings (`open settings`) and Quit. `pause`:
+the pause menu below, at its screen `pause`. `settings`: the pause menu's settings column and
+Back.
+
+## The pause menu
+
+The engine's `pause` menu: a panel in the middle of the picture (8 % in from each side, 6 %
+from the top and the bottom), the rest dimmed, with three columns under the title over a foot:
+the left and the right 30 % of the panel, the settings in the middle 40 %.
+
+- The left column: **Resume**, which closes the menu; **HUD profile**, one row per profile the
+  world allows (`hud.list`'s `profiles`), the one in use marked, a row's name the profile's;
+  and **Language** (`design/locale.md`), the system's language, then the ones the packs and
+  the engine give (the chosen one first when it would fall off), the one in use marked. As
+  many rows of profiles and languages as the text size leaves room for, the profiles at most
+  five and the languages at most the system's and five others; with fewer than three rows
+  left the profiles give way entirely.
+- The middle column, the settings, a block with a heading each: **Text size**, **Colours**
+  and **Reduce motion**, one row each, a click steps to the next choice (`ui.setting`); the
+  colours row shows a swatch of what the palette makes of friend and foe. Then **Volume**: a
+  slider per bus of the player's own volumes (`Master`, `Music`, `Effects`, `Interface`), one
+  a short row each, its label by key in the language in use at the left, the percentage at
+  the right and the knob where the volume is. A press on a slider sets its volume where the
+  pointer is and, held, the slider follows the pointer (a change of a hundredth at least);
+  let go, it stays. Each change is `audio.player.set` (`design/sound.md`, *The player's
+  volumes*), and the window keeps the volumes with the player's own settings. The column fits
+  at every text size of the menu but 200 %; there each slider takes two lines (the words
+  above, the track across below) and the menu's `scroll` moves the column: from the top while
+  the scroll is 0, else the first block from which all the rest fit, so the volumes are
+  reached with one notch of the wheel whatever the controls list does.
+- The right column: **Controls**, every action of the host's controls (`input.actions`) as a
+  row, its label at the left and what is bound to it at the right as a person reads it (`W /
+  S / PadLeftStickY`, `Ctrl+WheelUp`, `not bound`), the rows the list holds as far as it is
+  scrolled (the heading says `3-14 of 66`). The action whose key is being pressed waits in a
+  lit row that says `press a key`. The wheel scrolls it three rows a notch, no further than
+  its last row.
+- The foot: the last refusal, in red, in its own words across the panel (`hud.set: ...`,
+  `input.bind: ...`, `ui.setting: ...`; nothing when there is none), and **Quit**, which asks
+  the window to close, at the bottom of the right column.
+
+The menu's own words are the engine's keys (`menu.*`, `palette.*`) in the language in use,
+and its rows grow with the text size. `ui.state` reports all of this as JSON, `drawn` of a
+picture is its count of rows ([`gamecraft_project::menu::MenuView::rows`]); the renderer
+draws exactly that (`view.render` with `ui: "pause"`). The menu is **window state**: in
+neither the document, the state hash nor the journal. A host has one screen: the menu and the
+inventory screen replace each other.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `ui.open {screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
+| `ui.open {menu: "pause", screen?}`, or `{screen: "pause"}` | Opens the menu (`for` and `other` are refused there) |
 | `ui.close {}` | Closes it |
-| `ui.state {}` | What it shows, the oracle: `{open, screen: "pause", profiles, current, default, actions, rebinding, refusal, scroll, quit}` |
-| `ui.act {op, profile?, action?, key?, by?}` | `resume`, `hud` (`profile`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `quit` |
-| `view.render {ui: "pause"}` | A picture with the menu over it, open or not; the answer's `ui` says `{screen: "pause", drawn}` |
+| `ui.state {}` | What it shows, the oracle: `{open, menu: "pause", screen: "pause", screens, title, columns, foot, foot_refusal, profiles, current, default, mixer, actions, rebinding, refusal, scroll, quit, settings, texts, lang, source}`; `mixer` is `[{bus, label, volume}]` with the label in the language in use, `actions` the rows of the bindings list with their `label_key` |
+| `ui.act {op, profile?, lang?, ui_scale?, palette?, on?, action?, key?, by?, bus?, volume?, menu?, screen?, command?, params?}` | `resume`, `open` (`menu`, `screen?`), `back`, `command` (`command`, `params?`), `hud` (`profile`), `language` (`lang`), `text_size` (`ui_scale`), `palette` (`palette`), `reduce_motion` (`on`), `rebind` (`action`, `key?`), `cancel_rebind`, `scroll` (`by`), `volume` (`bus`, `volume` 0 to 1), `quit` |
+| `view.render {ui: "pause"}` | A picture with that menu over it, open or not (`ui` is any menu's id); the answer's `ui` says `{screen, drawn}` |
 
 ## Every operation is a command
 
 The menu has no door of its own into the world. Its operations are the host's, because the
-controls are the host's (`gamecraft-automation/src/pause.rs`):
+controls are the host's (`gamecraft-automation/src/menu.rs`):
 
 | On the menu | Sent |
 |---|---|
 | A profile's row | `hud.set {profile}` |
+| A language's row, the text size, the colours, reduced motion | `ui.setting {lang \| ui_scale \| palette \| reduce_motion}` |
 | A control's row, then a key or button pressed; or `key` given | `input.bind {action, binding: key, replace: true}` |
+| A slider of the volumes | `audio.player.set {bus, volume}` |
+| A `command` button | `command` with `params` |
 
 Each is run through the host's own `execute`, as an agent would send it, and answered under
-`sent` with its result or error; a refused one is the menu's `refusal`. `resume` is `ui.close`;
-`scroll` sends nothing; `quit` sets `ui.state`'s `quit`, which the window takes once and closes.
+`sent` with its result or error; a refused one is the menu's `refusal`. `resume` is `ui.close`,
+`back` the menu it came from; `open` and `scroll` send nothing; `quit` sets `ui.state`'s
+`quit`, which the window takes once and closes.
+
+**A conflict is refused.** A key another action has (the same input and modifiers, a press
+both would take) is not bound in the menu: `input.bind` is not sent, the entry under `sent`
+says `ok: false` with the sentence, the menu shows it in its refusal line, and the wait goes
+on for another key (Escape calls it off). The sentence names the key, the other action and the
+way out: `` `KeyW` is bound to `move_forward`; both would act when it is pressed. Press
+another key, or unbind it there first (input.unbind {action: "move_forward", binding: "KeyW"})
+``. `input.bind` sent by an agent keeps the engine's rule (`design/controls.md`): two actions
+may share a key, and `input.conflicts` reports it.
 From the engine alone (`gamecraft_engine`) the menu's `ui.act` is an error that says the
 operations are a host's, and `ui.state` lists no controls.
 
 ## The window
 
-- Escape opens the menu and closes it. Escape closes one thing at a time: the game master's
+- Escape opens the pause menu and closes whatever menu is open. Escape closes one thing at a
+  time: the game master's
   camera or placing, the map, the inventory screen, then the menu; with none open it opens the
   menu. The inventory key closes the menu (the screen replaces it) and vice versa.
 - While a rebind waits, the next key or button pressed is bound to its action (`MouseRight` is
-  a key too); Escape calls the rebind off and keeps the menu open; the same row again too.
+  a key too), unless another action has it: then the menu says which one and waits for
+  another. Escape calls the rebind off and keeps the menu open; the same row again too.
 - While the menu is open the pointer is free, the character stands still and does not fire
   (the window sends a still input record), and the simulation runs on: **the session has no
   pause**, so the menu lies over a running world. The window's own pause (`P`,
   `Game::is_paused`) is separate and is not used by the menu.
-- A click on a row is the row's operation; the wheel scrolls the controls list three rows a
-  notch, no further than its end. `gamecraft_render::pause::place` lays the menu out and
-  `Placed::hit` says what is under the pointer, as the inventory screen does; the window and
-  its tests need no egui context.
+- A click on a row sends the row's `act` as `ui.state` gives it; the wheel scrolls the
+  bindings list three rows a notch, no further than its end (and a column that moves by
+  blocks). `gamecraft_render::menu::place` lays the menu out and `Placed::hit` says which
+  element and row is under the pointer, as the inventory screen does; the window and its tests
+  need no egui context.
 
 ## Approximations and open points
 

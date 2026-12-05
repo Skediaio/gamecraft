@@ -1,4 +1,5 @@
 mod assets;
+mod attachment_posed;
 mod bridge;
 mod colliders;
 #[path = "../common/mod.rs"]
@@ -16,11 +17,14 @@ mod far_levels;
 mod files;
 mod fuzz;
 mod geotiff;
+mod graphs;
 mod guide_examples;
 mod heightmap;
 mod journal;
+mod locale;
 mod map;
 mod mcp;
+mod menus;
 mod model_check;
 mod open_oracle;
 mod pause_menu;

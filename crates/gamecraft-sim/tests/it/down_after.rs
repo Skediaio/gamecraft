@@ -90,6 +90,7 @@ fn add_body(
             armor: 0.0,
             blood_volume_ml: None,
             bleed_down_share: None,
+            incapacitation: None,
         }),
         Component::HitZones(HitZones { zones }),
     ];

@@ -42,6 +42,14 @@
 //! offset ([`cable`]); where the ends are follows from those entities, so a cable follows an
 //! end that moves.
 //!
+//! A `nav_link` component is an off-mesh link of the navigation mesh, a ladder or a vault
+//! between two points placed the same way ([`nav_link`]); the mesh places it, and a character
+//! crosses it because its behaviour walks the mesh.
+//!
+//! A `team` component is a squad that acts together, of one side: a leader, its members by id
+//! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
+//! step of their bounding overwatch ([`team`]); the simulation derives who leads.
+//!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
@@ -76,6 +84,7 @@ pub mod camera;
 mod combat;
 mod component;
 pub mod cooked;
+pub mod debug_draw;
 pub mod decal;
 mod entity;
 mod environment;
@@ -90,9 +99,13 @@ pub mod held;
 pub mod held_view;
 mod instance;
 pub mod inventory;
+pub mod joint;
+pub mod layers;
 pub mod limits;
 mod material;
+pub mod mixer;
 mod model;
+pub mod nav_link;
 mod placement;
 mod prefab;
 pub mod road;
@@ -101,15 +114,19 @@ mod scenario;
 pub mod sculpt;
 pub mod sky;
 pub mod sound;
+pub mod statemachine;
 mod store;
 mod stowage;
+pub mod team;
 mod terrain;
 pub mod text;
 pub mod tiles;
 mod transfer;
+pub mod treatment;
 mod view;
 pub mod water;
 mod world;
+mod world_camera;
 
 #[cfg(test)]
 mod tests;
@@ -122,19 +139,21 @@ pub use attachments::{
 };
 pub use audio::{
     AudioEnvironment, AudioZone, AudioZoneShape, ENVIRONMENT_DEFAULT, HDR_RELEASE_DEFAULT_S,
-    HDR_WINDOW_DEFAULT_DB, is_environment_name,
+    HDR_WINDOW_DEFAULT_DB, environment_at, environment_outside_zones, is_environment_name,
 };
 pub use bake::Baked;
 pub use body::{
-    Body, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION, HitZone, HitZones, Limb,
-    PLATE_SIDE_EPSILON, Plate, PlateFacing, PlateSides, Plates,
+    Body, DEFAULT_DENSITY_KG_M3, DEFAULT_EVENT_IMPULSE_NS, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
+    EVENT_IMPULSE_MAX_NS, HitZone, HitZones, Limb, PLATE_SIDE_EPSILON, Plate, PlateFacing,
+    PlateSides, Plates,
 };
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Behaviour, BehaviourMode, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Launcher,
-    Part, PartRole, PartStates, Parts, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX,
-    WalkStyle, WeaponSlot, Weapons, is_event_name,
+    Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DROPS_ON, Drops, Ejects, FireMode,
+    Fragmentation, Health, Incapacitation, Launcher, MAX_GRAPH_ID_CHARS, OWN_BEHAVIOUR_GRAPH, Part,
+    PartRole, PartStates, Parts, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX, WalkStyle,
+    WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
@@ -168,13 +187,25 @@ pub use inventory::{
     AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, ReloadEmpty,
     Slot, expand_pattern, is_tag,
 };
+pub use joint::{Joint, JointKind, JointMotor};
+pub use layers::{
+    Collision, DEFAULT_LAYER, EVERY_LAYER, LayerMasks, LayerTable, Layers, MAX_COLLIDES_WITH,
+    MAX_LAYER_NAME_CHARS, MAX_LAYERS, is_collision_layer,
+};
 pub use limits::is_action_name;
 pub use material::{MadeOf, Material, Wear, is_material_name};
+pub use mixer::{
+    Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_UI, BUS_VOICE, Bus, DUCK_MIN_DB,
+    DUCK_TIME_MAX_S, Duck, EMPTY_AUDIO, MAX_BUS_DEPTH, MAX_BUSES, MAX_DUCKS, MAX_NAME_CHARS,
+    MAX_TRACK_FILES, MAX_TRACKS, Track, VOLUME_MAX_DB, VOLUME_MIN_DB, crossfade, fade_db,
+    gain_of_db, is_bus_name, is_sample_path,
+};
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
     MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,
     NodePart, NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
+pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
@@ -188,8 +219,10 @@ pub use scenario::{
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;
 pub use sound::{Footsteps, Sound};
+pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
+pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use tiles::CachedBuild;
@@ -197,6 +230,11 @@ pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
     REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
 };
+pub use treatment::{
+    TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
+    Treatment, TreatmentKind,
+};
 pub use view::{VIEW_FOV_DEFAULT_DEG, View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
+pub use world_camera::{CameraMode, CameraProjection, CameraTarget, WorldCamera};

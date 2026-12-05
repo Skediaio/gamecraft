@@ -83,7 +83,7 @@ crates/
 apps/
   gamecraft-cli          L5  headless CLI: commands, run, batch, serve, mcp, render
   gamecraft              L5  the window, native and in the browser: walk, look, play (winit on wgpu)
-xtask/                       cargo xtask layers | wasm | ci | wasm-hash | release-check | appimage
+xtask/                       cargo xtask layers | wasm | ci | wasm-hash | release-check | appimage | export
 ```
 
 **Layering is enforced** by `cargo xtask layers`. A crate may depend only on lower layers;

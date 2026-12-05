@@ -714,6 +714,10 @@ fn species_list_filters() {
 #[test]
 fn component_list_describes_every_component_and_its_examples_parse() {
     let mut s = example();
+    // The collision example names layers: the document gets them (not a command's doing).
+    let mut world = s.document().clone();
+    world.physics = Some(gamecraft_world::Layers::of(&["props", "fx"]));
+    s.replace_document(world);
     let r = s.run("component.list", &json!({})).unwrap();
     let list = r["components"].as_array().unwrap();
     let types: Vec<&str> = list.iter().map(|c| c["type"].as_str().unwrap()).collect();
@@ -736,6 +740,7 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "water",
             "camera",
             "cable",
+            "nav_link",
             "decal",
             "material",
             "hit_zones",
@@ -744,7 +749,11 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "audio_zone",
             "item",
             "magazine",
-            "container"
+            "container",
+            "collision",
+            "treatment",
+            "team",
+            "joint"
         ]
     );
     for c in list {
@@ -789,8 +798,12 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             continue;
         }
         let mut components = Vec::new();
-        if c["type"] == json!("body") {
+        if c["type"] == json!("body") || c["type"] == json!("joint") {
             components.push(json!({"type": "shape", "kind": "box"}));
+            if c["type"] == json!("joint") {
+                // A joint needs the entity's body.
+                components.push(json!({"type": "body"}));
+            }
         }
         components.push(example);
         s.run(

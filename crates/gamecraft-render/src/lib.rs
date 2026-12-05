@@ -80,8 +80,10 @@ mod blit;
 pub mod cables;
 mod camera;
 mod culling;
+mod debug_draw;
 pub mod decals;
 pub mod effects;
+pub mod foot_ik;
 pub mod held;
 pub mod held_item;
 pub mod held_view;
@@ -95,11 +97,11 @@ mod light;
 pub mod locomotion;
 pub mod map;
 pub mod marks;
+pub mod menu;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;
 pub mod parts;
-pub mod pause;
 mod plants;
 pub mod playback;
 pub mod pose;
@@ -113,6 +115,7 @@ mod scope;
 mod shadows;
 pub mod skinned_lod;
 mod sprites;
+pub mod theme;
 mod ui;
 mod water;
 
@@ -123,7 +126,7 @@ use std::fmt;
 
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
-pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
+pub use camera::{Camera, CameraView, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
 pub use effects::{Effects, Impact, OwnTracer, TRACER_CONVERGE_M, Tracer, TracerLook, converge};
 pub use held::{
     AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, WALK_SWAY_DEG, bob_m,
@@ -159,6 +162,7 @@ pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 pub use renderer::headless_gpu;
 pub use reticle::{Dot, dot, drawn_radius_px, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
+pub use theme::Theme;
 
 /// Smallest picture side, pixels.
 pub const PICTURE_MIN_SIDE: u32 = 16;
@@ -231,6 +235,11 @@ impl PictureRequest {
     /// Checks the size, the clock and the camera; the error names the field, the value and
     /// what is allowed.
     pub fn validate(&self) -> Result<(), RenderError> {
+        self.validate_options()?;
+        self.camera.validate()
+    }
+
+    pub(crate) fn validate_options(&self) -> Result<(), RenderError> {
         for (name, value, max) in [
             ("width", self.width, PICTURE_MAX_WIDTH),
             ("height", self.height, PICTURE_MAX_HEIGHT),
@@ -256,7 +265,7 @@ impl PictureRequest {
                  stops; use for example -1"
             )));
         }
-        self.camera.validate()
+        Ok(())
     }
 }
 

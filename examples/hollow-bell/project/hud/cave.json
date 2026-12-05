@@ -1,0 +1,15 @@
+{
+  "gamecraft_hud": 1,
+  "id": "cave",
+  "name": "Cave",
+  "inventory_rounds": false,
+  "widgets": [
+    {"kind": "compass_tape", "anchor": "top", "offset": [0, 0.045], "size": 0.03,
+     "bind": "heading_deg", "span_deg": 120, "length": 0.5, "color": [0.84, 0.83, 0.76, 0.85]},
+    {"kind": "prompt", "anchor": "center", "offset": [0, 0.08], "size": 0.026,
+     "bind": "interact.prompt", "key_action": "interact",
+     "color": [0.95, 0.87, 0.6, 0.95]},
+    {"kind": "text", "anchor": "bottom_left", "offset": [0.02, -0.04], "size": 0.02,
+     "bind": "heading_deg", "format": "{0}", "color": [0.84, 0.83, 0.76, 0.7]}
+  ]
+}

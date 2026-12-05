@@ -39,12 +39,18 @@ use crate::limits::{
     MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX,
     ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
 };
+use crate::treatment::TreatSite;
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Only a zone that is junctional says so.
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Bit equality: only the exact default is left out.
@@ -181,6 +187,13 @@ pub struct HitZone {
     /// so the two are refused together. Not written when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bleed_above_j: Option<f64>,
+    /// A zone of the body's junctions (the groin, the axilla, the neck) that a dressing made
+    /// for them is for ([`crate::treatment`] docs): without a `limb` such a zone would be
+    /// truncal, which a tourniquet reaches no better. A pack marks the zones it split off
+    /// for them; the defaults say nothing, so no world's text moves. Default false; written
+    /// only when it is true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub junctional: bool,
 }
 
 impl Default for HitZone {
@@ -200,12 +213,24 @@ impl Default for HitZone {
             fracture_above_j: None,
             bleed_ml_per_min: None,
             bleed_above_j: None,
+            junctional: false,
         }
     }
 }
 
 impl HitZone {
-    /// The zones of a body that says none of its own: a person of 1.8 m with the capsule's
+    /// Whether a treatment that goes on `site` may go on this zone: a zone with a `limb` is
+    /// a limb's zone, one marked `junctional` is a junction's, and one without a `limb` that
+    /// is not is truncal ([`TreatSite`] docs).
+    pub fn takes(&self, site: TreatSite) -> bool {
+        match site {
+            TreatSite::Limb => self.limb.is_some(),
+            TreatSite::Junctional => self.junctional,
+            TreatSite::Truncal => self.limb.is_none() && !self.junctional,
+        }
+    }
+
+    /// The zone of the body that says none of its own: a person of 1.8 m with the capsule's
     /// default radius of 0.3 m (the shares hold for any size). A tuning table: the proportions
     /// of a standing body, the multipliers of `docs/design/ballistics.md`.
     ///
@@ -440,6 +465,7 @@ fn zone(
         fracture_above_j: None,
         bleed_ml_per_min: None,
         bleed_above_j: None,
+        junctional: false,
     }
 }
 
@@ -854,6 +880,14 @@ pub const DEFAULT_FRICTION: f64 = 0.5;
 /// The restitution of a body whose component gives none: it does not bounce.
 pub const DEFAULT_RESTITUTION: f64 = 0.0;
 
+/// The impulse, newton-seconds, a contact of a tick must carry to raise the `hit` event of a
+/// body whose component gives no `events_above_impulse_ns`: heavier than the touch of a body
+/// resting on the ground, lighter than a box of 10 kg falling from a metre (44).
+pub const DEFAULT_EVENT_IMPULSE_NS: f64 = 50.0;
+
+/// Largest `events_above_impulse_ns` of a body.
+pub const EVENT_IMPULSE_MAX_NS: f64 = 1.0e9;
+
 /// A rigid body: while a simulation runs, the entity's `shape` (a box, a cylinder or a
 /// sphere) or, without one, its `model`'s bounding box is a dynamic body of the physics. It
 /// falls, tumbles, lands and sleeps, and every tick its position and its three angles are
@@ -863,6 +897,8 @@ pub const DEFAULT_RESTITUTION: f64 = 0.0;
 ///
 /// The body is homogeneous: with `mass_kg` it has that mass at the one density its shape
 /// needs; without it, it has the mass of its shape's volume at [`DEFAULT_DENSITY_KG_M3`].
+/// What it collides with says a `collision` component ([`crate::Collision`]); with `events`
+/// its contacts raise `hit` events.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Body {
@@ -878,6 +914,18 @@ pub struct Body {
     /// [`DEFAULT_RESTITUTION`]. Written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<f64>,
+    /// Whether a contact of its collider raises events (`hit`, with this body as `source` or
+    /// `target`): for a breakable crate, a pane, a sensor. An event comes on the tick the
+    /// contact begins, once a tick and a pair; a contact at rest (a body on the floor) and,
+    /// between two bodies, the character a capsule pushes are silent. Left out (false): its
+    /// contacts are silent. Written only when true.
+    #[serde(skip_serializing_if = "is_false")]
+    pub events: bool,
+    /// The impulse, newton-seconds, a contact of a tick must carry for its event: under it
+    /// the contact is silent, however long it lasts. 0 to [`EVENT_IMPULSE_MAX_NS`]. Left out:
+    /// [`DEFAULT_EVENT_IMPULSE_NS`]. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_above_impulse_ns: Option<f64>,
 }
 
 impl Body {
@@ -911,6 +959,13 @@ impl Body {
         self.restitution.unwrap_or(DEFAULT_RESTITUTION)
     }
 
+    /// The impulse a contact must carry for this body's events: the one given, or
+    /// [`DEFAULT_EVENT_IMPULSE_NS`].
+    pub fn events_above_impulse_ns_or_default(&self) -> f64 {
+        self.events_above_impulse_ns
+            .unwrap_or(DEFAULT_EVENT_IMPULSE_NS)
+    }
+
     /// The mass given, the friction and the restitution: each within its range.
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         if let Some(mass) = self.mass_kg {
@@ -927,6 +982,15 @@ impl Body {
         }
         if let Some(restitution) = self.restitution {
             ctx.range("body.restitution", restitution, 0.0, 1.0, "")?;
+        }
+        if let Some(impulse) = self.events_above_impulse_ns {
+            ctx.range(
+                "body.events_above_impulse_ns",
+                impulse,
+                0.0,
+                EVENT_IMPULSE_MAX_NS,
+                " newton-seconds",
+            )?;
         }
         Ok(())
     }

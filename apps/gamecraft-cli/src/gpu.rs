@@ -1,14 +1,22 @@
 //! Pictures for the host: `gamecraft-render` on a headless device made at the first picture
 //! and kept for the next ones.
 
-use gamecraft_automation::{CameraRequest, MapRequest, Pictures, RenderRequest, Rendered};
+use gamecraft_automation::{
+    CameraRequest, MapRequest, Pictures, PoseAnswer, PoseRequest, RenderRequest, Rendered,
+    SocketFrame,
+};
+use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
-    Camera, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png,
-    headless_gpu,
+    Camera, CameraView, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer,
+    encode_png, headless_gpu,
 };
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_sim::collisions_pass_over;
+use gamecraft_sim::ray;
+use gamecraft_world::layers::LayerTable;
+use gamecraft_world::{CameraMode, EntityId, HeightField, World};
+use glam::Mat4;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -111,6 +119,13 @@ impl Pictures for GpuPictures {
         }
     }
 
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let gpu = self.gpu.as_ref()?.as_ref().ok()?;
+        let report = gpu.renderer.locomotion_of(entity)?;
+        // The one JSON of `graph.state`: a window's own frames answer from the same method.
+        Some(report.to_json(entity))
+    }
+
     fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
         self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
     }
@@ -145,6 +160,13 @@ impl Pictures for GpuPictures {
         let assets_changed = std::mem::take(&mut gpu.assets_given);
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = camera_for(world, heights, &request.camera, aspect)?;
+        let mut view = match &request.camera {
+            CameraRequest::Configured { settings, .. } => {
+                CameraView::resolve(settings, world, camera).map_err(|why| why.to_string())?
+            }
+            _ => CameraView::from(camera),
+        };
+        let camera = view.camera;
         // A camera that follows a character: its model is never culled by distance, which
         // is a change of the scene, not of the world. In its eyes, its own body is left out
         // (the host says which character, by the rule the window follows too).
@@ -411,6 +433,7 @@ impl Pictures for GpuPictures {
             .set_map(request.map.as_ref().and_then(|map| map_frame(map, world)));
         // The HUD over the picture (`view.render`'s `hud`): what the profile shows for the
         // followed character, drawn as the window draws it.
+        gpu.renderer.set_debug_shapes(request.debug_shapes.clone());
         gpu.renderer.set_hud(
             request
                 .hud
@@ -431,8 +454,16 @@ impl Pictures for GpuPictures {
             }
         }));
         // The pause menu over the picture (`ui: "pause"`): what the host says it shows.
-        gpu.renderer.set_pause(request.pause.as_ref().map(|menu| {
-            gamecraft_render::pause::PauseFrame {
+        // The interface's look and language: the player's settings and the engine's words in
+        // the language in use (`docs/design/locale.md`).
+        if let Some(look) = &request.look {
+            gpu.renderer.set_ui(
+                gamecraft_render::theme::Theme::new(look.settings.palette, look.settings.ui_scale),
+                look.texts.clone(),
+            );
+        }
+        gpu.renderer.set_menu(request.menu.as_ref().map(|menu| {
+            gamecraft_render::menu::MenuFrame {
                 view: std::sync::Arc::new(menu.view.clone()),
                 pointer: None,
             }
@@ -448,12 +479,74 @@ impl Pictures for GpuPictures {
             gpu.renderer.set_lamps(&request.lamps);
             gpu.renderer.set_lamp_look(request.lamp_look);
         }
+        // The surfaces the echoes of sounds showed, aged at the picture's tick. Their lights
+        // are part of the scene from the next `sync`: every step grows the view revision, and
+        // an echo is found, fades and goes with steps, so a picture never reuses a scene of
+        // another tick.
+        gpu.renderer
+            .set_reveals(request.reveals.iter().copied(), request.tick);
         let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
             gpu.renderer.sync(world, heights);
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);
+        }
+        // The ground under the characters' feet (`docs/design/animation.md`, *Feet on uneven
+        // ground*): the bodies are posed once without drawing, which says where their feet
+        // stood; the ground found under them, as `query.raycast` finds it, is handed over for
+        // the picture itself, drawn at the same instant: it poses them the same way, with the
+        // feet on that ground. A world without a character to pose takes the one pass.
+        let posed = world
+            .entities()
+            .any(|e| e.character().is_some() && e.model().is_some());
+        view.camera = camera;
+        if posed {
+            gpu.renderer
+                .pose_picture(
+                    &PictureRequest {
+                        width: request.width,
+                        height: request.height,
+                        camera,
+                        time_s: request.time_s,
+                        shadow_filter: None,
+                        exposure: None,
+                    },
+                    &view,
+                )
+                .map_err(|e| e.to_string())?;
+            // The ground under their feet is found through what each one's collisions pass
+            // over (`gamecraft_sim::collisions_pass_over`), by the world's collision layers.
+            let layers = LayerTable::of(world);
+            let mut feet: BTreeMap<EntityId, FootGround> = BTreeMap::new();
+            for e in world.entities().filter(|e| e.character().is_some()) {
+                let id = e.id;
+                let Some(ankles) = gpu.renderer.character_feet(id) else {
+                    continue;
+                };
+                let ankles: Vec<[f32; 3]> = ankles.iter().map(|at| at.to_array()).collect();
+                feet.insert(
+                    id,
+                    under_feet(
+                        &ankles,
+                        gamecraft_sim::STEP_HEIGHT_M,
+                        e.position[1],
+                        |origin, max_m| {
+                            let found = ray::cast_in(
+                                world,
+                                heights,
+                                None,
+                                origin,
+                                [0.0, -1.0, 0.0],
+                                max_m,
+                                |hit| collisions_pass_over(world, &layers, id, hit),
+                            )?;
+                            Some((found.hit.distance_m, found.hit.normal))
+                        },
+                    ),
+                );
+            }
+            gpu.renderer.set_feet_ground(feet);
         }
         // The picture's own sun shadow filter, over the highest quality's.
         let shadow_filter = request
@@ -465,14 +558,17 @@ impl Pictures for GpuPictures {
         let exposure = request.exposure.unwrap_or(world.environment.exposure);
         let picture = gpu
             .renderer
-            .render(&PictureRequest {
-                width: request.width,
-                height: request.height,
-                camera,
-                time_s: request.time_s,
-                shadow_filter,
-                exposure: request.exposure,
-            })
+            .render_view(
+                &PictureRequest {
+                    width: request.width,
+                    height: request.height,
+                    camera,
+                    time_s: request.time_s,
+                    shadow_filter,
+                    exposure: request.exposure,
+                },
+                &view,
+            )
             .map_err(|e| e.to_string())?;
         let png =
             encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
@@ -484,6 +580,16 @@ impl Pictures for GpuPictures {
             "written": stats.written,
             "damaged": stats.damaged,
         });
+        let mut camera_info = json!({
+            "position": camera.position,
+            "target": camera.target,
+            "fov_y_deg": camera.fov_y_deg,
+        });
+        if let CameraRequest::Configured { settings, .. } = &request.camera
+            && let Some(info) = camera_info.as_object_mut()
+        {
+            info.insert("settings".into(), json!(settings));
+        }
         Ok(Rendered {
             png,
             info: json!({
@@ -491,11 +597,7 @@ impl Pictures for GpuPictures {
                 // Milliseconds of the scene's sync before the picture (built, or checked and
                 // kept); null when the scene stood as it was.
                 "scene_ms": scene_ms,
-                "camera": {
-                    "position": camera.position,
-                    "target": camera.target,
-                    "fov_y_deg": camera.fov_y_deg,
-                },
+                "camera": camera_info,
                 "stats": {
                     "triangles": picture.stats.triangles,
                     "draws": picture.stats.draws,
@@ -545,6 +647,50 @@ impl Pictures for GpuPictures {
                 "exposure": json!(exposure),
                 "problems": Value::from(picture.problems),
             }),
+        })
+    }
+
+    fn pose(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        view_revision: u64,
+        request: &RenderRequest,
+        ask: &PoseRequest<'_>,
+    ) -> Result<PoseAnswer, String> {
+        // The body is posed as a picture poses it: the smallest picture there is, drawn for
+        // its pose alone and kept by nobody.
+        let mut request = request.clone();
+        request.width = 16;
+        request.height = 16;
+        self.render(world, heights, view_revision, &request)?;
+        let Some(Ok(gpu)) = self.gpu.as_ref() else {
+            return Err("the GPU was lost between two pictures".into());
+        };
+        let frame = |m: Mat4| {
+            let (_, rotation, position) = m.to_scale_rotation_translation();
+            SocketFrame {
+                position: position.to_array().map(f64::from),
+                rotation: rotation.to_array().map(f64::from),
+            }
+        };
+        let sockets: BTreeMap<String, Option<SocketFrame>> = ask
+            .sockets
+            .into_iter()
+            .flatten()
+            .map(|name| {
+                let posed = gpu.renderer.socket_frame_of(ask.entity, name).map(frame);
+                (name.clone(), posed)
+            })
+            .collect();
+        let posed = sockets.values().any(Option::is_some);
+        Ok(PoseAnswer {
+            sockets,
+            weapon: gpu
+                .renderer
+                .hold_of(ask.entity)
+                .map(|held| frame(held.weapon)),
+            posed,
         })
     }
 }
@@ -611,7 +757,7 @@ fn camera_for(
     request: &CameraRequest,
     aspect: f64,
 ) -> Result<Camera, String> {
-    let entity = |id: EntityId| {
+    let lookup = |id: EntityId| {
         world.entity(id).ok_or_else(|| {
             format!(
                 "entity {} does not exist in the world drawn; world.inspect lists the entities",
@@ -631,7 +777,7 @@ fn camera_for(
             fov_y_deg: *fov_y_deg,
         }),
         CameraRequest::FirstPerson { entity: id, eye } => {
-            let e = entity(*id)?;
+            let e = lookup(*id)?;
             // A running character is seen from where its posture puts its eyes.
             if let Some(eye) = eye {
                 return Ok(Camera::first_person_from(
@@ -650,9 +796,28 @@ fn camera_for(
         CameraRequest::ThirdPerson {
             entity: id,
             distance_m,
-        } => Ok(Camera::third_person(entity(*id)?, *distance_m)),
+        } => Ok(Camera::third_person(lookup(*id)?, *distance_m)),
+        CameraRequest::Configured {
+            settings,
+            entity,
+            eye,
+        } => match (settings.mode, entity) {
+            (CameraMode::FirstPerson, Some(entity)) => camera_for(
+                world,
+                heights,
+                &CameraRequest::FirstPerson {
+                    entity: *entity,
+                    eye: *eye,
+                },
+                aspect,
+            ),
+            (CameraMode::ThirdPerson, Some(entity)) => {
+                Ok(Camera::third_person(lookup(*entity)?, 6.0))
+            }
+            _ => Ok(Camera::framing(world, heights, aspect)),
+        },
         CameraRequest::Stored { entity: id } => {
-            let e = entity(*id)?;
+            let e = lookup(*id)?;
             Camera::of_entity(e).ok_or_else(|| {
                 format!(
                     "entity `{}` (id {}) has no camera component to take a picture from; add \

@@ -8,13 +8,16 @@
 
 use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
-use crate::host::{BodyState, CameraRequest, Eye, Host, PictureShadowFilter, RenderRequest};
+use crate::host::{
+    BodyState, CameraRequest, Eye, Host, PictureShadowFilter, PoseRequest, RenderRequest,
+    SocketFrame,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
-use gamecraft_world::{EntityId, World, limits::EXPOSURE_STOPS_MAX};
+use gamecraft_world::{CameraMode, EntityId, World, WorldCamera, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -108,11 +111,38 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({}),
         ),
         host_spec(
+            "graph.state",
+            "Graph State",
+            "Says what the pictures play for the locomotion of a character at their last \
+             picture or frame, as the renderer has it: the state machine (the engine's own or \
+             the one the character's model names), the states still playing with their shares \
+             and clocks (the last is the one now), and the parameters it was fed. Needs \
+             pictures (the command line's renderer) or a window's own frames. With `graph: \"behaviour\"` it says, from \
+             the simulation and without pictures, what the character's behaviour decides with: \
+             the machine (the engine's own or the one the behaviour names), the state it is in \
+             (its `clip` is what it does), what the last step was fed and what it found odd; \
+             while not playing there is no state. The document does not change.",
+            vec![
+                param("entity", T::Entity, "The character: its id or name.").required(),
+                param(
+                    "graph",
+                    T::String,
+                    "`behaviour`: the character's behaviour machine, from the simulation. Left \
+                     out: the locomotion the pictures play.",
+                )
+                .allowed(&["behaviour"]),
+            ],
+            "{entity, machine, layers: [{id, name, clip, share, time_s, since_s}], parameters: \
+             {name: value}, rate, fading, problems; with graph \"behaviour\": graph, own, \
+             refused}",
+            json!({"entity": "Scout"}),
+        ),
+        host_spec(
             "view.render",
             "Render",
             "Draws the current world (the running world while playing) to a PNG: the whole \
-             world framed, from a `camera` (given by position and target, or a camera of the \
-             world), or following an entity (`follow`); at most one of the two. With `path` the \
+             world framed or using its camera settings, with a `camera` override, or following \
+             an entity (`follow`); give at most one override. With `path` the \
              picture is written to a .png file inside the write root, otherwise it comes back as \
              base64 (over MCP as an image block). Needs a renderer; the document does not \
              change.",
@@ -135,7 +165,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      component: at its position, looking where it faces, with the component's \
                      field of view; entity.find {\"component\": \"camera\"} lists them). Or \
                      {\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 1 to 179 = \
-                     60}: a camera at position looking at target, metres and degrees.",
+                     60}: a camera at position looking at target, metres and degrees. A camera.set object is also accepted as a \
+                     one-picture override. Supply `mode` for fixed, follow or top_down.",
                 ),
                 param(
                     "follow",
@@ -201,11 +232,14 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "A screen of the window to draw over the picture: \"inventory\", the \
                      inventory screen of the character `for` with the container `other` (or the \
                      ground within reach) as ui.state reports it, drawn in the window's way with \
-                     the pack's layout (design/ui.md); or \"pause\", the pause menu with the \
-                     host's controls as ui.state reports it. The answer's `ui` says {screen, \
-                     drawn}. Left out: no screen.",
-                )
-                .allowed(&["inventory", "pause"]),
+                     the pack's layout (design/ui.md); or a menu's id as ui.state's `menu` and \
+                     menu.list give them (the engine's `pause`, `settings`, `start`, a pack's \
+                     own), its first screen with the host's controls as ui.state reports it, \
+                     open or not. The answer's `ui` says {screen, menu, drawn}: the inventory \
+                     screen's items, a menu's rows (its buttons, lists, sliders, the controls, \
+                     the refusal; what fits the picture is the renderer's). Left out: no \
+                     screen.",
+                ),
                 param(
                     "for",
                     T::Entity,
@@ -246,6 +280,38 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             vec![],
             "{mime: \"image/png\", base64, width, height, view, followed, time_s}",
             json!({}),
+        ),
+        host_spec(
+            "attachment.posed",
+            "Posed sockets",
+            "Where the sockets of a character's model are now, as a picture drawn now would \
+             pose them: by the animation of its body at the simulation's current tick (its \
+             stance, the clip playing, its lean and where its head looks) and by the weapon \
+             pose of what it holds (the right hand is on the weapon's grip, aimed or at the \
+             low ready). Beside each `posed` frame stands the socket's `rest` frame from the \
+             document (where attachment.list puts a mount on it), and the `weapon` is the \
+             frame of what the character holds, null when nothing. A socket under no joint \
+             of the body has its rest frame. Frames are world axes. attachment.list stays the \
+             document's view: this one needs a renderer, which poses the body as view.render \
+             does and keeps no picture; the document does not change.",
+            vec![
+                param(
+                    "entity",
+                    T::Entity,
+                    "The character whose model's sockets are asked for: its id as a number, or \
+                     its name as a string. It needs a `model` component.",
+                )
+                .required(),
+                param(
+                    "sockets",
+                    T::Array,
+                    "The sockets to report, by the name attachment.list gives them (hand_r); \
+                     left out, every socket its model has.",
+                ),
+            ],
+            "{entity, tick, time_s, playing, weapon: {position, rotation} | null, sockets: \
+             {socket: {joint, rest: {position, rotation}, posed: {position, rotation}}}}",
+            json!({"entity": "Rifle", "sockets": ["rail_top"]}),
         ),
         host_spec(
             "project.query",
@@ -421,7 +487,7 @@ fn checkpoint_file_spec(spec: &CommandSpec) -> Option<CommandSpec> {
     Some(spec)
 }
 
-fn find_host_spec(id: &str) -> Option<CommandSpec> {
+pub(crate) fn find_host_spec(id: &str) -> Option<CommandSpec> {
     host_specs().into_iter().find(|s| s.name == id)
 }
 
@@ -483,6 +549,9 @@ impl Host {
             "edit.redo" if !self.session.can_redo() => Err("nothing to redo".into()),
             "view.render" if self.pictures.is_none() => {
                 Err("this host has no renderer, and a picture needs one".into())
+            }
+            "attachment.posed" if self.pictures.is_none() => {
+                Err("this host has no renderer, and posing a body needs one".into())
             }
             "view.screenshot" if self.frame.is_none() => Err(
                 "this host has no window, so there is no frame to take; over the bridge to a \
@@ -623,30 +692,25 @@ impl Host {
             if command.starts_with("hud.") {
                 self.sync_hud_keys();
             }
-            // The pause menu's operations need the host's controls: a rebind is `input.bind`.
-            if command == "ui.act" && self.session.pause_open() {
+            // A menu's operations need the host's controls: a rebind is `input.bind`.
+            if command == "ui.act" && self.session.menu_open() {
                 let checked = self.session.spec(command).map(|spec| spec.check(params));
                 let params = match checked {
                     Some(Ok(map)) => map.cloned().map_or_else(|| json!({}), Value::Object),
                     Some(Err(why)) => return Err(format!("{command}: bad parameters: {why}")),
                     None => json!({}),
                 };
-                return crate::pause::act(self, &params).map_err(|why| format!("{command}: {why}"));
+                return crate::menu::act(self, &params).map_err(|why| format!("{command}: {why}"));
             }
             let mut out = self
                 .session
                 .run(command, params)
                 .map_err(|e| e.to_string())?;
-            // The menu's rows of the controls are the host's: the engine's answer leaves them
-            // null.
-            if command == "ui.state"
-                && out.get("screen").and_then(Value::as_str) == Some("pause")
-                && let Some(map) = out.as_object_mut()
-            {
-                map.insert(
-                    "actions".into(),
-                    json!(gamecraft_engine::pause::action_rows(self.controls())),
-                );
+            // The rows of the controls a menu lists are the host's: the engine's answer leaves
+            // them out.
+            if matches!(command, "ui.state" | "ui.open") && self.session.menu_open() {
+                let rows = self.session().menu_rows(self.controls());
+                out = self.session().ui_state_json(Some(&rows));
             }
             return Ok(out);
         }
@@ -661,6 +725,8 @@ impl Host {
             }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
+            "attachment.posed" => self.attachment_posed(p),
+            "graph.state" => self.graph_state(p),
             #[cfg(not(target_arch = "wasm32"))]
             "file.new" => self.file_new(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -731,6 +797,316 @@ impl Host {
         Ok(json!({"can_undo": self.session.can_undo(), "can_redo": self.session.can_redo()}))
     }
 
+    fn configured_camera(&self, settings: WorldCamera) -> Result<CameraRequest, String> {
+        let world = self.session.current_world();
+        let entity = match settings.mode {
+            CameraMode::Fixed => None,
+            CameraMode::Follow | CameraMode::TopDown => Some(
+                settings
+                    .resolve_target(world)
+                    .ok_or_else(|| {
+                        "`camera.target` does not identify an entity in the world drawn".to_string()
+                    })?
+                    .id,
+            ),
+            CameraMode::FirstPerson | CameraMode::ThirdPerson => world
+                .entities()
+                .find(|entity| entity.character().is_some())
+                .map(|e| e.id),
+        };
+        let eye = entity
+            .filter(|_| settings.mode == CameraMode::FirstPerson)
+            .and_then(|entity| {
+                let sim = self.session.live()?;
+                Some(Eye {
+                    position: sim.eye(entity)?,
+                    looking_deg: sim.looking_deg(entity).unwrap_or(0.0),
+                })
+            });
+        Ok(CameraRequest::Configured {
+            settings: Box::new(settings),
+            entity,
+            eye,
+        })
+    }
+
+    /// `attachment.posed`: the sockets of a character's model as the body is posed now, and
+    /// their rest frames from the document ([`Pictures::pose`]).
+    fn attachment_posed(&mut self, p: &Fields) -> Result<Value, String> {
+        let world = self.session.current_world();
+        let value = p
+            .get("entity")
+            .ok_or("`entity`: give the character whose sockets are asked for")?;
+        let entity = entity_of("`entity`", value, world)?;
+        let e = world
+            .entity(entity)
+            .ok_or_else(|| format!("no entity has the id {}", entity.0))?;
+        let model = e.model().ok_or_else(|| {
+            format!("entity {entity} has no `model` component, so it carries no sockets")
+        })?;
+        let sockets = world.all_model_sockets();
+        let of_model = sockets.get(&model.asset);
+        // The sockets asked for by name, as attachment.list names them; all of them when
+        // left out.
+        let not_measured = || {
+            format!(
+                "`sockets`: the sockets of model `{}` were not measured (a world opened \
+                 alone, without its pack), so none can be posed",
+                model.asset
+            )
+        };
+        let asked: Vec<String> = match p.array("sockets")? {
+            None => match of_model {
+                Some(s) => s.keys().cloned().collect(),
+                None => return Err(not_measured()),
+            },
+            Some(items) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    let name = item.as_str().ok_or_else(|| {
+                        format!("`sockets`: a socket's name, got {}", describe(item))
+                    })?;
+                    let bare = name.strip_prefix("socket_").unwrap_or(name);
+                    if of_model.is_some_and(|s| s.contains_key(bare)) {
+                        names.push(bare.to_owned());
+                        continue;
+                    }
+                    let known: Vec<&str> = of_model
+                        .map(|s| s.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    return Err(match known.first() {
+                        Some(_) => format!(
+                            "`sockets`: model `{}` has no socket `{name}`; its sockets are {}",
+                            model.asset,
+                            known
+                                .iter()
+                                .map(|k| format!("`{k}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        None => not_measured(),
+                    });
+                }
+                names
+            }
+        };
+        // The rest frame of each socket from the document: where a mount on it lands, and
+        // the joint of the body it lies under, if any.
+        let mut rest: Vec<(String, Option<String>, Option<SocketFrame>)> =
+            Vec::with_capacity(asked.len());
+        for socket in &asked {
+            let placed = gamecraft_world::attachments::socket_place(
+                e,
+                model,
+                sockets,
+                std::slice::from_ref(socket),
+            );
+            let frame = placed.map(|placed| SocketFrame {
+                position: placed.position,
+                rotation: placed.rotation,
+            });
+            let joint = of_model
+                .and_then(|s| s.get(socket))
+                .and_then(|s| s.joint.clone());
+            rest.push((socket.clone(), joint, frame));
+        }
+        let (name, asset, at) = (e.name.clone(), model.asset.clone(), e.position);
+        // The picture that is not drawn: the world as view.render would show it now, from
+        // beside the character, the smallest picture there is.
+        let camera = CameraRequest::LookAt {
+            position: [at[0] + 3.0, at[1] + 2.0, at[2] + 3.0],
+            target: at,
+            fov_y_deg: DEFAULT_FOV_Y_DEG,
+        };
+        let time_s = self.session.live().map_or(0.0, |sim| sim.time_s());
+        let bodies = self.live_bodies();
+        let request = RenderRequest {
+            width: u32::try_from(PICTURE_MIN_SIDE).unwrap_or(16),
+            height: u32::try_from(PICTURE_MIN_SIDE).unwrap_or(16),
+            camera,
+            time_s,
+            hidden: None,
+            aiming: false,
+            focus: 0.0,
+            held_view: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            map: None,
+            #[cfg(target_arch = "wasm32")]
+            map: None,
+            // Nothing is held in the first person here; every character's weapon is posed
+            // as a picture poses it: lowered, or tilting in a reload.
+            reload: None,
+            down: None,
+            shadow_filter: None,
+            shadow_radius_m: None,
+            exposure: None,
+            reloads: self.live_reloads(),
+            downs: self.live_downs(),
+            bodies,
+            hands: self.live_hands(),
+            lamps: std::collections::BTreeMap::new(),
+            lamp_look: None,
+            reveals: Vec::new(),
+            parts: self
+                .session
+                .live()
+                .map(gamecraft_engine::parts_state)
+                .unwrap_or_default(),
+            tracers: Vec::new(),
+            marks: Vec::new(),
+            tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
+            hud: None,
+            debug_shapes: self.session.debug_shapes(),
+            ui: None,
+            menu: None,
+            // Nothing of the interface is drawn here.
+            look: None,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.provide_assets();
+        let Some(pictures) = self.pictures.as_mut() else {
+            return Err(
+                "this host has no renderer, and a renderer is needed to pose a body; run \
+                 gamecraft-cli on a machine with a GPU adapter, which sets one up"
+                    .into(),
+            );
+        };
+        let names = asked.clone();
+        let answer = pictures.pose(
+            self.session.current_world(),
+            self.session.current_heights(),
+            self.session.view_revision(),
+            &request,
+            &PoseRequest {
+                entity,
+                sockets: Some(&names),
+            },
+        )?;
+        let frame = |f: &SocketFrame| json!({"position": f.position, "rotation": f.rotation});
+        let mut shown = serde_json::Map::new();
+        for (socket, joint, rest) in &rest {
+            // Posed by the body; a body that is not posed has the document's frame; a socket
+            // the body's pose does not reach is left out.
+            let posed = answer
+                .sockets
+                .get(socket)
+                .copied()
+                .flatten()
+                .or_else(|| (!answer.posed).then_some(rest.as_ref().copied()).flatten());
+            if posed.is_none() {
+                continue;
+            }
+            shown.insert(
+                socket.clone(),
+                json!({
+                    "joint": joint,
+                    "rest": rest.as_ref().map(frame),
+                    "posed": posed.as_ref().map(frame),
+                }),
+            );
+        }
+        Ok(json!({
+            "entity": entity,
+            "name": name,
+            "asset": asset,
+            "tick": request.tick,
+            "time_s": time_s,
+            "playing": self.session.is_playing(),
+            "weapon": answer.weapon.as_ref().map(frame),
+            "sockets": Value::Object(shown),
+        }))
+    }
+
+    /// What the simulation has of each character's body, for a renderer to pose a model
+    /// skinned on the canonical skeleton; nothing when nothing plays.
+    fn live_bodies(&self) -> Vec<(EntityId, BodyState)> {
+        let world = self.session.current_world();
+        self.session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, body)| {
+                        let character = world.entity(id)?.character()?;
+                        let posture = body.posture;
+                        Some((
+                            id,
+                            BodyState {
+                                upright: posture.upright,
+                                lean: posture.lean,
+                                head_yaw_deg: posture.head_yaw_deg,
+                                head_pitch_deg: posture.head_pitch_deg,
+                                reach_m: posture.reach(character),
+                                velocity_mps: body.velocity,
+                                grounded: body.grounded,
+                                run: sim.input(id).is_some_and(|i| i.run),
+                                aiming: sim.input(id).is_some_and(|i| i.aiming),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Each character's selected weapon and its current switch from the simulation; nothing
+    /// when nothing plays.
+    fn live_hands(&self) -> std::collections::BTreeMap<EntityId, crate::host::HandsState> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.carried_weapons()
+                    .map(|(id, carried)| {
+                        (
+                            id,
+                            crate::host::HandsState {
+                                active: carried.active,
+                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The reloads under way, as the simulation says of them, for a renderer to pose every
+    /// character's weapon; nothing when nothing plays.
+    fn live_reloads(&self) -> Vec<(EntityId, crate::host::ReloadState)> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        let r = sim.reload_of(id)?;
+                        Some((
+                            id,
+                            crate::host::ReloadState {
+                                done: r.done,
+                                empty: r.empty,
+                                total_s: r.total_s,
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The weapons that are down (lowered on a toggle, or by a run), as the simulation says
+    /// of them, for a renderer to pose them; nothing when nothing plays.
+    fn live_downs(&self) -> Vec<(EntityId, crate::host::DownState)> {
+        self.session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, _)| {
+                        Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
         let width = picture_side(p, "width", RENDER_DEFAULT_WIDTH)?;
         let height = picture_side(p, "height", RENDER_DEFAULT_HEIGHT)?;
@@ -748,6 +1124,32 @@ impl Host {
                     "give `camera` or `follow`, not both; give neither to frame the whole world"
                         .into(),
                 );
+            }
+            (Some(camera), None)
+                if camera.as_object().is_some_and(|fields| {
+                    fields.is_empty()
+                        || [
+                            "mode",
+                            "projection",
+                            "fov_deg",
+                            "height_m",
+                            "near_m",
+                            "far_m",
+                            "look_at",
+                            "yaw_deg",
+                            "pitch_deg",
+                            "roll_deg",
+                            "offset",
+                            "follow_height_m",
+                            "turn_with_entity",
+                        ]
+                        .iter()
+                        .any(|key| fields.contains_key(*key))
+                }) =>
+            {
+                self.configured_camera(
+                    WorldCamera::read(camera).map_err(|why| format!("`camera`: {why}"))?,
+                )?
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
             #[cfg(not(target_arch = "wasm32"))]
@@ -784,7 +1186,10 @@ impl Host {
                 }
                 camera
             }
-            (None, None) => CameraRequest::Framing,
+            (None, None) => match &self.session.current_world().view.camera {
+                Some(settings) => self.configured_camera(settings.clone())?,
+                None => CameraRequest::Framing,
+            },
         };
         let time_s = match p.number("time_s").map_err(strip_owner)? {
             Some(t) if t < 0.0 => {
@@ -838,25 +1243,7 @@ impl Host {
         // The reloads under way, as the simulation says of them: the followed character's
         // for what it holds in the first person, and every character's for the pose.
         let followed = hidden.and_then(|_| camera.followed().map(|(id, _)| id));
-        let reloads = self
-            .session
-            .live()
-            .map(|sim| {
-                sim.bodies()
-                    .filter_map(|(id, _)| {
-                        let r = sim.reload_of(id)?;
-                        Some((
-                            id,
-                            crate::host::ReloadState {
-                                done: r.done,
-                                empty: r.empty,
-                                total_s: r.total_s,
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let reloads = self.live_reloads();
         let reload = self.session.live().and_then(|sim| {
             followed
                 .filter(|_| hidden.is_some())
@@ -868,17 +1255,7 @@ impl Host {
                 })
         });
         // The weapons that are down, as the simulation says of them.
-        let downs = self
-            .session
-            .live()
-            .map(|sim| {
-                sim.bodies()
-                    .filter_map(|(id, _)| {
-                        Some((id, crate::host::DownState::of(sim.weapon_down(id)?)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let downs = self.live_downs();
         let down = self.session.live().and_then(|sim| {
             followed
                 .filter(|_| hidden.is_some())
@@ -887,33 +1264,7 @@ impl Host {
         });
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton; nothing when nothing plays.
-        let world = self.session.current_world();
-        let bodies = self
-            .session
-            .live()
-            .map(|sim| {
-                sim.bodies()
-                    .filter_map(|(id, body)| {
-                        let character = world.entity(id)?.character()?;
-                        let posture = body.posture;
-                        Some((
-                            id,
-                            BodyState {
-                                upright: posture.upright,
-                                lean: posture.lean,
-                                head_yaw_deg: posture.head_yaw_deg,
-                                head_pitch_deg: posture.head_pitch_deg,
-                                reach_m: posture.reach(character),
-                                velocity_mps: body.velocity,
-                                grounded: body.grounded,
-                                run: sim.input(id).is_some_and(|i| i.run),
-                                aiming: sim.input(id).is_some_and(|i| i.aiming),
-                            },
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let bodies = self.live_bodies();
         // The lamps the `flashlight` action switched, and where the character seen through
         // looks: its spot points that way.
         let (lamps, lamp_look) = self.session.live().map_or_else(
@@ -926,6 +1277,11 @@ impl Host {
                 (sim.lamps_switched().clone(), look)
             },
         );
+        // The surfaces the echoes of commanded sounds showed, still shown at this tick.
+        let reveals = self
+            .session
+            .live()
+            .map_or_else(Vec::new, |sim| sim.reveals().collect());
         // What the simulation has of the launchers' separable parts: held by state, loose in
         // the world, and the nodes of a weapon's model that are out.
         let parts = self
@@ -949,7 +1305,10 @@ impl Host {
         let hud = match p.str("hud").map_err(strip_owner)? {
             Some(id) => {
                 self.sync_hud_keys();
-                let view = if matches!(camera, CameraRequest::FirstPerson { .. }) {
+                let view = if camera
+                    .followed()
+                    .is_some_and(|(_, first_person)| first_person)
+                {
                     gamecraft_project::hud::ViewKind::First
                 } else {
                     gamecraft_project::hud::ViewKind::Third
@@ -964,10 +1323,10 @@ impl Host {
             None => None,
         };
         // The inventory screen over the picture: what the engine says it shows, with the
-        // pack's layout; or the pause menu, with this host's controls.
+        // pack's layout; or a menu, with this host's controls.
         let screen = p.str("ui").map_err(strip_owner)?;
-        let pause = match screen {
-            Some("pause") => {
+        let menu = match screen {
+            Some(id) if id != "inventory" => {
                 if p.get("for").is_some() || p.get("other").is_some() {
                     return Err("`for` and `other` go with `ui`: \"inventory\"".into());
                 }
@@ -976,14 +1335,15 @@ impl Host {
                         "`hud` and `ui` are each drawn over the picture: one of them".into(),
                     );
                 }
-                Some(crate::host::PauseRequest {
-                    view: self.pause_view(),
-                })
+                let view = self
+                    .menu_view_of(id, None)
+                    .map_err(|why| format!("`ui` {}", why.replacen("`menu` is", "is", 1)))?;
+                Some(crate::host::MenuRequest { view })
             }
             _ => None,
         };
         let ui = match screen {
-            Some("pause") => None,
+            Some(id) if id != "inventory" => None,
             Some("inventory") => {
                 let world = self.session.current_world();
                 let entity = |key: &str| -> Result<Option<EntityId>, String> {
@@ -1024,10 +1384,11 @@ impl Host {
                     layout: self.session.inventory_layout(),
                 })
             }
-            Some(other) => {
-                return Err(format!(
-                    "`ui` is {other:?}; the screens are inventory and pause"
-                ));
+            Some(_) => {
+                if p.get("for").is_some() || p.get("other").is_some() {
+                    return Err("`for` and `other` go with `ui`: \"inventory\"".into());
+                }
+                None
             }
             None => {
                 if p.get("for").is_some() || p.get("other").is_some() {
@@ -1048,10 +1409,11 @@ impl Host {
                 })
             })
             .or_else(|| {
-                pause.as_ref().map(|m| {
+                menu.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
-                        "drawn": 2 + m.view.profiles.len() + m.view.actions.len(),
+                        "menu": m.view.menu,
+                        "drawn": m.view.rows(),
                     })
                 })
             });
@@ -1060,6 +1422,10 @@ impl Host {
                 "profile": h.shown.profile.id,
                 "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
             })
+        });
+        let look = (hud.is_some() || ui.is_some() || menu.is_some()).then(|| crate::host::UiLook {
+            settings: self.session().settings().clone(),
+            texts: std::sync::Arc::new(self.session().catalog_texts()),
         });
         let request = RenderRequest {
             width,
@@ -1072,7 +1438,7 @@ impl Host {
             focus,
             held_view,
             map,
-            pause,
+            menu,
             shadow_filter,
             shadow_radius_m,
             exposure,
@@ -1080,21 +1446,10 @@ impl Host {
             downs,
             down,
             bodies,
-            hands: self.session.live().map_or_else(Default::default, |sim| {
-                sim.carried_weapons()
-                    .map(|(id, carried)| {
-                        (
-                            id,
-                            crate::host::HandsState {
-                                active: carried.active,
-                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
-                            },
-                        )
-                    })
-                    .collect()
-            }),
+            hands: self.live_hands(),
             lamps,
             lamp_look,
+            reveals,
             parts,
             tracers,
             marks: self
@@ -1104,7 +1459,9 @@ impl Host {
                 .unwrap_or_default(),
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud,
+            debug_shapes: self.session.debug_shapes(),
             ui,
+            look,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -1177,6 +1534,102 @@ impl Host {
             })
             .collect();
         self.session.set_hud_keys(keys);
+    }
+
+    /// `graph.state`: what the pictures played for a character's locomotion
+    /// ([`Pictures::locomotion_state`]), or what a window's latest frame played
+    /// ([`Frame::locomotion_state`]); with `graph: "behaviour"` what the simulation
+    /// runs the character's behaviour on, without pictures ([`Self::behaviour_graph_state`]).
+    fn graph_state(&mut self, p: &Fields) -> Result<Value, String> {
+        let world = self.session.current_world();
+        let Some(value) = p.get("entity") else {
+            return Err("`entity` must be given: a character's id or name".into());
+        };
+        let entity = entity_of("`entity`", value, world)?;
+        if world.entity(entity).is_none_or(|e| e.character().is_none()) {
+            return Err(format!(
+                "`entity` must be a character; {entity} is not one (entity.add with a \
+                 `character` component makes one)"
+            ));
+        }
+        // `graph: "behaviour"` (the only other value the spec allows): the simulation says.
+        if matches!(p.get("graph"), Some(Value::String(g)) if g == "behaviour") {
+            return self.behaviour_graph_state(entity);
+        }
+        // A picture's renderer says, or a window's own frames ([`Frame::locomotion_state`]).
+        let (said, by, have) = match (self.pictures.as_mut(), self.frame.as_mut()) {
+            (Some(pictures), _) => (pictures.locomotion_state(entity), "the pictures", "have"),
+            (None, Some(frame)) => (
+                frame.locomotion_state(entity),
+                "the window's latest frame",
+                "has",
+            ),
+            (None, None) => {
+                return Err(
+                    "this host has no pictures, so nothing poses a character: the command \
+                     line's renderer has (a GPU or a software adapter), and a window answers \
+                     from its own frames (gamecraft-cli mcp --bridge)"
+                        .to_string(),
+                );
+            }
+        };
+        // Said by name and by id: the name is what the caller gave, the id what the answer holds.
+        let named = world.entity(entity).map_or_else(
+            || format!("`{entity}`"),
+            |e| format!("`{}` ({entity})", e.name),
+        );
+        said.ok_or_else(|| {
+            format!(
+                "{by} {have} not posed {named} by a locomotion graph yet: draw first, and its \
+                 model must be a character's with locomotion clips (asset.list says what a \
+                 model's file holds, and why a clip is not played)"
+            )
+        })
+    }
+
+    /// `graph.state {graph: "behaviour"}`: the state machine the character's behaviour
+    /// decides with, from the simulation ([`gamecraft_engine::Session::run`] of
+    /// `ai.inspect`), in the shape of the pictures' answer: the machine (the engine's own
+    /// or the one the behaviour names; `refused` says why it is not that one), the one
+    /// state a behaviour is in, what the last step was fed and what it found odd. While not
+    /// playing there is no state.
+    fn behaviour_graph_state(&mut self, entity: EntityId) -> Result<Value, String> {
+        let v = self
+            .session
+            .run("ai.inspect", &json!({ "entity": entity.0 }))
+            .map_err(|e| e.to_string())?;
+        let Some(g) = v.get("graph").filter(|g| g.is_object()) else {
+            return Err(format!(
+                "`entity` must be a character with a behaviour; {entity} has none (entity.add \
+                 or ai.set gives it one)"
+            ));
+        };
+        let playing = g["state"].is_object();
+        let layers: Vec<Value> = g["state"]
+            .as_object()
+            .map(|s| {
+                vec![json!({
+                    "id": s["id"],
+                    "name": s["id"],
+                    "clip": s["doing"],
+                    "share": 1.0,
+                    "time_s": s["time_s"],
+                    "since_s": s["since_s"],
+                })]
+            })
+            .unwrap_or_default();
+        Ok(json!({
+            "entity": entity.0,
+            "graph": "behaviour",
+            "machine": g["id"],
+            "own": g["own"],
+            "refused": g["refused"],
+            "layers": layers,
+            "parameters": if playing { g["fed"].clone() } else { Value::Null },
+            "rate": if playing { json!(1.0) } else { Value::Null },
+            "fading": Value::Null,
+            "problems": if playing { g["problems"].clone() } else { Value::Null },
+        }))
     }
 
     /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
@@ -1482,6 +1935,7 @@ impl Host {
         self.handed = None;
         self.pack = None;
         self.clear_pack_controls();
+        self.session.set_ambience(Vec::new());
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -1542,10 +1996,11 @@ impl Host {
             may_cache(&self.access, &path),
         )?;
         // The pack whose assets the world's models come from; its models measured, their
-        // bounds handed over with the world. Nothing is kept until all of it could be read.
+        // bounds handed over with the world, and its ambience layers handed to the session.
+        // Nothing is kept until all of it could be read.
         let pack = self.pack_of_file(&path, p)?;
         let mut world = world;
-        let (pack_json, assets, pack_dir) = match pack {
+        let (pack_json, assets, pack_dir, ambience) = match pack {
             Some((dir, found)) => {
                 let opened = match found {
                     // The assets an export wrote beside the file stand for a pack.
@@ -1562,6 +2017,7 @@ impl Host {
                     controls,
                     warnings,
                     ammo,
+                    ambience,
                 } = opened;
                 crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
@@ -1584,9 +2040,14 @@ impl Host {
                 {
                     object.insert("controls_warnings".into(), json!(warnings));
                 }
-                (described, catalog, Some(dir))
+                (described, catalog, Some(dir), ambience)
             }
-            None => (Value::Null, std::collections::BTreeMap::new(), None),
+            None => (
+                Value::Null,
+                std::collections::BTreeMap::new(),
+                None,
+                Vec::new(),
+            ),
         };
         // The ground: a world file never keeps the samples of its heightmap. The tiles an
         // export wrote beside the file are read here, for every entry point that opens a
@@ -1612,6 +2073,9 @@ impl Host {
             self.clear_pack_controls();
         }
         self.pack = pack_dir;
+        // As the window hands its bank's layers to the session: a world without a pack
+        // hands none.
+        self.session.set_ambience(ambience);
         self.saved_revision = self.session.revision();
         Ok(result)
     }

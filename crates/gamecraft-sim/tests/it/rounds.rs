@@ -140,6 +140,7 @@ fn switching_weapons_keeps_each_slots_round_sequence() {
         model: None,
         held_socket: None,
         stowed_socket: None,
+        attachments: Vec::new(),
         switch_s: 0.1,
     };
     let mut w = range(vec![ball(), tracer()]);
@@ -857,6 +858,7 @@ fn switching_slots_preserves_each_magazines_round_order() {
         model: None,
         held_socket: None,
         stowed_socket: None,
+        attachments: Vec::new(),
         switch_s: 0.1,
     };
     let rifle = Launcher {

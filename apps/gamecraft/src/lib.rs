@@ -11,9 +11,13 @@
 //!   the JSON-lines control protocol on stdin (`--stdin`) and on a local socket (`--control`),
 //!   so an agent drives the window a person is watching.
 //! - `control` (native only) is where those lines come from and how each is answered between
-//!   two frames, with the window's frame for `view.screenshot`.
+//!   two frames, with the window's frame for `view.screenshot` and what the latest frame
+//!   played for `graph.state`.
 //! - [`assets`] loads the model assets of a world shown without a project (the browser's
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
+//! - [`bundled`] (native) reads the marker of a game an export put beside the program, which
+//!   the window opens when no world is given; the page in a browser reads the same marker
+//!   itself (`web`).
 //! - [`heightmap`] loads the ground the same way (the tiles of the world's heightmap), and
 //!   [`limited`] keeps a few futures in flight at a time for it, with plain `std`.
 //!
@@ -33,6 +37,7 @@ pub mod app;
 pub mod args;
 pub mod assets;
 pub mod audio;
+pub mod bundled;
 pub mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;

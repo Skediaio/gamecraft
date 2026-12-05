@@ -6,8 +6,10 @@ use crate::error::Ctx;
 use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
+use crate::layers::{self, Layers};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFABS};
 use crate::material::{Material, unknown_material};
+use crate::mixer::Audio;
 use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
@@ -107,6 +109,14 @@ pub struct World {
     /// HDR mix (`audio_environment`, `docs/design/sound.md`, *Zones*). `None`: the defaults,
     /// and the file writes none.
     pub audio_environment: Option<AudioEnvironment>,
+    /// The mixer as data (`audio`, `docs/design/sound.md`, *Music and the mixer*): the buses
+    /// beyond the built-in ones, the music tracks and the ducks. `None`: the built-in buses
+    /// alone, and the file writes none.
+    pub audio: Option<Audio>,
+    /// The collision layers of the world ([`crate::layers`]): up to 16 names, `default`
+    /// always among them, that a body's, a solid shape's and a character's `layer` and
+    /// `collides_with` name. `None`: only `default`, as every world had.
+    pub physics: Option<Layers>,
     /// The materials of the world, by name: what its surfaces are made of where a projectile
     /// meets them, and how hard each is to go through ([`crate::material`]). Named by a
     /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
@@ -218,6 +228,13 @@ pub struct Document {
     /// it always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_environment: Option<AudioEnvironment>,
+    /// Absent when the world says nothing of its mixer, so it writes the text it always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<Audio>,
+    /// Absent when the world names no layer besides `default`, so it writes the text it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<Layers>,
 }
 
 /// The format version of a document that does not say it: the first version.
@@ -439,6 +456,8 @@ impl World {
             scripts: Vec::new(),
             sound: None,
             audio_environment: None,
+            audio: None,
+            physics: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             entities: EntityMap::default(),
@@ -812,9 +831,14 @@ impl World {
         // What a container holds goes with it, and an item leaves the slot it was in.
         let mut gone: BTreeSet<EntityId> = BTreeSet::from([id]);
         gone.extend(self.contents(id));
+        let children = self.descendants(id);
+        // The joints of the entities that stay go with the bodies that leave.
+        let mut doomed = gone.clone();
+        doomed.extend(children.iter().copied());
+        self.unjoint(&doomed);
         self.unlist_all(&gone);
         let removed = self.entities.remove(id)?;
-        for child in self.descendants(id) {
+        for child in children {
             self.entities.remove(child);
         }
         for item in gone {
@@ -850,12 +874,39 @@ impl World {
         // What a container holds goes with it, and an item leaves the slot it was in.
         let held: Vec<EntityId> = doomed.iter().flat_map(|id| self.contents(*id)).collect();
         doomed.extend(held);
+        self.unjoint(&doomed);
         self.unlist_all(&doomed);
         let count = doomed.len();
         for id in doomed {
             self.entities.remove(id);
         }
         count
+    }
+
+    /// Takes the `joint` component off every entity that stays and is jointed to one of
+    /// `gone`: a joint joins two bodies, and one of them is leaving. The entity's own joint
+    /// goes with the entity.
+    fn unjoint(&mut self, gone: &BTreeSet<EntityId>) {
+        let gone: Vec<EntityId> = gone.iter().copied().collect();
+        for id in self.jointed_to(&gone) {
+            if let Some(entity) = self.entities.get_mut(id) {
+                entity.remove_component("joint");
+            }
+        }
+    }
+
+    /// The entities whose joint names one of `gone`, in id order: the entities a removal (of
+    /// an entity or of its body) can leave with a joint to nothing, checked as by
+    /// [`World::validate_change`].
+    pub fn jointed_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.joint()
+                    .is_some_and(|joint| joint.other.is_some_and(|o| gone.contains(&o)))
+            })
+            .map(|e| e.id)
+            .collect()
     }
 
     /// The entities whose parent is `id`, in id order.
@@ -1302,10 +1353,12 @@ impl World {
 
     /// Checks every invariant of the document and reports the first violation, naming the
     /// entity (if any), the field, the value and what is allowed: the world name, the
-    /// terrain, the environment, the view, the sound, the entity count, `next_entity_id`,
-    /// every entity (in id order) with its components, the scenario: variables, objectives,
-    /// timers and triggers, and the materials: each one's fields, and that every surface that
-    /// names one (a `material` component, the terrain) names one that exists.
+    /// terrain, the environment, the view, the sound, the collision layers (`physics.layers`)
+    /// and that the `layer` and `collides_with` of every body, solid shape and character name
+    /// layers the world has, the entity count, `next_entity_id`, every entity (in id order)
+    /// with its components, the scenario: variables, objectives, timers and triggers, and the
+    /// materials: each one's fields, and that every surface that names one (a `material`
+    /// component, the terrain) names one that exists.
     pub fn validate(&self) -> Result<(), WorldError> {
         self.check(None).map(drop)
     }
@@ -1358,8 +1411,10 @@ impl World {
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
         // A material that came, went or changed can leave any entity's reference dangling.
+        // The layers too: another table gives every named layer another bit.
         if self.prefabs != before.prefabs
             || self.materials != before.materials
+            || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
         {
             return None;
@@ -1424,6 +1479,14 @@ impl World {
         if let Some(audio) = &self.audio_environment {
             audio.validate(Ctx::WORLD)?;
         }
+        if let Some(mixer) = &self.audio {
+            mixer.validate()?;
+        }
+        if let Some(layers) = &self.physics
+            && before.is_none_or(|b| b.physics.as_ref() != Some(layers))
+        {
+            layers.validate(Ctx::WORLD)?;
+        }
         if self.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
                 count: self.entities.len(),
@@ -1467,6 +1530,21 @@ impl World {
                 let mut keys = changes.changed;
                 if !changes.removed.is_empty() {
                     keys = merged(keys, self.referring_to(&changes.removed));
+                    keys = merged(keys, self.jointed_to(&changes.removed));
+                }
+                if let Some(before) = before {
+                    // An entity that lost its body leaves a joint to it with nothing to hold.
+                    let unbodied: Vec<EntityId> = keys
+                        .iter()
+                        .copied()
+                        .filter(|&key| {
+                            before.entity(key).is_some_and(|e| e.body().is_some())
+                                && self.entities.get(key).is_some_and(|e| e.body().is_none())
+                        })
+                        .collect();
+                    if !unbodied.is_empty() {
+                        keys = merged(keys, self.jointed_to(&unbodied));
+                    }
                 }
                 for &key in &keys {
                     if let Some(entity) = self.entities.get(key) {
@@ -1483,6 +1561,11 @@ impl World {
                     }
                 }
                 self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_joints(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                layers::check_entity_layers(
+                    self,
+                    keys.iter().filter_map(|key| self.entities.get(*key)),
+                )?;
                 keys.len()
             }
             None => {
@@ -1493,6 +1576,8 @@ impl World {
                     }
                 }
                 self.check_bodies(self.entities.values())?;
+                self.check_joints(self.entities.values())?;
+                layers::check_entity_layers(self, self.entities.values())?;
                 self.entities.len()
             }
         };
@@ -1681,6 +1766,45 @@ impl World {
         Ok(())
     }
 
+    /// The joints of the entities `checked`: each names, when it names another entity, one
+    /// that is in the world and has a `body` component. That the joint's own entity has a
+    /// body is the entity's check ([`Entity::validate`]).
+    fn check_joints<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        for entity in checked {
+            let Some(joint) = entity.joint() else {
+                continue;
+            };
+            let Some(other) = joint.other else {
+                continue;
+            };
+            let ctx = Ctx::entity(entity.id);
+            match self.entities.get(other) {
+                None => {
+                    return Err(ctx.invalid(
+                        "joint.other",
+                        other,
+                        "no entity of this world has that id; name an entity that has a `body` \
+                         component, or leave `other` out to joint it to the world",
+                    ));
+                }
+                Some(named) if named.body().is_none() => {
+                    return Err(ctx.invalid(
+                        "joint.other",
+                        format!("entity {other}"),
+                        "that entity has no `body` component, and a joint joins two rigid bodies; \
+                         give it one first (body.add), name another, or leave `other` out to \
+                         joint it to the world",
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// An entity's parent exists, is not the entity itself, and the chain above it ends
     /// within [`MAX_HIERARCHY_DEPTH`] steps (no loop).
     fn check_parent(&self, entity: &Entity) -> Result<(), WorldError> {
@@ -1802,6 +1926,9 @@ impl World {
             materials: self.materials.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
+            // An entry with nothing in it is not written, as one with lists left empty.
+            audio: self.audio.clone().filter(|a| !a.is_empty()),
+            physics: self.physics.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1961,6 +2088,8 @@ impl World {
             materials: document.materials,
             sound: document.sound,
             audio_environment: document.audio_environment,
+            audio: document.audio,
+            physics: document.physics,
             entities,
             next_entity_id,
             model_bounds: BTreeMap::new(),

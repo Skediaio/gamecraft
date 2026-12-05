@@ -20,6 +20,8 @@ pub fn set_title(title: &str) {
 
 /// Where the page keeps the user's own controls overrides (`docs/design/controls.md`).
 pub const CONTROLS_KEY: &str = "gamecraft.controls";
+/// The local storage's key of the player's settings (`docs/design/locale.md`).
+pub const SETTINGS_KEY: &str = "gamecraft.settings";
 
 /// What the page's local storage keeps under `key`: `None` when there is nothing, or no
 /// local storage (a private page that refuses it).
@@ -41,12 +43,34 @@ pub fn local_storage_set(key: &str, text: &str) -> Result<(), String> {
     })
 }
 
+/// The browser's language (`navigator.language`, a tag such as `nl-BE`): the interface's when
+/// the player chose none.
+pub fn navigator_language() -> Option<String> {
+    web_sys::window()?
+        .navigator()
+        .language()
+        .filter(|tag| gamecraft_project::locale::is_language_tag(tag))
+}
+
 /// A parameter of the page's address (`?world=...`).
 pub fn query(name: &str) -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
     web_sys::UrlSearchParams::new_with_str(&search)
         .ok()?
         .get(name)
+}
+
+// The world file of the game an export bundled into the page's folder (`bundled_world`, kept
+// by `load_world`); `?world=` comes first.
+thread_local! {
+    static WORLD_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The world the page shows, as a URL: `?world=<url>`, else the world file of the game an
+/// export bundled into the page's folder. Its `assets/` and `terrain/heightmap/` are looked
+/// for beside it.
+pub fn world_url() -> Option<String> {
+    query("world").or_else(|| WORLD_URL.with_borrow(Clone::clone))
 }
 
 /// The page's canvas, `gamecraft_canvas`.
@@ -189,7 +213,7 @@ fn assets_base() -> Option<String> {
             format!("{base}/")
         });
     }
-    let world = query("world")?;
+    let world = world_url()?;
     let folder = world.rsplit_once('/').map_or("", |(folder, _)| folder);
     Some(if folder.is_empty() {
         "assets/".to_string()
@@ -266,8 +290,8 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
 /// is missing when it is (the page's status says it, [`ground_missing`]); `None` when the
 /// world has its ground or needs none.
 pub async fn load_heightmap(world: &mut World) -> Option<String> {
-    // `None` without `?world=`: the example world names no heightmap.
-    let base = crate::heightmap::world_folder(&query("world")?);
+    // `None` without `?world=` and without a bundled game: the example world names no heightmap.
+    let base = crate::heightmap::world_folder(&world_url()?);
     let base = base.as_str();
     let name = world.name.clone();
     let ground = crate::heightmap::load(world, |file: String| async move {
@@ -287,6 +311,26 @@ pub async fn load_heightmap(world: &mut World) -> Option<String> {
         console(&format!("The world `{name}` has no ground: {problem}"));
     }
     ground.problem
+}
+
+/// The files of the world's music tracks (`audio.music`, under `assets/`), fetched from
+/// beside the models ([`assets_base`]): what the window reads a track from. A file that
+/// cannot be fetched is told on the console; the track is told again when it plays.
+pub async fn load_music(world: &World) -> Vec<(String, Vec<u8>)> {
+    let Some(base) = assets_base() else {
+        return Vec::new();
+    };
+    let Some(audio) = world.audio.as_ref() else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for path in audio.music.iter().flat_map(|t| t.files.iter()) {
+        match fetch_bytes(&format!("{base}{path}")).await {
+            Ok(bytes) => files.push((path.clone(), bytes)),
+            Err(why) => console(&format!("The music {path} is not loaded: {why}")),
+        }
+    }
+    files
 }
 
 /// The samples of `?sounds=<url of a pack.json>`: the manifest's `sounds` and every file it
@@ -325,11 +369,72 @@ pub async fn load_sounds() -> Option<(gamecraft_project::Sounds, Vec<(String, Ve
     Some((manifest.sounds, files))
 }
 
-/// The world of `?world=<url>`, else the example world.
-pub async fn load_world() -> Result<World, String> {
+/// The world of `?world=<url>`, else the world file of the game bundled in the page's folder
+/// (the marker beside the page, as `cargo xtask export --target web` writes it: a world file
+/// with its `assets/`, which is what the page opens), else the example world. Also gives the
+/// bundled game's name, for the page's title. A bundled file becomes the page's world URL
+/// (`world_url`), so its assets and its ground are looked for beside it.
+pub async fn load_world() -> Result<(World, Option<String>), String> {
     let Some(url) = query("world") else {
-        return Ok(example_world());
+        return match bundled_world().await? {
+            Some(bundled) => {
+                WORLD_URL.with_borrow_mut(|kept| *kept = Some(bundled.file.clone()));
+                let text = fetch_text(&bundled.file).await?;
+                let world = World::from_json(&text)
+                    .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;
+                Ok((world, Some(bundled.game.name)))
+            }
+            None => Ok((example_world(), None)),
+        };
     };
     let text = fetch_text(&url).await?;
-    World::from_json(&text).map_err(|e| format!("the world {url} is not a valid world: {e}"))
+    let world = World::from_json(&text)
+        .map_err(|e| format!("the world {url} is not a valid world: {e}"))?;
+    Ok((world, None))
+}
+
+/// A game bundled in the page's folder and the URL of the world file it names.
+struct Bundled {
+    game: crate::bundled::Game,
+    file: String,
+}
+
+/// The game bundled in the page's folder: its marker, fetched from beside the page
+/// (`crate::bundled::page_folder`), and the URL of the world file it names. `Ok(None)` when the
+/// folder holds no marker (an answer other than 200); a marker that is there and cannot be read
+/// or parsed is an error naming it.
+async fn bundled_world() -> Result<Option<Bundled>, String> {
+    let base = crate::bundled::page_folder();
+    let url = format!("{base}{}", crate::bundled::MARKER);
+    let window = web_sys::window().ok_or("the page has no window")?;
+    let response = JsFuture::from(window.fetch_with_str(&url))
+        .await
+        .map_err(|e| {
+            format!(
+                "the game bundle {url} could not be fetched: {}",
+                describe(&e)
+            )
+        })?;
+    let response: web_sys::Response = response
+        .dyn_into()
+        .map_err(|_| format!("fetching {url} gave no response"))?;
+    if !response.ok() {
+        return Ok(None);
+    }
+    let text = response
+        .text()
+        .map_err(|e| format!("the game bundle {url} could not be read: {}", describe(&e)))?;
+    let text = JsFuture::from(text)
+        .await
+        .map_err(|e| format!("the game bundle {url} could not be read: {}", describe(&e)))?
+        .as_string()
+        .ok_or_else(|| format!("the game bundle {url} is not text"))?;
+    let game = crate::bundled::Game::parse(&text, &url)?;
+    let file = game.file.clone().ok_or_else(|| {
+        format!("{url}: the bundle names no world file; a web export is made with a `file`")
+    })?;
+    Ok(Some(Bundled {
+        game,
+        file: format!("{base}{file}"),
+    }))
 }

@@ -26,13 +26,18 @@ pub mod backend;
 pub mod bank;
 pub mod hdr;
 pub mod layers;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mix;
+pub mod music;
 pub mod sample;
+pub mod stream;
 pub mod synth;
 pub mod zones;
 
 use gamecraft_math::wrap_deg_signed;
 use gamecraft_project::Sounds;
 use gamecraft_sim::{DT, DistanceBand, sound::calibre_mm};
+use gamecraft_world::audio::is_environment_name;
 use gamecraft_world::{Ammo, Entity, Launcher};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -42,10 +47,16 @@ use backend::Backend;
 pub use bank::Bank;
 use hdr::Hdr;
 use layers::{Kind, LayerVoice, MixIn};
+pub use music::Loader;
+use music::{BusMix, BusState, Music};
 use sample::Sample;
 
 pub use backend::{Cue, NullBackend};
 pub use zones::Zones;
+
+/// Most sample voices sounding at once; a cue beyond them is left out (the quietest makes
+/// way). A music voice does not count: there are at most a few.
+pub const MAX_VOICES: usize = 48;
 
 /// The level at the ear, decibels, from which a sample plays at its whole amplitude: louder
 /// than a speaker goes.
@@ -57,6 +68,10 @@ pub const COMPRESS: f64 = 0.6;
 pub const AIR_REFERENCE_DB_PER_KM: f64 = gamecraft_world::sound::AIR_DEFAULT_DB_PER_KM;
 /// The Nyquist frequency the layered mix assumes of the output, hertz: half of 48 kHz.
 pub const NYQUIST_HZ: f64 = 24_000.0;
+/// The name of the pack's event the echo of a commanded sound plays (`sound.emit` with
+/// echoes): the echo is the pack's to give, as the window's own sample stands in without it.
+pub const ECHO_EVENT: &str = "echo";
+
 /// How near an impact's `heard` event must be of a hit the window saw for the material of
 /// that hit to be the impact's, metres.
 pub const HIT_MATCH_M: f64 = 0.5;
@@ -177,6 +192,8 @@ pub struct Hearing {
     pub source_environment: Option<String>,
     /// The material a projectile struck, for an impact's `impact.<material>` event.
     pub material: Option<String>,
+    /// The material of the surface under the foot, for a step's `step.<surface>` event.
+    pub surface: Option<String>,
 }
 
 impl Hearing {
@@ -206,6 +223,14 @@ pub struct Audio {
     air_db_per_km: f64,
     /// How many voices the HDR window and the budget left out since the last ask.
     culled: usize,
+    /// The buses of the world as the session mixes them now (their chains, with the fades)
+    /// and what sounds on each, for the ducks ([`Audio::set_buses`]).
+    bus_mix: Vec<BusMix>,
+    bus_state: BusState,
+    /// The player's own volumes, 0 to 1, by bus: the pause menu's sliders, never the world's.
+    player: HashMap<String, f32>,
+    /// The music that plays, following the session ([`Audio::music_follow`]).
+    music: Music,
 }
 
 impl Audio {
@@ -225,6 +250,10 @@ impl Audio {
             last_file: HashMap::new(),
             air_db_per_km: AIR_REFERENCE_DB_PER_KM,
             culled: 0,
+            bus_mix: Vec::new(),
+            bus_state: BusState::default(),
+            player: HashMap::new(),
+            music: Music::new(),
         }
     }
 
@@ -357,10 +386,14 @@ impl Audio {
     /// when the picture shows it arriving. An event without a kind (a world without `sound`
     /// settings) or with a kind the window does not know sounds nothing. `shooter` is what
     /// the event's target fires ([`Shooter::of`]), or `None`.
-    pub fn hear_in(&mut self, hearing: Hearing) {
+    pub fn hear_in(&mut self, mut hearing: Hearing) {
         // Nothing sounds muted or at no volume, and nothing of it holds the HDR window.
         if self.muted || self.volume <= 0.0 {
             return;
+        }
+        // The surface a step names is the simulation's, unless the host saw one.
+        if hearing.surface.is_none() {
+            hearing.surface = hearing.event.as_ref().and_then(surface_of);
         }
         let sound = match (&hearing.event, &hearing.own_shot) {
             (Some(event), _) => heard_of(event, &self.listener),
@@ -373,8 +406,8 @@ impl Audio {
         let when_s = self.when(sound.arrival_s);
         let shooter = hearing.shooter.as_ref();
         // The event of the pack, when its launcher names one (a shot), its shot's event names
-        // the crack, or the pack names the step or the impact's material: its name and where
-        // the bank holds it.
+        // the crack, or the pack names the step's surface, the impact's material or the
+        // flyby: its name and where the bank holds it.
         let event = match sound.kind {
             Kind::Blast | Kind::OwnShot => shooter
                 .and_then(|s| s.event.clone())
@@ -387,11 +420,20 @@ impl Audio {
                     let crack = self.bank.crack_event(shot, calibre)?;
                     self.bank.event_index(crack).map(|i| (crack.to_owned(), i))
                 }),
-            Kind::Step => self
-                .bank
-                .step_event()
-                .and_then(|_| self.bank.event_index("step"))
-                .map(|i| ("step".to_owned(), i)),
+            // A step switches on the surface under the foot: `step.<surface>`, else `step`.
+            Kind::Step => hearing
+                .surface
+                .as_deref()
+                .filter(|s| is_environment_name(s))
+                .and_then(|s| {
+                    let name = format!("step.{s}");
+                    self.bank.event_index(&name).map(|i| (name, i))
+                })
+                .or_else(|| {
+                    self.bank
+                        .event_index("step")
+                        .map(|i| ("step".to_owned(), i))
+                }),
             Kind::Impact => self
                 .bank
                 .impact_event(hearing.material.as_deref())
@@ -399,6 +441,22 @@ impl Audio {
                     let name = impact_name(hearing.material.as_deref());
                     self.bank.event_index(&name).map(|i| (name, i))
                 }),
+            Kind::Flyby => self
+                .bank
+                .flyby_event()
+                .and_then(|_| self.bank.event_index("flyby"))
+                .map(|i| ("flyby".to_owned(), i)),
+            // A signal plays the event its command named (`sound.emit {event}`), as a
+            // launcher's names its shot's; an echo the pack's `echo`.
+            Kind::Signal => hearing
+                .event
+                .as_ref()
+                .and_then(named_event)
+                .and_then(|name| self.bank.event_index(&name).map(|i| (name, i))),
+            Kind::Echo => self
+                .bank
+                .event_index(ECHO_EVENT)
+                .map(|i| (ECHO_EVENT.to_owned(), i)),
         };
         let Some((name, index)) = event else {
             self.one_sample(&sound, shooter, when_s);
@@ -430,6 +488,9 @@ impl Audio {
             ),
             Kind::Step => self.bank.step(),
             Kind::Impact => self.bank.impact(),
+            Kind::Flyby => self.bank.flyby(),
+            Kind::Signal => self.bank.chime(),
+            Kind::Echo => self.bank.echo(),
         };
         // A blast's level is the simulation's at the ear; the shooter's own is its launcher's
         // at 1 m.
@@ -443,8 +504,17 @@ impl Audio {
         if gain <= 0.0 {
             return;
         }
+        let bus = self.bus_of(gamecraft_project::DEFAULT_LAYER_BUS);
+        self.sounds_until(&bus, when_s, sample.duration_s());
         self.backend
-            .play(Cue::plain(sample, when_s, gain, sound.pan));
+            .play(Cue::plain(sample, when_s, gain, sound.pan, &bus));
+    }
+
+    /// Notes that something sounds on `bus` from `when_s` for `duration_s`: the ducks of the
+    /// buses it is under hold while it does.
+    fn sounds_until(&mut self, bus: &str, when_s: f64, duration_s: f64) {
+        let until = when_s + duration_s.max(0.0);
+        self.bus_state.sounds_until(bus, until);
     }
 
     /// The layers of an event for a sound: chosen, levelled, let through the HDR window and
@@ -488,6 +558,14 @@ impl Audio {
                         s.calibre_mm.unwrap_or(5.56),
                         s.speed_mps.unwrap_or(800.0),
                     ) - 20.0 * layers::CRACK_LAW_EXPONENT * miss_m.unwrap_or(1.0).max(1.0).log10(),
+                ),
+                (Kind::Flyby, Some(level), Some(s)) => layers::solids_db(
+                    level,
+                    gamecraft_sim::sound::flyby_level_db(
+                        s.calibre_mm.unwrap_or(5.56),
+                        s.speed_mps.unwrap_or(800.0),
+                    ) - gamecraft_sim::sound::FLYBY_DB_PER_DECADE
+                        * miss_m.unwrap_or(1.0).max(1.0).log10(),
                 ),
                 _ => 0.0,
             };
@@ -536,6 +614,12 @@ impl Audio {
             }
             self.hdr
                 .sounded(when_s, voice.faded_db(), Arc::clone(&sample));
+            let bus = self.bus_of(&voice.bus);
+            self.sounds_until(
+                &bus,
+                when_s,
+                sample.frames() as f64 / f64::from(sample.rate_hz.max(1)) / f64::from(voice.rate),
+            );
             self.backend.play(Cue {
                 sample,
                 when_s,
@@ -543,6 +627,7 @@ impl Audio {
                 pan: voice.pan,
                 lowpass_hz: voice.lowpass_hz,
                 rate: voice.rate,
+                bus,
             });
         }
     }
@@ -554,7 +639,95 @@ impl Audio {
 
     /// What could not be read of a pack's samples, each once ([`Bank::with_pack`]).
     pub fn take_problems(&mut self) -> Vec<String> {
-        self.bank.take_problems()
+        let mut problems = self.bank.take_problems();
+        problems.extend(self.music.take_problems());
+        problems
+    }
+
+    /// The buses of the world as the session mixes them now, from `audio.bus.list`'s answer:
+    /// each bus's chain up to master with its fade, and the ducks that turn it down. A cue or
+    /// a track on a bus the list has not sounds on `effects`.
+    pub fn set_buses(&mut self, list: &Value) {
+        self.bus_mix = BusMix::from_list(list);
+    }
+
+    /// The player's own volume of `bus`, 0 to 1 (the pause menu's sliders): it multiplies the
+    /// bus's chain. `master` is [`Audio::volume`].
+    pub fn set_player_volume(&mut self, bus: &str, volume: f32) {
+        if bus == "master" {
+            self.set_volume(volume);
+        } else if volume.is_finite() {
+            self.player.insert(bus.to_owned(), volume.clamp(0.0, 1.0));
+        }
+    }
+
+    /// The player's own volume of `bus`, 0 to 1; 1 for one the player never set.
+    pub fn player_volume(&self, bus: &str) -> f32 {
+        if bus == "master" {
+            self.volume
+        } else {
+            self.player.get(bus).copied().unwrap_or(1.0)
+        }
+    }
+
+    /// Reads the files of the music tracks (their paths under `assets/`) through `loader`:
+    /// a pack's folder natively, the page's fetched files in the browser. Without one no
+    /// track plays, and that is told once per track.
+    pub fn set_music_loader(&mut self, loader: Loader) {
+        self.music.set_loader(loader);
+    }
+
+    /// What music plays, following `music.state`: the track that plays is a voice where the
+    /// session says it is, the one a crossfade goes from keeps sounding, nothing else does.
+    /// `world` holds the tracks (`audio.music`). Nothing of it is in any state hash.
+    pub fn music_follow(&mut self, state: &Value, world: &gamecraft_world::World) {
+        self.music.follow(state, world, &mut *self.backend);
+    }
+
+    /// The ambience, following `audio.ambience.state`: a layer whose share is above 0 is a
+    /// voice looping the pack's files on its bus, at the layer's volume times its share. The
+    /// layers are the bank's (`sounds.ambience` of the pack). Nothing of it is in any state
+    /// hash.
+    pub fn ambience_follow(&mut self, state: &Value) {
+        self.music
+            .follow_ambience(state, self.bank.ambience(), &mut *self.backend);
+    }
+
+    /// What music sounds now: the tracks, their positions and their gains.
+    pub fn music_sounding(&self) -> Vec<music::Sounding> {
+        self.music.sounding(self.backend.now_s())
+    }
+
+    /// Mixes a frame on: the gains of the buses (the chains, the fades, the ducks by what
+    /// sounds under them, the player's volumes) go to the output, and the music is decoded
+    /// ahead of what plays. The window calls it every frame ([`Game::mix_from_session`]).
+    pub fn poll(&mut self) {
+        let now = self.backend.now_s();
+        let gains = self.bus_state.gains(&self.bus_mix, &self.player, now);
+        for (bus, gain, parent) in gains {
+            self.backend.set_bus(&bus, gain, parent.as_deref());
+        }
+        self.music.poll(&mut *self.backend);
+        // A track holds the ducks of its bus, as a sound would.
+        for sounding in self.music.sounding(now) {
+            let until = now + 0.5;
+            self.bus_state.sounds_until(&sounding.bus, until);
+        }
+    }
+
+    /// Forgets every music voice (another game, another output).
+    pub fn stop_music(&mut self) {
+        self.music.stop_all(&mut *self.backend);
+    }
+
+    /// The bus a cue sounds on: `bus` when the world has it, else `effects`.
+    fn bus_of(&self, bus: &str) -> Arc<str> {
+        let known = self.bus_mix.iter().any(|b| b.name == bus);
+        Arc::from(if known {
+            bus
+        } else {
+            gamecraft_project::DEFAULT_LAYER_BUS
+        })
     }
 
     /// The samples, to choose one as a pack does.
@@ -680,8 +853,31 @@ fn heard_kind(event: &Value) -> Option<Kind> {
         "crack" => Some(Kind::Crack),
         "footstep" => Some(Kind::Step),
         "impact" => Some(Kind::Impact),
+        "flyby" => Some(Kind::Flyby),
+        "signal" => Some(Kind::Signal),
+        "echo" => Some(Kind::Echo),
         _ => None,
     }
+}
+
+/// The name of the pack's event a `heard` event of a signal names (`event`), while it is a
+/// name the manifest allows.
+fn named_event(event: &Value) -> Option<String> {
+    event
+        .get("sound_event")
+        .and_then(Value::as_str)
+        .filter(|s| is_environment_name(s))
+        .map(str::to_owned)
+}
+
+/// The surface a `heard` step event names, for its `step.<surface>` event.
+fn surface_of(event: &Value) -> Option<String> {
+    (event.get("kind").and_then(Value::as_str) == Some("footstep"))
+        .then(|| event.get("surface"))
+        .flatten()
+        .and_then(Value::as_str)
+        .filter(|s| is_environment_name(s))
+        .map(str::to_owned)
 }
 
 fn impact_name(material: Option<&str>) -> String {
@@ -783,7 +979,16 @@ mod tests {
           {"name": "impact_concrete", "files": ["assets/s/impact_concrete.wav"],
            "distance_m": [0, 0, 50, 60]}]},
         "step": {"loudness_db": 60.0, "layers": [
-          {"name": "step", "files": ["assets/s/step.wav"]}]}
+          {"name": "step", "files": ["assets/s/step.wav"]}]},
+        "step.grass": {"loudness_db": 55.0, "layers": [
+          {"name": "step_grass", "files": ["assets/s/step_grass.wav"]}]},
+        "step.stone": {"loudness_db": 68.0, "layers": [
+          {"name": "step_stone", "files": ["assets/s/step_stone.wav"]}]},
+        "flyby": {"loudness_db": 100.0, "layers": [
+          {"name": "flyby_close", "files": ["assets/s/flyby_close.wav"],
+           "miss_m": [0, 0, 10, 20]},
+          {"name": "flyby_far", "files": ["assets/s/flyby_far.wav"],
+           "miss_m": [10, 20, 180, 200]}]}
       },
       "file_gain_db": {"assets/s/er_street.wav": 0.5},
       "step": "assets/s/step.wav"}}"#;
@@ -1518,7 +1723,289 @@ mod tests {
         );
         assert!(bank.impact_event(Some("wood")).is_none());
         assert!(bank.step_event().is_some());
+        assert!(bank.flyby_event().is_some());
         assert!(!Bank::own().events().next().is_some());
+    }
+
+    #[test]
+    fn a_flyby_plays_the_packs_event_by_its_miss_or_the_windows_own() {
+        // 3 m of miss: the close layer whole, through the event's law by the miss distance
+        // (100 dB at 1 m, 4.8 less at 3 m), when it reaches the ear.
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        let event = |miss: f64| {
+            heard(
+                "flyby",
+                42,
+                0.0149,
+                95.2,
+                json!({"miss_m": miss, "speed_mps": 899.0, "distance_m": miss}),
+            )
+        };
+        audio.hear(&event(3.0), None);
+        assert_eq!(names_of(&audio), ["flyby_close.wav"]);
+        let played = audio.backend_played();
+        assert!((played[0].when_s - (41.0 * DT + 0.0149)).abs() < 1e-9);
+        assert!(
+            (f64::from(played[0].gain) - f64::from(gain_of(100.0 - 10.0 * 3.0f64.log10()))).abs()
+                < 1e-6,
+            "{}",
+            played[0].gain
+        );
+        // 12 m: whole in neither, both layers at their fade's weight.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&event(12.0), None);
+        let mut names = names_of(&audio);
+        names.sort();
+        assert_eq!(names, ["flyby_close.wav", "flyby_far.wav"]);
+        // 100 m: the far layer only; and always by the listener's environment.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(&event(100.0), None);
+        assert_eq!(names_of(&audio), ["flyby_far.wav"]);
+        // Without the event, the window's own flyby at the simulation's level.
+        let mut audio = Audio::silent(pack_bank());
+        audio.sync(0.0);
+        audio.hear(
+            &heard(
+                "flyby",
+                42,
+                0.0149,
+                93.0,
+                json!({"miss_m": 5.0, "speed_mps": 899.0, "direction_deg": 90.0}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:flyby");
+        assert!((f64::from(played[0].gain) - f64::from(gain_of(93.0))).abs() < 1e-6);
+        assert_eq!(played[0].pan, -1.0, "from the west, at the left ear");
+    }
+
+    #[test]
+    fn a_step_switches_on_the_surface_under_the_foot() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        let step = |more: Value| heard("footstep", 10, 0.0, 60.0, more);
+        // Stone: the pack's `step.stone` event, at its own loudness.
+        audio.hear(&step(json!({"distance_m": 2.0, "surface": "stone"})), None);
+        assert_eq!(names_of(&audio), ["step_stone.wav"]);
+        assert!((audio.played()[0].gain - gain_of(68.0 - 20.0 * 2.0f64.log10())).abs() < 1e-7);
+        // Grass, softer; a surface the pack has no event for: the one step event; no
+        // surface at all: the same.
+        for (surface, name, loudness) in
+            [("grass", "step_grass.wav", 55.0), ("mud", "step.wav", 60.0)]
+        {
+            audio.backend_clear();
+            audio.hdr_mut().reset();
+            let mut more = json!({"distance_m": 2.0});
+            if surface != "mud" {
+                more["surface"] = json!(surface);
+            }
+            audio.hear(&step(more), None);
+            assert_eq!(names_of(&audio), [name], "{surface}");
+            let gain = audio.played()[0].gain;
+            assert!(
+                (gain - gain_of(loudness - 20.0 * 2.0f64.log10())).abs() < 1e-7,
+                "{surface}"
+            );
+        }
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear(
+            &step(json!({"distance_m": 2.0, "surface": "not a name!"})),
+            None,
+        );
+        assert_eq!(
+            names_of(&audio),
+            ["step.wav"],
+            "a surface that is no name switches nothing"
+        );
+    }
+
+    /// A pack with two ambience layers: rain at -6 dB on the bus `ambience`, and birds on
+    /// `effects` with a crossfade of a second.
+    fn ambience_bank() -> Bank {
+        let sounds = Manifest::parse(
+            r#"{"id": "range", "worlds": ["range"], "sounds": {"ambience": [
+              {"name": "rain", "files": ["assets/s/amb_rain.wav"], "volume_db": -6,
+               "bus": "ambience"},
+              {"name": "birds", "files": ["assets/s/amb_birds.wav"], "fade_s": 1}
+            ]}}"#,
+            "pack.json",
+        )
+        .unwrap()
+        .sounds;
+        bank_of(&sounds, |_path| {
+            Ok(sample::test_wav(8000, &[(0.5, 0.5), (0.25, 0.25)]))
+        })
+    }
+
+    #[test]
+    fn an_ambience_layer_is_a_bed_following_the_state() {
+        let mut audio = Audio::silent(ambience_bank());
+        assert_eq!(
+            audio.bank().ambience().len(),
+            2,
+            "the pack's layers, kept by the bank"
+        );
+        // The rain reads; the birds' file does not.
+        audio.set_music_loader(Box::new(|path: &str| {
+            if path.contains("birds") {
+                Err("it cannot be read".to_owned())
+            } else {
+                Ok(sample::test_wav(8000, &[(0.5, 0.5)]))
+            }
+        }));
+        audio.sync(0.0);
+        let state =
+            |layers: Value| json!({"at": [0.0, 1.5, 0.0], "environment": "open", "layers": layers});
+        let rain = |gain: f64, target: f64| {
+            json!({"name": "rain", "gain": gain, "target": target, "bus": "ambience",
+                   "volume_db": -6.0, "fade_s": 2.0, "fade": null})
+        };
+        let birds = |gain: f64, target: f64| {
+            json!({"name": "birds", "gain": gain, "target": target, "bus": "effects",
+                   "volume_db": 0.0, "fade_s": 1.0, "fade": null})
+        };
+        // A layer on its way up is a voice looping its files on its bus, silent until its
+        // share rises; a layer at 0 and going nowhere is none.
+        audio.ambience_follow(&state(json!([rain(0.0, 1.0), birds(0.0, 0.0)])));
+        let sounding = audio.music_sounding();
+        assert_eq!(sounding.len(), 1, "{sounding:?}");
+        assert_eq!(sounding[0].track, "rain");
+        assert_eq!(sounding[0].bus, "ambience");
+        assert!(sounding[0].loop_, "a bed starts again at its end");
+        assert_eq!(sounding[0].gain, 0.0);
+        // Its gain is the layer's volume times the share: -6 dB, half way; whole, whole.
+        audio.ambience_follow(&state(json!([rain(0.5, 1.0)])));
+        let half = gamecraft_world::mixer::gain_of_db(-6.0) as f32 * 0.5;
+        assert!(
+            (audio.music_sounding()[0].gain - half).abs() < 1e-6,
+            "{} against {half}",
+            audio.music_sounding()[0].gain
+        );
+        audio.ambience_follow(&state(json!([rain(1.0, 1.0)])));
+        assert!(
+            (audio.music_sounding()[0].gain - gamecraft_world::mixer::gain_of_db(-6.0) as f32)
+                .abs()
+                < 1e-6
+        );
+        // The same voice goes on (no second start), and comes down as the share falls; at 0
+        // and going nowhere it stops.
+        let id_count = |audio: &Audio| audio.music_sounding().len();
+        audio.ambience_follow(&state(json!([rain(0.25, 0.0)])));
+        assert_eq!(id_count(&audio), 1);
+        assert!((audio.music_sounding()[0].gain - half / 2.0).abs() < 1e-6);
+        audio.ambience_follow(&state(json!([rain(0.0, 0.0)])));
+        assert!(audio.music_sounding().is_empty(), "gone with its fade");
+        // A layer whose file cannot be read is a problem, told once, and no voice.
+        audio.ambience_follow(&state(json!([birds(1.0, 1.0)])));
+        assert!(audio.music_sounding().is_empty());
+        audio.ambience_follow(&state(json!([birds(1.0, 1.0)])));
+        let problems = audio.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0]
+                .contains("the ambience of the layer \"birds\" cannot play: it cannot be read"),
+            "{problems:?}"
+        );
+        // A layer the pack has not is a problem too.
+        audio.ambience_follow(&state(
+            json!([{"name": "snow", "gain": 0.5, "target": 0.5}]),
+        ));
+        let problems = audio.take_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("snow"), "{problems:?}");
+        assert!(audio.music_sounding().is_empty());
+        // A layer the state leaves out stops: both up, then only the rain.
+        audio.ambience_follow(&state(json!([rain(1.0, 1.0)])));
+        assert_eq!(id_count(&audio), 1);
+        audio.ambience_follow(&state(json!([rain(1.0, 1.0), birds(1.0, 1.0)])));
+        assert_eq!(id_count(&audio), 1, "the birds still cannot be read");
+        audio.ambience_follow(&state(json!([])));
+        assert!(audio.music_sounding().is_empty());
+    }
+
+    #[test]
+    fn a_signal_is_the_event_it_names_or_the_window_s_own_bell_and_an_echo_the_pack_s() {
+        // A pack without events: the window's own chime stands in, at the level and from the
+        // side the simulation gives.
+        let mut audio = Audio::silent(pack_bank());
+        audio.set_listener(Listener {
+            position: [0.0, 1.65, 0.0],
+            yaw_deg: 0.0,
+        });
+        audio.hear(
+            &heard(
+                "signal",
+                1,
+                0.0,
+                95.0,
+                json!({"distance_m": 0.0, "sound_event": "bell.ring"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:chime");
+        assert_eq!(played[0].bus, "effects");
+        assert_eq!(played[0].pan, 0.0, "it is where the listener is");
+        let bell = played[0].gain;
+        // An echo the pack gives no event for: the window's own, from its surface's side,
+        // softer: the level is the simulation's.
+        audio.hear(
+            &heard(
+                "echo",
+                2,
+                0.007,
+                70.0,
+                json!({"distance_m": 2.4, "direction_deg": 270.0, "sound_event": "bell.ring"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 2);
+        assert_eq!(played[1].sample, "synth:echo");
+        assert!(
+            played[1].pan > 0.0,
+            "east is the right ear: {}",
+            played[1].pan
+        );
+        assert!(played[1].gain < bell, "70 dB under 95");
+        // A pack with the event the signal names: its layers, as a shot's event plays.
+        let mut audio = Audio::silent(layered_bank());
+        audio.set_listener(Listener {
+            position: [0.0, 1.65, 0.0],
+            yaw_deg: 0.0,
+        });
+        audio.hear(
+            &heard(
+                "signal",
+                1,
+                0.0,
+                95.0,
+                json!({"distance_m": 0.0, "sound_event": "rifle.shot"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert!(
+            played
+                .iter()
+                .any(|p| p.sample == "assets/s/close_a.wav" || p.sample == "assets/s/close_b.wav"),
+            "{played:?}"
+        );
+        assert!(
+            !played.iter().any(|p| p.sample == "synth:chime"),
+            "the pack's, not the window's"
+        );
+        // A kind the window does not know sounds nothing.
+        audio.backend_clear();
+        audio.hear(&heard("whisper", 1, 0.0, 95.0, json!({})), None);
+        assert!(audio.backend_played().is_empty());
     }
 
     impl backend::Played {

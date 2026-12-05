@@ -14,8 +14,9 @@ use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape};
 use serde::Serialize;
 
+use crate::incapacity::DeathCause;
 use crate::sound::{DistanceBand, SoundKind};
-use crate::treat::{DropReason, TreatKind};
+use crate::treat::{DropReason, InterruptReason, TreatKind};
 use crate::{Posture, VaultKind};
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
@@ -130,6 +131,28 @@ pub enum EventKind {
         /// out when no plate that wears was met.
         #[serde(skip_serializing_if = "Option::is_none")]
         plate_failed: Option<bool>,
+    },
+    /// A collider of the rigid body `source`, whose `body` asks for events, began touching
+    /// `target`, a body, a solid or (`None`) the terrain, in this tick: where they meet most,
+    /// how far they overlap and the impulse of the contact. A `hit` like a projectile's,
+    /// without a projectile: told apart by `impulse_ns`. Raised once a tick and a pair, on
+    /// the tick the contact begins, and only when the impulse is at least what the body asks
+    /// for ([`gamecraft_world::Body::events_above_impulse_ns`]): a body resting on the
+    /// ground is silent. The capsules of characters are silent.
+    #[serde(rename = "hit")]
+    BodyHit {
+        /// The body whose component asks for events.
+        who: EntityId,
+        /// What it began to touch (`$target`): a body, a solid, or the terrain (`null`).
+        target: Option<EntityId>,
+        /// Where they meet most, world metres.
+        point: [f64; 3],
+        /// The direction the body is pushed there, in the world: away from the target.
+        normal: [f64; 3],
+        /// How far the two overlap, metres.
+        depth_m: f64,
+        /// The normal impulse the solver applied between the two in that step, newton-seconds.
+        impulse_ns: f64,
     },
     /// A plate of `target` that wears took the last of the energy its material lets it
     /// absorb (`fails_after_j`, [`crate::wear`]): the hit that made it so is the `hit` of the
@@ -302,39 +325,49 @@ pub enum EventKind {
     },
     /// The character `who` started to apply a treatment of `kind` to the zone `zone` of
     /// `target`'s body ([`crate::treat`]): it is done at the start of tick `done_at_tick`,
-    /// with a `treated` event, unless it is dropped before that
-    /// ([`EventKind::TreatmentDropped`]). The zone keeps bleeding meanwhile. One application
-    /// per character at a time: a new `treat` of the same character replaces it.
+    /// with a `treated` event, unless it is dropped or interrupted before that
+    /// ([`EventKind::TreatmentDropped`], [`EventKind::TreatmentInterrupted`]). The zone
+    /// keeps bleeding meanwhile (a heal restores from the next tick on). One application per
+    /// character at a time: a new `treat` of the same character replaces it. `remove` says a
+    /// tourniquet is being taken off, not put on.
     Treating {
         /// The character that applies it (`$who`): the target itself for self-aid.
         who: EntityId,
         /// The character treated (`$target`).
         target: EntityId,
-        /// The zone of its body (`leg_right`).
+        /// The zone of its body (`leg_right`); empty for a heal.
         zone: String,
-        /// What is applied (`tourniquet`).
+        /// What is applied (`tourniquet`, `dressing`, `splint`, `heal`).
         kind: TreatKind,
         /// The tick the application is done at the start of.
         done_at_tick: u64,
+        /// A tourniquet is being taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
     },
     /// The treatment `who` was applying to `zone` of `target` is done ([`crate::treat`]): a
     /// tourniquet is on, from this tick no blood leaves that zone, and a later wound there
-    /// opens no bleeding wound. The blood already lost stays lost. `down_at_tick` is the tick
-    /// the character will still go down at, the earliest of its clocks (a zone's or its
-    /// remaining bleeding); `None` when nothing will down it later any more. A trigger
-    /// waits for it with `{"event": "treated", "who"?, "target"?}`.
+    /// opens no bleeding wound; taken off (`remove`), its wounds bleed again, less what a
+    /// dressing stops; a dressing stops its share of the zone's bleeding; a splint raised the
+    /// limb; a heal restored what it could. The blood already lost stays lost. `down_at_tick`
+    /// is the tick the character will still go down at, the earliest of its clocks (a zone's
+    /// or its remaining bleeding); `None` when nothing will down it later any more. A
+    /// trigger waits for it with `{"event": "treated", "who"?, "target"?}`.
     Treated {
         /// The character that applied it (`$who`).
         who: EntityId,
         /// The character treated (`$target`).
         target: EntityId,
-        /// The zone of its body.
+        /// The zone of its body; empty for a heal.
         zone: String,
         /// What was applied.
         kind: TreatKind,
         /// The tick the character will go down in, while a clock of a wound or its remaining
         /// bleeding counts to one; `None` otherwise.
         down_at_tick: Option<u64>,
+        /// A tourniquet was taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
     },
     /// The treatment `who` was applying to `zone` of `target` was dropped, and nothing was
     /// applied ([`crate::treat`]): the treater or the target went down (`down`), one of them
@@ -345,12 +378,35 @@ pub enum EventKind {
         who: EntityId,
         /// The character that was being treated (`$target`).
         target: EntityId,
-        /// The zone of its body.
+        /// The zone of its body; empty for a heal.
         zone: String,
         /// What was being applied.
         kind: TreatKind,
+        /// A tourniquet was being taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
         /// Why it was dropped.
         reason: DropReason,
+    },
+    /// The treatment `who` was applying to `zone` of `target` was interrupted before it was
+    /// done, and nothing was applied ([`crate::treat`] docs): the treater moved (`moved`),
+    /// fired (`fired`), was hit or hurt by a fall (`hit`), or the treated character got out
+    /// of its reach (`reach`). The progress is lost. A trigger waits for it with
+    /// `{"event": "treatment_interrupted", "who"?, "target"?}`.
+    TreatmentInterrupted {
+        /// The character that was applying it (`$who`).
+        who: EntityId,
+        /// The character that was being treated (`$target`).
+        target: EntityId,
+        /// The zone of its body; empty for a heal.
+        zone: String,
+        /// What was being applied.
+        kind: TreatKind,
+        /// A tourniquet was being taken off.
+        #[serde(skip_serializing_if = "is_false")]
+        remove: bool,
+        /// Why it was interrupted.
+        reason: InterruptReason,
     },
     /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
     /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
@@ -364,8 +420,8 @@ pub enum EventKind {
         damage: f64,
     },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
-    /// with `sound` settings) a step of the character that made it or the impact of the
-    /// shooter's projectile ([`crate::sound`]). In a world without settings the event is given
+    /// with `sound` settings) a step of the character that made it, the impact of the
+    /// shooter's projectile, the crack of a round passing or its flyby ([`crate::sound`]). In a world without settings the event is given
     /// out with the shot, as it always was; in a world with them it is given out when the
     /// sound reaches the ear, and says when it arrived, from how far and from where. `who` is
     /// absent for the host's ear, a listener without a body ([`crate::Sim::listen`]): its
@@ -413,6 +469,18 @@ pub enum EventKind {
         /// or a blast only (`design/ballistics.md`, *The round in the shot*).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         round: Option<String>,
+        /// How fast the round went where it passed, metres per second: a flyby only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed_mps: Option<f64>,
+        /// The material of the surface under the foot, as the surface names it: a footstep
+        /// only, while it names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+        /// The pack's sound event a command named for the sound (`sound.emit {event}`), as a
+        /// launcher's `sound_event` names its shot's: what the window plays where the sound and
+        /// its echoes are heard. A `signal` and an `echo` only, while one was named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound_event: Option<String>,
     },
     /// The character `who` started a vault over or onto the solid `target`: the entity the
     /// obstacle it found is on. The move ends when the character lands.
@@ -549,6 +617,36 @@ pub enum EventKind {
         /// The refusal as a sentence.
         message: String,
     },
+    /// A character that was down and alive died ([`crate::incapacitation`]): the clock of its
+    /// `incapacitation` ran out (`cause: clock`), or a hit on it while down hurt more than its
+    /// `die_above_damage` (`cause: damage`). `who` fired the round that finished it, or the
+    /// one that downed it (the character itself for a fall), `target` the character that died,
+    /// `zone` the zone of the hit that downed it (as its `down` said), left out when it had
+    /// none. A trigger waits for it with `{"event": "died", "who"?, "target"?}`.
+    Died {
+        /// Who caused it (`$who`).
+        who: EntityId,
+        /// The character that died (`$target`).
+        target: EntityId,
+        /// The zone of the body the hit that downed it was in; left out when it had none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// What killed it.
+        cause: DeathCause,
+    },
+    /// A character that was down and alive was brought back by a `revive` treatment
+    /// ([`crate::incapacitation`]): from this tick it is up, with `health` (a share of its
+    /// `max`), and takes input again. `who` is the character that revived it, `target` the
+    /// character that is up again. It comes after the `treated` of the revive. A trigger
+    /// waits for it with `{"event": "revived", "who"?, "target"?}`.
+    Revived {
+        /// The character that revived it (`$who`).
+        who: EntityId,
+        /// The character that is up again (`$target`).
+        target: EntityId,
+        /// The health it came back with.
+        health: f64,
+    },
 }
 
 /// A slot of a container, as an event names where an item came from.
@@ -580,12 +678,14 @@ impl EventKind {
             EventKind::Time { .. } => "time",
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
+            EventKind::BodyHit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Wounded { .. } => "wounded",
             EventKind::Bleeding { .. } => "bleeding",
             EventKind::Treating { .. } => "treating",
             EventKind::Treated { .. } => "treated",
             EventKind::TreatmentDropped { .. } => "treatment_dropped",
+            EventKind::TreatmentInterrupted { .. } => "treatment_interrupted",
             EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
@@ -604,6 +704,8 @@ impl EventKind {
             EventKind::ItemPicked { .. } => "item_picked",
             EventKind::ItemDropped { .. } => "item_dropped",
             EventKind::InventoryFailed { .. } => "inventory_failed",
+            EventKind::Died { .. } => "died",
+            EventKind::Revived { .. } => "revived",
         }
     }
 
@@ -619,6 +721,7 @@ impl EventKind {
             | EventKind::Treating { who, .. }
             | EventKind::Treated { who, .. }
             | EventKind::TreatmentDropped { who, .. }
+            | EventKind::TreatmentInterrupted { who, .. }
             | EventKind::Fall { who, .. }
             | EventKind::Vault { who, .. }
             | EventKind::Action { who, .. }
@@ -630,7 +733,10 @@ impl EventKind {
             | EventKind::ItemMoved { who, .. }
             | EventKind::ItemPicked { who, .. }
             | EventKind::ItemDropped { who, .. }
-            | EventKind::InventoryFailed { who, .. } => Some(*who),
+            | EventKind::InventoryFailed { who, .. }
+            | EventKind::Died { who, .. }
+            | EventKind::Revived { who, .. } => Some(*who),
+            EventKind::BodyHit { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
@@ -655,6 +761,7 @@ impl EventKind {
             | EventKind::Treating { target, .. }
             | EventKind::Treated { target, .. }
             | EventKind::TreatmentDropped { target, .. }
+            | EventKind::TreatmentInterrupted { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. }
             | EventKind::Fragment { target, .. }
@@ -663,11 +770,13 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
+            EventKind::BodyHit { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::ItemMoved { item, .. }
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }
             | EventKind::InventoryFailed { item, .. } => Some(*item),
+            EventKind::Died { target, .. } | EventKind::Revived { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }

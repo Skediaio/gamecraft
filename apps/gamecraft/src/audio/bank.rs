@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use gamecraft_project::{LayerFile, SoundEvent, Sounds};
+use gamecraft_project::{AmbienceLayer, LayerFile, SoundEvent, Sounds};
 use gamecraft_sim::DistanceBand;
 use gamecraft_world::{Entity, WeaponSlot};
 
@@ -51,8 +51,14 @@ pub struct Bank {
     /// A step and an impact of the pack, when it gives them.
     step: Option<usize>,
     impact: Option<usize>,
+    own_flyby: usize,
+    own_chime: usize,
+    own_echo: usize,
     /// The pack's sound events, by name.
     events: Vec<EventSamples>,
+    /// The pack's ambience layers, as its manifest names them: the window plays them by the
+    /// session's word (`audio.ambience.state`).
+    ambience: Vec<AmbienceLayer>,
     /// What could not be read, each once.
     problems: Vec<String>,
 }
@@ -70,7 +76,11 @@ impl Bank {
             own_impact: 0,
             step: None,
             impact: None,
+            own_flyby: 0,
+            own_chime: 0,
+            own_echo: 0,
             events: Vec::new(),
+            ambience: Vec::new(),
             problems: Vec::new(),
         };
         // One blast for every band: the level says how loud it is.
@@ -79,6 +89,9 @@ impl Bank {
         bank.own_crack = bank.add(synth::crack());
         bank.own_step = bank.add(synth::step());
         bank.own_impact = bank.add(synth::impact());
+        bank.own_flyby = bank.add(synth::flyby());
+        bank.own_chime = bank.add(synth::chime());
+        bank.own_echo = bank.add(synth::echo());
         bank
     }
 
@@ -113,6 +126,7 @@ impl Bank {
         bank.step = bank.read_or(sounds.step.as_deref(), &mut load);
         bank.impact = bank.read_or(sounds.impact.as_deref(), &mut load);
         bank.read_events(sounds, &mut load);
+        bank.ambience = sounds.ambience.clone();
         bank
     }
 
@@ -178,6 +192,11 @@ impl Bank {
         if !self.problems.contains(&what) {
             self.problems.push(what);
         }
+    }
+
+    /// The pack's ambience layers (`sounds.ambience`), as its manifest names them.
+    pub fn ambience(&self) -> &[AmbienceLayer] {
+        &self.ambience
     }
 
     /// What could not be read, each once; taken by the window for its console.
@@ -315,6 +334,11 @@ impl Bank {
         self.event("step")
     }
 
+    /// The event of the flyby of a round passing, when the pack names one.
+    pub fn flyby_event(&self) -> Option<(&SoundEvent, &[LayerFiles])> {
+        self.event("flyby")
+    }
+
     /// Every event, by name.
     pub fn events(&self) -> impl Iterator<Item = &EventSamples> {
         self.events.iter()
@@ -328,6 +352,22 @@ impl Bank {
     /// An impact.
     pub fn impact(&self) -> Arc<Sample> {
         self.get(self.impact.unwrap_or(self.own_impact))
+    }
+
+    /// A flyby: the window's own, as the first cut names no flyby sample.
+    pub fn flyby(&self) -> Arc<Sample> {
+        self.get(self.own_flyby)
+    }
+
+    /// A sound a command started at a thing that names no event of the pack: the window's
+    /// own, a hand bell's ring.
+    pub fn chime(&self) -> Arc<Sample> {
+        self.get(self.own_chime)
+    }
+
+    /// The echo of such a sound off a surface: the window's own.
+    pub fn echo(&self) -> Arc<Sample> {
+        self.get(self.own_echo)
     }
 }
 

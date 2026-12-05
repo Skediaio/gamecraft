@@ -22,21 +22,32 @@
     clippy::disallowed_methods
 )]
 
+use gamecraft::control::{Control, LatestFrame, Window};
 use gamecraft::game::Game;
 use gamecraft::input::Key;
 use gamecraft::rig::ViewMode;
 use gamecraft::view::GameView;
 use gamecraft_engine::controls::Input;
 use gamecraft_engine::example_world;
+use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
-use gamecraft_world::{Component, Light};
-use serde_json::json;
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Light, Model, Terrain, TerrainSource, World,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The mannequin (`examples/characters/mannequin.glb`): a character's model skinned on the
+/// canonical skeleton with locomotion clips, posed by the frame path as the window does.
+const BODY: &[u8] = include_bytes!("../../../examples/characters/mannequin.glb");
+const BODY_ASSET: &str = "characters/mannequin.glb";
 
 /// One test at a time on the GPU, on one device ([`GPU`]). The three tests of this file each
 /// made their own device in their own thread, and on GitHub's runner, whose only adapter is
@@ -567,6 +578,7 @@ fn live_window_draws_the_switched_slot_and_an_unmodelled_slot() {
                             model: Some("weapon.glb".into()),
                             held_socket: None,
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 0.8,
                         },
                         WeaponSlot {
@@ -575,6 +587,7 @@ fn live_window_draws_the_switched_slot_and_an_unmodelled_slot() {
                             model: None,
                             held_socket: None,
                             stowed_socket: None,
+                            attachments: Vec::new(),
                             switch_s: 0.8,
                         },
                     ],
@@ -725,4 +738,146 @@ fn holding_the_aim_button_focuses_the_first_person_view() {
     let plate = read_back(&device, &queue, &texture);
     save("window-first-aim.png", &plate);
     assert!(changed(&before, &plate) > (WIDTH * HEIGHT / 20) as usize);
+}
+
+/// The offscreen window for the control, asked only what its latest frame played: it takes no
+/// picture.
+struct Played<'a>(&'a GameView);
+
+impl Window for Played<'_> {
+    fn picture(&mut self, _game: &mut Game) -> Result<gamecraft_automation::Rendered, String> {
+        Err("the offscreen stand-in takes no picture".to_string())
+    }
+
+    fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.0.played()
+    }
+}
+
+/// `graph.state` is answered from the window's own frames: a character in the mannequin walks,
+/// the frame path poses it, and a control line that runs the command gets what the latest frame
+/// played, as the renderer has it. Before a frame it says why it cannot.
+#[test]
+fn graph_state_is_answered_from_the_window_s_own_frame() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut world = World::new("graph", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let walker = world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of(BODY_ASSET)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut game = Game::new(world);
+    game.provide_assets(vec![(BODY_ASSET.to_string(), BODY.to_vec())]);
+    // As the app does before a frame: the model files that arrived go to the view first.
+    view.provide_assets(game.take_assets());
+    let frame = LatestFrame::new();
+    game.set_frame(Box::new(frame.clone()));
+    let (send, lines) = channel::<Result<String, String>>();
+    let mut control = Control::new(frame).with_stdin(lines);
+
+    // One line over stdin's channel, answered as the window answers it between two frames.
+    fn ask(
+        control: &mut Control,
+        game: &mut Game,
+        window: &mut dyn Window,
+        send: &Sender<Result<String, String>>,
+        id: u64,
+    ) -> Value {
+        send.send(Ok(json!({
+            "id": id, "method": "engine.execute",
+            "params": {"command": "graph.state", "params": {"entity": "Walker"}}
+        })
+        .to_string()))
+            .unwrap();
+        let mut out = Vec::new();
+        control.serve(game, window, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        let mut lines = out.lines();
+        let reply = lines.next().expect("one line in, one reply out");
+        assert_eq!(lines.next(), None, "{out}");
+        serde_json::from_str(reply).unwrap()
+    }
+
+    let draw = |game: &mut Game, view: &mut GameView, frames: u32| {
+        for _ in 0..frames {
+            game.frame(DT);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let problems = view.draw(game, &surface, &mut encoder).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            queue.submit([encoder.finish()]);
+        }
+    };
+
+    // Before any frame the window played nothing, and the command says so.
+    let none = ask(&mut control, &mut game, &mut Played(&view), &send, 1);
+    assert_eq!(none["ok"], false, "{none}");
+    assert!(
+        none["error"]
+            .as_str()
+            .unwrap()
+            .contains("the window's latest frame has not posed `Walker`"),
+        "{none}"
+    );
+
+    game.key(Key::Forward, true);
+    draw(&mut game, &mut view, 30);
+    let walking = ask(&mut control, &mut game, &mut Played(&view), &send, 2);
+    assert_eq!(walking["ok"], true, "{walking}");
+    let state = &walking["result"];
+    assert_eq!(state["entity"], walker.0, "{state}");
+    assert_eq!(state["machine"], "locomotion", "{state}");
+    let layers = state["layers"].as_array().unwrap();
+    let now = layers.last().unwrap();
+    assert!(
+        now["id"] == "walk" || now["id"] == "run",
+        "walking after a second of W held: {state:#?}"
+    );
+    assert_eq!(
+        now["name"],
+        format!("stand {}", now["id"].as_str().unwrap()),
+        "a built-in state is said by its band and its id"
+    );
+    assert!(now["clip"].is_string(), "{now}");
+    assert!(
+        state["parameters"]["speed_mps"].as_f64().unwrap() > 0.5,
+        "{state}"
+    );
+    println!("walking: {state}");
+
+    // Still again: the idle, and nothing else playing.
+    game.key(Key::Forward, false);
+    draw(&mut game, &mut view, 150);
+    let standing = ask(&mut control, &mut game, &mut Played(&view), &send, 3);
+    assert_eq!(standing["ok"], true, "{standing}");
+    let state = &standing["result"];
+    let layers = state["layers"].as_array().unwrap();
+    assert_eq!(layers.last().unwrap()["id"], "idle", "{state:#?}");
+    println!("standing: {state}");
+    drop(send);
+    assert_eq!(
+        control.serve(&mut game, &mut Played(&view), &mut Vec::new()),
+        0
+    );
 }

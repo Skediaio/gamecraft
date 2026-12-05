@@ -2,8 +2,10 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
-use crate::rig::ViewMode;
+use gamecraft_render::locomotion::LocomotionReport;
 use gamecraft_render::{FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer};
+use gamecraft_world::EntityId;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use web_time::Instant;
 
@@ -146,7 +148,7 @@ impl GameView {
         }
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
-        self.renderer.set_followed_character(game.player());
+        self.renderer.set_followed_character(game.camera_target());
         self.renderer
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
                 sim.carried_weapons()
@@ -170,6 +172,12 @@ impl GameView {
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);
+        // The surfaces the echoes of commanded sounds showed, as lights that fade.
+        let (reveals, tick) = game.session().live().map_or_else(
+            || (Vec::new(), 0),
+            |sim| (sim.reveals().collect(), sim.tick()),
+        );
+        self.renderer.set_reveals(reveals, tick);
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
@@ -184,19 +192,20 @@ impl GameView {
         let mut effects = game.effects();
         effects.tracers.extend(game.gm_markers(&world));
         self.renderer.set_effects(&effects);
+        self.renderer
+            .set_debug_shapes(game.session().debug_shapes());
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
         for shot in game.take_shots() {
             self.renderer
                 .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
         }
-        self.renderer.set_crosshair(
-            game.view() == ViewMode::FirstPerson && game.player().is_some() && game.crosshair(),
-        );
+        self.renderer
+            .set_crosshair(game.first_person_view() && game.player().is_some() && game.crosshair());
         let (width, height) = self.renderer.size();
         // The player's latest shot kicks a first-person camera.
         let kick = game
             .player()
-            .filter(|_| game.view() == ViewMode::FirstPerson)
+            .filter(|_| game.first_person_view())
             .map_or(0.0, |player| {
                 self.renderer.recoil_deg(player, game.time_s())
             });
@@ -204,6 +213,10 @@ impl GameView {
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton: the stance, and the locomotion from the motion.
         self.renderer.set_bodies(game.bodies());
+        // The ground under their feet, as the host finds it under where they stood in the
+        // picture before: from the next picture on each foot is on it.
+        self.renderer
+            .set_feet_ground(game.feet_ground(&self.renderer));
         // What the simulation has of the launchers' separable parts: the cover and the bolt
         // held by state, the cases and magazines loose in the world, and the nodes of a
         // weapon's model that are out while their parts are.
@@ -256,25 +269,28 @@ impl GameView {
         self.renderer.set_down(game.weapon_down());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
-        self.renderer.set_held(game.held_from(&camera));
+        self.renderer.set_held(game.held_from(&camera.camera));
         // What the player looks through, raised: the overlay over the frame and its compass
         // face, drawn after the world (`game/held_view.rs`).
         self.renderer
             .set_held_view(game.held_view_frame(width, height));
+        // The interface's palette, text size and language, when the player's settings changed
+        // (`design/locale.md`).
+        game.apply_ui(&mut self.renderer);
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
         let hud = game.hud_frame();
         self.renderer.set_hud(hud);
         // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
         self.renderer
             .set_inventory(game.inventory_frame(width, height));
-        // The pause menu, in the HUD's place while it is open (`game/pause.rs`).
-        self.renderer.set_pause(game.pause_frame(width, height));
+        // The menu, in the HUD's place while one is open (`game/menu.rs`).
+        self.renderer.set_menu(game.menu_frame(width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));
         self.renderer.set_map(map);
         self.renderer
-            .draw(&camera, game.time_s(), target, encoder)?;
+            .draw_view(&camera, game.time_s(), target, encoder)?;
         // An image of the view the renderer cannot draw is told once, like a sync problem.
         if let Some(problem) = self.renderer.held_view_problem() {
             if self.held_view_told.as_deref() != Some(problem) {
@@ -299,5 +315,12 @@ impl GameView {
     /// How many times the scene was built: a walk moves characters without a rebuild.
     pub fn rebuild_count(&self) -> u64 {
         self.renderer.rebuild_count()
+    }
+
+    /// What the latest frame played for the locomotion of every character it posed by a graph
+    /// ([`WorldRenderer::locomotion_of_all`]): what the control hands the host for
+    /// `graph.state`. Nothing before the first frame.
+    pub fn played(&self) -> BTreeMap<EntityId, LocomotionReport> {
+        self.renderer.locomotion_of_all()
     }
 }

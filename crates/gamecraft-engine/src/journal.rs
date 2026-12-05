@@ -29,12 +29,23 @@
 
 use crate::error::CommandError;
 use crate::session::Session;
+use gamecraft_world::format::{Format, Read};
 use gamecraft_world::{Ammo, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// The version of the journal file format.
+/// The version of the journal file format this engine reads and writes (`gamecraft_journal`).
 pub const JOURNAL_FORMAT: u32 = 1;
+
+/// The journal file format: its version key, the version this engine writes ([`JOURNAL_FORMAT`])
+/// and the steps from older versions. Every file ever written is version 1, so there are no
+/// steps; a file without the key is version 1 too (`docs/design/formats.md`).
+pub const JOURNAL_FILE_FORMAT: Format = Format {
+    kind: "a journal",
+    key: "gamecraft_journal",
+    current: JOURNAL_FORMAT,
+    steps: &[],
+};
 
 /// Most entries one journal keeps; later commands are not recorded and the journal is marked
 /// truncated (it can no longer replay to the end).
@@ -46,7 +57,7 @@ pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
 pub const CHECKPOINT_TICKS: u64 = 600;
 
 /// The play commands a journal records, besides every world command.
-pub const RECORDED_PLAY_COMMANDS: [&str; 15] = [
+pub const RECORDED_PLAY_COMMANDS: [&str; 16] = [
     "sim.input",
     "sim.fire",
     "sim.release",
@@ -56,6 +67,7 @@ pub const RECORDED_PLAY_COMMANDS: [&str; 15] = [
     "message.show",
     "timer.start",
     "timer.stop",
+    "sound.emit",
     "body.set_velocity",
     "body.impulse",
     "body.teleport",
@@ -130,7 +142,8 @@ pub struct JournalStart {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JournalFile {
-    gamecraft_journal: Value,
+    #[serde(default, deserialize_with = "gamecraft_world::format::present")]
+    gamecraft_journal: Option<Value>,
     #[serde(default)]
     started_from: Option<JournalStart>,
     world: Value,
@@ -144,6 +157,23 @@ struct JournalFile {
     end: Option<JournalEnd>,
     #[serde(default)]
     truncated: bool,
+}
+
+/// Reads only the format version of a journal, ignoring everything else, so a file of another
+/// version is refused as such rather than as a list of unknown fields.
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default, deserialize_with = "gamecraft_world::format::present")]
+    gamecraft_journal: Option<Value>,
+}
+
+/// The version of a journal, read before anything else of it ([`JOURNAL_FILE_FORMAT`]):
+/// `version` is what its `gamecraft_journal` holds, `None` when the file has no such key
+/// (version 1).
+fn read_version(version: Option<&Value>) -> Result<Read, String> {
+    JOURNAL_FILE_FORMAT
+        .check(version)
+        .map_err(|e| e.to_string())
 }
 
 /// The first place where a replay differs from its journal.
@@ -240,18 +270,28 @@ impl Journal {
         Ok(out)
     }
 
-    /// Reads a journal written by [`Journal::to_json`] (or by hand): checks the format
-    /// version, rejects unknown fields and reads the embedded world with all its checks.
+    /// Reads a journal written by [`Journal::to_json`] (or by hand): its format version first,
+    /// then the fields, unknown ones refused, and the embedded world with all its checks.
+    ///
+    /// The version comes first ([`JOURNAL_FILE_FORMAT`]), so a journal of another version is
+    /// refused as such, never as an unknown field; one without the key is version 1. A
+    /// well-formed journal is read in one pass, which matters for a file of a million entries;
+    /// one the typed reader cannot read is refused by its version first when that is what is
+    /// wrong with it ([`Journal::refused`]), else by its own sentence.
     pub fn from_json(text: &str) -> Result<Journal, String> {
-        let file: JournalFile =
-            serde_json::from_str(text).map_err(|e| format!("the journal is not valid: {e}"))?;
-        if file.gamecraft_journal.as_u64() != Some(u64::from(JOURNAL_FORMAT)) {
-            return Err(format!(
-                "gamecraft_journal (the format version) is {}; this engine reads version \
-                 {JOURNAL_FORMAT} only",
-                crate::spec::excerpt(&file.gamecraft_journal.to_string())
-            ));
+        let file: JournalFile = match serde_json::from_str(text) {
+            Ok(file) => file,
+            Err(e) => return Journal::refused(text, e),
+        };
+        if let Read::Older(from) = read_version(file.gamecraft_journal.as_ref())? {
+            return Journal::brought_up(text, from);
         }
+        Journal::read_file(file)
+    }
+
+    /// The journal of a file the typed reader holds: the embedded world is read with all its
+    /// checks.
+    fn read_file(file: JournalFile) -> Result<Journal, String> {
         if file.entries.len() > MAX_JOURNAL_ENTRIES {
             return Err(format!(
                 "the journal holds {} entries; at most {MAX_JOURNAL_ENTRIES} are allowed",
@@ -277,6 +317,35 @@ impl Journal {
             end: file.end,
             truncated: file.truncated,
         })
+    }
+
+    /// Why a journal the typed reader cannot read is refused: its format version, when that is
+    /// what is wrong with it (a newer file, a value that is not a version; an older one is
+    /// brought up), else the reader's own sentence, as it always was.
+    fn refused(text: &str, error: serde_json::Error) -> Result<Journal, String> {
+        if let Ok(probe) = serde_json::from_str::<VersionProbe>(text)
+            && let Read::Older(from) = read_version(probe.gamecraft_journal.as_ref())?
+        {
+            return Journal::brought_up(text, from);
+        }
+        Err(format!("the journal is not valid: {error}"))
+    }
+
+    /// A journal of an older format version, brought up on read: the whole file as a value,
+    /// the format's steps ([`JOURNAL_FILE_FORMAT`]), then read as the current version. No
+    /// version older than the one this engine writes exists, so no file takes this path today.
+    fn brought_up(text: &str, from: u32) -> Result<Journal, String> {
+        let invalid = |why: String| format!("the journal is not valid: {why}");
+        let value: Value = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+        let Value::Object(mut map) = value else {
+            return Err(invalid("a journal is a JSON object".into()));
+        };
+        JOURNAL_FILE_FORMAT
+            .migrate(&mut map, from)
+            .map_err(|e| e.to_string())?;
+        let file: JournalFile =
+            serde_json::from_value(Value::Object(map)).map_err(|e| invalid(e.to_string()))?;
+        Journal::read_file(file)
     }
 
     /// The entries whose tick is within `from_tick..=to_tick`, with their index, at most

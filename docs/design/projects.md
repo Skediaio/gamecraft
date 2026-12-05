@@ -14,7 +14,7 @@ skirmish/                      a pack (a game is a pack too)
   ammo.json                    optional ammunition catalog and named loadouts
   worlds/
     village/
-      world.json               terrain recipe, environment, view, scenario (vars, objectives, triggers, timers), materials
+      world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials
       layers/
         terrain-features.json  one layer: a list of entities
         village.json
@@ -209,7 +209,8 @@ What the files are, where it differs from the method above or adds to it:
   across its layers). A new entity gets an id from its name when saved (`Oak 3` -> `oak-3`,
   `-2`, `-3`, ... when taken).
 - **`world.json`** is `{"gamecraft_world": 1, ...}` with the world's fields (`name`, `seed`,
-  `terrain`, `environment`, `view`, `vars`, `objectives`, `triggers`, `timers`, `materials`; the name
+  `terrain`, `environment`, `view`, `sound`, `vars`, `objectives`, `triggers`, `timers`, `materials`,
+  and `scripts`, `audio_environment`, `audio` and `physics` where the world has them; the name
   defaults to the folder; the materials are written only where the world has some, so a pack's
   file adds to a pack below's table by name: `design/ballistics.md`, *Materials*)
   and two of the project: `default_layer` (default `main`) and `layers`, the order the layers
@@ -229,10 +230,12 @@ What the files are, where it differs from the method above or adds to it:
 - **Prefab files** are named after the prefab's id (`prefabs/<id>.json`, the id ASCII letters,
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
-  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?}` (`sounds`: the samples a
+  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?}` (`sounds`: the samples a
   pack gives: one sample per blast band, crack miss distance, step and impact, and its sound
   events as layers, `design/sound.md`, *The samples a pack gives* and *Layers*, 2026-11-30;
-  written only when there are any) (the version key may be left out:
+  written only when there are any; `icon`: a PNG inside `assets/`, an asset with its licence
+  record like any other, which `cargo xtask export` gives the game's AppImage and desktop
+  entry, 2026-12-04) (the version key may be left out:
   it is version 1, `design/formats.md`). The search path: a dependency's
   `path` relative to the pack that names it, else `packs/<id>` in the project. There are no
   built-in packs yet. Versions are not checked (*Open*).

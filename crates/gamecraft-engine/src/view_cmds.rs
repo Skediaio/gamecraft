@@ -1,5 +1,5 @@
 //! How the world is seen when it is played in a window: `view.set`. The rule itself is the
-//! world's ([`gamecraft_world::View`]): the window honours it, a picture is free. The game
+//! world's ([`gamecraft_world::View`]). The game
 //! master's switch of the rule turns an extension on (`gamecraft-gm`); the commands that mode
 //! sends are the existing `gm.*` ones.
 
@@ -24,7 +24,7 @@ fn view_set_spec() -> CommandSpec {
          in, whether the third person may be chosen, whether the first person draws a crosshair, \
          how wide the player's camera sees and whether the window has the game master's mode; \
          only the fields given change. A world that forbids the third person starts in the first \
-         person. A picture (view.render) is taken from anywhere, whatever this says.",
+         person. The world camera recipe is managed by camera.set and camera.clear.",
         vec![
             param(
                 "start",
@@ -49,10 +49,11 @@ fn view_set_spec() -> CommandSpec {
                 "fov_y_deg",
                 T::Number,
                 &format!(
-                    "The vertical field of view of the player's camera in a window, 30 to 120: \
-                     the base the aim and the focus narrow. Default {VIEW_FOV_DEFAULT_DEG}. A \
-                     picture takes the field of view it is given. A player's own `--fov` or \
-                     `?fov=` goes over it."
+                    "The default vertical field of view for player cameras and perspective \
+                     camera recipes, 30 to 120 degrees. Default {VIEW_FOV_DEFAULT_DEG}. A camera \
+                     recipe can set its own fov_deg. The player's `--fov` or `?fov=` takes \
+                     priority in perspective first- and third-person window views. Pictures \
+                     with explicit camera numbers use the field of view they are given."
                 ),
             )
             .unit("degrees"),
@@ -74,7 +75,7 @@ fn view_set_spec() -> CommandSpec {
                  window's (`hud.set`), outside the document and the hash.",
             ),
         ],
-        "{view: {start, third_person, crosshair, game_master, hud_profiles?, fov_y_deg?}}",
+        "{view: {start, third_person, crosshair, game_master, hud_profiles?, fov_y_deg?, camera?}}",
         json!({"start": "first_person", "third_person": false, "fov_y_deg": 75}),
     )
 }
@@ -131,6 +132,11 @@ pub(crate) fn view_json(view: &View) -> Value {
         && let Some(map) = out.as_object_mut()
     {
         map.insert("fov_y_deg".into(), json!(view.fov_y_deg));
+    }
+    if let Some(camera) = &view.camera
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("camera".into(), json!(camera));
     }
     out
 }

@@ -279,6 +279,8 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
                 "to": walk.point(),
                 "corner": walk.corner(),
                 "corners": stretch.corners.len(),
+                "links": stretch.link_count(),
+                "crossing": walk.crossing().map(|c| c.corner),
                 "stretches": walk.stretches().len(),
                 "blocked": stretch.blocked,
             }),
@@ -292,6 +294,8 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
                 "goal": steer.goal,
                 "corner": steer.corner(),
                 "corners": steer.corners.len(),
+                "links": steer.link_count(),
+                "crossing": steer.crossing().map(|c| c.corner),
                 "blocked": steer.blocked,
             }),
         );
@@ -763,7 +767,7 @@ fn add_once(out: &mut Vec<EntityId>, id: EntityId) {
 
 /// The characters `entity` names, in the order given (a tag adds its characters in id order),
 /// each once: the first leads a formation.
-fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, CommandError> {
+pub(crate) fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, CommandError> {
     let v = p
         .value("entity")
         .ok_or_else(|| bad("missing `entity`: a character, `tag:<tag>` or a list"))?;
@@ -1124,6 +1128,7 @@ fn walk_json(walk: &Walk) -> Value {
         "ok": blocked.is_none(),
         "stretches": walk.stretches().len(),
         "corners": walk.corner_count(),
+        "links": walk.link_count(),
         "length_m": round_mm(walk.length_m()),
         "reason": blocked,
     })

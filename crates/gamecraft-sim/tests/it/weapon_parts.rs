@@ -106,6 +106,7 @@ fn world() -> gamecraft_world::World {
                         model: None,
                         held_socket: None,
                         stowed_socket: None,
+                        attachments: Vec::new(),
                         switch_s: WeaponSlot::DEFAULT_SWITCH_S,
                     },
                     WeaponSlot {
@@ -114,6 +115,7 @@ fn world() -> gamecraft_world::World {
                         model: None,
                         held_socket: None,
                         stowed_socket: None,
+                        attachments: Vec::new(),
                         switch_s: 0.5,
                     },
                 ],

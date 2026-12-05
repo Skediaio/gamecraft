@@ -10,7 +10,7 @@
 
 mod common;
 use common::*;
-use gamecraft_world::{Prefab, Spawn, World};
+use gamecraft_world::{Spawn, World};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,25 @@ fn exported(project: &Path, temp: &Temp) -> World {
     let out = temp.path("export.gamecraft");
     json_of(&["project", "export", &text(project), "--out", &text(&out)]);
     World::from_json(&std::fs::read_to_string(&out).unwrap()).unwrap()
+}
+
+/// A pack's folder as the host hands it to the project crate: its files by relative path.
+fn pack_of(dir: &Path) -> gamecraft_project::PackSource {
+    gamecraft_project::PackSource {
+        location: text(dir),
+        files: files(dir)
+            .into_iter()
+            .map(|(p, t)| {
+                let rel = p
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (rel, t)
+            })
+            .collect(),
+        assets: BTreeMap::new(),
+    }
 }
 
 /// `w` without layers and with its prefabs sorted by id.
@@ -132,6 +151,54 @@ fn the_skirmish_project_resolves_to_the_committed_world() {
     assert_eq!(layer_of("Patrol Alpha").as_deref(), Some("enemies"));
 }
 
+/// The Hollow Bell as a project: its pack's sounds, HUD and controls aside, it is the
+/// committed world, its sound settings included (a project's `world.json` keeps them since
+/// 2026-12-05) and it plays the same.
+#[test]
+fn the_hollow_bell_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("hollow-bell-project");
+    let dir = examples().join("hollow-bell");
+    let project = exported(&dir.join("project"), &temp);
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    assert!(
+        project.sound.is_some(),
+        "the project keeps the sound settings"
+    );
+    assert_eq!(without_layers(project.clone()), without_layers(committed));
+    let played = json_of(&[
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "50",
+    ]);
+    let lone = json_of(&[
+        "play",
+        &text(&dir.join("world.gamecraft")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "50",
+    ]);
+    assert_eq!(played["hash"], lone["hash"], "{played}");
+    assert_eq!(
+        played["objectives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        lone["objectives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["status"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn the_night_mod_changes_exactly_what_it_says() {
     let temp = Temp::new("night-mod");
@@ -141,11 +208,21 @@ fn the_night_mod_changes_exactly_what_it_says() {
     expected.environment.time_of_day_h = 23.0;
     expected.environment.mist = 0.5;
     expected.environment.cloud_cover = 0.6;
-    let lit: Prefab = serde_json::from_str(
-        &std::fs::read_to_string(examples().join("skirmish-night-mod/prefabs/enemy-soldier.json"))
-            .unwrap(),
-    )
-    .unwrap();
+    // The mod's prefab as the engine reads its file: a prefab file says the format version,
+    // which is the file's, not the prefab's, so the text of the file is not a `Prefab` alone.
+    let packs = BTreeMap::from([
+        (
+            "skirmish".to_string(),
+            pack_of(&examples().join("skirmish/project")),
+        ),
+        (
+            "skirmish-night".to_string(),
+            pack_of(&examples().join("skirmish-night-mod")),
+        ),
+    ]);
+    let (_, mod_world) =
+        gamecraft_project::Project::load("skirmish-night", &packs, Some("village")).unwrap();
+    let lit = mod_world.prefab("enemy-soldier").unwrap().clone();
     assert!(lit.component("light").is_some());
     expected.put_prefab(lit).unwrap();
     expected

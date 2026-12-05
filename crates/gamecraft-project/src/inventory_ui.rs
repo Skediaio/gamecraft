@@ -15,11 +15,12 @@
 //!   `inventory.drop` with `who` = the player, the screen's only door into the world.
 
 use crate::ProjectError;
-use crate::hud::{Color, Where, color, image_path, number, short_text, shown};
+use crate::hud::{Color, Where, Words, color, image_path, number, shown};
+use crate::locale::Translate;
 use gamecraft_world::format::Format;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a pack keeps its layout of the inventory screen.
 pub const LAYOUT_FILE: &str = "ui/inventory.json";
@@ -58,9 +59,6 @@ pub const REASONS: [&str; 12] = [
     "moving",
     "missing",
 ];
-
-/// The screens there are: `ui.open`'s `screen` (the pause menu's data is `pause_ui`).
-pub const SCREENS: [&str; 2] = ["inventory", "pause"];
 
 /// A pane of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -146,7 +144,7 @@ pub struct Layout {
     /// The colours.
     pub colors: Colors,
     /// The words of a refusal by its reason (`not_accepted`: "Does not fit").
-    pub reasons: BTreeMap<String, String>,
+    pub reasons: BTreeMap<String, Words>,
 }
 
 impl Default for Layout {
@@ -274,8 +272,8 @@ impl Layout {
                         format!("is not a reason; the reasons are {}", REASONS.join(", ")),
                     ));
                 }
-                let words = short_text(&at, &path, words)?;
-                layout.reasons.insert(reason.clone(), words.to_string());
+                let words = Words::parse(&at, &path, words)?;
+                layout.reasons.insert(reason.clone(), words);
             }
         }
         Ok(layout)
@@ -302,12 +300,28 @@ impl Layout {
         out
     }
 
-    /// The words of a refusal: the layout's for its reason, else the engine's sentence.
-    pub fn refusal_text(&self, reason: Option<&str>, sentence: &str) -> String {
+    /// The words of a refusal: the layout's for its reason (its own, or by key in the
+    /// language `texts` gives), else the engine's sentence.
+    pub fn refusal_text(
+        &self,
+        reason: Option<&str>,
+        sentence: &str,
+        texts: &dyn Translate,
+    ) -> String {
         reason
             .and_then(|r| self.reasons.get(r))
-            .cloned()
+            .map(|w| w.resolve(&Value::Null, &|_| Value::Null, texts))
             .unwrap_or_else(|| sentence.to_string())
+    }
+
+    /// The keys of the language files the layout names: its refusals'. What `locale.check`
+    /// counts as used.
+    pub fn keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for words in self.reasons.values() {
+            words.keys(&mut out);
+        }
+        out
     }
 }
 
@@ -744,6 +758,15 @@ mod tests {
         Layout::parse(&v.to_string(), "pack/ui/inventory.json").map_err(|e| e.to_string())
     }
 
+    /// A translator for a test: the key with its arguments.
+    struct Show;
+    impl Translate for Show {
+        fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+            let args: Vec<String> = args.iter().map(|(n, v)| format!("{n}={v}")).collect();
+            format!("[{key}: {}]", args.join(" "))
+        }
+    }
+
     #[test]
     fn a_full_layout_reads() {
         let layout = parse(json!({
@@ -755,18 +778,25 @@ mod tests {
             },
             "text_size": 0.02,
             "colors": {"text": [1, 1, 1], "refusal": [1, 0, 0, 0.5]},
-            "reasons": {"not_accepted": "Does not fit", "full_count": "No room"}
+            "reasons": {"not_accepted": "Does not fit", "full_count": "No room", "busy": {"key": "inventory.busy"}}
         }))
         .unwrap();
         assert_eq!(layout.own.slot_boxes["armour"], [0.3, 0.2, 0.4, 0.3]);
         assert_eq!(layout.images(), vec!["ui/inventory/figure.png"]);
         assert_eq!(layout.colors.refusal, [1.0, 0.0, 0.0, 0.5]);
         assert_eq!(
-            layout.refusal_text(Some("not_accepted"), "not_accepted: item 4 ..."),
+            layout.refusal_text(Some("not_accepted"), "not_accepted: item 4 ...", &Show),
             "Does not fit"
         );
-        assert_eq!(layout.refusal_text(Some("busy"), "busy: ..."), "busy: ...");
-        assert_eq!(layout.refusal_text(None, "gone"), "gone");
+        assert_eq!(
+            layout.refusal_text(Some("busy"), "busy: ...", &Show),
+            "[inventory.busy: value=null]"
+        );
+        assert_eq!(layout.refusal_text(None, "gone", &Show), "gone");
+        assert_eq!(
+            layout.keys(),
+            ["inventory.busy".to_string()].into_iter().collect()
+        );
     }
 
     #[test]

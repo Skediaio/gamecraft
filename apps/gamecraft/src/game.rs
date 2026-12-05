@@ -26,19 +26,28 @@ use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
+use gamecraft_project::Settings;
+use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
+use gamecraft_render::foot_ik::{FootGround, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
 };
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook};
+use gamecraft_render::{
+    Camera, CameraView, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook,
+};
+use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
-use gamecraft_sim::{DT, Posture, Sim};
+use gamecraft_sim::{DT, Posture, Sim, collisions_pass_over};
 use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
-use gamecraft_world::{Character, Entity, EntityId, FireMode, HeightField, World};
+use gamecraft_world::layers::LayerTable;
+use gamecraft_world::{
+    CameraMode, Character, Entity, EntityId, FireMode, HeightField, World, WorldCamera,
+};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -58,8 +67,9 @@ mod held_view;
 mod inventory;
 // The map screen (the pack's paper map): the window's state and hooks.
 mod map;
-// The pause menu (Escape): the window's state and hooks.
-mod pause;
+// A menu over the window (Escape opens the pause menu): the window's state and hooks.
+mod menu;
+// The window's per-world quick save (F5, F9).
 mod quick_save;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
@@ -145,6 +155,15 @@ pub enum Follows {
         /// The world's name.
         world: String,
     },
+    /// The world camera, with its current target when it has one.
+    Configured {
+        /// Mode of the world camera.
+        mode: CameraMode,
+        /// Entity followed by the world camera.
+        target: Option<EntityId>,
+    },
+    /// The world camera could not resolve its pose.
+    InvalidWorldCamera(String),
     /// The game master's free camera is up ([`crate::game::gm`]): the window follows nobody
     /// until the mode is left.
     GameMaster,
@@ -175,7 +194,13 @@ enum Sight {
         /// The character followed.
         id: EntityId,
         /// Its camera.
-        camera: Camera,
+        camera: CameraView,
+    },
+    /// A fixed or target-relative world camera.
+    Configured {
+        camera: CameraView,
+        mode: CameraMode,
+        target: Option<EntityId>,
     },
     /// The game master's free camera.
     Free(Camera),
@@ -195,6 +220,16 @@ impl fmt::Display for Follows {
                  character to follow. Add one (entity.add with a `character` component) and \
                  the window follows it."
             ),
+            Follows::Configured { mode, target } => {
+                write!(f, "The window uses the world's {mode:?} camera")?;
+                if let Some(id) = target {
+                    write!(f, " on entity {}", id.0)?;
+                }
+                write!(f, ".")
+            }
+            Follows::InvalidWorldCamera(why) => {
+                write!(f, "The window frames the world: {why}")
+            }
             Follows::GameMaster => write!(
                 f,
                 "The window shows the game master's free camera (F10 returns to your character)."
@@ -230,8 +265,9 @@ pub struct Start {
     /// The player's own vertical field of view, degrees (`--fov`, `?fov=`), over the world's
     /// `view.fov_y_deg`; `None` is the world's.
     pub fov: Option<f64>,
-    /// The master volume of the sound, 0 to 1. Default 1.
-    pub volume: f32,
+    /// The master volume of the sound, 0 to 1 (`--volume`), over the player's own saved one
+    /// (the pause menu's Master slider); `None` is the saved one, else 1.
+    pub volume: Option<f32>,
     /// Whether nothing sounds. Default false.
     pub muted: bool,
 }
@@ -243,7 +279,7 @@ impl Default for Start {
             view: None,
             follow: None,
             fov: None,
-            volume: 1.0,
+            volume: None,
             muted: false,
         }
     }
@@ -251,6 +287,13 @@ impl Default for Start {
 
 /// Most characters a refused `--follow` names.
 const MAX_LISTED_CHARACTERS: usize = 10;
+/// The player's own volumes of the mixer, in the config folder's `gamecraft` folder
+/// (beside `controls.json`).
+#[cfg(not(target_arch = "wasm32"))]
+const MIXER_FILE: &str = "mixer.json";
+/// Where the page's local storage keeps the player's own volumes of the mixer.
+#[cfg(target_arch = "wasm32")]
+const MIXER_KEY: &str = "gamecraft.mixer";
 
 /// Whom the camera follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -357,15 +400,37 @@ fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), S
     Ok((follow, start.view))
 }
 
-/// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
-/// solid `shape`, or a `model` that is solid (its collider boxes), on an entity that is not a
-/// character. What a held weapon is kept out of; everything else a ray can hit (a trigger, a
-/// pane, a body) is no wall to it.
-fn solid(world: &World, id: EntityId) -> bool {
-    world.entity(id).is_some_and(|e| {
-        e.character().is_none()
-            && (e.shape().is_some_and(|s| s.solid) || e.model().is_some_and(|m| m.solid))
-    })
+/// The ground under a character's feet from where its ankles stood
+/// ([`gamecraft_render::foot_ik::under_feet`], for [`Game::feet_ground`]): a ray down from
+/// [`STEP_HEIGHT_M`] over each ankle, as `query.raycast` casts one ([`ray::cast_in`]) through
+/// the terrain, a road's surface, a solid's shape and a solid model's collider boxes, what the
+/// character's collisions pass over passed over
+/// ([`gamecraft_sim::collisions_pass_over`], by the collision layers `layers`).
+pub(crate) fn ground_under(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    layers: &LayerTable,
+    e: &Entity,
+    ankles: &[[f32; 3]],
+) -> FootGround {
+    under_feet(
+        ankles,
+        gamecraft_sim::STEP_HEIGHT_M,
+        e.position[1],
+        |origin, max_m| {
+            let found = ray::cast_in(
+                world,
+                heights,
+                index,
+                origin,
+                [0.0, -1.0, 0.0],
+                max_m,
+                |id| collisions_pass_over(world, layers, e.id, id),
+            )?;
+            Some((found.hit.distance_m, found.hit.normal))
+        },
+    )
 }
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
@@ -406,6 +471,7 @@ pub struct Game {
     step: FixedStep,
     poses: Poses,
     view: ViewMode,
+    camera_mode: Option<CameraMode>,
     /// How far the player's weapon has moved to the sights, the lag of its look behind the
     /// view's, and what the aim button asked at the frame before ([`Game::held`]).
     aim: Aim,
@@ -441,8 +507,8 @@ pub struct Game {
     /// The pointer on the inventory screen (`game/inventory.rs`); whether it is open is the
     /// session's.
     inventory: inventory::InventoryScreen,
-    /// The pointer on the pause menu (`game/pause.rs`); whether it is open is the session's.
-    pause: pause::PauseMenu,
+    /// The pointer on the open menu (`game/menu.rs`); whether one is open is the session's.
+    menu: menu::Menu,
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
@@ -466,6 +532,9 @@ pub struct Game {
     noticed: bool,
     /// Lines for the console, taken by [`Game::take_notices`].
     told: Vec<String>,
+    /// The name of the bundled game the window is titled with ([`Game::titled`]); `None`
+    /// titles it GameCraft.
+    title: Option<String>,
     /// The last error told, so a failing command each frame is told once.
     last_error: Option<String>,
     /// Where projectiles hit lately: (point, normal, simulation time of the hit).
@@ -502,8 +571,23 @@ pub struct Game {
     /// The revision of the host's controls when the user's overrides were last kept
     /// ([`Game::keep_controls`]).
     controls_saved: u64,
-    /// Whether the window keeps the user's overrides when they change ([`Game::persist_controls`]).
+    /// Whether the window keeps the user's own settings when they change
+    /// ([`Game::persist_controls`]): the controls' overrides and the mixer's volumes.
     keeps_controls: bool,
+    /// The player's settings when they were last kept ([`Game::keep_settings`]).
+    settings_saved: Settings,
+    /// Whether the window keeps the settings when they change ([`Game::persist_settings`]).
+    keeps_settings: bool,
+    /// The settings and the language the renderer was last given ([`Game::apply_ui`]), with
+    /// the translator that goes with them.
+    ui_given: Option<(
+        Settings,
+        String,
+        Arc<gamecraft_project::locale::CatalogTexts>,
+    )>,
+    /// How many times a player's volume was set when the mixer's settings were last kept
+    /// ([`Game::keep_player_mix`]).
+    mix_saved: u64,
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
@@ -545,6 +629,17 @@ fn pack_sounds(dir: &std::path::Path) -> Bank {
         return Bank::own();
     }
     Bank::with_pack(&manifest.sounds, |path| {
+        std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
+    })
+}
+
+/// Reads the files of the music tracks of the pack in `dir`, by their paths under `assets/`;
+/// without a pack every file is missing, and that is told once per track.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_loader(dir: Option<&std::path::Path>) -> crate::audio::Loader {
+    let dir = dir.map(std::path::Path::to_path_buf);
+    Box::new(move |path: &str| {
+        let dir = dir.as_deref().ok_or_else(|| "no pack is open".to_owned())?;
         std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
     })
 }
@@ -591,6 +686,17 @@ impl Game {
     /// holds the project (where a dependency beside it lies) and write nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_project(dir: &std::path::Path, start: &Start) -> Result<Game, String> {
+        Game::from_project_world(dir, None, start)
+    }
+
+    /// [`Game::from_project`] of the world `world` names (`None`: the project's first, as
+    /// `project.open` chooses it).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_project_world(
+        dir: &std::path::Path,
+        world: Option<&str>,
+        start: &Start,
+    ) -> Result<Game, String> {
         let dir = std::fs::canonicalize(dir)
             .map_err(|e| format!("the project {} cannot be opened: {e}", dir.display()))?;
         let read_root = dir
@@ -606,7 +712,11 @@ impl Game {
             },
         );
         let clock = Instant::now();
-        let opened = host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
+        let mut params = json!({"path": dir.display().to_string()});
+        if let (Some(world), Some(map)) = (world, params.as_object_mut()) {
+            map.insert("world".into(), json!(world));
+        }
+        let opened = host.execute("project.open", &params)?;
         let (follow, asked) = resolve(start, host.session().current_world())?;
         let mut game = Game::with_host(
             host,
@@ -620,9 +730,40 @@ impl Game {
         Ok(game)
     }
 
+    /// The game a bundle names ([`crate::bundled::Game`]), read from the marker at `marker`:
+    /// its project opened with the world it names, or its world file opened as `file.open`
+    /// does; the window is titled with the game's name. Natively, as an export's AppImage or
+    /// zip starts it (`docs/releasing.md`, *Exporting a game*).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_bundle(
+        marker: &std::path::Path,
+        game: &crate::bundled::Game,
+        start: &Start,
+    ) -> Result<Game, String> {
+        let folder = || {
+            marker.parent().map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+        };
+        let opened = match (&game.project, &game.file) {
+            (Some(project), _) => {
+                Game::from_project_world(&folder().join(project), game.world.as_deref(), start)
+            }
+            (None, Some(file)) => Game::from_world_file(&folder().join(file), None, start),
+            (None, None) => {
+                return Err(format!(
+                    "{}: the game bundle names neither a project nor a file",
+                    marker.display()
+                ));
+            }
+        };
+        opened.map(|opened| opened.titled(game.name.clone()))
+    }
+
     /// Gives the game its sound: the samples of the pack in `dir` (its `pack.json`, when it
     /// names any) or the window's own, through this build's output; without one, the reason
-    /// is told and nothing is played.
+    /// is told and nothing is played. The pack's folder reads the music tracks too.
     #[cfg(not(target_arch = "wasm32"))]
     fn sound_from_pack(&mut self, dir: Option<&std::path::Path>) {
         let bank = dir.map_or_else(Bank::own, pack_sounds);
@@ -630,11 +771,15 @@ impl Game {
         match crate::audio::backend::make() {
             Ok(backend) => {
                 let name = backend.name();
-                self.set_audio(Audio::new(bank, backend));
+                let mut audio = Audio::new(bank, backend);
+                audio.set_music_loader(pack_loader(dir));
+                self.set_audio(audio);
                 eprintln!("sound: through {name}");
             }
             Err(why) => {
-                self.set_audio(Audio::silent(bank));
+                let mut audio = Audio::silent(bank);
+                audio.set_music_loader(pack_loader(dir));
+                self.set_audio(audio);
                 eprintln!("sound: {why}");
             }
         }
@@ -747,6 +892,7 @@ impl Game {
             step: FixedStep::new(DT),
             poses: Poses::default(),
             view: ViewMode::default(),
+            camera_mode: None,
             aim: Aim::HIP,
             sway: Sway::STILL,
             lag_deg: [0.0; 2],
@@ -762,7 +908,7 @@ impl Game {
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
-            pause: pause::PauseMenu::default(),
+            menu: menu::Menu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
             quick_save: quick_save::QuickSave::default(),
@@ -774,6 +920,7 @@ impl Game {
             notices: Notices::default(),
             noticed: false,
             told: Vec::new(),
+            title: None,
             last_error: None,
             hits: Vec::new(),
             hit_materials: Vec::new(),
@@ -800,14 +947,22 @@ impl Game {
             owns_project,
             controls_saved: 0,
             keeps_controls: false,
+            settings_saved: Settings::default(),
+            keeps_settings: false,
+            ui_given: None,
+            mix_saved: 0,
             gm,
             aspect: Cell::new(16.0 / 9.0),
             audio: Audio::silent(Bank::own()),
             ear: None,
             heard: Vec::new(),
         };
-        game.audio.set_volume(start.volume);
+        game.audio.set_volume(start.volume.unwrap_or(1.0));
         game.audio.set_muted(start.muted);
+        let _ = game.host.execute(
+            "audio.player.set",
+            &json!({"bus": "master", "volume": start.volume.unwrap_or(1.0)}),
+        );
         // The game master's keys are bound as the world's rule says, before the controls hold
         // the host's map (the defaults and the pack's came with the host; the user's own are
         // loaded by the window, see [`Game::load_user_controls`]).
@@ -976,6 +1131,25 @@ impl Game {
         self.view
     }
 
+    /// Whether the window uses the player's first-person rig.
+    pub fn first_person_view(&self) -> bool {
+        self.view() == ViewMode::FirstPerson && self.world_scene_camera().is_none()
+    }
+
+    fn world_scene_camera(&self) -> Option<&WorldCamera> {
+        self.session()
+            .current_world()
+            .view
+            .camera
+            .as_ref()
+            .filter(|camera| {
+                matches!(
+                    camera.mode,
+                    CameraMode::Fixed | CameraMode::Follow | CameraMode::TopDown
+                )
+            })
+    }
+
     /// Whether the first person draws a crosshair: the rule of the world shown, read as it
     /// stands now (a `view.set` over a control line applies at once); not in the game master's
     /// camera, whose centre is no aim.
@@ -1004,15 +1178,15 @@ impl Game {
         self.audio.resume();
         let was_free = self.pointer_is_free();
         self.refresh_controls();
-        // The key a rebind of the pause menu waits for is bound and read by nothing else.
-        if self.pause_takes_key(input, pressed) {
+        // The key a rebind of the menu waits for is bound and read by nothing else.
+        if self.menu_takes_key(input, pressed) {
             return Some(Action::Release);
         }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
         self.inventory_button(input, pressed);
-        self.pause_button(input, pressed);
+        self.menu_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -1045,8 +1219,8 @@ impl Game {
             self.inventory_wheel(up);
             return self.acted();
         }
-        if self.pause_open() {
-            self.pause_wheel(up);
+        if self.menu_open() {
+            self.menu_wheel(up);
             return self.acted();
         }
         if self.map_open() {
@@ -1123,11 +1297,275 @@ impl Game {
         self.refresh_controls();
     }
 
-    /// From now on the window keeps the user's own overrides whenever they change
-    /// ([`Game::keep_controls`]): natively in the config folder, in the browser in the page's
+    /// Natively, the player's settings from their file in the config folder
+    /// (`docs/design/locale.md`): the window calls it once at its start, with the system's
+    /// language. A file that cannot be used is told once, and the defaults stand for it. In
+    /// the browser the page hands them over itself ([`Game::read_user_settings`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_user_settings(&mut self) {
+        if let Some(warning) = self.host.load_user_settings() {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        let system = gamecraft_project::locale::system_language(&|name| {
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        });
+        self.host
+            .session_mut()
+            .set_system_language(system.as_deref());
+        self.settings_saved = self.host.session().settings().clone();
+    }
+
+    /// The player's settings the page kept (its local storage), as the text of the settings
+    /// file; a text that cannot be used is told, and the defaults stand for it.
+    pub fn read_user_settings(&mut self, text: Option<String>) {
+        if let Some(text) = text
+            && let Some(warning) = self.host.take_settings_text(&text, "the page kept")
+        {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        self.settings_saved = self.host.session().settings().clone();
+    }
+
+    /// What the page (or a host) read of the system's language: the browser's own, as
+    /// `navigator.language` gives it. The language is used when the player chose none.
+    pub fn read_system_language(&mut self, tag: Option<String>) {
+        self.host.session_mut().set_system_language(tag.as_deref());
+    }
+
+    /// The settings the command line (`--lang`, `--ui-scale`, `--palette`, `--reduce-motion`)
+    /// or the page's address (`?lang=`...) asks for, over the player's file. What is not
+    /// given stays as it was. The error names the setting.
+    pub fn apply_settings_overrides(
+        &mut self,
+        lang: Option<Option<&str>>,
+        ui_scale: Option<f64>,
+        palette: Option<&str>,
+        reduce_motion: Option<bool>,
+    ) -> Result<(), String> {
+        let settings = &mut self.host.session_mut().locale_settings_mut();
+        if let Some(lang) = lang {
+            settings.set_lang(lang)?;
+        }
+        if let Some(scale) = ui_scale {
+            settings.set_ui_scale(scale)?;
+        }
+        if let Some(palette) = palette {
+            settings.set_palette(palette)?;
+        }
+        if let Some(on) = reduce_motion {
+            settings.reduce_motion = on;
+        }
+        self.settings_saved = self.host.session().settings().clone();
+        Ok(())
+    }
+
+    /// From now on the window keeps the player's settings whenever they change
+    /// ([`Game::keep_settings`]): natively in the config folder, in the browser in the page's
     /// local storage. A game that is not a window (a test, a tool) keeps nothing.
+    pub fn persist_settings(&mut self, on: bool) {
+        self.keeps_settings = on;
+    }
+
+    /// Keeps the player's settings when they changed: natively in the config folder, in the
+    /// browser in the page's local storage. What cannot be kept is told once.
+    fn keep_settings(&mut self) {
+        let settings = self.host.session().settings().clone();
+        if settings == self.settings_saved || !self.keeps_settings {
+            return;
+        }
+        self.settings_saved = settings;
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.host.save_user_settings() {
+            Ok(_) => {}
+            Err(e) => self.error(format!(
+                "the settings are changed for this session only: {e}"
+            )),
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) =
+            crate::web::local_storage_set(crate::web::SETTINGS_KEY, &self.host.settings_text())
+        {
+            self.error(e);
+        }
+    }
+
+    /// The interface's palette and text size, as the player's settings give them: what the
+    /// renderer and the window's own hit-testing lay the screens out with.
+    pub fn theme(&self) -> gamecraft_render::Theme {
+        let settings = self.session().settings();
+        gamecraft_render::Theme::new(settings.palette, settings.ui_scale)
+    }
+
+    /// Gives the renderer the interface's look and language when the settings or the language
+    /// changed since the last call: the palette and the text size ([`gamecraft_render::Theme`])
+    /// and the translator the screens' words are read with.
+    pub fn apply_ui(&mut self, renderer: &mut gamecraft_render::WorldRenderer) {
+        let settings = self.host.session().settings().clone();
+        let lang = self.host.session().language();
+        if let Some((given, given_lang, _)) = &self.ui_given
+            && *given == settings
+            && *given_lang == lang
+        {
+            return;
+        }
+        let texts = Arc::new(self.host.session().catalog_texts());
+        let theme = gamecraft_render::Theme::new(settings.palette, settings.ui_scale);
+        renderer.set_ui(theme, texts.clone());
+        self.ui_given = Some((settings, lang, texts));
+    }
+
+    /// From now on the window keeps the user's own settings whenever they change
+    /// ([`Game::keep_controls`], [`Game::keep_player_mix`]): natively in the config folder,
+    /// in the browser in the page's local storage. A game that is not a window (a test, a
+    /// tool) keeps nothing.
     pub fn persist_controls(&mut self, on: bool) {
         self.keeps_controls = on;
+    }
+
+    /// The session's mixer to the window's sound, every frame: the buses as they sound now
+    /// (the world's chains, the fades), the player's own volumes, and what music plays
+    /// (`music.state`), which the window follows with its voices
+    /// (`design/sound.md`, *Music and the mixer*). Nothing of it is in any state hash.
+    pub fn mix_from_session(&mut self) {
+        // Where the listener is, and in what environment (the window's zones, on their grid:
+        // a frame never walks the world's entities), come first: they ask the session, which
+        // is borrowed after.
+        let at = self.listener().map(|l| l.position);
+        let environment = at.map(|p| self.zones().environment_at(p).to_owned());
+        let (buses, music, player): (Value, Value, Vec<(String, f32)>) = {
+            let session = self.host.session();
+            let player = session
+                .buses()
+                .get("buses")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|bus| {
+                            let name = bus.get("name")?.as_str()?;
+                            Some((name.to_owned(), session.player_volume(name) as f32))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (session.buses(), session.music(), player)
+        };
+        let ambience = self.host.session_mut().ambience(at, environment.as_deref());
+        self.audio.set_buses(&buses);
+        self.audio
+            .music_follow(&music, self.host.session().current_world());
+        self.audio.ambience_follow(&ambience);
+        for (bus, volume) in player {
+            self.audio.set_player_volume(&bus, volume);
+        }
+        self.audio.poll();
+    }
+
+    /// The player's own volumes of the mixer, the pause menu's sliders: natively from their
+    /// file in the config folder, in the browser from the page's local storage. The master
+    /// follows `volume` when the flag gave one, else the saved one, else 1. A file that cannot
+    /// be used is told once, and the defaults stand for it.
+    pub fn load_player_mix(&mut self, volume: Option<f32>) {
+        let text = self.read_player_mix();
+        self.load_player_mix_from(text.as_deref(), volume);
+    }
+
+    /// [`Game::load_player_mix`] over a saved text (the volumes of the four buses as a JSON
+    /// object), `None` for none saved.
+    pub fn load_player_mix_from(&mut self, text: Option<&str>, volume: Option<f32>) {
+        let saved = text.and_then(|text| match serde_json::from_str::<Value>(text) {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.told
+                    .push(format!("GameCraft: the saved volumes are not used: {e}"));
+                None
+            }
+        });
+        for (bus, _) in gamecraft_project::menu::MIXER {
+            let volume = saved
+                .as_ref()
+                .and_then(|v| v.get(bus))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .map_or(1.0, |v| v as f32);
+            let _ = self
+                .host
+                .execute("audio.player.set", &json!({"bus": bus, "volume": volume}));
+        }
+        if let Some(volume) = volume {
+            let _ = self.host.execute(
+                "audio.player.set",
+                &json!({"bus": "master", "volume": volume}),
+            );
+        }
+        self.mix_saved = self.host.session().player_volume_revision();
+    }
+
+    /// The saved volumes as text, natively from the config folder and in the browser from the
+    /// page's local storage; `None` when there are none.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_player_mix(&mut self) -> Option<String> {
+        let path = gamecraft_automation::controls::config_dir()?
+            .join("gamecraft")
+            .join(MIXER_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                self.told.push(format!(
+                    "GameCraft: the saved volumes in {} are not used: {e}",
+                    path.display()
+                ));
+                None
+            }
+        }
+    }
+
+    /// The saved volumes as text from the page's local storage; `None` when there are none.
+    #[cfg(target_arch = "wasm32")]
+    fn read_player_mix(&mut self) -> Option<String> {
+        crate::web::local_storage_get(MIXER_KEY)
+    }
+
+    /// The player's volumes as the settings keep them.
+    pub fn player_mix_text(&self) -> String {
+        let session = self.host.session();
+        let volumes: serde_json::Map<String, Value> = gamecraft_project::menu::MIXER
+            .iter()
+            .map(|(bus, _)| ((*bus).to_owned(), json!(session.player_volume(bus))))
+            .collect();
+        Value::Object(volumes).to_string()
+    }
+
+    /// Keeps the player's own volumes when they changed ([`Game::mix_from_session`] follows
+    /// the session's): natively in the config folder, in the browser in the page's local
+    /// storage. What cannot be kept is told once.
+    fn keep_player_mix(&mut self) {
+        let revision = self.host.session().player_volume_revision();
+        if revision == self.mix_saved || !self.keeps_controls {
+            return;
+        }
+        self.mix_saved = revision;
+        let text = self.player_mix_text();
+        #[cfg(not(target_arch = "wasm32"))]
+        match gamecraft_automation::controls::config_dir() {
+            Some(dir) => {
+                let path = dir.join("gamecraft").join(MIXER_FILE);
+                if let Err(e) = std::fs::create_dir_all(dir.join("gamecraft"))
+                    .and_then(|_| std::fs::write(&path, &text))
+                {
+                    self.error(format!(
+                        "the volumes are changed for this session only: {e}"
+                    ));
+                }
+            }
+            None => self.error(
+                "the volumes are changed for this session only: no config folder".to_owned(),
+            ),
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) = crate::web::local_storage_set(MIXER_KEY, &text) {
+            self.error(e);
+        }
     }
 
     /// Keeps the notes drawn on the map screens in `dir` (a file per project and sheet)
@@ -1202,14 +1640,14 @@ impl Game {
             // inventory screen.
             Some(Action::Release) => {
                 // Esc closes what is open, one thing at a time: the game master's camera or
-                // placing, the map, the inventory screen, the pause menu. With none of them
-                // open it opens the pause menu (`game/pause.rs`).
+                // placing, the map, the inventory screen, a menu. With none of them open it
+                // opens the pause menu (`game/menu.rs`).
                 let other = self.gm_camera().is_some() || self.map_open() || self.inventory_open();
                 self.gm_cancel();
                 self.map_cancel();
                 self.inventory_close();
-                if self.pause_open() || !other {
-                    self.pause_pressed();
+                if self.menu_open() || !other {
+                    self.menu_pressed();
                 }
             }
             Some(Action::Mute) => {
@@ -1222,6 +1660,10 @@ impl Game {
     /// F1, or the pad's select: the other view, where the world allows it. A world that
     /// forbids the third person stays in the first, and says why.
     fn toggle_view(&mut self) {
+        self.honour_the_view_rule();
+        if self.world_scene_camera().is_some() {
+            return;
+        }
         let other = self.view.toggled();
         if other == ViewMode::ThirdPerson && !self.third_person_allowed() {
             self.told.push(
@@ -1243,6 +1685,23 @@ impl Game {
     /// a control line) is honoured before a frame is drawn: the view is the first person from
     /// then on, and it is said.
     fn honour_the_view_rule(&mut self) {
+        let mode = self
+            .session()
+            .current_world()
+            .view
+            .camera
+            .as_ref()
+            .map(|camera| camera.mode);
+        if self.camera_mode != mode {
+            self.camera_mode = mode;
+            self.view = match mode {
+                Some(CameraMode::FirstPerson) => ViewMode::FirstPerson,
+                Some(CameraMode::ThirdPerson) => ViewMode::ThirdPerson,
+                _ => self
+                    .asked_view
+                    .unwrap_or(self.session().current_world().view.start),
+            };
+        }
         if self.view == ViewMode::ThirdPerson && !self.third_person_allowed() {
             self.view = ViewMode::FirstPerson;
             self.told.push(
@@ -1297,10 +1756,7 @@ impl Game {
     /// weapon's way here: that needs the eye ([`Game::held_from`]). Not in the game master's
     /// camera, whose eye is nobody's.
     pub fn held(&self) -> Option<Held> {
-        if self.view != ViewMode::FirstPerson
-            || self.player().is_none()
-            || self.gm_camera().is_some()
-        {
+        if !self.first_person_view() || self.player().is_none() || self.gm_camera().is_some() {
             return None;
         }
         let lying = self
@@ -1464,11 +1920,13 @@ impl Game {
     /// A ray cast in the running world as the engine's queries cast one: from a point along a
     /// direction, up to `reach` metres, to the first of the terrain, a road's surface, a
     /// solid's shape and a solid model's collider boxes ([`ray::cast_in`]), saying how far it
-    /// is. The player's own entity and what is not solid ([`solid`]) are passed over. `None`
-    /// while nothing plays: the index is the simulation's.
+    /// is. What the player's collisions pass over
+    /// ([`gamecraft_sim::collisions_pass_over`]) is passed over. `None` while nothing plays:
+    /// the index is the simulation's.
     fn solid_cast(&self) -> Option<impl Fn(DVec3, DVec3, f64) -> Option<f64> + '_> {
         let sim = self.session().live()?;
-        let (world, heights, index) = (sim.world(), sim.heights(), sim.index());
+        let (world, heights, index, layers) =
+            (sim.world(), sim.heights(), sim.index(), sim.layers());
         let player = self.player()?;
         Some(move |from: DVec3, along: DVec3, reach: f64| {
             let direction = ray::normalize(along.to_array())?;
@@ -1479,7 +1937,7 @@ impl Game {
                 from.to_array(),
                 direction,
                 reach,
-                |id| id == player || !solid(world, id),
+                |id| collisions_pass_over(world, layers, player, id),
             )
             .map(|found| found.hit.distance_m)
         })
@@ -1549,6 +2007,47 @@ impl Game {
                         run,
                         aiming,
                     },
+                ))
+            })
+            .collect()
+    }
+
+    /// The ground under each character's feet for the picture, by entity
+    /// ([`FootGround`], for the renderer to put the feet on uneven ground:
+    /// `docs/design/animation.md`, *Feet on uneven ground*). It is found under where the
+    /// renderer drew the feet in the picture before ([`WorldRenderer::character_feet`]) with
+    /// the engine's own queries: a ray down from above each ankle, as `query.raycast` casts
+    /// one, through the terrain, a road's surface, a solid's shape and a solid model's
+    /// collider boxes ([`ray::cast_in`]); its height over the entity's position and the
+    /// surface's normal in world axes. The ray starts [`STEP_HEIGHT_M`] over the ankle, as
+    /// high as the simulation lets a character step, and reaches [`GROUND_LIMIT_M`] below
+    /// the ankle; what the character's collisions pass over is passed over
+    /// ([`gamecraft_sim::collisions_pass_over`]), the one rule of its walk. No ground there,
+    /// a ray that started inside a solid or a surface that faces down (`None` for that foot):
+    /// the foot keeps its clip. A character the renderer did not pose, or that lies down, is
+    /// left out. The renderer never queries the simulation itself: this is the host's half.
+    pub fn feet_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, FootGround> {
+        let session = self.session();
+        let (world, heights) = (session.current_world(), session.current_heights());
+        let sim = session.live();
+        let stopped;
+        let layers = match sim {
+            Some(sim) => sim.layers(),
+            None => {
+                stopped = LayerTable::of(world);
+                &stopped
+            }
+        };
+        let index = sim.map(Sim::index);
+        world
+            .entities()
+            .filter_map(|e| {
+                e.character()?;
+                let feet = renderer.character_feet(e.id)?;
+                let ankles: Vec<[f32; 3]> = feet.iter().map(|at| at.to_array()).collect();
+                Some((
+                    e.id,
+                    ground_under(world, heights, index, layers, e, &ankles),
                 ))
             })
             .collect()
@@ -1743,6 +2242,9 @@ impl Game {
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
+        self.session_mut().advance_debug_wall_time(frame_s);
+        self.mix_from_session();
+        self.keep_player_mix();
         self.gm_begin(frame_s);
         self.refresh_controls();
         // The time of the controls: a hold or a long press that is due turns on, before the
@@ -1755,6 +2257,7 @@ impl Game {
         self.map_motion();
         self.acted();
         self.keep_controls();
+        self.keep_settings();
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
@@ -1827,6 +2330,9 @@ impl Game {
         for problem in self.audio.take_problems() {
             self.told.push(problem);
         }
+        // The pack's ambience layers are the session's to report from now on.
+        let layers: Vec<gamecraft_project::AmbienceLayer> = self.audio.bank().ambience().to_vec();
+        self.host.session_mut().set_ambience(layers);
         self.audio_from_world();
     }
 
@@ -1870,10 +2376,11 @@ impl Game {
         let session = self.session();
         let world = session.current_world();
         let alpha = self.step.alpha();
-        if let Some((entity, character)) = self
-            .player()
-            .and_then(|id| world.entity(id))
-            .and_then(|e| e.character().map(|c| (e, c)))
+        if self.world_scene_camera().is_none()
+            && let Some((entity, character)) = self
+                .player()
+                .and_then(|id| world.entity(id))
+                .and_then(|e| e.character().map(|c| (e, c)))
         {
             let pose = self.poses.at(entity.id, alpha).unwrap_or(Pose {
                 position: entity.position,
@@ -1889,7 +2396,7 @@ impl Game {
         let camera = match self.sight() {
             Sight::Free(camera) => camera,
             Sight::Frame(_) => self.camera(self.aspect.get()),
-            Sight::Follow { camera, .. } => camera,
+            Sight::Follow { camera, .. } | Sight::Configured { camera, .. } => camera.camera,
         };
         let (dx, _, dz) = (
             camera.target[0] - camera.position[0],
@@ -2032,6 +2539,7 @@ impl Game {
                 source_environment,
                 shooter,
                 material,
+                surface: None,
                 event: Some(event.clone()),
                 own_shot: None,
             });
@@ -2057,6 +2565,7 @@ impl Game {
                 source_environment: Some(here),
                 shooter: Some(shooter),
                 material: None,
+                surface: None,
                 event: None,
                 own_shot: Some(OwnShot {
                     point: shot.point,
@@ -2105,20 +2614,41 @@ impl Game {
     /// boom at its interpolated pose; without a player (or with a camera that is not valid), a
     /// view of the whole world. [`Game::follows`] says which of the two, and why.
     pub fn camera(&self, aspect: f64) -> Camera {
-        self.camera_kicked(aspect, 0.0)
+        self.camera_kicked(aspect, 0.0).camera
     }
 
     /// [`Game::camera`] with a first-person view's pitch raised by `kick_deg` (the recoil of
     /// the player's latest shot).
-    pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> Camera {
+    pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> CameraView {
         self.aspect.set(aspect);
+        // With reduced motion the player's shot does not kick the camera (the simulation's
+        // aim is unchanged: it is the picture's).
+        let kick_deg = if self.session().settings().reduce_motion {
+            0.0
+        } else {
+            kick_deg
+        };
         match self.sight_kicked(kick_deg) {
-            Sight::Follow { camera, .. } | Sight::Free(camera) => camera,
-            Sight::Frame(_) => Camera::framing(
-                self.session().current_world(),
-                self.session().current_heights(),
-                aspect,
-            ),
+            Sight::Follow { camera, .. } | Sight::Configured { camera, .. } => camera,
+            Sight::Free(camera) => camera.into(),
+            Sight::Frame(why) => {
+                let session = self.session();
+                let world = session.current_world();
+                let camera = Camera::framing(world, session.current_heights(), aspect);
+                if matches!(why, Follows::NoCharacter { .. } | Follows::Gone { .. })
+                    && let Some(settings) = &world.view.camera
+                    && let Ok(view) = CameraView::with_settings(
+                        Camera {
+                            fov_y_deg: self.fov_y_deg(),
+                            ..camera
+                        },
+                        settings,
+                    )
+                {
+                    return view;
+                }
+                camera.into()
+            }
         }
     }
 
@@ -2134,6 +2664,7 @@ impl Game {
                     .map_or_default(|e| e.name.clone()),
                 view: self.view,
             },
+            Sight::Configured { mode, target, .. } => Follows::Configured { mode, target },
             Sight::Free(_) => Follows::GameMaster,
             Sight::Frame(why) => why,
         }
@@ -2152,6 +2683,33 @@ impl Game {
         }
         let session = self.session();
         let world = session.current_world();
+        if let Some(settings) = self.world_scene_camera() {
+            let target = settings.resolve_target(world);
+            let camera = match target {
+                Some(entity) => {
+                    let pose = self.poses.at(entity.id, self.step.alpha());
+                    let (position, yaw) = pose
+                        .map_or((entity.position, entity.rotation_y_deg), |pose| {
+                            (pose.position, pose.yaw_deg)
+                        });
+                    CameraView::follow(settings, position, yaw, world.view.fov_y_deg)
+                }
+                None if settings.mode == CameraMode::Fixed => {
+                    CameraView::fixed(settings, world.view.fov_y_deg)
+                }
+                None => Err(gamecraft_render::RenderError::BadRequest(
+                    "camera.target does not name an entity in this world".into(),
+                )),
+            };
+            return match camera {
+                Ok(camera) => Sight::Configured {
+                    camera,
+                    mode: settings.mode,
+                    target: target.map(|entity| entity.id),
+                },
+                Err(why) => Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
+            };
+        }
         let heights = session.current_heights();
         let Some((entity, character)) = self
             .player()
@@ -2161,6 +2719,14 @@ impl Game {
             return Sight::Frame(self.why_nobody());
         };
         let camera = self.rig_for(entity, character, heights, kick_deg);
+        let mut view = match &world.view.camera {
+            Some(settings) => match CameraView::with_settings(camera, settings) {
+                Ok(view) => view,
+                Err(why) => return Sight::Frame(Follows::InvalidWorldCamera(why.to_string())),
+            },
+            None => CameraView::from(camera),
+        };
+        let camera = view.camera;
         // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
         // aim button held past a click narrows it further by what is carried
         // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
@@ -2183,10 +2749,11 @@ impl Game {
         } else {
             camera
         };
+        view.camera = camera;
         match camera.validate() {
             Ok(()) => Sight::Follow {
                 id: entity.id,
-                camera,
+                camera: view,
             },
             Err(why) => Sight::Frame(Follows::InvalidCamera {
                 id: entity.id,
@@ -2245,18 +2812,18 @@ impl Game {
         }
     }
 
-    /// The vertical field of view the player's camera starts from, degrees, in both views:
-    /// the player's own (`--fov`, `?fov=`; [`Game::set_fov`]), else the world's view rule as
-    /// it stands ([`gamecraft_world::View::fov_y_deg`]). What the aim and the focus narrow;
-    /// the game master's free camera has its own.
+    /// The base vertical field of view, degrees, before the aim and focus narrow it.
+    /// The game master's free camera has its own field of view.
     pub fn fov_y_deg(&self) -> f64 {
-        self.fov
-            .unwrap_or(self.session().current_world().view.fov_y_deg)
+        let view = &self.session().current_world().view;
+        match &view.camera {
+            Some(camera) => camera.fov_deg(view.fov_y_deg, self.fov),
+            None => self.fov.unwrap_or(view.fov_y_deg),
+        }
     }
 
     /// The player's own vertical field of view, degrees ([`crate::args::parse_fov`] reads
-    /// `--fov` and `?fov=`); `None` is the world's (`view.fov_y_deg`). Applied at the next
-    /// frame, in both views.
+    /// `--fov` and `?fov=`). Applied at the next frame in perspective player views.
     pub fn set_fov(&mut self, fov: Option<f64>) {
         self.fov = fov.filter(|degrees| degrees.is_finite());
     }
@@ -2339,6 +2906,19 @@ impl Game {
         world
     }
 
+    /// The entity the active camera keeps present in the rendered scene.
+    pub fn camera_target(&self) -> Option<EntityId> {
+        if self.gm_camera().is_some() {
+            return self.player();
+        }
+        match self.world_scene_camera() {
+            Some(settings) => settings
+                .resolve_target(self.session().current_world())
+                .map(|entity| entity.id),
+            None => self.player(),
+        }
+    }
+
     /// The character not to draw: the player in first person (the camera is inside it), by
     /// the rule every picture follows ([`gamecraft_automation::hidden_body`]). Everybody is
     /// drawn in the game master's camera.
@@ -2346,12 +2926,19 @@ impl Game {
         if self.gm_camera().is_some() {
             return None;
         }
-        gamecraft_automation::hidden_body(self.player(), self.view == ViewMode::FirstPerson)
+        gamecraft_automation::hidden_body(self.player(), self.first_person_view())
     }
 
     /// The height field of the world shown.
     pub fn heights(&self) -> Option<&HeightField> {
         self.session().current_heights()
+    }
+
+    /// Titles the window with the name of the bundled game it opened ([`Game::from_bundle`])
+    /// instead of GameCraft and the world's name.
+    pub fn titled(mut self, name: impl Into<String>) -> Game {
+        self.title = Some(name.into());
+        self
     }
 
     /// The animation clock for the picture: the simulation's time between its last two ticks,
@@ -2362,10 +2949,14 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
-    /// The window's title: the world's name, the state, the game master's mode while it is on,
-    /// and the newest message of its player.
+    /// The window's title: the bundled game's name ([`Game::titled`]), else GameCraft's and
+    /// the world's, then the state, the game master's mode while it is on, and the newest
+    /// message of its player.
     pub fn title(&self) -> String {
-        let mut title = format!("GameCraft: {}", self.session().current_world().name);
+        let mut title = self
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("GameCraft: {}", self.session().current_world().name));
         if !self.session().is_playing() {
             title.push_str(" (stopped; F6 starts)");
         } else if self.paused {
@@ -2522,6 +3113,10 @@ impl Game {
             .unwrap_or(self.host.session().current_world().view.start);
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();
+        self.camera_mode = None;
+        if self.session().current_world().view.camera.is_some() {
+            self.honour_the_view_rule();
+        }
         self.seek_player();
         let yaw = self
             .player()
@@ -2605,9 +3200,9 @@ impl Game {
         if self.map_typing() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
-        // Over the inventory screen or the pause menu the character stands still and does
-        // not fire; the simulation runs on (`game/inventory.rs`, `game/pause.rs`).
-        if self.inventory_open() || self.pause_open() {
+        // Over the inventory screen or a menu the character stands still and does not fire;
+        // the simulation runs on (`game/inventory.rs`, `game/menu.rs`).
+        if self.inventory_open() || self.menu_open() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
@@ -2651,7 +3246,10 @@ impl Game {
             }
         };
         let objectives = self.session().current_world().objectives.clone();
-        let lines = self.notices.update(&state, &objectives, self.player());
+        let texts = self.host.session().texts();
+        let lines = self
+            .notices
+            .update(&state, &objectives, self.player(), &texts);
         self.told.extend(lines);
         self.noticed = true;
     }

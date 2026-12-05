@@ -3,8 +3,9 @@
 Where a character can walk, how that is worked out from the world, and how a path is found and
 answered, and who walks it. Status: built 2026-11-28 (roadmap M3 open item 4); characters
 walk it since the same day, steer towards what moves on it and give way to each other since
-2026-11-29 (M7). Decision in `decisions.md` (*A navigation mesh of integer voxels, built in
-the engine*, and *Steering towards what moves*).
+2026-11-29, and jump down ledges, climb ladders and vault fences on it since 2026-12-04 (M7).
+Decisions in `decisions.md` (*A navigation mesh of integer voxels, built in the engine*,
+*Steering towards what moves* and *Off-mesh links*).
 
 ## The shape of it
 
@@ -29,8 +30,13 @@ The mesh is built the way Recast and Detour build theirs, in less code:
 5. **Tiles.** The world is cut into tiles of 32 m (`TILE_M`), built one at a time; the polygons
    of two tiles that share a border line are linked by portals along it, at the centres of the
    columns beside the line.
-6. **Path.** A\* over the polygons, from tile to tile, then the funnel algorithm (string
+6. **Links.** The jumps down the raster found at ledges (*Off-mesh links*) and the ladders and
+   vaults of the `nav_link` components whose start lies in the tile are placed: each end
+   snapped to the polygon under it, so a link is a directed edge from one polygon to another,
+   with its kind.
+7. **Path.** A\* over the polygons, from tile to tile, then the funnel algorithm (string
    pulling) over the portals the search crossed: the corners of a path, as few as possible.
+   A link is crossed as a portal of no width: its two points are corners, one after the other.
 
 The polygons are **one layer per column and region**: a bridge above a street gives a region
 above another region, joined only where a ramp or a stair connects their heights. Rooftops,
@@ -39,7 +45,8 @@ for the agent after the erosion.
 
 ## The agent
 
-An agent is five numbers, given with each command (`agent`), and nothing is compiled in:
+An agent is six numbers and a list, given with each command (`agent`), and nothing is
+compiled in:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -48,11 +55,16 @@ An agent is five numbers, given with each command (`agent`), and nothing is comp
 | `max_climb_m` | 0.35 | the step a character takes (`gamecraft_sim::STEP_HEIGHT_M`): stairs join, walls do not |
 | `max_slope_deg` | 45 | steepest ground walked on (`character.max_slope_deg`) |
 | `max_depth_m` | 1.5 | deepest water waded (`gamecraft_sim::WADE_MAX_DEPTH_M`) |
+| `max_drop_m` | 2 | deepest ledge jumped down (*Off-mesh links*), from 0.01 to 10 m |
+| `can` | `["drop"]` | the kinds of off-mesh link crossed: any of `drop`, `ladder`, `vault`; `[]` walks only |
 
-`agent` is an entity with a `character` component (its `radius_m`, `height_m` and
-`max_slope_deg`, with the two other defaults), or an object with any of the five fields, or
+`agent` is an entity with a `character` component (its `radius_m`, `height_m`, `max_slope_deg`,
+`max_drop_m` and `can`, with the other defaults), or an object with any of the fields, or
 left out (the defaults, which are the default character's). The mesh is cached per tile **and
-per agent**: two agents differ only when a field differs.
+per agent**: two agents differ only when a field differs. The links of a tile are found and
+placed for every agent (a jump down is found from `max_drop_m`); whether the agent `can`
+cross a ladder or a vault is decided by the search, so the tiles of two agents that differ
+only in `can` are the same.
 
 ## Tiles and cells
 
@@ -144,9 +156,10 @@ lazily (`gamecraft_engine::Session`, like the document's spatial index):
   dirty, before and after (its footprint and shoulder, `Flattener::zone`): the same tiles the
   ground computes again (`World::rebuild_ground`), so a way is planned over the bed as it is;
   a sculpt edit that meets the zone of a flattening road marks that road's whole zone too, since
-  its bed follows the ground along its whole length (2026-11-29). A change that cannot be
-  followed entity by entity (a removed entity, a changed prefab, another terrain, another
-  document) marks every tile dirty. They are rebuilt on the next query or `nav.build`, each
+  its bed follows the ground along its whole length (2026-11-29). A `nav_link` added, changed
+  or removed marks the tiles of both its ends dirty (the tile of its start places it, the tile
+  of its end may hold its landing). A change that cannot be followed entity by entity (a
+  removed entity, a changed prefab, another terrain, another document) marks every tile dirty. They are rebuilt on the next query or `nav.build`, each
   only when it is asked for.
 - While a simulation runs, the mesh is that of the running world (the game master's walls
   count); while editing, that of the document.
@@ -183,10 +196,10 @@ walks and hashes as it did) or `nav`. `gm.order {path: "nav"}` sets it for `patr
   same; `gamecraft-wasmcheck`'s `walk-the-mesh` scenario proves it across targets.
 
 A patrol pushed off its way by something that moves (another character) goes on to its next
-corner; only an edit plans its way again. A character on a box, a ledge or a wall top cannot
-walk off it over the mesh (a step down of more than `max_climb_m` is not a way, and there are
-no off-mesh links yet): such an order holds and says why; order `path: "straight"` to have it
-walk off as before.
+corner; only an edit plans its way again. A character on a box, a ledge or a wall top leaves
+it over the mesh by a jump down (a ledge of at most `max_drop_m`), a ladder or a vault
+(*Off-mesh links*); with no such link the order holds and says why; order `path: "straight"`
+to have it walk off as before.
 
 ## Steering towards what moves
 
@@ -228,15 +241,18 @@ them (`tests/steer.rs` of the engine).
 
 ## Local avoidance
 
-Characters walk through each other, as in M0, with one exception: a character that **steers**
-this tick (above: it walks a way towards what moves, `path: "nav"`) gives way, and is the only
-one ever moved by another character (`gamecraft_sim::avoid`). So a patrol on its route, a
-guard at its post, a character an agent drives and a fighter standing to fire walk exactly as
-before, and a world where nobody steers hashes as it did. Deterministic: the characters are
-looked at in id order with `f64` `+`, `-`, `*`, `/` and `sqrt`.
+Characters walk through each other, as in M0, with one exception: a character that **walks the
+mesh** this tick (its behaviour has `path: "nav"` and it follows the corners of a patrol's
+route, or steers towards what moves) gives way, and is the only one ever moved by another
+character (`gamecraft_sim::avoid`). So a guard at its post, a character an agent or a player
+drives, a fighter standing to fire and a character crossing a link (committed to it) walk
+exactly as before, and a world where nobody walks the mesh hashes as it did (before 2026-12-04
+only a character that steered gave way; since, a patrol does too). Deterministic: the
+characters are looked at in id order with `f64` `+`, `-`, `*`, `/` and `sqrt`.
 
-Between two whose discs conflict, one has the **right of way**: one that does not steer always
-does, and of two that steer the one with the lower id. The other gives way:
+Between two whose discs conflict, one has the **right of way**: one that does not walk the mesh
+always does (a player's character, which is never moved by this, is avoided by everybody), and
+of two that do the one with the lower id. The other gives way:
 
 1. **Look ahead 1.5 s** (`AVOID_HORIZON_S`). For each character with the right of way on the
    same layer: where would the two come closest if both went on as they are about to this
@@ -266,14 +282,24 @@ while playing. `ms` fields are `null` until a host hands the session a clock
   grid), or every tile over the terrain; a tile that is current is not built again. Another
   `tile_m` than the mesh has drops every tile first.
 - `nav.path {from, to, agent?, snap_m? = 2}`: `from` and `to` are `[x, z]`, `[x, y, z]` or an
-  entity. `{points: [[x, y, z], ...], length_m, corners, tiles, polygons, ms}`: `points` starts
-  at `from` and ends at `to`, snapped to the nearest walkable point within `snap_m`; with
-  several layers there, the one nearest the given `y` (the ground without a `y`). When there is
-  no path: `{ok: false, reason, nearest?, tiles, polygons, ms}`, and `nearest` is the walkable
-  point the search came closest to `to` with. A successful answer has `ok: true`.
-- `nav.info {agent?}`: `{tile_m, agent, tiles, dirty, polygons, vertices, built_ms, list: [{tile,
-  dirty, polygons, vertices, cells, ms, hash}]}`; `list` names the tiles kept (at most 10 000,
-  the lowest ids first).
+  entity. `{points: [[x, y, z], ...], length_m, corners, tiles, polygons, links, ms}`: `points`
+  starts at `from` and ends at `to`, snapped to the nearest walkable point within `snap_m`; with
+  several layers there, the one nearest the given `y` (the ground without a `y`). `links` is
+  the off-mesh links on the way (*Off-mesh links*): `[{kind, at, from, to, entity}]`, `at` the
+  index of the corner where it starts in `points`, `entity` the `nav_link` (null for a jump
+  down a ledge). When there is no path: `{ok: false, reason, nearest?, tiles, polygons, ms}`,
+  and `nearest` is the walkable point the search came closest to `to` with. A successful
+  answer has `ok: true`.
+- `nav.info {agent?}`: `{tile_m, agent, tiles, dirty, polygons, vertices, links, rejected,
+  built_ms, list: [{tile, dirty, polygons, vertices, cells, links, ms, hash}]}`; `list` names
+  the tiles kept (at most 10 000, the lowest ids first). `links` counts the off-mesh links of
+  the tiles kept by kind, `{drop, ladder, vault}`; `rejected` is the number of `nav_link`
+  components a tile could not place.
+- `nav.links {near? = [0, 0], radius_m? = 100, agent?}`: `{agent, links: [{kind, from, to,
+  entity, can_cross, tile, polygon, to_tile, to_polygon}], rejected: [{entity, name, tile,
+  reason}], tiles, built, ms}` lists the off-mesh links of the tiles within `radius_m` of
+  `near` (built as needed), each by the tile of its start. *Off-mesh links* says what a
+  rejected one says.
 
 ## Measured
 
@@ -294,28 +320,72 @@ A path costs what the tiles it enters cost to build; the raster is the cost of a
 250 ns a column over open ground: the distance field and the regions call a closure per
 neighbour), the first thing to tighten when a large world asks for all its tiles at once.
 
+## Off-mesh links
+
+Built 2026-12-04 (M7). A link is a directed way from one polygon to another that is not a step:
+a **jump down** a ledge, a **ladder**, a **vault**. Each has a kind (`gamecraft_world::LinkKind`).
+
+**Found or declared.** A jump down is found by the raster of every tile (`raster::find_drops`,
+step 6 above): from a walkable column on the ledge, out over the first column that is not a
+step (the edge), the first walkable column beyond it within 1.5 m (`DROP_REACH_VOXELS`) whose
+surface lies more than `max_climb_m` and at most `max_drop_m` below the ledge is the landing;
+the link goes from the column to it, one way, with no entity. Ladders and vaults are data: a
+`nav_link` component on an entity, with `kind` (`ladder` or `vault`; `drop` is refused: the
+mesh finds jumps itself), two points `from` and `to` (world positions, at most 64 m apart,
+`NAV_LINK_LENGTH_MAX_M`) and `both_ways` (default true). The tile of `from` places it: both
+ends are snapped to the walkable ground within 1 m (`LINK_SNAP_M`), the end also within 1 m of
+the given height (`LINK_LANDING_M`); what cannot be placed is **rejected** with the reason
+(`nav.links` lists it: `its start [x, y, z] is not on the ground within 1 m`, `its end ...
+is ... above the ground there`), and a world where a link is refused still plans and plays.
+A link whose end lies in another tile lands in that tile: the search finds the polygon there
+on the way, the same snapping, so a ladder may stand on a border.
+
+**Searched.** A link is a portal of no width in the A\* (`path::beside`): crossed only by an
+agent whose `can` names its kind, at the cost of its length (over the ground plane and its
+height) times `COST_DROP` 2, `COST_LADDER` 3 or `COST_VAULT` 2, in metres of walking. So a
+ledge is taken when walking round costs more, a ladder when nothing else goes up, and a
+character that cannot cross takes the long way or has no way (`nav.path` says `reason`). The
+funnel runs per stretch of walking between two links: both points of a link are corners of
+the path, one after the other, and `nav.path` lists it in `links` with the index of its first
+corner.
+
+**Walked.** The walk and the steer of the simulation carry the kind and the landing point per
+corner (`gamecraft_sim::walk::LinkStart`; a bad one is refused with `BadWalk`/`BadSteer`). The
+behaviour, within 0.5 m of the start of a link (`LINK_REACH_M`), crosses it:
+
+- a **drop**: it walks off the edge towards the landing, and the fall is the simulation's;
+- a **vault**: it holds `vault` at the fence, as the vault mechanic takes it (`design/vault.md`);
+- a **ladder**: it stands at the foot facing the landing and asks for the climb; the
+  simulation moves the body along the link at `CLIMB_SPEED_MPS` (1 m/s), then holds it
+  `CLIMB_TOP_TICKS` (0.5 s) at the top before it steps off. A character shot down lets go.
+
+The landing is arrived within `CORNER_M` and 5 cm of height; a link not crossed within 3 s
+(`LINK_TRY_TICKS`; a ladder: its length at 1 m/s plus 2.5 s) blocks the stretch with the
+reason (`the vault at [x, y, z] was not crossed in 3 s`) and the hint `path: "straight"`, as
+a blocked way does. A climb is runtime state like a brain: hashed only while somebody is on a
+ladder (`HASH_MARK_CLIMB`), and the links and crossings of a walk under their own mark only
+when it has any (`HASH_MARK_LINKS`); every other world hashes as it did.
+
+The tile's bytes and hash cover its links (`GCNAV02`). `gamecraft-wasmcheck`'s `steer-offmesh`
+scenario pins the paths, the listing and a patrol over a ledge and up a ladder, natively and
+in the browser.
+
 ## What is not here yet
 
-- Jumping down a ledge, ladders, swimming, doors that open: a surface is reached only by walking
-  (steps of at most `max_climb_m`). Off-mesh links would need five things: a **link** in the
-  raster (a directed edge from the polygon at an edge or at a `nav_link` component to the
-  polygon it lands on, with its kind: a jump down at most so far, a ladder, a vault, each
-  walkable for the agent or not); the link as a **one-way portal of no width** in the search
-  (`path::across` gives portals between rectangles: a link would be another, with a cost and
-  its kind, which the funnel passes without a corner); the tile's **bytes and hash** covering
-  its links; the **walk** carrying the kind per corner, so the behaviour writes the matching
-  input (hold `jump` at the edge, climb at a ladder's speed, wait at its top) and the
-  simulation carries the character across (a fall, a climb); and a `steer-the-mesh`-like
-  scenario with pinned hashes. A squad that jumps a fence together also needs the landing
-  checked for characters, which avoidance does not foresee.
+- Swimming, doors that open, climbing over a wall without a link, a jump up: a surface is
+  reached by walking, by a jump down, a ladder and a vault.
+- A squad that jumps a fence together: the landing is not checked for characters, which
+  avoidance does not foresee; they land on each other and are pushed apart afterwards.
+- A ladder and a vault found by the mesh from the world's shapes (a rungs component, a fence
+  of a height a character vaults): today both are declared with a `nav_link`.
 - A patrol pushed off its way by something that moves is planned again only when an edit
   touches the way; asking for a new way when it is off its corners, as a steering character
   does, would cost a plan per patrol after every crowd.
-- Avoidance only for characters that steer: a patrol, a guard and a player's character walk
-  through others as before, and are never moved by one.
+- Avoidance moves only characters that walk the mesh: a guard at its post and a character an
+  agent or a player drives walk through others as before (they are avoided, never moved).
 - A tipped box as the sloped surface it is: the raster takes the upright span around it, so a
   ramp is planned round, not over.
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
-  count of organic boundaries; off-mesh links (a jump, a ladder); a mesh kept in a project.
+  count of organic boundaries; a mesh kept in a project.
 - A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped
   there, so a band of one row along a tile's edge ends at the tile (found 2026-11-29).

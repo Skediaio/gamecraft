@@ -864,6 +864,285 @@ fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
     assert!(s.finish());
 }
 
+#[test]
+fn view_render_uses_the_world_camera_and_an_override() {
+    let dir = Temp::new("camera-override");
+    let root = dir.0.to_str().unwrap();
+    let mut server = Server::start("serve", &["--automation-write-root", root], &dir.0);
+    server.ok("file.new", json!({"name": "Camera"}));
+    let settings = json!({
+        "mode": "fixed", "projection": "orthographic", "height_m": 12,
+        "position": [0, 20, 0], "look_at": [0, 0, 0]
+    });
+    let configured = server.ok("camera.set", settings)["camera"].clone();
+    let picture = server.reply(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "world.png"
+        }),
+    );
+    if picture["ok"] != true && !has_gpu(picture["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(picture["result"]["camera"]["settings"], configured);
+    assert_eq!(
+        picture["result"]["camera"]["position"],
+        json!([0.0, 20.0, 0.0])
+    );
+    let override_camera = server.ok(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "override.png",
+            "camera": {"mode": "fixed", "position": [0, 3, 10], "look_at": [0, 0, 0]}
+        }),
+    );
+    assert_eq!(
+        override_camera["camera"]["position"],
+        json!([0.0, 3.0, 10.0])
+    );
+    assert_eq!(server.ok("camera.get", json!({}))["camera"], configured);
+    assert!(server.finish());
+}
+
+#[test]
+fn view_render_uses_the_world_fov_for_a_player_camera_without_its_own_fov() {
+    let dir = Temp::new("camera-fov");
+    let root = dir.0.to_str().unwrap();
+    let mut server = Server::start("serve", &["--automation-write-root", root], &dir.0);
+    server.ok("file.new", json!({"name": "Camera FOV"}));
+    server.ok(
+        "entity.add",
+        json!({"name": "Scout", "position": [0, 0, 0], "components": [{"type": "character"}]}),
+    );
+    server.ok("view.set", json!({"fov_y_deg": 90}));
+    server.ok("camera.set", json!({"mode": "third_person"}));
+    let picture = server.reply(
+        "view.render",
+        json!({"width": 64, "height": 64, "path": "world.png"}),
+    );
+    if picture["ok"] != true && !has_gpu(picture["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(picture["result"]["camera"]["fov_y_deg"], json!(90.0));
+    let explicit = server.ok(
+        "view.render",
+        json!({
+            "width": 64, "height": 64, "path": "explicit.png",
+            "camera": {"position": [0, 3, 10], "target": [0, 0, 0], "fov_y_deg": 42}
+        }),
+    );
+    assert_eq!(explicit["camera"]["fov_y_deg"], json!(42.0));
+    assert!(server.finish());
+}
+
+/// A frame of `attachment.posed` as numbers: `[position, rotation]`, of a socket's `rest` or
+/// `posed`, or of the weapon.
+fn frame_of(socket: &Value, which: &str) -> ([f64; 3], [f64; 4]) {
+    frame_at(&socket[which])
+}
+
+/// The frame at `at`: `{position, rotation}` as numbers.
+fn frame_at(at: &Value) -> ([f64; 3], [f64; 4]) {
+    (
+        [
+            at["position"][0].as_f64().unwrap(),
+            at["position"][1].as_f64().unwrap(),
+            at["position"][2].as_f64().unwrap(),
+        ],
+        [
+            at["rotation"][0].as_f64().unwrap(),
+            at["rotation"][1].as_f64().unwrap(),
+            at["rotation"][2].as_f64().unwrap(),
+            at["rotation"][3].as_f64().unwrap(),
+        ],
+    )
+}
+
+/// `frame` turned about the world's Y axis by `yaw_deg`, counter-clockwise seen from above.
+fn turned((position, rotation): ([f64; 3], [f64; 4]), yaw_deg: f64) -> ([f64; 3], [f64; 4]) {
+    // The turn, about Y, as the engine makes it: its quaternion turns the frame's rotation,
+    // its vectors its position.
+    let turn = gamecraft_math::Orientation::yaw(yaw_deg);
+    let q = turn.quaternion();
+    let r = glam::DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
+    let r = q * r;
+    (turn.turn(position), [r.x, r.y, r.z, r.w])
+}
+
+/// How far two frames are apart: the largest difference of their numbers.
+fn apart(a: ([f64; 3], [f64; 4]), b: ([f64; 3], [f64; 4])) -> f64 {
+    a.0.iter()
+        .chain(&a.1)
+        .zip(b.0.iter().chain(&b.1))
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max)
+}
+
+/// `attachment.posed` says where the sockets of a character's model are as a picture would
+/// pose them now: the right hand is elsewhere low ready than aimed, its rest frame is the
+/// document's and does not move, the weapon's frame is given too, and a character turned by
+/// its input has its sockets turned with it. Without a renderer the command says so.
+#[test]
+fn attachment_posed_says_where_the_hand_is_low_ready_aimed_and_turned() {
+    let dir = Temp::new("attachment-posed");
+    let root = dir.0.display().to_string();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    s.ok("file.new", json!({"name": "Range"}));
+    s.ok(
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    std::fs::create_dir_all(dir.path("downloads")).unwrap();
+    for file in ["mannequin.glb", "example-weapon.glb"] {
+        let from = if file == "mannequin.glb" {
+            repo.join("examples/characters")
+        } else {
+            repo.join("examples/models")
+        }
+        .join(file);
+        std::fs::copy(&from, dir.path("downloads").join(file)).unwrap();
+        s.ok(
+            "asset.import",
+            json!({"file": format!("downloads/{file}"), "to": file, "license": "CC0-1.0",
+                   "author": "GameCraft", "source_url": "https://example.org/", "title": file}),
+        );
+    }
+    s.ok(
+        "entity.add",
+        json!({"name": "Gunner", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "model", "asset": "mannequin.glb"},
+            {"type": "weapons", "slots": [{"name": "rifle", "launcher": {}, "model": "example-weapon.glb",
+                                           "held_socket": "hand_r", "stowed_socket": "back"}]}
+        ]}),
+    );
+    let ask = json!({"entity": "Gunner", "sockets": ["hand_r", "head"]});
+    let reply = s.reply("attachment.posed", ask.clone());
+    if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    // Nothing plays: the body stands in its stance as a picture of the document draws it, its
+    // hand on the weapon it holds at the low ready (not at the bind pose the document's rest
+    // frame describes), and the weapon's frame is given.
+    let still = reply["result"].clone();
+    assert_eq!(still["playing"], json!(false));
+    assert_eq!(still["tick"], json!(0));
+    assert!(still["weapon"].is_object(), "{still}");
+    let low_ready = frame_at(&still["weapon"]);
+    let rest = frame_of(&still["sockets"]["hand_r"], "rest");
+    assert_eq!(still["sockets"]["hand_r"]["joint"], json!("hand_r"));
+    let still_hand = frame_of(&still["sockets"]["hand_r"], "posed");
+    println!("hand_r still {still_hand:?}, rest {rest:?}");
+    assert!(
+        apart(still_hand, rest) > 0.05,
+        "the stance is the bind pose: {still_hand:?} against {rest:?}"
+    );
+    // The hand is on the weapon it holds.
+    let grip = (
+        still_hand.0[0] - low_ready.0[0],
+        still_hand.0[1] - low_ready.0[1],
+        still_hand.0[2] - low_ready.0[2],
+    );
+    let reach = (grip.0 * grip.0 + grip.1 * grip.1 + grip.2 * grip.2).sqrt();
+    println!("hand_r to the weapon at rest: {reach:.3} m");
+    assert!(reach < 0.15, "the hand is {reach} m from its weapon");
+    // Low ready, then aimed: the hand moves, the document does not.
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Gunner", "aiming": false}));
+    s.ok("sim.step", json!({"ticks": 40}));
+    let low = s.ok("attachment.posed", ask.clone());
+    s.ok("sim.input", json!({"entity": "Gunner", "aiming": true}));
+    s.ok("sim.step", json!({"ticks": 40}));
+    let aimed = s.ok("attachment.posed", ask.clone());
+    assert_eq!(low["playing"], json!(true));
+    assert!(low["tick"].as_u64().unwrap() >= 40);
+    let low_hand = frame_of(&low["sockets"]["hand_r"], "posed");
+    let aimed_hand = frame_of(&aimed["sockets"]["hand_r"], "posed");
+    println!("hand_r low ready {low_hand:?}, aimed {aimed_hand:?}");
+    assert!(apart(low_hand, aimed_hand) > 0.02, "the hand does not move");
+    assert_eq!(frame_of(&low["sockets"]["hand_r"], "rest"), rest);
+    assert_eq!(frame_of(&aimed["sockets"]["hand_r"], "rest"), rest);
+    // The weapon at the low ready is where it was at rest; aimed, it is at the eye.
+    let aimed_weapon = frame_at(&aimed["weapon"]);
+    // (up to the idle's sway while the simulation plays)
+    let low_weapon = frame_at(&low["weapon"]);
+    println!("weapon at the low ready {low_weapon:?}, at rest {low_ready:?}");
+    assert!(
+        apart(low_weapon, low_ready) < 0.02,
+        "the low ready moved: {low_weapon:?} against {low_ready:?}"
+    );
+    assert!(
+        apart(aimed_weapon, low_ready) > 0.02,
+        "the weapon does not aim: {aimed_weapon:?}"
+    );
+    // Turned by its input: every socket and the weapon turn with the body about its place.
+    s.ok(
+        "sim.input",
+        json!({"entity": "Gunner", "aiming": true, "yaw_deg": 90}),
+    );
+    s.ok("sim.step", json!({"ticks": 40}));
+    let turned_reply = s.ok("attachment.posed", ask.clone());
+    let turned_frame = turned(frame_of(&aimed["sockets"]["hand_r"], "posed"), 90.0);
+    let got = frame_of(&turned_reply["sockets"]["hand_r"], "posed");
+    println!("hand_r turned {got:?}, expected {turned_frame:?}");
+    assert!(
+        apart(got, turned_frame) < 0.01,
+        "{got:?} against {turned_frame:?}"
+    );
+    // The rest frame turns with the entity: the document's, turned, is the document's still.
+    let turned_rest = frame_of(&turned_reply["sockets"]["hand_r"], "rest");
+    assert!(
+        apart(turned_rest, turned(rest, 90.0)) < 1e-9,
+        "{turned_rest:?}"
+    );
+    // A socket the model does not have is refused, naming the ones it has.
+    let bad = s.reply(
+        "attachment.posed",
+        json!({"entity": "Gunner", "sockets": ["hand_x"]}),
+    );
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+    let error = bad["error"].as_str().unwrap();
+    assert!(
+        error.contains("attachment.posed")
+            && error.contains("`hand_x`")
+            && error.contains("`hand_r`"),
+        "{error}"
+    );
+    // A body that is no model of the canonical skeleton: its sockets have their rest frames.
+    s.ok(
+        "entity.add",
+        json!({"name": "Crate", "at": [3, 0], "components": [{"type": "model", "asset": "example-weapon.glb"}]}),
+    );
+    let crate_reply = s.ok("attachment.posed", json!({"entity": "Crate"}));
+    assert!(crate_reply["weapon"].is_null());
+    for (name, socket) in crate_reply["sockets"].as_object().unwrap() {
+        assert_eq!(socket["posed"], socket["rest"], "{name}");
+    }
+    assert!(s.finish());
+}
+
 /// Copies a folder tree.
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -942,22 +1221,33 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     let with = s.reply("view.render", params(true, "pause.png"));
     assert_eq!(with["ok"], true, "{with}");
     assert_eq!(with["result"]["ui"]["screen"], json!("pause"));
-    assert_eq!(
-        with["result"]["ui"]["drawn"],
-        json!(2 + 3 + state["actions"].as_array().unwrap().len()),
-        "{with}"
-    );
+    // The rows the menu has: Resume, three profiles, the system's language and the engine's
+    // two languages, the three settings, the four sliders of the volumes, the controls, the
+    // refusal and Quit.
+    let rows = 1
+        + state["profiles"].as_array().unwrap().len()
+        + (1 + state["settings"]["languages"].as_array().unwrap().len())
+        + 3
+        + state["mixer"].as_array().unwrap().len()
+        + state["actions"].as_array().unwrap().len()
+        + 1
+        + 1;
+    assert_eq!(state["mixer"].as_array().unwrap().len(), 4, "{state}");
+    assert_eq!(with["result"]["ui"]["drawn"], json!(rows), "{with}");
     assert_eq!(with["result"]["problems"], json!([]), "{with}");
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
     let (plain, with) = (pic("plain.png"), pic("pause.png"));
-    // The rest of the picture is dimmed; the panel in the middle is drawn over the world.
-    let w = (plain.0 * plain.1) as usize;
+    // The rest of the picture is dimmed: the strips above and beside the panel (the panel is
+    // 8 % in from each side and 6 % from the top and the bottom, `design/ui.md`).
+    let around = 1280 * 40 + 150 * 720;
     assert!(
-        dimmed(&with, &plain, (0, 0, 1280, 720)) > w * 9 / 10,
+        dimmed(&with, &plain, (0, 0, 1280, 40)) + dimmed(&with, &plain, (0, 0, 150, 720))
+            > around * 9 / 10,
         "dimmed"
     );
+    // The panel in the middle is drawn over the world: nearly every pixel of it differs.
     assert!(
-        differing(&plain, &with, (420, 120, 860, 600)) > 90_000,
+        differing(&plain, &with, (200, 80, 1100, 660)) > 900 * 580 * 9 / 10,
         "the panel"
     );
     // A screen takes the HUD's place: the two are not asked together.
@@ -974,13 +1264,61 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     assert_eq!(s.ok("ui.state", json!({}))["scroll"], json!(4));
     let scrolled = s.reply("view.render", params(true, "scrolled.png"));
     assert_eq!(scrolled["ok"], true, "{scrolled}");
+    // The controls are the right column (from 70 % into the panel, which is 8 % in from
+    // each side: from x = 850 at 1280 wide).
     assert!(
         differing(
             &pic("pause.png"),
             &pic("scrolled.png"),
-            (420, 120, 860, 600)
+            (860, 60, 1160, 670)
         ) > 2000
     );
+    // The language, the palette and the text size change what the menu says and how it looks.
+    s.ok("ui.act", json!({"op": "language", "lang": "nl-BE"}));
+    s.ok(
+        "ui.act",
+        json!({"op": "palette", "palette": "high_contrast"}),
+    );
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.5}));
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["texts"]["menu.paused"], "Gepauzeerd");
+    assert_eq!(state["settings"]["lang"], "nl-BE");
+    let dutch = s.reply("view.render", params(true, "dutch.png"));
+    assert_eq!(dutch["ok"], true, "{dutch}");
+    assert!(
+        differing(
+            &pic("scrolled.png"),
+            &pic("dutch.png"),
+            (160, 50, 1120, 670)
+        ) > 100_000,
+        "the menu in Dutch, high contrast, at 150 %"
+    );
+    // The engine's other menus are drawn from their files the same way: `ui` names any menu,
+    // open or not, over the picture (the words and the size back to the defaults first). The
+    // start menu has Play, Settings and Quit; the settings menu its three settings, the
+    // languages, the four sliders and Back.
+    s.ok("ui.act", json!({"op": "language", "lang": "en"}));
+    s.ok("ui.act", json!({"op": "palette", "palette": "default"}));
+    s.ok("ui.act", json!({"op": "text_size", "ui_scale": 1.0}));
+    for (menu, least) in [("start", 3), ("settings", 11)] {
+        let with = s.reply(
+            "view.render",
+            json!({"width": 1280, "height": 720, "path": format!("{menu}.png"), "ui": menu}),
+        );
+        assert_eq!(with["ok"], true, "{with}");
+        assert_eq!(with["result"]["ui"]["screen"], menu, "{with}");
+        let drawn = with["result"]["ui"]["drawn"].as_u64().unwrap_or(0);
+        assert!(drawn >= least, "{menu}: {drawn} rows drawn, {with}");
+        assert_eq!(with["result"]["problems"], json!([]), "{with}");
+        assert!(
+            differing(
+                &pic("plain.png"),
+                &pic(&format!("{menu}.png")),
+                (200, 80, 1100, 660)
+            ) > 900 * 580 * 9 / 10,
+            "the {menu} menu's panel over the world"
+        );
+    }
     // Resume closes it; a picture may still ask for the menu, as ui.state reports it closed.
     s.ok("ui.act", json!({"op": "resume"}));
     assert_eq!(s.ok("ui.state", json!({}))["open"], json!(false));
@@ -1000,6 +1338,255 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
             out.join("pause-menu-scrolled.png"),
         );
         let _ = std::fs::copy(dir.path("plain.png"), out.join("pause-menu-plain.png"));
+        let _ = std::fs::copy(dir.path("dutch.png"), out.join("pause-menu-dutch.png"));
+        let _ = std::fs::copy(dir.path("start.png"), out.join("start-menu.png"));
+        let _ = std::fs::copy(dir.path("settings.png"), out.join("settings-menu.png"));
+        // The evidence the localisation item names (`design/locale.md`): the menu in Dutch,
+        // high contrast, at 150 %.
+        let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/locale-evidence");
+        if std::fs::create_dir_all(&evidence).is_ok() {
+            let _ = std::fs::copy(
+                dir.path("dutch.png"),
+                evidence.join("pause-menu-nl-BE-150.png"),
+            );
+        }
         println!("wrote {}", out.join("pause-menu.png").display());
     }
+}
+
+/// The rows a picture of a body differs from the same world without it: the topmost and the
+/// lowest row where the two pictures differ, and how many pixels do.
+fn body_rows(
+    with: &(u32, u32, Vec<u8>),
+    without: &(u32, u32, Vec<u8>),
+) -> Option<(usize, usize, usize)> {
+    let (w, h) = (with.0 as usize, with.1 as usize);
+    let mut rows: Vec<usize> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            if (0..4).any(|k| with.2[i + k].abs_diff(without.2[i + k]) > 8) {
+                rows.push(y);
+                break;
+            }
+        }
+    }
+    let pixels = (0..w * h)
+        .filter(|p| (0..4).any(|k| with.2[p * 4 + k].abs_diff(without.2[p * 4 + k]) > 8))
+        .count();
+    Some((*rows.first()?, *rows.last()?, pixels))
+}
+
+/// A picture of `view.render` puts a character's feet on the ground under them
+/// (`docs/design/animation.md`, *Feet on uneven ground*): the mannequin standing across a 20
+/// degree slope is drawn lower than on flat ground, by the pelvis drop that keeps its
+/// downhill leg long, with both shoes on the slope, where a body drawn from its clip alone
+/// would stand at one height with one shoe floating and one sunk. Nothing of the picture
+/// else changes: the slope is the same slope with and without the body. The pictures are
+/// kept under `out/foot-ik-picture/` to look at.
+///
+/// Without an adapter the test prints one line and passes, unless `GAMECRAFT_REQUIRE_GPU=1`.
+#[test]
+fn a_picture_puts_a_character_s_feet_on_the_ground_under_them() {
+    let dir = Temp::new("foot-ik-picture");
+    let root = dir.0.display().to_string();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    s.ok("file.new", json!({"name": "Range"}));
+    s.ok(
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    std::fs::create_dir_all(dir.path("downloads")).unwrap();
+    std::fs::copy(
+        repo.join("examples/characters/mannequin.glb"),
+        dir.path("downloads/mannequin.glb"),
+    )
+    .unwrap();
+    s.ok(
+        "asset.import",
+        json!({"file": "downloads/mannequin.glb", "to": "mannequin.glb", "license": "CC0-1.0",
+               "author": "GameCraft", "source_url": "https://example.org/", "title": "mannequin.glb"}),
+    );
+    let camera = json!({"position": [2.6, 1.2, -2.4], "target": [0.0, 0.75, 0.0], "fov_y_deg": 50});
+    let shot = |s: &mut Server, name: &str| {
+        s.reply(
+            "view.render",
+            json!({"width": 640, "height": 360, "path": name, "camera": camera}),
+        )
+    };
+    let stander = json!({"name": "Stander", "at": [0, 0], "components": [
+        {"type": "character"}, {"type": "model", "asset": "mannequin.glb"}]});
+    // The tangent of 20 degrees, written out (the standard library's tangent is not to be
+    // called): a 64 m slope rising towards +X through the origin.
+    const TAN_20: f64 = 0.363_970_234_266_202_36;
+    let slope = json!({"kind": "grid", "size_m": 64, "cell_m": 1, "cols": 2, "rows": 2,
+                       "heights": [-32.0 * TAN_20, 32.0 * TAN_20, -32.0 * TAN_20, 32.0 * TAN_20]});
+
+    // Flat ground, with the body and without it.
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    let warm = shot(&mut s, "warm.png");
+    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+        assert!(s.finish());
+        return;
+    }
+    assert_eq!(warm["ok"], true, "{warm}");
+    let flat_empty = shot(&mut s, "flat-empty.png");
+    assert_eq!(flat_empty["ok"], true, "{flat_empty}");
+    s.ok("entity.add", stander.clone());
+    let flat = shot(&mut s, "flat.png");
+    assert_eq!(flat["ok"], true, "{flat}");
+    assert_eq!(
+        flat["result"]["problems"],
+        json!([]),
+        "{}",
+        flat["result"]["problems"]
+    );
+    // The slope, rising towards the body's right, through the origin it stands on.
+    s.ok("terrain.set", slope);
+    let slope = shot(&mut s, "slope.png");
+    assert_eq!(slope["ok"], true, "{slope}");
+    assert_eq!(
+        slope["result"]["problems"],
+        json!([]),
+        "{}",
+        slope["result"]["problems"]
+    );
+    s.ok("entity.remove", json!({"id": "Stander"}));
+    let slope_empty = shot(&mut s, "slope-empty.png");
+    assert_eq!(slope_empty["ok"], true, "{slope_empty}");
+
+    let read = |name: &str| decode_rgba(&std::fs::read(dir.path(name)).unwrap());
+    let (flat, flat_empty, slope, slope_empty) = (
+        read("flat.png"),
+        read("flat-empty.png"),
+        read("slope.png"),
+        read("slope-empty.png"),
+    );
+    let (top_flat, bottom_flat, pixels_flat) =
+        body_rows(&flat, &flat_empty).expect("a body on flat ground");
+    let (top_slope, bottom_slope, pixels_slope) =
+        body_rows(&slope, &slope_empty).expect("a body on the slope");
+    println!(
+        "flat: rows {top_flat} to {bottom_flat}, {pixels_flat} pixels; slope: rows {top_slope} to \
+         {bottom_slope}, {pixels_slope} pixels"
+    );
+    // The pictures, to look at, before anything is claimed of them.
+    let out = repo.join("out/foot-ik-picture");
+    std::fs::create_dir_all(&out).unwrap();
+    for name in ["flat.png", "slope.png"] {
+        std::fs::copy(dir.path(name), out.join(name)).unwrap();
+    }
+    assert!(s.finish());
+    assert!(
+        pixels_flat > 2000 && pixels_slope > 2000,
+        "{pixels_flat} {pixels_slope}"
+    );
+    // The pelvis comes down by about 3.5 cm on the slope: the head is lower by a few rows.
+    // (The lowest rows are the shadow's, which the slope changes too.)
+    let drop_rows = top_slope as i64 - top_flat as i64;
+    assert!(
+        (2..=12).contains(&drop_rows),
+        "the head on the slope is {drop_rows} rows from where it is on flat ground"
+    );
+    let _ = (bottom_flat, bottom_slope);
+}
+
+/// The pixels of an RGBA picture over `threshold` in luminance.
+fn lit_pixels(rgba: &(u32, u32, Vec<u8>), threshold: f64) -> u32 {
+    let (_, _, data) = rgba;
+    data.as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| {
+            let [r, g, b] = [p[0], p[1], p[2]].map(|v| f64::from(v) / 255.0);
+            0.2126 * r + 0.7152 * g + 0.0722 * b > threshold
+        })
+        .count() as u32
+}
+
+/// Two pictures of one playing world in a row over the control protocol: the cave of the
+/// Hollow Bell example is black, and after its bell rang (`sound.emit` with its echo, run by
+/// a trigger) the surfaces the echo came back from are lit in the next picture, through the
+/// whole path of a host (the simulation's reveals, the `RenderRequest`, the renderer).
+#[test]
+fn a_picture_after_an_echo_shows_the_surfaces_the_sound_found() {
+    let dir = Temp::new("echo-picture");
+    let project = std::fs::canonicalize(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hollow-bell/project"),
+    )
+    .unwrap();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--file",
+            project.to_str().unwrap(),
+            "--automation-write-root",
+            dir.0.to_str().unwrap(),
+        ],
+        &dir.0,
+    );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    let eyes = json!({
+        "width": 320,
+        "height": 180,
+        "follow": {"entity": "Player", "view": "first_person"}
+    });
+    let reply = s.reply("view.render", {
+        let mut p = eyes.clone();
+        p["path"] = json!("dark.png");
+        p
+    });
+    if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    let dark = decode_rgba(&std::fs::read(dir.path("dark.png")).unwrap());
+    // The bell rings (the pack's `ring` action runs `sound.emit` with its echo), and the
+    // echoes come back from the cave's surfaces within half a second.
+    s.ok(
+        "sim.input",
+        json!({"entity": "Player", "actions": {"ring": true}}),
+    );
+    let stepped = s.ok("sim.step", json!({"ticks": 46}));
+    let echoes = stepped["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "heard" && e["kind"] == "echo")
+        .count();
+    assert!(echoes >= 24, "{echoes} echoes heard: {stepped}");
+    let rung = s.ok("view.render", {
+        let mut p = eyes.clone();
+        p["path"] = json!("rung.png");
+        p
+    });
+    assert!(rung["problems"].as_array().unwrap().is_empty(), "{rung}");
+    let rung = decode_rgba(&std::fs::read(dir.path("rung.png")).unwrap());
+    let (lit_dark, lit_rung) = (lit_pixels(&dark, 0.04), lit_pixels(&rung, 0.04));
+    println!("dark: {lit_dark} lit pixels; rung: {lit_rung} lit pixels over 0.04");
+    assert_eq!(lit_dark, 0, "the cave is dark before the bell rings");
+    assert!(
+        lit_rung > 320 * 180 / 40,
+        "the echo lights the surfaces it came back from: {lit_rung} pixels"
+    );
+    assert!(s.finish());
 }

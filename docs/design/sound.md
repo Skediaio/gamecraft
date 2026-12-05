@@ -8,11 +8,15 @@ into sound. Status: step 1, sound as data, built 2026-11-29; step 2, the first p
 in the window, the samples a pack gives, softer steps at a slower pace), built 2026-11-30;
 step 3, sound as layers (a pack's sound events mixed at play time: random containers, blend by
 distance, switch by environment and first person, the HDR window, audio zones), built
-2026-12-01 (roadmap M8). Decisions in `decisions.md` (*Sound travels by level, and only a
-world that says so hears it*; *A sound reaches an ear when it does, and a shot is a blast and a
-crack*; *Sound output: Web Audio in the browser, cpal behind a feature natively*; *A launcher
-names its sound event; the crack keeps the shock wave's law; the HDR window judges a sound by
-its loudest layer*).
+2026-12-01; step 4, music and a mixer (buses, ducks and tracks as data of the world, fades,
+crossfades), built 2026-12-04 (roadmap M8); step 5, the flyby of a passing round, surfaces for
+steps, ambience by weather and place and arrival times in `sound.audible`, built 2026-12-05
+(roadmap M8). Decisions in `decisions.md` (*Sound travels by
+level, and only a world that says so hears it*; *A sound reaches an ear when it does, and a shot
+is a blast and a crack*; *Sound output: Web Audio in the browser, cpal behind a feature
+natively*; *A launcher names its sound event; the crack keeps the shock wave's law; the HDR
+window judges a sound by its loudest layer*; *Music is not simulation state; buses, ducks and
+tracks are data of the world*).
 
 ## Two rules, and which one a world gets
 
@@ -31,7 +35,8 @@ where a field is not its default, so `"sound": {}` is the defaults:
 "sound": {
   "threshold_db": 40, "air_db_per_km": 10, "solid_db": 6,
   "footstep": {"stride_m": 0.75, "walk_db": 60, "run_db": 75, "crouch_db": 50, "prone_db": 45},
-  "impact_db": 85
+  "impact_db": 85,
+  "flyby_m": 10
 }
 ```
 
@@ -79,16 +84,22 @@ walking speed keeps its level, and a prone body its own. A character made slower
 else (wading, a wall) steps as loudly: only the pace counts. So a crouched character at half
 pace is 44 dB at 1 m, which a standing ear 1.65 m up does not hear: creep up close.
 
-The step starts where the character stands. How far it has gone since its last step is
-simulation state, hashed only in a world with settings.
+The step starts where the character stands, and **names its surface**: the material of what is
+under the foot at that moment, an entity's `material` (`MadeOf`) where the foot is on one, else
+the terrain's `material`; a probe from 0.5 m above the feet to 2 m below them finds it (the
+character's own entity is not a surface). The `heard` event of a step carries it as `surface`
+when the world names a material there, and a pack's step event switches on it (*Layers*). How
+far the character has gone since its last step is simulation state, hashed only in a world with
+settings.
 
 **An impact** is a projectile's `hit`: `impact_db` (85) at 1 m, starting a centimetre off the
 surface that was struck, on the side it was struck from (so the surface it came off is not a
 solid in its way, but is one for whoever is behind it). Its source is the shooter.
 
 **At most 128 sounds start in one tick**, in this order: the shots, then the impacts, then the
-steps. Later ones are left out and counted (`Sim::sounds_dropped`). A crack is not a sound that
-starts: it is heard from the round's flight, and counts against the arrivals waiting (below).
+steps. Later ones are left out and counted (`Sim::sounds_dropped`). A crack or a flyby is not a
+sound that starts: both are heard from the round's flight, and count against the arrivals
+waiting (below).
 
 ## When it reaches the ear
 
@@ -168,6 +179,92 @@ ear:
  "distance_m": 5.41, "direction_deg": 112.4, "miss_m": 5.0}
 ```
 
+## The flyby
+
+A round that passes near an ear is heard going by, sub- or supersonic alike: the hiss of its
+wake, a swell and a snap, far softer than a crack (100 dB at 1 m from its path for the
+reference round against 140) and falling as a line of sources does. The simulation raises a
+**flyby**, a `heard` kind of its own, once per round and listener:
+
+- **Who**: a character or the host's ear within `flyby_m` of the path (`sound.set`, 10 m by
+  default, 0 to 1000; 0: none). The shooter never hears its own round's.
+- **Where and when**: in the stretch of the round's flight where it is nearest the ear. A
+  round that is still coming passes later; one that stops before it is nearest never does
+  (what is heard then is its impact); an ear behind the muzzle never hears it. The hiss starts
+  where the round is nearest and reaches the ear `miss / 343` seconds later: a round of
+  900 m/s passing 3 m from an ear 600 m downrange is heard 9 ms after it passes, a breath
+  after its crack.
+- **`miss_m`**, the closest approach, and **`speed_mps`**, how fast the round went there.
+  **`level_db`**: 100 dB at 1 m from the path for the reference round, by calibre and speed as
+  a crack's is, less 10 dB per tenfold miss distance (3 dB a doubling: the noise comes from
+  the whole of the passing), less the air and the solids of the way from the path to the ear.
+- **In the state hash** only where one was raised, and only while its round flies on (*The
+  state hash, the journal*). A behaviour does not search towards it, as for a crack; a `heard`
+  trigger fires for it as for any `heard`.
+
+```json
+{"tick": 42, "event": "heard", "who": 3, "target": 2, "point": [0.0, 1.65, -600.0],
+ "kind": "flyby", "level_db": 95.3, "arrive_tick": 42, "arrive_offset_s": 0.0091,
+ "distance_m": 3.0, "direction_deg": 90.0, "miss_m": 3.0, "speed_mps": 899.1}
+```
+
+## The echo of a sound
+
+A thing that is no weapon sounds because a command says so: **`sound.emit`** starts a sound at
+an entity, `height_m` over its position (1 m: the feet of a character, so a carried thing
+sounds at hand height), of `level_db` at 1 m (0 to 200: a hand bell about 95, a shouted word
+85 at arm's length), and names the pack's sound event the window plays (`event`, as a
+launcher's `sound_event` names its shot's). It is a **signal**, a kind of its own, heard by
+every ear its level reaches as any sound is: the entity's own included, for a character that
+rings a bell hears it. A behaviour searches towards it unless it is its own.
+
+With `echo_rays` (0 to 256) the surfaces around it are sought, in that many directions spread
+evenly over the sphere (the golden angle turns each from the one before), each up to
+`echo_max_m` (30 m): where a ray meets the ground, a road, a shape or a collider box first,
+not a character and not the entity itself. Each surface found **reflects** the sound: an
+**echo** comes back, 6 dB under the sound (`ECHO_LOSS_DB`: a stated figure, a wall takes some
+of what it is hit by) and by the length of its way there and back (a surface 5 m away is heard
+29 ms later, 12 dB under the sound at 1 m). The ear the sound came from hears every surface,
+along the ray that found it; another ear hears a surface only with a line to it, and the
+solids on that line count as for any sound. A surface whose echo the thing itself would not
+notice (under `threshold_db`) is none.
+
+What the echo found is data, and it fades:
+
+- **The answer** of `sound.emit` lists the surfaces: where the sound met each (`point`), the
+  normal out of it, whose it is (`entity`, null for the ground), how far from the sound, which
+  way (`direction_deg`, as a character's rotation) and the level of the echo that comes back
+  to the sound. An agent reads the space around a thing as a sonar reads it.
+- **`heard` events** of the kind `echo`, one per surface and listener, with the surface as
+  their point, the way's length as their distance, and the pack's event as `sound_event`.
+- **Shown surfaces** (`Sim::reveals`): each surface is shown until `reveal_s` after the sound
+  (3 s; 0: heard and not shown), as a light that fades straight out, in `color` (a pale blue):
+  a point light just off the surface, twice as strong for every 10 dB the echo came back over
+  the threshold (0.02 cd at 40 dB: the eye is wide open in the dark, and more reads as a lamp)
+  and at most 0.5 cd, over 5 m. The window and a picture draw them
+  (`WorldRenderer::set_reveals`); the exposure does not meter them, so an echo brightens the
+  walls and not the whole picture. Lights within a metre of each other fold into one, and never
+  more than 32 are drawn: a ring in a small room finds more surfaces than a cell of the
+  renderer holds. At most 512 surfaces are kept, the oldest go.
+
+Nothing of a sound a command started is in the state hash: it follows from the commands, which
+a journal replays (`sound.emit` is recorded). It runs while the world plays only, and needs
+sound settings. A trigger's `do` may start it (on a pack's action: a bell rung with a button),
+a script, a game master or an agent. The command is the engine's and names no thing; a bell,
+a chime and what they open are a pack's (`AGENTS.md`, rule 16).
+
+```json
+{"command": "sound.emit", "params": {"entity": "Player", "height_m": 1.2, "level_db": 95,
+ "event": "bell.ring", "echo_rays": 32, "echo_max_m": 20, "reveal_s": 3}}
+{"tick": 12, "entity": 3, "point": [0.0, 1.2, 0.0], "height_m": 1.2, "level_db": 95.0,
+ "event": "bell.ring", "shown_until_tick": 192,
+ "echoes": [{"point": [-6.0, 2.1, 0.4], "normal": [1.0, 0.0, 0.0], "entity": 7,
+             "distance_m": 6.13, "direction_deg": 90.0, "level_db": 56.7}]}
+{"tick": 16, "event": "heard", "who": 3, "target": 3, "point": [-6.0, 2.1, 0.4],
+ "kind": "echo", "level_db": 56.7, "arrive_tick": 16, "arrive_offset_s": 0.002,
+ "distance_m": 12.26, "direction_deg": 90.0, "sound_event": "bell.ring"}
+```
+
 ## Playback
 
 The window plays what its listener hears: the followed character's `heard` events, or the host's
@@ -238,8 +335,9 @@ A file that cannot be read is told once and the window's own sample sounds in it
   entry of its calibre (within a per cent), else the entry without one, else the nearest
   calibre's; and of it the sample whose `miss_m` is nearest to the crack's as a ratio. Four
   miss distances cover the cutoff of 50 m well (1, 5, 20, 50).
-- **`step` and `impact`**: one sample each for the whole pack, until surfaces and materials
-  have their own.
+- **`step` and `impact`**: one sample each for the whole pack. A step on a surface the pack has no
+  `step.<surface>` event for sounds `step` (*Layers*); an impact by a material the pack has no
+  event for sounds `impact`.
 - **The window's own**: a pack without samples, or without an entry for a sound, sounds the
   window's: a blast with a thump and a burst, a crack as an N-wave with a hiss, a click for a
   step and a thud for an impact, made from noise and sines at load, the same on every run.
@@ -313,7 +411,10 @@ hash and no rule moves.
 - **What plays an event**: a blast or the listener's own shot, the launcher's `sound_event`; a
   crack, that event's `crack_event`; an impact, `impact.<material>` by the material of the hit
   the window saw nearest the impact (else `impact`, else the first cut's `sounds.impact`); a
-  step, `step`. Every path is under `assets/` and a `.wav` or an `.ogg`; an unknown field is
+  step, `step.<surface>` by the `surface` of the step's event (the material under the foot:
+  `step.stone`, `step.grass`), else `step`; a flyby, the event `flyby`, its layers by `miss_m`
+  as a crack's are (a law by the miss distance: 10 dB per tenfold for a flyby, 15 for a crack).
+  Every path is under `assets/` and a `.wav` or an `.ogg`; an unknown field is
   refused as the manifest refuses its own, naming it.
 
 ## Zones
@@ -341,7 +442,9 @@ An `audio_zone` component on an entity is a volume with an environment:
 - **The lookup**: the zones of the world on a grid of 32 m cells, built again when the view
   changed and an entity came or went (or every half second): the environment at a point is
   found in constant time however many zones a city has. Zones are the window's: no character
-  reacts to one, no rule reads one and no hash moves.
+  reacts to one, no rule reads one and no hash moves. The session asks the same rule of the
+  world itself for the ambience (`gamecraft_world::environment_at`: every zone in turn, the
+  highest priority holding the point, else the world's default).
 
 ## The mix of layers
 
@@ -383,6 +486,146 @@ output is asked (so the schedule is asserted on a null output):
   about 30 tails and 12 sets of reflections sounding together, past the budget: the
   reflections, the quietest, are what gives. The first cut's one-sample packs play as they
   did, without the window or the budget.
+
+## Music and the mixer
+
+A world mixes through buses, plays music from tracks and ducks one bus under another. All of it
+is data of the world's `audio` entry, changed by commands, and the window mixes by it. Built
+2026-12-04 (roadmap M8, found by comparing with other engines; `decisions.md`, *Music is not
+simulation state; buses, ducks and tracks are data of the world*).
+
+```json
+"audio": {
+  "buses": [{"name": "ambience", "parent": "music", "volume_db": -6}],
+  "music": [{"id": "menu", "files": ["assets/music/menu.ogg"], "loop": true, "volume_db": -3}],
+  "ducks": [{"bus": "music", "under": "voice", "amount_db": -12, "attack_s": 0.2, "release_s": 1.0}]
+}
+```
+
+- **Buses.** Every world has `master`, `effects` (every simulated sound: blasts, cracks, steps,
+  impacts), `music`, `ui` and `voice`; a world adds its own under any of them (`audio.bus.add`),
+  at most 64, each with `volume_db` (-80 to +12, 0 by default) and `muted`. A bus's gain is its
+  chain's: the volumes from it up to `master` added (a bus at -6 dB under one at -6 dB gives
+  -12 dB), and silence when any of them is muted; `master` has no parent. A chain ends at
+  `master` within 16 buses and never loops; a parent that does not exist, a loop and a chain
+  too deep are refused naming the bus. Every sound layer of a pack and every track names its
+  bus (`bus`: `effects` and `music` by default); a layer whose bus the world does not have plays
+  on `effects`. The engine's buses are not in the document until a command sets one: then the
+  document lists it with what was set, and it leaves again when it is back at its defaults.
+- **Fades.** `audio.bus.set {bus, volume_db?, muted?, fade_s}`: the document has the new volume
+  at once, and the window moves from the level that sounds now to the new one, straight in
+  decibels, over `fade_s` (0: at once). A fade under way is where the next one starts; silence
+  (-80 dB and below, or a mute) is the floor, and from a mute the fade rises from it.
+  `audio.bus.list` shows every bus as the document has it and as it sounds now: `level_db` with
+  its fade, `gain_db` of its chain (null while silent), `fade` under way, `ducked_by`.
+- **Ducks.** `audio.duck {bus, under, amount_db, attack_s, release_s}` turns `bus` down by
+  `amount_db` while a sound plays on `under`: down over `attack_s`, back over `release_s` once
+  `under` is silent. The window does it, by what it has scheduled on the buses; the simulation
+  knows nothing of it. A pack's `voice` bus (speech, a radio call) under the music is the use:
+  the music gives 12 dB while someone speaks.
+- **Tracks.** `audio.music` lists tracks (`music.add`): an `id`, `files` under the pack's
+  `assets/` (`.wav` or `.ogg` Vorbis, 1 to 64, in the order they play, each with its licence
+  record as every asset has), `loop` (true by default), `volume_db` and `bus` (`music` by
+  default). The window decodes and plays them whole, however long (a sample for a sound is at
+  most ten seconds; a track is not a sample).
+- **Playing.** `music.play {track, fade_s = 1}` plays a track from its start and crossfades from
+  what plays (equal power: the two gains are the cosine and the sine of the same arc, so half
+  way both are at 0.707); `music.stop {fade_s = 1}` fades out, and a play of the track that
+  plays changes nothing, so a trigger that fires every tick does not restart it. Both run while
+  playing only (a game's music starts with the game), from a trigger's `do`, a script or a game
+  master, as the timer commands do. `music.state` is `{time_s, track, position_s, fade}` on the
+  session's clock, which is the simulation's ticks while playing and the time a host hands over
+  otherwise; `position_s` does not wrap when the window loops a track.
+- **Not simulation state.** What plays is a listener's ears, not the world: the session keeps
+  it beside its debug drawings and its screen, never in the world, so no state hash moves, no
+  journal holds it, undo does not reach it and `sim.stop` keeps it; another document stops it.
+  Buses, ducks and tracks are data and hash with the world, as `sound` does.
+- **The window** mixes by the session's table (`audio.bus.list`, every frame): each bus's
+  own gain (its level with its fade, less the ducks that hold it, times the player's volume)
+  and the bus it feeds, so a voice passes through every gain of its chain up to `master`, where
+  the output is. Natively a mixer of the window sums the voices into the device's blocks (linear
+  resampling, equal-power pan, the air's low-pass, at most 48 sample voices beside the music);
+  in the browser every bus is a gain node wired into the bus it feeds, and master's into the
+  output. A track is decoded ahead of what plays (two seconds, a bounded piece between frames),
+  loops as one stream over its files, and ends when it does not loop.
+- **The player's volumes.** `audio.player.set {bus, volume}` (0 to 1) is the player's own
+  volume of a bus, what the pause menu's four sliders change (master, music, effects, ui); it
+  multiplies the world's volume of the bus. Like what plays, it is the session's mixer's and
+  never the world's; the window keeps it in the player's own settings, with the controls (their
+  file natively, the page's local storage in the browser), and `--volume` over the saved master.
+- Without a sound device, and in every test, the schedule is kept, `audio.bus.list` and
+  `music.state` tell it, and nothing waits on a device.
+
+## Ambience
+
+A world's background is not one loop: it is layers that come and go with the weather and with
+where the listener stands. A pack names them under `sounds.ambience` of its `pack.json`; the
+window plays them; the session says which sound at what share. Built 2026-12-05 (roadmap M8;
+`decisions.md`, *Ambience is the pack's and the listener's ears'*, with the mixer's decision of
+2026-12-04).
+
+```json
+"sounds": {
+  "ambience": [
+    {"name": "rain", "files": ["assets/sounds/amb_rain_a.wav"], "volume_db": -6,
+     "bus": "ambience", "weather": {"rain": [0.2, 0.8]}},
+    {"name": "wind", "files": ["assets/sounds/amb_wind_a.wav"],
+     "weather": {"wind_speed_mps": [2, 8]}},
+    {"name": "birds", "files": ["assets/sounds/amb_birds_a.wav"], "fade_s": 4,
+     "weather": {"time_of_day_h": [5, 21]}, "environment": ["open", "street"]},
+    {"name": "room", "files": ["assets/sounds/amb_room_a.wav"], "fade_s": 1,
+     "environment": ["interior_small", "interior_large"]}
+  ]
+}
+```
+
+- **A layer**: `name` (unique among them), `files` (under `assets/`, `.wav` or `.ogg`, played
+  one after another and started again, as a track), `volume_db` (-80 to +12, 0), `bus`
+  (`effects` by default, or a pack's own, such as a world's `ambience` bus under `music`),
+  `fade_s` (how long it takes to come and to go: 2 by default, 0 to 60), and what it is heard
+  in, `weather` and `environment`. A layer that names neither is heard everywhere, always. At
+  most 32 layers of 16 files; an unknown field is refused as the manifest refuses its own.
+- **By the weather** (`weather`, a pair for each): `rain` and `wind_speed_mps` are `[on_at,
+  full_at]`: silent below `on_at`, whole from `full_at`, and between the two the share rises
+  straight from 0 to 1 (`rain: [0.2, 0.8]` is half at 0.5). `time_of_day_h` is `[from, to]`,
+  the hours of the day the layer is heard in, wrapping past midnight when `to` is the earlier
+  (`[21, 5]` is the night); the same hour twice is the whole day. The values are the world's
+  environment as it stands while the world plays (`environment.set`, the running clock).
+- **By the place** (`environment`): the tags of the audio zones the layer is heard in, and the
+  world's default outside them (`open` unless the world says other): a layer tagged `open` and
+  `street` falls when the listener enters a zone tagged `interior_small`. The zone is the one
+  the listener stands in, by the rule of *Zones*.
+- **The share** of a layer is its conditions' shares one times the other. It is crossfaded:
+  a share that changes starts a straight crossfade from where it was over `fade_s`, so the
+  rain comes up over two seconds and the birds go out over four as the listener steps indoors.
+  A layer is silent until it is first asked for (the window asks every frame: a world's
+  ambience comes up when it opens).
+- **The session reports**: `audio.ambience.state {at?}` is
+  `{time_s, at, environment, weather: {rain, wind_speed_mps, time_of_day_h}, layers: [{name,
+  gain, target, bus, volume_db, fade_s, fade}], why?}` on the mixer's clock: `gain` the share
+  now, `target` where it goes, `fade` the crossfade under way (`elapsed_s`, `duration_s`,
+  `remaining_s`; null when none is). `at` is where the listener is; left out it is the host's
+  ear while that is set (`sim.listen`), else no point is known and the environment is the one
+  outside every zone. `why` says so when the host handed over no layer (no pack is open, or
+  its `sounds` names no `ambience`).
+- **The window plays** each layer whose share is above 0 or on its way up as a bed: a voice
+  looping its files on its bus, its gain the layer's volume times its share, following the state
+  every frame; at 0 and going nowhere the voice stops. A file that cannot be read is told once.
+  The window hands the listener's environment over with the point (from its own grid of zones,
+  *The lookup*): a frame never walks the world's entities for it, as a command's ask does.
+- **Not simulation state.** The layers are the pack's and what sounds is the listener's ears':
+  the host hands the layers to the session as it hands the pack's samples to its bank, the
+  crossfades are the session's mixer's, no state hash moves, no journal holds it, and
+  `ui.state` does not report it (it has the player's volumes).
+- **Every host hands them over** (2026-12-05): the window from its bank when its sound is
+  set, the control protocol and MCP from the pack they open (`project.open`: the project's
+  root pack; `file.open`: the world file's pack; a world without a pack: none), the file the
+  window reads its bank from. So `audio.ambience.state` answers the same over `gamecraft-cli
+  serve` and `mcp` as in a window, and an agent hears the weather change the same way.
+- Out: a blend of more than one file of a layer at once, and a layer per game state or
+  screen. A window that opens another project over its control channel keeps the bank it
+  started with: the session then reports the new project's layers and the window tells once
+  that it cannot play them.
 
 ## How it travels
 
@@ -431,9 +674,12 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
 
 - **Events.** Every character that hears a sound gets a `heard` event `{who, target, point,
   kind, level_db}`: `who` the listener, `target` the source (the shooter, the character that
-  stepped), `point` where the sound started, `kind` one of `blast` (a shot), `crack`, `footstep`,
-  `impact`, and `level_db` the level at its ear; in a world with settings also when it arrived,
-  from how far and from where (*When it reaches the ear*). In a world without settings the
+  stepped), `point` where the sound started, `kind` one of `blast` (a shot), `crack`, `flyby`,
+  `footstep`, `impact`, `signal`, `echo`, and `level_db` the level at its ear; in a world
+  with settings also when
+  it arrived, from how far and from where (*When it reaches the ear*), a crack's and a flyby's
+  `miss_m` (*The crack*, *The flyby*), a flyby's `speed_mps`, and a step's `surface`, the
+  material under the foot. In a world without settings the
   event is `{who, target, point}` for a shot only, as it always was. Within a tick's events the
   arrivals come last, in the order they arrived. A `heard` trigger fires for each of a
   character's; `who` and `target` filter as before (`control-protocol.md`), and never for the
@@ -442,33 +688,43 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
   towards where the sound started. It goes looking for the steps of a character of another
   team, or of no team; the steps of its own team it lets pass (it knows where its own people
   walk), and an impact, which is a shot's consequence, does not move it.
-- **For agents.** `sound.audible {at: [x, y, z], radius?}` lists the sounds of the last 60
-  ticks that a listener at `at` would notice now, in the order they started: the kind, the
-  source, the point, the distance, the direction (degrees as a character's `rotation_y_deg`),
-  how many solids the line crosses and the level at `at`. It is the same rule the characters
+- **For agents.** `sound.audible {at: [x, y, z], radius?, at_tick?}` lists what a listener at
+  `at` would notice, with when it reaches `at`: the kind, the source, the point, the tick it
+  started, the distance, the direction (degrees as a character's `rotation_y_deg`), how many
+  solids the line crosses, the level at `at`, `arrive_tick` and `arrive_offset_s` (as a `heard`
+  event's), and a step's `surface`. Left out `at_tick`: the sounds the last 60 ticks started,
+  in the order they started, with when each will arrive. With `at_tick`: the sounds that reach
+  `at` within 60 ticks either side of it, in the order they arrive, from every sound still on
+  its way (a shot 686 m away arrives two seconds later, at the 120th tick after its own); the
+  answer then has `at_tick`, `from_tick` and `to_tick`. A sound stays listed until it has
+  reached every ear that could notice it in the open (at most 30 seconds: a 200 dB shot, in
+  air that takes nothing, to 100 000 km), so an arrival can be asked for after the fact. It is the same rule the characters
   hear by. `world.inspect` shows the settings (`sound`, null without any).
 
 ## The state hash, the journal
 
 How far each character has gone towards its next step is part of the state hash, under its own
-mark, only in a world with settings: a world without them hashes as it did, always. What is
-audible (the last 60 ticks) is not hashed: it follows from what was started, which a journal
-replays. `sound.set` on a running world is a recorded world command, like any other.
+mark, only in a world with settings: a world without them hashes as it did, always. The flybys
+raised are too, under their own mark: which round, which listeners, and only while that round
+flies on after it passed them, so a world where no round passes near a listener hashes as it
+did (the host's ear's flyby is nobody's). What is audible (what `sound.audible` keeps) is not
+hashed: it follows from what was started, which a journal replays. `sound.set` on a running
+world is a recorded world command, like any other.
 
 ## What is left out
 
-The flyby (the hiss of a round passing, its own sample by miss distance): a pack may name a
-`flyby` event and it loads, but the simulation has no flyby `heard` kind to play it for. Also
-out: surfaces and materials for steps (a `step` event is one for the world); a blend by the
-angle to the muzzle (a shot is louder ahead of it: the far body's design carries it); the
-interior of a room by its size (two layers tagged alike, `interior`, play together: tag a
-zone `interior_small` or `interior_large` until a zone says its room); reverb sends and
-buses; bands of frequency in the simulation's level, so that the air takes more from a
-suppressed shot's highs than from a rifle's lows; wind and weather bending the sound; ear
-protection and a threshold per character; a `heard` trigger that names the kind; a
-head-related transfer function (the pan is left and right only, nothing ahead against behind);
-sample loading from a project in the browser (the page has no pack to read them from yet);
-`sound.audible` by arrival time (it lists what started in the last second). `heard` events for
+Out: a blend by the angle to the muzzle (a shot is louder ahead of it: the far body's design
+carries it); the interior of a room by its size (two layers tagged alike, `interior`, play
+together: tag a zone `interior_small` or `interior_large` until a zone says its room);
+reverb sends; bands of frequency in the simulation's level, so that the air takes more from a
+suppressed shot's highs than from a rifle's lows; wind and weather bending the sound that
+travels (the ambience follows the weather; a shot does not); ear protection and a threshold
+per character; a `heard` trigger that names the kind; a head-related transfer function (the
+pan is left and right only, nothing ahead against behind); sample loading from a project in
+the browser (the page has no pack to read them from yet). Music: a position
+within a track (the window's clock only), a track per game state or screen, a seamless join
+between two files of one track (they play one after another), and a stream of a file longer
+than the memory wants (a track is decoded whole). `heard` events for
 steps grow with the walkers times the listeners within earshot: a crowd of thirty runners is
 some thirty events a tick, and each now waits a few ticks on its way. The native mixer's
 low-pass has no ear-checked test on a real device yet (`decisions.md`, *Native sound output:

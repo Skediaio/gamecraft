@@ -1,12 +1,14 @@
-//! Navigation: `nav.build`, `nav.path` and `nav.info` (`docs/design/navigation.md`).
+//! Navigation: `nav.build`, `nav.path`, `nav.info` and `nav.links`
+//! (`docs/design/navigation.md`).
 //!
 //! The mesh is derived data the session keeps per tile and per agent ([`NavSlot`]): built when
 //! a command asks for a tile, marked dirty by the edits that touch it ([`sync_nav`]) and built
-//! again when it is asked for next. The three commands are queries: they change no world and
-//! no history, and answer for the running world while playing, else for the document.
+//! again when it is asked for next. The commands are queries: they change no world and no
+//! history, and answer for the running world while playing, else for the document.
 //!
 //! [`Source`] is what the search reads: the world, its height field, the spatial index (which
-//! entities may lie in a tile) and the water areas, in front of the cache.
+//! entities may lie in a tile), the water areas and the entities with a `nav_link` (the
+//! ladders and vaults of the mesh), in front of the cache.
 
 use crate::error::{CommandError, bad, failed};
 use crate::journal::hash_text;
@@ -19,11 +21,11 @@ use gamecraft_nav::path::{
 use gamecraft_nav::raster::TileInput;
 use gamecraft_nav::tile::TileMesh;
 use gamecraft_nav::{
-    Agent, AgentKey, DEFAULT_TILE_M, NavCache, Solid, TILE_SIZES_M, VOXEL_M, WaterBox, quantise_mm,
-    solid_bounds, solids_of, to_fixed, water_boxes,
+    Agent, AgentKey, Can, DEFAULT_TILE_M, NavCache, Solid, TILE_SIZES_M, VOXEL_M, WaterBox,
+    quantise_mm, solid_bounds, solids_of, to_fixed, water_boxes,
 };
 use gamecraft_sim::SpatialIndex;
-use gamecraft_world::{Entity, EntityId, HeightField, World, water_areas};
+use gamecraft_world::{Entity, EntityId, HeightField, LinkKind, World, water_areas};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,7 +43,16 @@ pub(crate) const SPECS: &[Registration] = &[
         spec: info_spec,
         handler: Handler::Query(info),
     },
+    Registration {
+        spec: links_spec,
+        handler: Handler::Query(links),
+    },
 ];
+
+/// Most links one `nav.links` lists.
+pub const MAX_LISTED_LINKS: usize = 10_000;
+/// The radius around `near` that `nav.links` lists when `radius_m` says nothing, metres.
+const DEFAULT_RADIUS_M: f64 = 100.0;
 
 /// Most tiles one `nav.build` builds: a world of 8 km at 32 m tiles.
 pub const MAX_BUILD_TILES: usize = 65_536;
@@ -56,9 +67,11 @@ const CELL_MIN_M: f64 = 16.0;
 const CELL_MAX_M: f64 = 16_384.0;
 
 const AGENT_DOC: &str = "The agent that walks: {radius_m?, height_m?, max_climb_m?, \
-     max_slope_deg?, max_depth_m?}, or the id or name of an entity with a `character` \
-     component (its radius, height and slope); left out: the default character's (radius 0.3 \
-     m, height 1.8 m, climb 0.35 m, slope 45, depth 1.5 m). The mesh is kept per agent.";
+     max_slope_deg?, max_depth_m?, max_drop_m?, can?}, or the id or name of an entity with a \
+     `character` component (its radius, height, slope, `can` and `max_drop_m`); left out: the \
+     default character's (radius 0.3 m, height 1.8 m, climb 0.35 m, slope 45, depth 1.5 m, a \
+     jump down of at most 2 m, no ladder and no vault). `can` is the kinds of off-mesh link it \
+     crosses: any of `drop`, `ladder`, `vault` (`[]`: it walks). The mesh is kept per agent.";
 
 fn agent_param() -> crate::spec::ParamSpec {
     param("agent", T::Any, AGENT_DOC)
@@ -124,11 +137,16 @@ fn path_spec() -> CommandSpec {
         "Find Path",
         &format!(
             "Finds how an agent walks from `from` to `to` over the navigation mesh: the \
-             corners of a path, as few as possible, the two places included. Each place snaps \
-             to the nearest walkable point within `snap_m`; where layers lie above each other \
-             (a bridge over a street) the one nearest the given y, else the ground. Without a \
-             path: `ok: false` and why, and the walkable point the search came nearest to \
-             `to` with. The tiles the search enters are built as needed. {}",
+             corners of a path, as few as possible, the two places included, and the off-mesh \
+             links on the way: a jump down at a ledge, a ladder or a vault, each with its kind, \
+             where it starts and where it lands, both points being corners of the path. A link \
+             is taken only when the agent `can` (a jump down of at most its max_drop_m), and \
+             costs its length times a factor per kind (drop 2, ladder 3, vault 2) against a \
+             metre of walking. Each place snaps to the nearest walkable point within `snap_m`; \
+             where layers lie above each other (a bridge over a street) the one nearest the \
+             given y, else the ground. Without a path: `ok: false` and why, and the walkable \
+             point the search came nearest to `to` with. The tiles the search enters are built \
+             as needed. {}",
             AGENT_DOC
         ),
         vec![
@@ -140,6 +158,12 @@ fn path_spec() -> CommandSpec {
             )
             .required(),
             param("to", T::Any, "Where it ends, as `from`.").required(),
+            param(
+                "debug",
+                T::Boolean,
+                "Draw a found path in the nav.path group.",
+            )
+            .default(json!(false)),
             agent_param(),
             param(
                 "snap_m",
@@ -153,10 +177,48 @@ fn path_spec() -> CommandSpec {
             .unit("m")
             .default(json!(DEFAULT_SNAP_M)),
         ],
-        "{ok: true, agent, points: [[x, y, z], ...], length_m, corners, from: {position, \
-         snapped_m, tile, polygon}, to: {...}, polygons, tiles, expanded, ms} or {ok: false, \
-         agent, reason, nearest, nearest_m, expanded, tiles, ms}",
+        "{ok: true, agent, points: [[x, y, z], ...], length_m, corners, links: [{kind, at, \
+         from: [x, y, z], to: [x, y, z], entity}], from: {position, snapped_m, tile, polygon}, \
+         to: {...}, polygons, tiles, expanded, ms} or {ok: false, agent, reason, nearest, \
+         nearest_m, expanded, tiles, ms}",
         json!({"from": [0, 0], "to": [10, 0]}),
+    )
+    .query()
+}
+
+fn links_spec() -> CommandSpec {
+    spec(
+        "nav.links",
+        "List Off-mesh Links",
+        &format!(
+            "Lists the off-mesh links of the navigation mesh around a place: the jumps down at \
+             ledges the mesh found and the ladders and vaults of the `nav_link` components, \
+             each with its kind, where it starts and lands, the entity that declares it, \
+             whether the agent can cross it (`can_cross`), and the tile and polygon of both \
+             ends (`null` for an end that is not on the mesh). A `nav_link` that could not be \
+             placed is listed under `rejected` with the reason. The tiles within `radius_m` of \
+             `near` are built as needed. {}",
+            AGENT_DOC
+        ),
+        vec![
+            param(
+                "near",
+                T::Array,
+                "The ground point `[x, z]` the links are listed around; left out: the origin",
+            ),
+            param(
+                "radius_m",
+                T::Number,
+                "How far around `near` to look, metres, above 0.",
+            )
+            .unit("m")
+            .default(json!(DEFAULT_RADIUS_M)),
+            agent_param(),
+        ],
+        "{agent, links: [{kind, from: [x, y, z], to: [x, y, z], entity, can_cross, tile, \
+         polygon, to_tile, to_polygon}], rejected: [{entity, name, tile, reason}], tiles, built, \
+         ms}",
+        json!({"near": [0, 0], "radius_m": 64}),
     )
     .query()
 }
@@ -167,21 +229,24 @@ fn info_spec() -> CommandSpec {
         "Navigation Info",
         &format!(
             "Says what the session keeps of the navigation mesh for an agent: how many tiles, \
-             polygons and walkable columns, how many tiles an edit left dirty, how long they \
-             took to build, and per tile its counts, its time and its hash (the same tile \
-             gives the same hash on every platform). {}",
+             polygons and walkable columns, how many off-mesh links of each kind (drops, \
+             ladders, vaults), how many `nav_link` components could not be placed, how many \
+             tiles an edit left dirty, how long they took to build, and per tile its counts, \
+             its links, its time and its hash (the same tile gives the same hash on every \
+             platform). {}",
             AGENT_DOC
         ),
         vec![agent_param()],
-        "{tile_m, agent: {...}, tiles, dirty, polygons, vertices, cells, built_ms, list: [{tile, \
-         dirty, polygons, cells, regions, ms, hash}]}",
+        "{tile_m, agent: {...}, tiles, dirty, polygons, vertices, cells, links: {drop, ladder, \
+         vault}, rejected, built_ms, list: [{tile, dirty, polygons, cells, regions, links: \
+         {drop, ladder, vault}, ms, hash}]}",
         json!({}),
     )
     .query()
 }
 
-/// What the session keeps of the mesh: the world it was made for, the tiles per agent and the
-/// water areas.
+/// What the session keeps of the mesh: the world it was made for, the tiles per agent, the
+/// water areas and the entities with a `nav_link`.
 #[derive(Clone, Debug)]
 pub(crate) struct NavSlot {
     /// The world the cache was last brought up to date with.
@@ -193,6 +258,12 @@ pub(crate) struct NavSlot {
     /// Whether the water must be read again (an entity with water changed, or everything is
     /// stale). Read when the next tile is built, not before.
     pub water_stale: bool,
+    /// The entities of the base world with a `nav_link` component, in id order: their ladders
+    /// and vaults are placed on the tiles they lie on.
+    pub link_ids: Vec<EntityId>,
+    /// Whether `link_ids` must be read again (a change that could not be followed entity by
+    /// entity). Read when the next tile is built, not before.
+    pub links_stale: bool,
     /// How many changes of the world marked tiles since the slot was made
     /// ([`sync_nav`], `Session::nav_stale`). A route planned over the mesh is planned again
     /// when it is blocked and this moved since (`crate::walk`).
@@ -217,6 +288,8 @@ impl NavSlot {
             cache: NavCache::new(),
             water: Vec::new(),
             water_stale: true,
+            link_ids: Vec::new(),
+            links_stale: true,
             edits: 0,
             planned: BTreeMap::new(),
             steer_planned: BTreeMap::new(),
@@ -226,18 +299,33 @@ impl NavSlot {
     }
 }
 
-/// The agent of a character: its `radius_m`, `height_m` and `max_slope_deg`, the other two
-/// fields default. `Err` when they are not an agent a mesh can be built for (the sentence
-/// says which field).
+/// The agent of a character: its `radius_m`, `height_m` and `max_slope_deg`, what it `can`
+/// cross and how deep it drops (`max_drop_m`); a field it leaves out is the default agent's.
+/// `Err` when they are not an agent a mesh can be built for (the sentence says which field).
 pub(crate) fn character_agent(entity: &Entity) -> Result<Agent, gamecraft_nav::NavError> {
     let mut agent = Agent::new();
     if let Some(character) = entity.character() {
         agent.radius_m = character.radius_m;
         agent.height_m = character.height_m;
         agent.max_slope_deg = character.max_slope_deg;
+        if let Some(can) = &character.can {
+            agent.can = can_kinds(can);
+        }
+        if let Some(drop) = character.max_drop_m {
+            agent.max_drop_m = drop;
+        }
     }
     agent.key()?;
     Ok(agent)
+}
+
+/// The kinds of link an agent `can` cross, from the list that names them.
+fn can_kinds(kinds: &[LinkKind]) -> Can {
+    let mut can = Can::NONE;
+    for kind in kinds {
+        can = can.with(*kind, true);
+    }
+    can
 }
 
 /// A place of the ground plane `[x, z]`, on the layer nearest the ground there (`None` beyond
@@ -275,6 +363,18 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
     let mut marked = false;
     match current.changed_entities_since(&base) {
         Some(changed) => {
+            // The entities with a `nav_link`: those that stopped having one leave the list,
+            // those that got one join it (in id order).
+            let mut links = std::mem::take(&mut slot.link_ids);
+            links.retain(|id| !changed.contains(id));
+            links.extend(
+                changed
+                    .iter()
+                    .filter(|id| current.entity(**id).is_some_and(|e| e.nav_link().is_some())),
+            );
+            links.sort_unstable();
+            links.dedup();
+            slot.link_ids = links;
             // A road that started or stopped flattening the ground, or whose zone moved: the
             // tiles under its zone, before and after. It is what the ground computes again
             // for that road (`World::rebuild_ground`), asked of the same change; a road has
@@ -305,14 +405,26 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
                         slot.cache.mark_dirty(lo, hi);
                         marked = true;
                     }
+                    // A `nav_link` is placed on the tile of its start and lands on the tile
+                    // of its end: both are stale after it moved, before and after.
+                    if let Some(link) = entity.nav_link()
+                        && let Some(placed) = link.placed(entity)
+                    {
+                        for at in [placed.from, placed.to] {
+                            slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
+                        }
+                        marked = true;
+                    }
                 }
             }
         }
         None => {
             // Not followable entity by entity (something was removed, a prefab changed, the
-            // ids went back): every tile is stale, rebuilt when it is asked for.
+            // ids went back): every tile is stale, rebuilt when it is asked for, and the
+            // links are read again.
             slot.cache.mark_all_dirty();
             slot.water_stale = true;
+            slot.links_stale = true;
             marked = true;
         }
     }
@@ -411,10 +523,50 @@ impl Tiles for Source<'_> {
             self.slot.water = water_boxes(&water_areas(self.world));
             self.slot.water_stale = false;
         }
+        if self.slot.links_stale {
+            self.slot.link_ids = self
+                .world
+                .entities()
+                .filter(|e| e.nav_link().is_some())
+                .map(|e| e.id)
+                .collect();
+            self.slot.links_stale = false;
+        }
+        // The links whose two points may lie in the tile: those meeting its square, grown
+        // by a voxel. A link's start in the tile places it; its end is looked up on the way.
+        let tile_m = self.slot.cache.tile_m();
+        let (x0, z0) = (tile[0] as f64 * tile_m, tile[1] as f64 * tile_m);
+        let grow = VOXEL_M;
+        let links: Vec<EntityId> = self
+            .slot
+            .link_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let Some(entity) = self.world.entity(id) else {
+                    return false;
+                };
+                entity
+                    .nav_link()
+                    .and_then(|link| link.placed(entity))
+                    .is_some_and(|placed| {
+                        for at in [placed.from, placed.to] {
+                            let (x, z) = (at[0], at[2]);
+                            if x >= x0 - grow
+                                && x <= x0 + tile_m + grow
+                                && z >= z0 - grow
+                                && z <= z0 + tile_m + grow
+                            {
+                                return true;
+                            }
+                        }
+                        false
+                    })
+            })
+            .collect();
         let n = self.slot.cache.tile_voxels();
         let was = self.slot.cache.is_current(tile, key);
         let (world, heights, index, clock) = (self.world, self.heights, self.index, self.clock);
-        let tile_m = self.slot.cache.tile_m();
         let water = &self.slot.water;
         let started = clock.map_or(0.0, |c| c());
         let mesh = self.slot.cache.tile_or_build(tile, key, || {
@@ -432,6 +584,7 @@ impl Tiles for Source<'_> {
                 heights,
                 candidates: &candidates,
                 water,
+                links: &links,
             })
             .ok()?;
             mesh.micros = clock.map_or(0, |c| ((c() - started) * 1000.0).round().max(0.0) as u64);
@@ -456,6 +609,10 @@ fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
         None => {}
         Some(Value::Object(fields)) => {
             for (field, v) in fields {
+                // The kinds of link, a list: read below.
+                if field == "can" {
+                    continue;
+                }
                 let number = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
                     bad(format!(
                         "`agent.{field}` must be a number in metres (degrees for \
@@ -469,12 +626,35 @@ fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
                     "max_climb_m" => agent.max_climb_m = number?,
                     "max_slope_deg" => agent.max_slope_deg = number?,
                     "max_depth_m" => agent.max_depth_m = number?,
+                    "max_drop_m" => agent.max_drop_m = number?,
                     other => {
                         return Err(bad(format!(
                             "`agent` has no field `{other}`; the fields are radius_m, \
-                             height_m, max_climb_m, max_slope_deg and max_depth_m"
+                             height_m, max_climb_m, max_slope_deg, max_depth_m, max_drop_m \
+                             and can"
                         )));
                     }
+                }
+            }
+            if let Some(v) = fields.get("can") {
+                let list = v.as_array().ok_or_else(|| {
+                    bad(format!(
+                        "`agent.can` must be a list of kinds ([\"drop\", \"ladder\", \
+                         \"vault\"]), got {}",
+                        kind_of(v)
+                    ))
+                })?;
+                agent.can = Can::NONE;
+                for (i, item) in list.iter().enumerate() {
+                    let name = item.as_str().unwrap_or("");
+                    let Some(kind) = LinkKind::parse(name) else {
+                        return Err(bad(format!(
+                            "`agent.can[{i}]` is {}; it must be one of \"drop\", \"ladder\", \
+                             \"vault\"",
+                            kind_of(item)
+                        )));
+                    };
+                    agent.can = agent.can.with(kind, true);
                 }
             }
         }
@@ -494,11 +674,17 @@ fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
             agent.radius_m = character.radius_m;
             agent.height_m = character.height_m;
             agent.max_slope_deg = character.max_slope_deg;
+            if let Some(can) = &character.can {
+                agent.can = can_kinds(can);
+            }
+            if let Some(drop) = character.max_drop_m {
+                agent.max_drop_m = drop;
+            }
         }
         Some(other) => {
             return Err(bad(format!(
                 "`agent` must be an object (radius_m, height_m, max_climb_m, max_slope_deg, \
-                 max_depth_m) or the id or name of a character, got {}",
+                 max_depth_m, max_drop_m, can) or the id or name of a character, got {}",
                 kind_of(other)
             )));
         }
@@ -520,6 +706,35 @@ fn agent_json(agent: Agent) -> Value {
         "max_climb_m": agent.max_climb_m,
         "max_slope_deg": agent.max_slope_deg,
         "max_depth_m": agent.max_depth_m,
+        "max_drop_m": agent.max_drop_m,
+        "can": agent.can.kinds().map(|k| k.name()).collect::<Vec<_>>(),
+    })
+}
+
+/// A point of the ground plane with its height, as the answers print it.
+fn point_json(p: &gamecraft_nav::tile::Point) -> Value {
+    let [x, y, z] = p.metres();
+    json!([mm(x), mm(y), mm(z)])
+}
+
+/// A link of a tile as the answers print it: its kind, both its points, the entity that
+/// declares it and where each end is on the mesh (`null` for an end that is not).
+fn link_json(
+    link: &gamecraft_nav::tile::OffLink,
+    mesh: &TileMesh,
+    landing: Option<([i64; 2], u32)>,
+    can_cross: bool,
+) -> Value {
+    json!({
+        "kind": link.kind.name(),
+        "from": point_json(&link.p),
+        "to": point_json(&link.q),
+        "entity": link.entity.map(|id| id.0),
+        "can_cross": can_cross,
+        "tile": mesh.tile,
+        "polygon": link.from,
+        "to_tile": landing.map(|(t, _)| t),
+        "to_polygon": landing.map(|(_, r)| r),
     })
 }
 
@@ -794,16 +1009,59 @@ fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let heights = s.current_heights();
     let from = place(p, "from", world, heights)?;
     let to = place(p, "to", world, heights)?;
+    let debug = p.bool("debug")?.unwrap_or(false);
     s.with_nav(|src| {
         src.key = Some(key);
         let result = path::find_path(src, key, from, to, snap_m);
         let ms = Session::elapsed_ms(src.clock, src.started);
         let agent = agent_json(agent);
         Ok(match result {
-            PathResult::Found(found) => found_json(found, ms, agent),
+            PathResult::Found(found) => {
+                if debug {
+                    draw_path(s, &found)?;
+                }
+                found_json(found, ms, agent)
+            }
             PathResult::NotFound(miss) => not_found_json(miss, ms, agent),
         })
     })
+}
+
+fn draw_path(session: &Session, found: &Found) -> Result<(), CommandError> {
+    use crate::debug_cmds::{MAX_POINTS, add_query_shapes};
+    use gamecraft_world::debug_draw::Geometry;
+
+    // Consecutive polylines share their end point.
+    let segments = found
+        .points
+        .windows(2)
+        .step_by(MAX_POINTS - 1)
+        .enumerate()
+        .map(|(index, _)| {
+            let start = index * (MAX_POINTS - 1);
+            let points = found
+                .points
+                .iter()
+                .skip(start)
+                .take(MAX_POINTS)
+                .map(|p| p.metres())
+                .collect();
+            Geometry::Polyline { points }
+        });
+    let single = found
+        .points
+        .first()
+        .filter(|_| found.points.len() == 1)
+        .map(|p| Geometry::Sphere {
+            center: p.metres(),
+            radius: 0.12,
+        });
+    add_query_shapes(
+        session,
+        "nav.path",
+        [0.0, 1.0, 0.2, 1.0],
+        segments.chain(single),
+    )
 }
 
 fn found_json(found: Found, ms: Option<f64>, agent: Value) -> Value {
@@ -815,11 +1073,25 @@ fn found_json(found: Found, ms: Option<f64>, agent: Value) -> Value {
             json!([mm(x), mm(y), mm(z)])
         })
         .collect();
+    let links: Vec<Value> = found
+        .links
+        .iter()
+        .map(|l| {
+            json!({
+                "kind": l.kind.name(),
+                "at": l.at,
+                "from": point_json(&l.from),
+                "to": point_json(&l.to),
+                "entity": l.entity.map(|id| id.0),
+            })
+        })
+        .collect();
     json!({
         "ok": true,
         "agent": agent,
         "points": points,
         "length_m": mm(found.length_m),
+        "links": links,
         "corners": found.points.len(),
         "from": anchored(&found.from),
         "to": anchored(&found.to),
@@ -862,7 +1134,12 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let mut cells = 0u32;
         let mut micros = 0u64;
         let mut dirty = 0usize;
+        let mut links = [0usize; 3];
+        let mut rejected = 0usize;
         let mut list = Vec::new();
+        let kinds = |counts: [usize; 3]| {
+            json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2]})
+        };
         for (tile, meshes) in cache.tiles().take(MAX_LISTED_TILES) {
             let Some(mesh) = meshes.get(&key) else {
                 continue;
@@ -874,12 +1151,18 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             polygons += mesh.counts().0;
             cells = cells.saturating_add(mesh.cells);
             micros = micros.saturating_add(mesh.micros);
+            let counts = mesh.link_counts();
+            for (sum, count) in links.iter_mut().zip(counts) {
+                *sum = sum.saturating_add(count);
+            }
+            rejected = rejected.saturating_add(mesh.rejected.len());
             list.push(json!({
                 "tile": tile,
                 "dirty": !current,
                 "polygons": mesh.counts().0,
                 "cells": mesh.cells,
                 "regions": mesh.regions,
+                "links": kinds(counts),
                 "ms": (mesh.micros > 0).then(|| (mesh.micros as f64 / 10.0).round() / 100.0),
                 "hash": hash_text(mesh.hash()),
             }));
@@ -892,8 +1175,104 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "polygons": polygons,
             "vertices": polygons * 4,
             "cells": cells,
+            "links": kinds(links),
+            "rejected": rejected,
             "built_ms": (micros > 0).then(|| (micros as f64 / 10.0).round() / 100.0),
             "list": list,
+        }))
+    })
+}
+
+fn links(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let world = s.current_world();
+    let agent = agent(p, world)?;
+    let key = agent.key().map_err(|e| bad(e.to_string()))?;
+    let near = p.point2("near")?.unwrap_or([0.0, 0.0]);
+    let radius = match p.f64("radius_m")? {
+        None => DEFAULT_RADIUS_M,
+        Some(v) if v.is_finite() && v > 0.0 && v <= MAX_LISTED_LINKS as f64 => v,
+        Some(v) => {
+            return Err(bad(format!(
+                "`radius_m` is {v}; it must be a number of metres above 0 and at most {}",
+                MAX_LISTED_LINKS
+            )));
+        }
+    };
+    s.with_nav(|src| {
+        src.key = Some(key);
+        let tile_m = src.slot.cache.tile_m();
+        let tile_of = |x: f64, z: f64| -> Option<[i64; 2]> {
+            let at = |v: f64| i64::try_from((v / tile_m).floor() as i128).ok();
+            if !x.is_finite() || !z.is_finite() {
+                return None;
+            }
+            Some([at(x)?, at(z)?])
+        };
+        let (Some(first), Some(last)) = (
+            tile_of(near[0] - radius, near[1] - radius),
+            tile_of(near[0] + radius, near[1] + radius),
+        ) else {
+            return Err(bad(format!(
+                "`near` is [{}, {}] and `radius_m` {radius}: a place is within ±1000000 m of \
+                 the origin",
+                near[0], near[1]
+            )));
+        };
+        let count = (last[0] as i128 - first[0] as i128 + 1) * (last[1] as i128 - first[1] as i128 + 1);
+        if count > MAX_BUILD_TILES as i128 {
+            return Err(bad(format!(
+                "`radius_m` is {radius}: that is {count} tiles, more than the {MAX_BUILD_TILES} one \
+                 command builds; give a smaller radius_m"
+            )));
+        }
+        // The tiles of the square around `near`, built as needed.
+        let mut kept: Vec<TileMesh> = Vec::new();
+        for tx in first[0]..=last[0] {
+            for tz in first[1]..=last[1] {
+                if let Some(mesh) = src.tile([tx, tz]) {
+                    kept.push(mesh.clone());
+                }
+            }
+        }
+        let snap = (gamecraft_nav::tile::LINK_SNAP_M / VOXEL_M * gamecraft_nav::FIXED as f64).round() as i64;
+        let landing_mm = (gamecraft_nav::tile::LINK_LANDING_M * 1000.0).round() as i64;
+        let mut out: Vec<Value> = Vec::new();
+        let mut rejected: Vec<Value> = Vec::new();
+        for mesh in &kept {
+            for link in &mesh.offmesh {
+                if out.len() >= MAX_LISTED_LINKS {
+                    break;
+                }
+                // A link is listed once: by the tile of its start, which is this one. Whether
+                // the agent can take it is said with it.
+                let landing = match link.to {
+                    Some(rect) => Some((mesh.tile, rect)),
+                    None => path::tile_of_fixed(tile_m, link.q.x, link.q.z).and_then(|tile| {
+                        let there = src.tile(tile)?;
+                        let (rect, point) = there.snap_point(link.q.x, link.q.z, link.q.h, snap)?;
+                        ((i64::from(point.h) - i64::from(link.q.h)).abs() <= landing_mm)
+                            .then_some((tile, rect))
+                    }),
+                };
+                out.push(link_json(link, mesh, landing, key.can().has(link.kind)));
+            }
+            for rejected_link in &mesh.rejected {
+                rejected.push(json!({
+                    "entity": rejected_link.entity.0,
+                    "name": src.world.entity(rejected_link.entity).map_or(String::new(), |e| e.name.clone()),
+                    "tile": mesh.tile,
+                    "reason": rejected_link.reason,
+                }));
+            }
+        }
+        let built = src.built;
+        Ok(json!({
+            "agent": agent_json(agent),
+            "links": out,
+            "rejected": rejected,
+            "tiles": kept.len(),
+            "built": built,
+            "ms": Session::elapsed_ms(src.clock, src.started),
         }))
     })
 }
