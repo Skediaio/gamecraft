@@ -1279,7 +1279,11 @@ client, joining from a browser; several game masters and many players in one wor
 **Done when:** a headless server runs a world for two players in browsers and a game master;
 entities and components replicate, each client predicts its own character and agrees with the
 server's state hash, a player joins late and one who dropped comes back; the networked example
-plays to the end. Nothing of it is built yet: a design (`design/networking.md`) comes first.
+plays to the end. Nothing of it is built yet. The design is written (2026-12-05,
+`design/networking.md`, a proposal): an input-authoritative server whose journal every client
+simulates, prediction with rollback, a hash check every 60 ticks and a snapshot at join, on
+WebSocket; six steps from an oracle without a socket to the networked example. Its forks are
+the developer's (`decisions.md`, *Open*).
 
 ## M10: Interface
 
