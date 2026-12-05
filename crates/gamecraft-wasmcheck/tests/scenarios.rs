@@ -63,6 +63,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "skirmish-playthrough",
             "hollow-bell-playthrough",
             "tumble-playthrough",
+            "stackfall-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
