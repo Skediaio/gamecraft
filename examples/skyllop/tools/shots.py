@@ -3,10 +3,12 @@
 are used): the start screen in English and in Flemish Dutch, games in play with the HUD, the
 won screen and the game-over screen. Needs a built CLI and a GPU.
 
-    python3 examples/skyllop/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI]   (default: examples/skyllop/shots)
+    python3 examples/skyllop/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI] [--file PROJECT]
 
-`tools/shots.sh` is the same for an exported bundle's `AppRun`. The pictures land in OUT_DIR as
-start.png, start-nl-BE.png, mid-game-<tick>.png, won.png and gameover.png.
+(default: examples/skyllop/shots, the checkout's CLI, the checkout's project). With
+`GAMECRAFT_CLI` the `AppRun` of an exported bundle and `--file` the game's folder in that
+bundle, the pictures prove the exported game. The pictures land in OUT_DIR as start.png,
+start-nl-BE.png, mid-game-<tick>.png, won.png and gameover.png.
 """
 
 import json
@@ -52,13 +54,21 @@ class Script:
 
 
 def main():
-    out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "shots"))
-    cli_path = sys.argv[2] if len(sys.argv) > 2 else "target/debug/gamecraft-cli"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    project = "examples/skyllop/project"
+    for i, a in enumerate(sys.argv):
+        if a == "--file":
+            project = sys.argv[i + 1]
+            args.remove(sys.argv[i + 1])
+    out = os.path.abspath(args[0] if args else os.path.join(HERE, "..", "shots"))
+    cli_path = args[1] if len(args) > 1 else "target/debug/gamecraft-cli"
     os.makedirs(out, exist_ok=True)
     if cli_path == "target/debug/gamecraft-cli":
         build(ROOT)
-    cli = Cli(ROOT, cli=cli_path, file_="examples/skyllop/project",
-              extra=["--automation-write-root", ROOT])
+    # A bundle's `AppRun` runs the command line after a first argument `cli`.
+    pre = ["cli"] if os.path.basename(cli_path) == "AppRun" else []
+    cli = Cli(ROOT, cli=cli_path, file_=project, extra=["--automation-write-root", ROOT],
+              pre=pre)
     rel = os.path.relpath(out, ROOT)
 
     def picture(name, ui=None):

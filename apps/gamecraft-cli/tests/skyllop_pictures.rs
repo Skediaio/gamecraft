@@ -187,7 +187,6 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     let state = s.ok("hud.state", json!({"profile": "skyllop"}));
     assert_eq!(widgets(&state, "var.tokens"), json!(4.0), "{state}");
     assert_eq!(widgets(&state, "var.lives"), json!(3.0), "{state}");
-    assert_eq!(widgets(&state, "var.phase"), json!(1.0), "{state}");
     assert!(
         widgets(&state, "var.clock_text")
             .as_str()

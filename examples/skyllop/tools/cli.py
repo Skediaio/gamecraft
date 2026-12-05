@@ -19,8 +19,9 @@ class Cli:
     """A `serve` process. `ask(command, **params)` sends one line and returns the reply;
     a reply that is not `ok` raises with its error."""
 
-    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=()):
-        cmd = [os.path.join(root, cli), "serve"]
+    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=(), pre=()):
+        # `pre` are the words before `serve`: `cli` for the `AppRun` of an exported bundle.
+        cmd = [os.path.join(root, cli), *pre, "serve"]
         if file_:
             cmd += ["--file", os.path.join(root, file_) if not os.path.isabs(file_) else file_]
         cmd += list(extra)

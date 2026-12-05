@@ -4,6 +4,7 @@ use crate::combat_cmds::{BEHAVIOUR_DOC, behaviour_json, health_json, magazine_js
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::parts_cmds::{LOOSE_DOC, PARTS_DOC};
+use crate::play_cmds::grace_ticks;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_world::{Component, Entity};
@@ -76,12 +77,17 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         .ok_or_else(|| failed(format!("no entity has the id {id}")))?;
     let [x, y, z] = entity.position;
     let ground = session.current_heights().and_then(|f| f.height_at(x, z));
-    let body = session
-        .live()
-        .and_then(|sim| sim.body(id))
-        .map(|b| {
-            json!({"velocity": b.velocity, "grounded": b.grounded, "off_ground_ticks": b.off_ground_ticks})
-        });
+    let body = session.live().and_then(|sim| sim.body(id)).map(|b| {
+        let mut body = json!({"velocity": b.velocity, "grounded": b.grounded});
+        // Only a character whose jump has a grace after an edge lists how long its feet
+        // have been off it: every other report reads as it did before the grace existed.
+        if let (Some(ticks), Value::Object(fields)) =
+            (grace_ticks(entity, b.off_ground_ticks), &mut body)
+        {
+            fields.insert("off_ground_ticks".to_owned(), json!(ticks));
+        }
+        body
+    });
     let input = match session.live().and_then(|sim| sim.input(id)) {
         Some(i) => serde_json::to_value(i).map_err(failed)?,
         None => Value::Null,
