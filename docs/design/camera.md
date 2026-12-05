@@ -18,7 +18,7 @@ can clear it with `"camera": null`.
 | `position` | Fixed eye position in world metres, default `[0, 5, 10]`. |
 | `look_at` | Fixed point of interest in world metres, at least 0.001 m from `position`. Omit it to use the angle fields. |
 | `yaw_deg`, `pitch_deg`, `roll_deg` | Fixed orientation in degrees, default 0 for each. Yaw and roll range from −180 to 180, pitch from −90 to 90. Yaw zero looks along −Z, positive pitch looks up and roll rotates the screen axes around the view direction. |
-| `target` | An entity id or name, required for `follow` and `top_down`. The command resolves it to a numeric id. In files, a name is resolved when the camera is used. |
+| `target` | An entity id or name, required for `follow` and `top_down`. The command resolves it to a numeric id. In files, a name is resolved when the camera is used. A project's `world.json` writes the target by name when the entity has one: a project numbers its entities by layer, so an id would point at another entity after the next open (until 2026-12-05 it wrote the id, and a world made a project lost its camera's target). |
 | `offset` | Target-relative displacement in metres for `follow` and `top_down`. Defaults to `[0, 0, 6]` and `[0, 0, 0]` respectively. |
 | `follow_height_m` | Height added to the follow offset, 0.001–1,000,000 m. Defaults to 4 m for `follow` and 20 m for `top_down`. |
 | `turn_with_entity` | Boolean, default false. Rotates the offset and top-down screen heading with the entity's yaw. |
