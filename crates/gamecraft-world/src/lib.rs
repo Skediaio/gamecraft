@@ -209,7 +209,7 @@ pub use scenario::{
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;
 pub use sound::{Footsteps, Sound};
-pub use statemachine::{GRAPH_FORMAT, MAX_LAYERS, Machine};
+pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
