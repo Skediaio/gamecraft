@@ -108,26 +108,6 @@ fn words(view: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Sends the lines of a `[command, params]` script up to `up_to` ticks in all.
-fn play_up_to(s: &mut Server, script: &Value, up_to: u64) {
-    let mut ticks = 0_u64;
-    for step in script.as_array().unwrap() {
-        let (command, params) = (step[0].as_str().unwrap(), step[1].clone());
-        if ticks >= up_to {
-            return;
-        }
-        if command == "sim.step" {
-            let n = params["ticks"].as_u64().unwrap();
-            if ticks + n > up_to {
-                s.ok(command, json!({"ticks": up_to - ticks}));
-                return;
-            }
-            ticks += n;
-        }
-        s.ok(command, params);
-    }
-}
-
 #[test]
 fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     let dir = Temp::new("skyllop-stills");
@@ -169,14 +149,42 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
     );
 
     // Play: the playthrough up to three points, with the HUD's numbers read as the rules
-    // count them.
+    // count them. `play_to` sends the script's lines in order and stops at a number of ticks,
+    // halfway through a step if need be, and goes on from there when called again.
     s.ok("sim.start", json!({}));
     let script: Value = serde_json::from_str(
         &std::fs::read_to_string(example("skyllop").join("playthrough.json")).unwrap(),
     )
     .unwrap();
+    let steps = script.as_array().unwrap();
+    let (mut at, mut ticks, mut pending) = (0_usize, 0_u64, 0_u64);
+    let mut play_to = |s: &mut Server, up_to: u64| {
+        while ticks < up_to {
+            let step = &steps[at];
+            let (command, params) = (step[0].as_str().unwrap(), step[1].clone());
+            if command != "sim.step" {
+                s.ok(command, params);
+                at += 1;
+                continue;
+            }
+            let n = if pending > 0 {
+                pending
+            } else {
+                params["ticks"].as_u64().unwrap()
+            };
+            let now = n.min(up_to - ticks);
+            s.ok(command, json!({"ticks": now}));
+            ticks += now;
+            if now < n {
+                pending = n - now;
+            } else {
+                pending = 0;
+                at += 1;
+            }
+        }
+    };
     // 560 ticks: waiting for the first bar, four tokens in hand.
-    play_up_to(&mut s, &script, 560);
+    play_to(&mut s, 560);
     let play = s.ok("view.render", still("play.png", None));
     assert_eq!(play["hud"]["profile"], json!("skyllop"), "{play}");
     assert!(
@@ -199,19 +207,19 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
         "no screen"
     );
     // 1380 ticks: on the ferry over the long gap, the beacon lit.
-    play_up_to(&mut s, &script, 1380);
+    play_to(&mut s, 1380);
     let ferry = s.ok("view.render", still("ferry.png", None));
     assert_eq!(ferry["problems"], json!([]), "{ferry}");
     let state = s.ok("hud.state", json!({"profile": "skyllop"}));
     assert_eq!(widgets(&state, "var.tokens"), json!(8.0), "{state}");
     assert_eq!(widgets(&state, "var.lives"), json!(3.0), "{state}");
     // 1650 ticks: at the west end of the second bar's slab, waiting for it.
-    play_up_to(&mut s, &script, 1650);
+    play_to(&mut s, 1650);
     let late = s.ok("view.render", still("late.png", None));
     assert_eq!(late["problems"], json!([]), "{late}");
 
     // The rest of the playthrough wins: the won screen shows itself, with the score.
-    play_up_to(&mut s, &script, u64::MAX);
+    play_to(&mut s, u64::MAX);
     s.ok("sim.step", json!({"ticks": 120}));
     let state = s.ok("ui.state", json!({}));
     assert_eq!(state["menu"], json!("won"), "{state}");
