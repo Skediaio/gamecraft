@@ -1174,11 +1174,10 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     }
     // What is refused comes before anything changes: the input and the treatment of one
-    // command are applied together or not at all.
+    // command are applied together or not at all. The treatment is checked against the
+    // input this command is about to store (a character asked to walk here treats nobody),
+    // once that input is built.
     let treat = treat_param(&p, sim)?;
-    if let Some(treat) = &treat {
-        sim.check_treat(id, treat).map_err(failed)?;
-    }
     let [ex, _, ez] = entity.position;
     let mut record = sim.input(id).cloned().unwrap_or(Input {
         yaw_deg: entity.rotation_y_deg,
@@ -1365,6 +1364,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(given) = p.value("actions") {
         record.actions = actions_on(given, "actions")?;
+    }
+    if let Some(treat) = &treat {
+        sim.check_treat_with(id, treat, &record).map_err(failed)?;
     }
     sim.set_input(id, record.clone()).map_err(failed)?;
     if let Some(treat) = treat {

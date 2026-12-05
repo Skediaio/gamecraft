@@ -212,10 +212,20 @@ impl Bleeding {
         self.credit
     }
 
-    /// A tick of a heal: the loss goes down by `credit` (the unit of the credit), to 0 at
-    /// most: blood is never had beyond the character's own volume.
-    pub(crate) fn restore(&mut self, credit: u64) {
+    /// A tick of a heal that gives back `credit` (in the unit of the credit), at the start of
+    /// tick `tick`: the loss goes down by it, to 0 at most (blood is never had beyond what
+    /// the character lost), taken from the zones in the order they were opened so none keeps
+    /// more than the whole; the down tick is computed again at the rate the loss grows at
+    /// from that tick ([`Self::net_ul_per_min`]).
+    pub(crate) fn restore(&mut self, credit: u64, tick: u64) {
+        let mut left = credit;
+        for zone in &mut self.zones {
+            let take = left.min(zone.credit);
+            zone.credit -= take;
+            left -= take;
+        }
         self.credit = self.credit.saturating_sub(credit);
+        self.recompute(tick);
     }
 
     /// How many ticks after a hit in the tick `tick` the loss, `credit` by the tick before
@@ -427,6 +437,101 @@ impl Bleeding {
 mod tests {
     use super::*;
     use crate::DT;
+
+    /// The default body (5000 mL, down at 35 %) with a thigh wound at 200 mL/min opened in
+    /// tick 1, bled for 600 ticks: 120,000,000 of the credit (33.333 mL).
+    fn thigh_bled_600() -> Bleeding {
+        let mut b = Bleeding::of(&Health::default());
+        assert!(b.wound("leg_right", 200_000, EntityId(3), 1));
+        for _ in 0..600 {
+            b.tick();
+        }
+        assert_eq!(b.credit, 120_000_000);
+        b
+    }
+
+    #[test]
+    fn a_dressing_stops_a_share_of_what_is_open_and_a_later_wound_bleeds_in_full() {
+        let mut b = thigh_bled_600();
+        // Nine tenths of 200 mL/min, in whole microlitres; the down tick is a line from
+        // the tick of the dressing: (6,300,000,000 - 120,000,000) / 20,000 = 309,000.
+        assert_eq!(b.dress("leg_right", 0.9, 601), 180_000);
+        assert_eq!(b.net_ul_per_min(), 20_000);
+        assert_eq!(b.down_tick(), 309_601);
+        assert_eq!(
+            b.zone("leg_right").map(|z| z.open_ul_per_min()),
+            Some(20_000)
+        );
+        assert_eq!(b.wounds().next().map(|w| w.dressed), Some(true));
+        // A second dressing takes its share of what is left open.
+        assert_eq!(b.dress("leg_right", 0.5, 901), 10_000);
+        assert_eq!(b.net_ul_per_min(), 10_000);
+        // A new wound there adds to the wounds and not to what the dressings stop.
+        assert!(b.wound("leg_right", 100_000, EntityId(4), 1000));
+        assert_eq!(b.net_ul_per_min(), 110_000);
+        assert_eq!(
+            b.zone("leg_right").map(|z| z.open_ul_per_min()),
+            Some(110_000)
+        );
+        // A share that is nothing stops nothing and marks nothing; nor does a zone there
+        // is not.
+        assert_eq!(b.dress("thorax", 0.9, 1001), 0);
+        assert_eq!(b.dress("leg_right", 0.0, 1001), 0);
+        assert_eq!(b.dressed_zones().collect::<Vec<_>>(), ["leg_right"]);
+        // What each tick costs now, and what is lost, as `sim.state` shows them.
+        b.tick();
+        assert_eq!(b.blood().ml_per_min, 110.0);
+        assert_eq!(b.wounds().next().map(|w| w.ml_per_min), Some(110.0));
+    }
+
+    #[test]
+    fn a_dressing_under_a_tourniquet_waits_and_the_tourniquet_off_gives_the_rest_back() {
+        let mut b = thigh_bled_600();
+        assert!(b.tourniquet("leg_right", 601));
+        assert_eq!(b.net_ul_per_min(), 0);
+        assert_eq!(b.down_tick(), u64::MAX);
+        // Under the tourniquet a dressing changes nothing for now.
+        assert_eq!(b.dress("leg_right", 0.9, 901), 180_000);
+        assert_eq!(b.net_ul_per_min(), 0);
+        assert_eq!(b.wounds().next().map(|w| w.ml_per_min), Some(0.0));
+        // Off: a tenth of the wound bleeds again; the line runs from the tick it came off.
+        assert!(b.untourniquet("leg_right", 1801));
+        assert_eq!(b.net_ul_per_min(), 20_000);
+        assert_eq!(b.rate_ul_per_min, 200_000);
+        assert_eq!(b.wounds().next().map(|w| w.ml_per_min), Some(20.0));
+        assert_eq!(b.credit, 120_000_000);
+        assert_eq!(b.down_tick(), 1801 + 309_000);
+        assert!(!b.untourniquet("leg_right", 1802));
+        // A wound opened under the tourniquet opened nothing; the one there is the first.
+        assert_eq!(
+            b.zone("leg_right").map(|z| z.wound_ul_per_min),
+            Some(200_000)
+        );
+    }
+
+    #[test]
+    fn a_heal_gives_back_a_tick_at_a_time_and_never_beyond_what_was_lost() {
+        let mut b = thigh_bled_600();
+        b.set_heal(60_000, 601);
+        assert_eq!(b.net_ul_per_min(), 140_000);
+        // A tick: the wound takes its rate, the heal gives a tick of its own back.
+        b.tick();
+        b.restore(60_000, 602);
+        assert_eq!(b.credit, 120_140_000);
+        assert_eq!(b.zone("leg_right").map(|z| z.credit), Some(120_140_000));
+        // (6,300,000,000 - 120,140,000) / 140,000 = 44,141.86: 44,142 ticks after 602.
+        assert_eq!(b.down_tick(), 602 + 44_142);
+        // The heal ends: the line runs at the full rate again.
+        b.set_heal(0, 602);
+        assert_eq!(b.net_ul_per_min(), 200_000);
+        assert_eq!(b.down_tick(), 602 + 30_900);
+        // Never beyond what was lost, and the zone keeps no more than the whole.
+        b.restore(u64::MAX, 603);
+        assert_eq!(b.credit, 0);
+        assert_eq!(b.zone("leg_right").map(|z| z.credit), Some(0));
+        assert_eq!(b.down_tick(), 603 + 31_500);
+        assert_eq!(b.blood().lost_ml, 0.0);
+    }
 
     #[test]
     fn the_arithmetic_of_a_bleed_is_whole_numbers() {

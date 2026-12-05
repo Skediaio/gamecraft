@@ -245,6 +245,12 @@ pub(crate) struct Treatment {
     pub(crate) item: Option<EntityId>,
     /// A tourniquet is being taken off.
     pub(crate) remove: bool,
+    /// A heal's point of departure: the health it restores from, and the last tick before the
+    /// first it restored (the tick it was asked in, or the tick before one where anything else
+    /// had moved the health meanwhile). `None` for any other kind.
+    pub(crate) heal_base: Option<(f64, u64)>,
+    /// What the heal last left the health at: anything else moving it is seen by it.
+    pub(crate) heal_written: Option<f64>,
 }
 
 impl Treatment {
@@ -313,7 +319,20 @@ impl Sim {
     /// [`Sim::treat`] gives, for a host that applies other changes of the same command only
     /// when the whole of it will run.
     pub fn check_treat(&self, treater: EntityId, treat: &Treat) -> Result<(), SimError> {
-        self.resolve_treat(treater, treat).map(|_| ())
+        let stored = self.inputs.get(&treater);
+        self.resolve_treat(treater, treat, stored).map(|_| ())
+    }
+
+    /// Why `treater` cannot start `treat` with the input `input` about to be stored for it,
+    /// if it cannot, changing nothing: as [`Sim::check_treat`], but the stillness is judged
+    /// on that input, for a host that sets an input and a treatment in one command.
+    pub fn check_treat_with(
+        &self,
+        treater: EntityId,
+        treat: &Treat,
+        input: &Input,
+    ) -> Result<(), SimError> {
+        self.resolve_treat(treater, treat, Some(input)).map(|_| ())
     }
 
     /// Makes the character `treater` start applying `treat` to `treat.target`: a `treating`
@@ -330,7 +349,8 @@ impl Sim {
     /// being treated by another character, a target out of the treater's reach, and a treater
     /// whose input asks it to move, jump, vault or fire, or that is in the air.
     pub fn treat(&mut self, treater: EntityId, treat: Treat) -> Result<(), SimError> {
-        let treatment = self.resolve_treat(treater, &treat)?;
+        let stored = self.inputs.get(&treater);
+        let treatment = self.resolve_treat(treater, &treat, stored)?;
         let tick = self.tick;
         let event = EventKind::Treating {
             who: treater,
@@ -411,7 +431,12 @@ impl Sim {
     /// Everything `treat` needs to be, checked against the running world: the application
     /// as it will be kept, done at the start of its tick. Every refusal names the field, the
     /// character or the zone.
-    fn resolve_treat(&self, treater: EntityId, treat: &Treat) -> Result<Treatment, SimError> {
+    fn resolve_treat(
+        &self,
+        treater: EntityId,
+        treat: &Treat,
+        input: Option<&Input>,
+    ) -> Result<Treatment, SimError> {
         let bad = |why: String| SimError::BadInput(why);
         match self.world.entity(treater) {
             None => return Err(SimError::NoEntity(treater)),
@@ -440,11 +465,7 @@ impl Sim {
                 ));
             }
             (Some(item), None, None, _) => self.carried_treatment(treater, item)?,
-            (None, Some(kind), Some(seconds), remove) => {
-                let data = self.by_kind(*kind, *seconds)?;
-                let _ = remove;
-                (data, None)
-            }
+            (None, Some(kind), Some(seconds), _remove) => (self.by_kind(*kind, *seconds)?, None),
             (None, Some(_), None, _) => {
                 return Err(bad(
                     "`treat.kind` is given without `treat.duration_s`, how long the \
@@ -473,7 +494,7 @@ impl Sim {
                 ));
             }
         };
-        self.check_treatment(treater, treat, data, item)
+        self.check_treatment(treater, treat, data, item, input)
     }
 
     /// The data of a tourniquet by its kind in the game's `seconds`: the only kind without
@@ -555,8 +576,8 @@ impl Sim {
             Some((id, data)) => Ok((data.clone(), Some(id))),
             None => match same_name.and_then(|id| self.world.entity(id)) {
                 Some(entity) => Err(bad(format!(
-                    "`treat.item` is {name:?}: entity {} ({}) that entity {treater} carries is \
-                     no treatment item: it has no `treatment` component",
+                    "`treat.item` is {name:?}: entity {} ({}), which entity {treater} carries, \
+                     is no treatment item: it has no `treatment` component",
                     entity.id,
                     label(entity)
                 ))),
@@ -583,6 +604,7 @@ impl Sim {
         treat: &Treat,
         data: TreatmentData,
         item: Option<EntityId>,
+        input: Option<&Input>,
     ) -> Result<Treatment, SimError> {
         let bad = |why: String| SimError::BadInput(why);
         let kind = data.kind;
@@ -670,8 +692,8 @@ impl Sim {
                 treat.target
             )));
         }
-        // Standing still, hands free.
-        if let Some(busy) = self.busy_with(treater) {
+        // Standing still, hands free: on the input it has, or the one about to be stored.
+        if let Some(busy) = self.busy(treater, input) {
             return Err(bad(format!(
                 "`entity` names {treater}, whose input asks it to {}: a character stands \
                  still, with its hands free, to treat; stop that first",
@@ -679,6 +701,11 @@ impl Sim {
             )));
         }
         let ticks = Treat::ticks_of(data.duration_s);
+        let health_now = self
+            .world
+            .entity(treat.target)
+            .and_then(Entity::health)
+            .map(|h| h.current);
         Ok(Treatment {
             target: treat.target,
             zone: treat.zone.clone().unwrap_or_default(),
@@ -687,6 +714,8 @@ impl Sim {
             done_at_tick: self.tick.saturating_add(ticks),
             item,
             remove,
+            heal_base: health_now.map(|current| (current, self.tick)),
+            heal_written: health_now,
         })
     }
 
@@ -836,7 +865,13 @@ impl Sim {
     /// What the character `id`'s stored input asks that keeps it from treating, if it does:
     /// it moves, jumps or vaults, is in the air, or fires.
     fn busy_with(&self, id: EntityId) -> Option<Busy> {
-        let input: &Input = self.inputs.get(&id)?;
+        self.busy(id, self.inputs.get(&id))
+    }
+
+    /// As [`Sim::busy_with`], for the input `input` given (`None`: it has none, and stands
+    /// still).
+    fn busy(&self, id: EntityId, input: Option<&Input>) -> Option<Busy> {
+        let input: &Input = input?;
         if input.forward != 0.0 || input.right != 0.0 {
             Some(Busy::Move)
         } else if input.jump {
@@ -944,14 +979,14 @@ impl Sim {
         if self.treatments.is_empty() {
             return events;
         }
-        let acting: Vec<(EntityId, Treatment)> = self
+        let acting: Vec<EntityId> = self
             .treatments
             .iter()
             .filter(|(_, t)| t.data.kind == TreatKind::Heal && t.started_tick < tick)
-            .map(|(treater, t)| (*treater, t.clone()))
+            .map(|(treater, _)| *treater)
             .collect();
-        for (_, treatment) in acting {
-            self.heal_a_tick(&treatment);
+        for treater in acting {
+            self.heal_a_tick(treater, tick);
         }
         let due: Vec<EntityId> = self
             .treatments
@@ -993,30 +1028,59 @@ impl Sim {
         events
     }
 
-    /// One tick of a heal at the start of tick `tick`: a tick's worth of health, up to the
-    /// share of its `max` the heal names and never beyond it, and a tick's worth of the
-    /// blood it bled, never beyond what it lost.
-    fn heal_a_tick(&mut self, treatment: &Treatment) {
-        let Some(target) = self.world.entity_mut(treatment.target) else {
+    /// One tick of the heal `treater` applies, at the start of tick `tick`: a tick's worth of
+    /// health by a closed form from where the heal started (so the cap is reached on the tick
+    /// the numbers say, whatever they are), up to the share of its `max` the heal names and
+    /// never beyond it, and never lowering what another change left; and a tick's worth of
+    /// the blood it bled, never beyond what it lost. When anything else moved the health since
+    /// the tick before (a round, a command), the heal restores from what there is now.
+    fn heal_a_tick(&mut self, treater: EntityId, tick: u64) {
+        let Some(treatment) = self.treatments.get(&treater) else {
             return;
         };
-        let Some(health) = target.health_mut() else {
+        if treatment.data.kind != TreatKind::Heal {
             return;
-        };
+        }
+        let target = treatment.target;
+        let up_to = treatment.data.up_to();
         if let Some(per_s) = treatment.data.health_per_s
             && per_s > 0.0
+            && let Some(entity) = self.world.entity_mut(target)
+            && let Some(health) = entity.health_mut()
             && health.max.is_finite()
             && health.max > 0.0
         {
-            let cap = (treatment.data.up_to() * health.max).min(health.max);
-            if health.current < cap {
-                health.current = (health.current + per_s * crate::DT).min(cap);
-            }
+            let (base, base_tick) = treatment.heal_base.unwrap_or((health.current, tick));
+            let moved = treatment.heal_written.is_some_and(|w| w != health.current);
+            let (base, base_tick) = if moved {
+                (health.current, tick.saturating_sub(1))
+            } else {
+                (base, base_tick)
+            };
+            let cap = (up_to * health.max).min(health.max);
+            let gone = tick.saturating_sub(base_tick);
+            let value = (base + per_s * gone as f64 / f64::from(TICK_HZ)).min(cap);
+            let now = if value > health.current {
+                health.current = value;
+                value
+            } else {
+                health.current
+            };
+            let Some(treatment) = self.treatments.get_mut(&treater) else {
+                return;
+            };
+            treatment.heal_base = Some((base, base_tick));
+            treatment.heal_written = Some(now);
         }
-        let Some(record) = self.bleeds.get_mut(&treatment.target) else {
+        let Some(treatment) = self.treatments.get(&treater) else {
             return;
         };
-        record.restore(heal_ul_per_min(&treatment.data));
+        let restore = heal_ul_per_min(&treatment.data);
+        if restore > 0
+            && let Some(record) = self.bleeds.get_mut(&target)
+        {
+            record.restore(restore, tick);
+        }
     }
 
     /// Whether a heal in progress has nothing left to restore: the health is at its cap (or
