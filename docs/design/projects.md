@@ -722,9 +722,24 @@ the store in place*).
   same asset on the entity beside it stays dark. The entity has an item of its own for it (a
   variant of each of the asset's materials, made per build): a hundred entities that glow
   alike share one item, a hundred that glow each their way are a hundred. Its attachments keep
-  their own materials. It lights nothing around it: that is a `light` component. Where the
-  merged mesh of a cell takes over (the far levels, beyond the entity's own draw distances) the
-  glow is not drawn yet: the merged mesh has the asset's materials (*Open*).
+  their own materials. It lights nothing around it: that is a `light` component. The glow stays
+  where the model is small (2026-12-05): at every level of detail of its own item, and where
+  the merged mesh of its cell takes over (the far levels, beyond the entity's own draw
+  distances) the merged mesh has a part per glowing material beside the asset's own, drawn with
+  the same variant (a model that glows like another shares it; the merged mesh of a cell is
+  keyed by what it holds, override included). So a lit window is a point of light as far as it
+  is in view.
+- **A `glow` component** (2026-12-05). A quad that glows and is no model: `{size_m: [w, h],
+  color, strength, two_sided?}`, with the ranges and defaults of `gamecraft_world::limits`
+  (`GLOW_*`). It is drawn as an emissive quad centred on the entity's position, stretched by
+  the entity's scale along its own x and y, turned as the entity is, showing its front to the
+  entity's front (`-z`; `two_sided` from behind too): the same unit of `strength` as the
+  model's `emissive`. One draw item per colour, strength and sides with an instance per glow,
+  following its entity (a walking character's without a rebuild), drawn as far as the far
+  plane, casting no shadow (a lit pane is no wall) and lighting nothing around it. It takes no
+  room: no collider, no ray, line of sight or projectile meets it, nothing stands on it, and
+  the simulation never reads it. It is decoration like a `decal`, with the generic component
+  commands (`entity.add`, `entity.set_component`, `entity.get`): no `glow.*` commands.
 - **Weapons, their parts and their clips** (2026-12-02; `design/clips.md`). A detailed weapon
   comes from a modelling tool as one glTF file and is imported as any model; what the engine
   asks of it is a convention of names, checked by `asset.list` and never by a refusal: the

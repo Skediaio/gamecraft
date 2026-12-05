@@ -366,10 +366,14 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
-- **Emissive windows** and a cheap interior suggestion for dusk. Partly done 2026-11-27:
-  `emissive` on the `model` component makes one placed model glow with a colour and strength,
-  in place of its asset's (`docs/design/projects.md`, *Emissive*). Open: the glow in the far
-  levels, and a `glow` component (an emissive quad of its own).
+- ~~**Emissive windows**~~ done 2026-12-05, with a cheap interior suggestion for dusk still
+  open: `emissive` on the `model` component makes one placed model glow with a colour and
+  strength, in place of its asset's (2026-11-27), and since 2026-12-05 the glow stays at every
+  level of detail of the model's own item and in the merged mesh of its cell (a part per
+  glowing material); a `glow` component (`{size_m, color, strength, two_sided?}`) is an
+  emissive quad at the entity's pose, a lit window or a lamp that is no model, through the
+  generic component commands (`docs/design/projects.md`, *Emissive*). A cheap interior
+  suggestion for dusk (a texture behind the glass, a lit room box) is not begun.
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. 2026-11-27: `with_assets` copies the
