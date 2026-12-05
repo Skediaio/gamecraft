@@ -798,6 +798,11 @@ the store in place*).
   room: no collider, no ray, line of sight or projectile meets it, nothing stands on it, and
   the simulation never reads it. It is decoration like a `decal`, with the generic component
   commands (`entity.add`, `entity.set_component`, `entity.get`): no `glow.*` commands.
+  With `interior: {depth_m, seed}` (written only when set) the pane has a room behind it,
+  varied by its seed and lit by the glow's own colour and strength, so that a lit window
+  reads as a room behind glass (`decisions.md`, *A room behind a `glow`*). It is data only for
+  now: the renderer of this build draws no room behind a surface, so the pane is drawn as the
+  plain glow, at every distance, and every picture says so in a problem line naming the glows.
 - **Weapons, their parts and their clips** (2026-12-02; `design/clips.md`). A detailed weapon
   comes from a modelling tool as one glTF file and is imported as any model; what the engine
   asks of it is a convention of names, checked by `asset.list` and never by a refusal: the
@@ -819,9 +824,25 @@ the store in place*).
 
 ## Open
 
-- The glow of a `model`'s `emissive` in the far levels: a cell's merged mesh holds the asset's
-  materials, so a lit window goes dark where the merged mesh takes over. The merged meshes
-  would need a part per (material, override) with a variant material each.
+- A room behind a pane (2026-12-05): the `interior` of a `glow` is complete data (`depth_m`,
+  `seed`; `decisions.md`, *A room behind a `glow`*), but VisionCraft v0.2.6 offers nothing an
+  item can draw a room with: `Material` has no custom fragment path and no emissive map (an
+  emissive is one colour and one strength, so a textured pane cannot be lit), its parallax
+  occlusion runs on upward-facing triplanar surfaces only (a relief of the ground; `Mesh`
+  carries no tangents), and there is no projective texturing. What the renderer must offer is a
+  surface model in the spirit of `Glass` and `Water`, say `Surface::Interior { depth_m }`: per
+  fragment, in the frame of the mesh's texture coordinates, the eye's ray is cast from the
+  fragment into the box that spans the quad and `depth_m` behind it; the face met (a side wall,
+  the back wall, the floor, the ceiling) and the hit's place on it pick a texel of a room map
+  given as `base_color_map` (a 3 by 2 atlas would do), and the pixel's radiance is that texel,
+  linear, times `emissive` and `emissive_strength` (the room is lit by its own lamp, not by the
+  sun), plus the pane's reflection of the environment as `Glass` has it; drawn in the opaque
+  pass at the pane's depth, casting no shadow. Anything equivalent that takes a depth and a
+  room's colours and returns what the ray met would do as well. GameCraft's side is then data:
+  texture coordinates on the glow quad (`mesh::glow_quad` has none), an atlas made per seed (the
+  walls' tint, a lit or a dark room, a ceiling lamp), and the two numbers; the ignored test of
+  `gamecraft-render/tests/glow.rs` is the gate. Until then an interior glow is a plain glow and
+  a problem line.
 
 - An emissive texture and the file's tangents (2026-12-04): VisionCraft v0.2.6's `Material`
   has no emissive map slot and its `Mesh` takes no tangents, so both stay behind the adapter,
