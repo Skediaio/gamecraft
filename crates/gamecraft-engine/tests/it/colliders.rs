@@ -142,10 +142,13 @@ fn a_mesh_collider_walks_through_the_doorway_and_a_ray_passes_the_opening() {
     // The other walker walks through the doorway.
     let z = z_of(&mut s, "Through");
     assert!(z < -1.0, "through the doorway: z {z}");
-    // Rays: through the opening, and against the wall.
+    // Rays: through the opening (the wall does not stop it; the walker beyond the doorway
+    // is what it meets), and against the wall, beside the walker that stands at it.
     let hit = ray(&mut s, [0.0, 1.0, 6.0], [0.0, 0.0, -1.0]);
-    assert_eq!(hit["hit"], false, "{hit}");
-    let hit = ray(&mut s, [2.5, 1.0, 6.0], [0.0, 0.0, -1.0]);
+    assert_eq!(hit["solid"], false, "{hit}");
+    assert_eq!(hit["kind"], json!("character"), "{hit}");
+    assert_eq!(hit["name"], json!("Through"), "{hit}");
+    let hit = ray(&mut s, [2.0, 1.0, 6.0], [0.0, 0.0, -1.0]);
     assert_eq!(hit["hit"], true, "{hit}");
     assert!(
         (hit["distance_m"].as_f64().unwrap() - 5.85).abs() < 1e-9,

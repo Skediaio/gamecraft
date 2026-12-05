@@ -417,7 +417,11 @@ height.
 current posture. The walking controller blocks against bodies of any mass. The capsule only
 contacts bodies of up to 100 kg, so walking cannot impart a solver impulse to heavier bodies.
 A blocked step can also impart an explicit horizontal impulse to a body of up to 100 kg,
-applied at its centre of mass. It brings the body toward the requested movement speed with a
+applied at its centre of mass. **As built (2026-12-04, with the collision layers):** a body
+over `CHARACTER_PUSH_MASS_KG` (100 kg) is put on the upper copy of the layer bits and a
+capsule's filter names the lower half only, so the two never form a pair: nothing is pushed,
+nudged or woken. (Solver groups with a hook on pair creation were tried first and removed: the
+library adds and removes a pair when a filter changes, and that wakes bodies.) It brings the body toward the requested movement speed with a
 per-character limit of 250 N for that tick. Capsules are placed once per tick, with a separate
 budget of 65 536 capsules in entity id order. The walking controller still checks moving
 solids for characters beyond that budget.
@@ -480,12 +484,84 @@ example, a test of what it does, a test that bad parameters name the parameter a
   sleeping flag, and what touches it. **As built (2026-11-29):** `sim.start`, `sim.step` and
   `sim.state` list `bodies` (id, name, position, the three angles, `velocity_mps`,
   `angular_velocity_dps`, `sleeping`) and `problems` (what could not be done, each sentence
-  once, at most 100; `problems_omitted` counts the rest). What touches a body waits for
-  `query.contacts`.
+  once, at most 100; `problems_omitted` counts the rest). **Done 2026-12-04:** `query.raycast`
+  meets the rigid bodies and the characters while a simulation runs (`layers`, *Queries*
+  below), `query.shape_cast {from, to, shape, rotation?, layers?}`, `query.overlap {at, shape,
+  rotation?, layers?}` and `query.contacts {entity}` exist, and a body with `events: true`
+  raises `hit` events (*Queries*).
 
 During play they act on the running world between two ticks (rule 6): the adapter inserts and
 removes at tick boundaries, in journal order. A body's contacts raise `hit` events as projectiles
 do, for a pack that wants a sound or damage.
+
+### Collision layers (2026-12-04)
+
+The table is document data, like the sound settings: `physics.set {layers?, enabled?}` writes
+`physics: {layers: [names]}` and the running world takes it over at once. `default` is always
+the first layer and bit 0; up to 15 names follow in their order, each the next bit. A
+`collision` component, `{layer?, collides_with?}`, puts an entity's colliders on one layer and
+names those they collide with; without one an entity is on `default` and collides with every
+layer. **Two colliders meet only when each lets the other through:** the library's rule,
+`(A.memberships & B.filter) != 0 && (B.memberships & A.filter) != 0`. It holds for bodies
+against bodies, solids and the terrain, for a character's capsule against a body, and for the
+walking controller: a body the layers keep from a character is no obstacle for its circle, so
+the character neither stops at it nor pushes it (`Sim::walked_through`, which leaves those
+bodies out of the solids for that character's step only). Queries are not bodies: `layers`
+asks what a collider is on, never what it lets through.
+
+- **Sixteen layers, not thirty-two.** The library's groups are 32 bits. The lower 16 are the
+  layers; the upper 16 carry a heavy body's copy (above). `MAX_LAYERS` is 16, and
+  `physics.set` says so.
+- **The hash.** The table and the `collision` components are text of the document, so they are
+  in the running world's text (and the state hash) while they are there, like the triggers.
+  A world that names no layer anywhere hashes as it did before this step: every pinned hash
+  stayed.
+- **Validation.** A layer is 1 to 64 ASCII letters, digits, `-` and `_`. A component may name
+  layers of the table only (an unknown one is refused naming the ones there are);
+  `collides_with: []` collides with nothing (a ghost). A layer an entity still names cannot
+  go: the error names the entity and the field.
+
+### Queries (2026-12-04)
+
+`query.raycast`, `query.shape_cast` and `query.overlap` answer while a simulation runs from
+the physics' own colliders, `query.contacts` from the solver's manifolds after a step:
+
+- **Candidates.** The spatial index gives what is around the query (a box for a sweep or an
+  overlap, the ground projection for a ray); every rigid body and every character is added
+  (the index does not hold a character, and a body teleported between two steps is where it
+  stands now, not where the index last put it). They are visited in id order and the first
+  hit wins a tie, so the lowest id does, and an entity wins one with the terrain: the same
+  world and the same question give the same answer everywhere.
+- **Poses.** A body is asked at the pose it has at this moment (`Physics::standing`), a
+  character as the capsule of its stance where it stands, a solid as the collider the physics
+  holds for it.
+- **A world nothing moves in.** The physics holds no collider while a world has no dynamic
+  body (*When the fixed colliders exist*), and the queries still answer: solids from the
+  shapes the document gives them (`Physics::sweep_standing`, `overlaps_standing`: what
+  `add_fixed` would have inserted, to the bit) and the terrain from a copy kept apart from
+  the physics world (`Sim::keep_spare_terrain`), never inserted in it. Inserting there on a
+  query would give the colliders another order than the replay of the same history without
+  the query, and the solver's order is the bits.
+- **A sweep that starts inside.** The library's cast is not to be relied on for shapes that
+  overlap at the start (it answers one way and not the other), so the probe is tested against
+  the collider first (`contact`, prediction 0): overlapping is a hit at once, the point where
+  the probe stands and the normal the way back out. Otherwise the cast stops when they touch,
+  and the point and the normal come from the collider's own frame (its surface, the normal out
+  of it). The same `contact` test is the overlap: the plain intersection test has no pair for
+  a height field.
+- **Contacts.** `Physics::touching` walks the contact pairs after the step. A contact point
+  counts when the solver gave it an impulse or the two overlap; one at a distance without an
+  impulse is only predicted. Per pair: how far they overlap, the whole normal impulse summed
+  over the points (a body at rest on the ground: its weight over a tick, `m x g / 60`), and
+  the point and the push of the deepest. The library's manifold normal points from the first
+  collider towards the second, the way the second is pushed. Bodies and solids only: the
+  capsules of characters are left out, since they are not bodies.
+- **Events.** `body.add {events: true, events_above_impulse_ns?}`: on the tick a contact of
+  the body begins (it did not touch after the tick before), one `hit` event per body of the
+  pair that asks, when the impulse is at least the bar (50 N.s by default), with `who` the
+  body, `target` the other entity or null for the terrain, the point, the normal, the depth
+  and the impulse. What touched after the tick before is remembered; a resting contact is
+  not a new one. The event is a `hit` as a projectile's is, told apart by its `impulse_ns`.
 
 ### Never crash
 
