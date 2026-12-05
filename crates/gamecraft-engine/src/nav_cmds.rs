@@ -264,6 +264,11 @@ pub(crate) struct NavSlot {
     /// Whether `link_ids` must be read again (a change that could not be followed entity by
     /// entity). Read when the next tile is built, not before.
     pub links_stale: bool,
+    /// The entities of the base world with a `door` component, in id order: the way through
+    /// each is placed on the tile of its panel.
+    pub door_ids: Vec<EntityId>,
+    /// Whether `door_ids` must be read again. Read when the next tile is built, not before.
+    pub doors_stale: bool,
     /// How many changes of the world marked tiles since the slot was made
     /// ([`sync_nav`], `Session::nav_stale`). A route planned over the mesh is planned again
     /// when it is blocked and this moved since (`crate::walk`).
@@ -290,6 +295,8 @@ impl NavSlot {
             water_stale: true,
             link_ids: Vec::new(),
             links_stale: true,
+            door_ids: Vec::new(),
+            doors_stale: true,
             edits: 0,
             planned: BTreeMap::new(),
             steer_planned: BTreeMap::new(),
@@ -302,6 +309,10 @@ impl NavSlot {
 /// The agent of a character: its `radius_m`, `height_m` and `max_slope_deg`, what it `can`
 /// cross and how deep it drops (`max_drop_m`); a field it leaves out is the default agent's.
 /// `Err` when they are not an agent a mesh can be built for (the sentence says which field).
+/// How far from a door's panel the ground a character stands on to go through it may lie,
+/// metres: a character's radius and a margin (`gamecraft_nav::tile::TileMesh::build`).
+pub(crate) const DOOR_SIDE_REACH_M: f64 = 2.0;
+
 pub(crate) fn character_agent(entity: &Entity) -> Result<Agent, gamecraft_nav::NavError> {
     let mut agent = Agent::new();
     if let Some(character) = entity.character() {
@@ -375,6 +386,17 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
             links.sort_unstable();
             links.dedup();
             slot.link_ids = links;
+            // The entities with a `door`, the same way.
+            let mut doors = std::mem::take(&mut slot.door_ids);
+            doors.retain(|id| !changed.contains(id));
+            doors.extend(
+                changed
+                    .iter()
+                    .filter(|id| current.entity(**id).is_some_and(|e| e.door().is_some())),
+            );
+            doors.sort_unstable();
+            doors.dedup();
+            slot.door_ids = doors;
             // A road that started or stopped flattening the ground, or whose zone moved: the
             // tiles under its zone, before and after. It is what the ground computes again
             // for that road (`World::rebuild_ground`), asked of the same change; a road has
@@ -415,6 +437,16 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
                         }
                         marked = true;
                     }
+                    // The way through a door lies on the tiles of the ground on both sides
+                    // of its panel: stale after the panel moved, turned or was made.
+                    if let Some(door) = entity.door()
+                        && let Some(sides) = door.sides(entity, DOOR_SIDE_REACH_M)
+                    {
+                        for at in sides {
+                            slot.cache.mark_dirty([at[0], at[2]], [at[0], at[2]]);
+                        }
+                        marked = true;
+                    }
                 }
             }
         }
@@ -425,6 +457,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
             slot.cache.mark_all_dirty();
             slot.water_stale = true;
             slot.links_stale = true;
+            slot.doors_stale = true;
             marked = true;
         }
     }
@@ -564,6 +597,32 @@ impl Tiles for Source<'_> {
                     })
             })
             .collect();
+        if self.slot.doors_stale {
+            self.slot.door_ids = self
+                .world
+                .entities()
+                .filter(|e| e.door().is_some())
+                .map(|e| e.id)
+                .collect();
+            self.slot.doors_stale = false;
+        }
+        // The doors whose panel lies in the tile, grown by the furthest side point.
+        let reach = grow + DOOR_SIDE_REACH_M;
+        let doors: Vec<EntityId> = self
+            .slot
+            .door_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.world.entity(id).is_some_and(|e| {
+                    let (x, z) = (e.position[0], e.position[2]);
+                    x >= x0 - reach
+                        && x <= x0 + tile_m + reach
+                        && z >= z0 - reach
+                        && z <= z0 + tile_m + reach
+                })
+            })
+            .collect();
         let n = self.slot.cache.tile_voxels();
         let was = self.slot.cache.is_current(tile, key);
         let (world, heights, index, clock) = (self.world, self.heights, self.index, self.clock);
@@ -585,6 +644,7 @@ impl Tiles for Source<'_> {
                 candidates: &candidates,
                 water,
                 links: &links,
+                doors: &doors,
             })
             .ok()?;
             mesh.micros = clock.map_or(0, |c| ((c() - started) * 1000.0).round().max(0.0) as u64);
@@ -1134,11 +1194,11 @@ fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let mut cells = 0u32;
         let mut micros = 0u64;
         let mut dirty = 0usize;
-        let mut links = [0usize; 3];
+        let mut links = [0usize; 4];
         let mut rejected = 0usize;
         let mut list = Vec::new();
-        let kinds = |counts: [usize; 3]| {
-            json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2]})
+        let kinds = |counts: [usize; 4]| {
+            json!({"drop": counts[0], "ladder": counts[1], "vault": counts[2], "door": counts[3]})
         };
         for (tile, meshes) in cache.tiles().take(MAX_LISTED_TILES) {
             let Some(mesh) = meshes.get(&key) else {

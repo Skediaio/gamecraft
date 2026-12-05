@@ -18,6 +18,7 @@ mod common;
 mod concealment;
 mod cover;
 mod determinism;
+mod doors;
 mod down_after;
 mod events;
 mod face;

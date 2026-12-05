@@ -268,6 +268,7 @@ pub(crate) fn link_starts(found: &Found) -> Vec<Option<LinkStart>> {
             *slot = Some(LinkStart {
                 kind: link.kind,
                 landing,
+                entity: link.entity,
             });
         }
     }

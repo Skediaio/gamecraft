@@ -1,0 +1,485 @@
+//! Doors that open while the simulation runs (`docs/design/navigation.md`, *Doors*).
+//!
+//! A door is its entity's `door` component and the solid box that is its panel. **The
+//! entity's pose in the document is the closed pose**; while the simulation runs the panel
+//! turns about its hinge from there to the open angle over `open_s` seconds, and the
+//! simulation writes the entity's pose in the running world every tick it moves, so walking,
+//! rays, lines of sight, shots and the physics' fixed collider all meet the panel where it
+//! stands. What it keeps of a door between the ticks is a [`DoorMind`]: the closed pose, the
+//! panel, how far it has turned and where it is on its way to.
+//!
+//! A door moves because somebody asks it to ([`Sim::door_move`]): a character's `interact`
+//! (a door is an interactable without the component, [`crate::events`]), a behaviour that
+//! reached the door on its route ([`crate::behaviour`]) or a command (`door.open`,
+//! `door.close`: the engine sets the component's `open`, and the panel follows it at the
+//! take-over). A locked door is refused unless the one who tries holds its key
+//! ([`gamecraft_world::check_move`]); a closing panel that would meet a character stops and
+//! says who holds it ([`Sim::door_blocked_by`]); an opening panel pushes, as any solid does.
+//! When the panel arrives the event `door_opened` or `door_closed` is raised for whoever set
+//! it going.
+
+use gamecraft_world::{
+    DoorPose, DoorRefusal, DoorWant, EntityId, Panel, check_move, sweep_meets_from,
+};
+
+use crate::{EventKind, Sim, SimError, TICK_HZ};
+
+/// What the simulation keeps of a door between the ticks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DoorMind {
+    /// The closed pose, as the document puts the entity.
+    pub(crate) closed: DoorPose,
+    /// The panel as its entity's `shape` gives it now.
+    pub(crate) panel: Panel,
+    /// How far the panel has turned from its closed pose, degrees.
+    pub(crate) angle: f64,
+    /// Where it is on its way to: 0 or the component's `swing_deg`.
+    pub(crate) target: f64,
+    /// Who set the swing under way, for the event when the panel arrives.
+    pub(crate) asked_by: Option<EntityId>,
+    /// The character a closing panel stopped for, in the last tick.
+    pub(crate) held_by: Option<EntityId>,
+}
+
+impl DoorMind {
+    /// The mind of a door whose entity is where the document puts it, standing closed or
+    /// open as its component says.
+    pub(crate) fn standing(open: bool, swing_deg: f64, closed: DoorPose, panel: Panel) -> DoorMind {
+        let angle = if open { swing_deg } else { 0.0 };
+        DoorMind {
+            closed,
+            panel,
+            angle,
+            target: angle,
+            asked_by: None,
+            held_by: None,
+        }
+    }
+}
+
+/// A door of the running world as the last tick left it: what [`Sim::door`] gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoorState {
+    /// The entity.
+    pub entity: EntityId,
+    /// Whether it stands open or is on its way there (the component's `open`).
+    pub open: bool,
+    /// Whether it is locked.
+    pub locked: bool,
+    /// How far the panel has turned from its closed pose, degrees.
+    pub angle_deg: f64,
+    /// How far it turns when open, degrees.
+    pub swing_deg: f64,
+    /// How long the swing takes, seconds.
+    pub open_s: f64,
+    /// The key, when it has one.
+    pub key: Option<EntityId>,
+    /// The panel is on its way.
+    pub on_the_way: bool,
+    /// Who set the swing under way, while it is.
+    pub asked_by: Option<EntityId>,
+    /// The character a closing panel stopped for, in the last tick.
+    pub held_by: Option<EntityId>,
+}
+
+/// Marks the doors in the state hash.
+const HASH_MARK_DOORS: u64 = 0xD005_D005_D005_D005;
+
+impl Sim {
+    /// The doors of the running world, in id order.
+    pub fn doors(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.doors.keys().copied()
+    }
+
+    /// The door `id` as the last tick left it; `None` when the entity is no door.
+    pub fn door(&self, id: EntityId) -> Option<DoorState> {
+        let entity = self.world.entity(id)?;
+        let door = entity.door()?;
+        let mind = self.doors.get(&id)?;
+        Some(DoorState {
+            entity: id,
+            open: door.open,
+            locked: door.locked,
+            angle_deg: mind.angle,
+            swing_deg: door.swing_deg,
+            open_s: door.open_s,
+            key: door.key,
+            on_the_way: mind.angle != mind.target,
+            asked_by: mind.asked_by,
+            held_by: mind.held_by,
+        })
+    }
+
+    /// The character a closing of door `id` would meet, from where its panel stands now to
+    /// its closed pose: the lowest id first; `None` when nobody stands in its way or it is no
+    /// door. A read: nothing changes.
+    pub fn door_blocked_by(&self, id: EntityId) -> Option<EntityId> {
+        let mind = self.doors.get(&id)?;
+        let door = self.world.entity(id).and_then(|e| e.door())?;
+        self.sweep_meets(door, mind, mind.angle, 0.0)
+    }
+
+    /// The first character (in id order) the panel of the door `door`, at the mind's closed
+    /// pose, meets turning from `from_deg` to `to_deg`.
+    pub(crate) fn sweep_meets(
+        &self,
+        door: &gamecraft_world::Door,
+        mind: &DoorMind,
+        from_deg: f64,
+        to_deg: f64,
+    ) -> Option<EntityId> {
+        for &id in &self.characters {
+            let Some(entity) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            let posture = self.posture_or_default(id);
+            let disc = gamecraft_world::Disc {
+                centre: entity.position,
+                radius_m: character.radius_m,
+                height_m: posture.collider_height(character),
+            };
+            if sweep_meets_from(door, &mind.closed, &mind.panel, from_deg, to_deg, disc) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Puts every panel to rest at its closed pose in the running world, as the document
+    /// puts it, with the component's `open` saying where it stands: what the engine keeps
+    /// when a play stops (`sim.stop` with `keep`). The minds are untouched: a tick from here
+    /// writes the swung pose again.
+    pub fn put_doors_to_rest(&mut self) {
+        let ids: Vec<EntityId> = self.doors.keys().copied().collect();
+        for id in ids {
+            let Some((door, mind)) = self
+                .world
+                .entity(id)
+                .and_then(|e| Some((e.door().copied()?, self.doors.get(&id).copied()?)))
+            else {
+                continue;
+            };
+            if let Some(pose) = door.pose_from(&mind.closed, &mind.panel, 0.0)
+                && let Some(entity) = self.world.entity_mut(id)
+            {
+                entity.position = pose.position;
+                entity.rotation_y_deg = pose.rotation_y_deg;
+            }
+        }
+    }
+
+    /// Notes that `who` (a character, or the game master: `None`) set the swing of door `id`
+    /// under way: the event when the panel arrives names them. For the engine's `door.open`
+    /// and `door.close`, which set the component's `open` themselves.
+    pub fn door_asked_by(&mut self, id: EntityId, who: Option<EntityId>) {
+        if who.is_some_and(|w| !self.bodies.contains_key(&w)) {
+            return;
+        }
+        if let Some(mind) = self.doors.get_mut(&id) {
+            mind.asked_by = who;
+        }
+    }
+
+    /// Raises `door_locked_refused` for a character's try the engine refused (its `door.open`
+    /// on a locked door, with a `who`): the event a trigger waits for. The tick is the one
+    /// the simulation stands at, as between the ticks.
+    pub fn door_refused(&mut self, who: Option<EntityId>, door: EntityId) {
+        if self.world.entity(door).is_some_and(|e| e.door().is_some()) {
+            self.push_event(
+                self.tick,
+                EventKind::DoorLockedRefused { who, target: door },
+            );
+        }
+    }
+
+    /// Makes door `door` do `want` as the character `who` tries it from where it stands: a
+    /// door `who` does not reach, or a locked door without the key, is refused with the
+    /// sentence (for a locked door the event `door_locked_refused` says so too); a door that
+    /// is already where `want` puts it does nothing. The panel swings from the next tick on;
+    /// who asked is kept for the event when it arrives.
+    pub fn door_move(
+        &mut self,
+        who: EntityId,
+        door: EntityId,
+        want: DoorWant,
+    ) -> Result<(), SimError> {
+        let Some(entity) = self.world.entity(door) else {
+            return Err(not_a_door(door));
+        };
+        let Some(component) = entity.door() else {
+            return Err(not_a_door(door));
+        };
+        let key = component.key;
+        let want = want.resolves_to(component.open);
+        if let Err(why) = check_move(&self.world, door, Some(who), want) {
+            if why == (DoorRefusal::Locked { key }) {
+                self.push_event(
+                    self.tick.saturating_add(1),
+                    EventKind::DoorLockedRefused {
+                        who: Some(who),
+                        target: door,
+                    },
+                );
+            }
+            return Err(refused(door, why));
+        }
+        self.set_door_target(door, want, Some(who));
+        Ok(())
+    }
+
+    /// Sets where the panel of door `door` is on its way to ([`DoorWant::Open`]: its swing;
+    /// [`DoorWant::Close`]: 0), with the component's `open` as the document shows it, and who
+    /// asked.
+    fn set_door_target(&mut self, door: EntityId, want: DoorWant, who: Option<EntityId>) {
+        let open = want == DoorWant::Open;
+        let swing = self
+            .world
+            .entity(door)
+            .and_then(|e| e.door())
+            .map_or(0.0, |d| d.swing_deg);
+        if let Some(component) = self.world.entity_mut(door).and_then(|e| e.door_mut()) {
+            component.open = open;
+        }
+        if let Some(mind) = self.doors.get_mut(&door) {
+            mind.target = if open { swing } else { 0.0 };
+            mind.asked_by = who;
+            mind.held_by = None;
+        }
+    }
+
+    /// The asks of the behaviours this tick: each character opens the door it reached on its
+    /// route. A refusal is the event's to say (a locked door: `door_locked_refused`); the
+    /// stretch is blocked when the landing is not reached in time, as for any link.
+    fn open_asked_doors(&mut self) {
+        let asks: Vec<(EntityId, EntityId)> =
+            self.door_asks.iter().map(|(a, b)| (*a, *b)).collect();
+        self.door_asks.clear();
+        for (who, door) in asks {
+            let _ = self.door_move(who, door, DoorWant::Open);
+        }
+    }
+
+    /// Swings every door on its way a tick further, before the characters move: the asks of
+    /// the behaviours first. A panel that would close on a character stays where it is and
+    /// the character is said ([`DoorMind::held_by`]); an opening panel pushes, as any solid
+    /// does. Where the panel stands is written into the running world, and its solid and its
+    /// fixed collider follow. The event of an arrival is raised for who asked.
+    pub(crate) fn swing_doors(&mut self) {
+        self.open_asked_doors();
+        let ids: Vec<EntityId> = self.doors.keys().copied().collect();
+        for id in ids {
+            let Some(mind) = self.doors.get(&id) else {
+                continue;
+            };
+            if mind.angle == mind.target {
+                continue;
+            }
+            let Some(door) = self.world.entity(id).and_then(|e| e.door()).copied() else {
+                continue;
+            };
+            // A tick's turn: the swing over its seconds, never a number that is not finite.
+            let per_tick = if door.open_s > 0.0 {
+                door.swing_deg / (door.open_s * f64::from(TICK_HZ))
+            } else {
+                0.0
+            };
+            if !per_tick.is_finite() || per_tick == 0.0 {
+                continue;
+            }
+            let step = if mind.target > mind.angle {
+                per_tick.abs()
+            } else {
+                -per_tick.abs()
+            };
+            let mut next = mind.angle + step;
+            if (step > 0.0 && next > mind.target) || (step < 0.0 && next < mind.target) {
+                next = mind.target;
+            }
+            let closing = next < mind.angle;
+            if closing && let Some(holder) = self.sweep_meets(&door, mind, mind.angle, next) {
+                if let Some(mind) = self.doors.get_mut(&id) {
+                    mind.held_by = Some(holder);
+                }
+                continue;
+            }
+            let arrived = next == mind.target;
+            let who = mind.asked_by;
+            let event = arrived.then_some(if next == 0.0 {
+                EventKind::DoorClosed { who, target: id }
+            } else {
+                EventKind::DoorOpened { who, target: id }
+            });
+            let pose = door.pose_from(&mind.closed, &mind.panel, next);
+            if let Some(mind) = self.doors.get_mut(&id) {
+                mind.held_by = None;
+                mind.angle = next;
+                if arrived {
+                    mind.asked_by = None;
+                }
+            }
+            self.write_door(id, pose);
+            if let Some(event) = event {
+                self.push_event(self.tick.saturating_add(1), event);
+            }
+        }
+    }
+
+    /// Writes where the panel of door `id` stands into the running world, and brings its
+    /// solid and its fixed collider along.
+    fn write_door(&mut self, id: EntityId, pose: Option<DoorPose>) {
+        let Some(pose) = pose else {
+            return;
+        };
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.position = pose.position;
+            entity.rotation_y_deg = pose.rotation_y_deg;
+        }
+        self.solids.set_door(&self.world, id);
+        self.move_door_collider(id);
+    }
+
+    /// Puts the fixed collider of door `id`, when the physics holds one, where its panel
+    /// stands in the running world.
+    fn move_door_collider(&mut self, id: EntityId) {
+        if self.physics.kind(id) != Some(crate::physics::Kind::Fixed) {
+            return;
+        }
+        let fixed = self
+            .world
+            .entity(id)
+            .and_then(|e| crate::colliders::fixed(&self.world, e));
+        if let Some(crate::colliders::Fixed::Shape { pose, .. }) = fixed {
+            let _ = self.physics.move_fixed(id, pose);
+        }
+    }
+
+    /// Brings the minds of the doors from the running world (`before`) to `world`, the world
+    /// taken over: a door whose entity is where it was keeps its swing and follows the
+    /// component's `open`; a door that moved, turned or was made stands where its component
+    /// says, and its pose in `world` is written where its panel is, before anything else
+    /// reads the world. With `touched` only those entities are looked at; without, every one
+    /// is, and the minds of the doors that left go.
+    pub(crate) fn sync_doors(
+        &mut self,
+        before: Option<&gamecraft_world::World>,
+        touched: Option<&[EntityId]>,
+        world: &mut gamecraft_world::World,
+    ) {
+        let ids: Vec<EntityId> = match touched {
+            Some(touched) => touched.to_vec(),
+            None => world.entities().map(|e| e.id).collect(),
+        };
+        if touched.is_none() {
+            self.doors
+                .retain(|id, _| world.entity(*id).is_some_and(|e| e.door().is_some()));
+        }
+        for id in ids {
+            let Some((door, panel, pose_now)) = world.entity(id).and_then(|e| {
+                Some((
+                    e.door().copied()?,
+                    gamecraft_world::Door::panel(e)?,
+                    gamecraft_world::Door::closed_of(e),
+                ))
+            }) else {
+                self.doors.remove(&id);
+                continue;
+            };
+            let same_place = before.and_then(|b| b.entity(id)).is_some_and(|old| {
+                old.door().is_some()
+                    && old.position == pose_now.position
+                    && old.rotation_y_deg == pose_now.rotation_y_deg
+            });
+            let kept = same_place && self.doors.contains_key(&id);
+            if kept {
+                if let Some(mind) = self.doors.get_mut(&id) {
+                    mind.panel = panel;
+                    mind.target = if door.open { door.swing_deg } else { 0.0 };
+                }
+            } else {
+                let mind = DoorMind::standing(door.open, door.swing_deg, pose_now, panel);
+                self.doors.insert(id, mind);
+            }
+            let Some(mind) = self.doors.get(&id) else {
+                continue;
+            };
+            if let Some(pose) = door.pose_from(&mind.closed, &mind.panel, mind.angle)
+                && let Some(entity) = world.entity_mut(id)
+            {
+                entity.position = pose.position;
+                entity.rotation_y_deg = pose.rotation_y_deg;
+            }
+        }
+        self.door_asks
+            .retain(|who, door| self.bodies.contains_key(who) && self.doors.contains_key(door));
+    }
+
+    /// Gives every door its solid where its panel stands, and takes the solid of a door that
+    /// is none anymore away: after the solids were renewed for the world taken over.
+    pub(crate) fn sync_door_solids(&mut self, world: &gamecraft_world::World) {
+        let ids: Vec<EntityId> = self.doors.keys().copied().collect();
+        self.solids.retain_doors(&ids);
+        for id in ids {
+            self.solids.set_door(world, id);
+        }
+    }
+
+    /// Puts the fixed colliders of the doors where their panels stand: after the physics took
+    /// over the world, which made a new door's collider where the panel was written.
+    pub(crate) fn move_door_colliders(&mut self) {
+        let ids: Vec<EntityId> = self.doors.keys().copied().collect();
+        for id in ids {
+            self.move_door_collider(id);
+        }
+    }
+
+    /// The doors in the state hash: the closed pose of each, where its panel is and where it
+    /// is on its way to, who asked and who holds it, in id order. Nothing when there are
+    /// none. The component itself is in the running world's text, and the pose the ticks
+    /// write is left out of it ([`crate::still`]).
+    pub(crate) fn hash_doors(&self, hasher: &mut gamecraft_math::StateHasher) {
+        if self.doors.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_DOORS);
+        hasher.write_u64(self.doors.len() as u64);
+        for (id, mind) in &self.doors {
+            hasher.write_u64(id.0);
+            for v in mind.closed.position {
+                hasher.write_f64(v);
+            }
+            hasher.write_f64(mind.closed.rotation_y_deg);
+            hasher.write_f64(mind.angle);
+            hasher.write_f64(mind.target);
+            hasher.write_u64(mind.asked_by.map_or(u64::MAX, |w| w.0));
+            hasher.write_u64(mind.held_by.map_or(u64::MAX, |w| w.0));
+        }
+    }
+}
+
+/// The error of a door that is none.
+fn not_a_door(door: EntityId) -> SimError {
+    SimError::Door(format!("no entity {door} of the running world is a door"))
+}
+
+/// The error of a refusal for a character's try.
+fn refused(door: EntityId, why: DoorRefusal) -> SimError {
+    let why = match why {
+        DoorRefusal::NotADoor(id) => return not_a_door(id),
+        DoorRefusal::NotACharacter(id) => {
+            format!("entity {id} is not a character of the running world")
+        }
+        DoorRefusal::OutOfReach => {
+            "the character is further from the door than an interactable's reach (2 m)".to_owned()
+        }
+        DoorRefusal::Locked { key } => match key {
+            Some(key) => {
+                format!("the door is locked and the character does not hold its key, item {key}")
+            }
+            None => "the door is locked and nothing unlocks it but door.unlock".to_owned(),
+        },
+    };
+    SimError::Door(format!("door {door} does not move: {why}"))
+}
