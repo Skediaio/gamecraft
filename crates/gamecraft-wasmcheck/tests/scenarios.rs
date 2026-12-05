@@ -85,7 +85,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "bodies-600-ticks",
             "joints-hinge-rope-chain",
             "vehicles-straight-turn-stop",
-            "vehicle-suspension",
+            "vehicle-suspension-drop",
             "vehicle-seats",
             "character-body-lanes",
             "vault-wall",
@@ -1208,32 +1208,32 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
 /// wheel model, the tick or the commands change on purpose: re-pin them then, natively and in
 /// CI's `wasm-hash` job.
 const SUSPENSION_HASHES: [&str; 21] = [
-    "8f5de10715f9449a",
-    "d2df0f3e450519ad",
-    "d39001345d4efc83",
-    "bcec470d5f92094f",
-    "10f66288bc9ad9c8",
-    "0c9786003ef7904f",
-    "a1a62c0039be7b86",
-    "3a8330896d7d7b64",
-    "ccc398d8e5795aa4",
-    "d6652c4c3fd5658e",
-    "49c0d13abb55d3cb",
-    "8701b4448357452d",
-    "75110ef381c62bc5",
-    "7bb9d5a67b53d618",
-    "f7f8213b79dae8fa",
-    "0da0fb0588086f11",
-    "0161654aed831b2d",
-    "ec7b5f1d59f41577",
-    "9374b77c3aeea49b",
-    "5f097321ca7e4ac4",
-    "fe345df00fb81a60",
+    "939c803f578a3bfd",
+    "1ca43c930822b56e",
+    "51a392f53fc0b650",
+    "9035a185e210c3b4",
+    "2a15d8afbc5a58d3",
+    "58f129a9c1189c70",
+    "a21ab4eb918f4345",
+    "c453d86f0a53e493",
+    "9cb751e6ec28ffeb",
+    "64348e4f8eb911f5",
+    "5e7430d6626375e0",
+    "baefc363783eca5e",
+    "5d58a04cd5920e65",
+    "716e5fab04192eb0",
+    "0e1a28d98e386e46",
+    "41d1a2dda73be491",
+    "928cc7b8f38975ad",
+    "9067ca178ea1ef19",
+    "1ed352c31524c2e5",
+    "a33d467a5259bffe",
+    "d19eb38f962b1855",
 ];
 
 #[test]
 fn the_suspension_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
-    let o = outcome("vehicle-suspension");
+    let o = outcome("vehicle-suspension-drop");
     let mut labels = labels(&o);
     assert_eq!(
         labels.split_off(21),
@@ -1246,6 +1246,8 @@ fn the_suspension_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
             "first wheel on its rim after that drop (1) or not (0)",
             "first spring's compression a second after the pressure came back, thousandths of a metre",
             "speed after three seconds, thousandths of a metre per second",
+            "greatest upward speed of the body over the strip, thousandths of a metre per second",
+            "least upward speed of the body over the strip, thousandths of a metre per second",
             "speed at the end of the braking, thousandths of a metre per second",
             "problems",
         ],
@@ -1284,7 +1286,8 @@ fn the_suspension_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     // tyres their load, nearly three times as much at a quarter of the pressure and no rim
     // strike for it; the metre's drop at that pressure strikes the rim once and the wheel is
     // off it again at rest; the pressure coming back leaves the spring where it was; the car
-    // drives at the speed its forces predict and stops.
+    // drives at the speed its forces predict, is thrown up by the strip and settles again,
+    // and stops.
     let compression: i64 = o.hashes[21].1.parse().unwrap();
     assert!((81..=84).contains(&compression), "{compression}");
     let squash: i64 = o.hashes[22].1.parse().unwrap();
@@ -1296,11 +1299,17 @@ fn the_suspension_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     assert_eq!(o.hashes[26].1, "0", "{:?}", o.hashes[26]);
     let back: i64 = o.hashes[27].1.parse().unwrap();
     assert!((back - compression).abs() <= 3, "{back} vs {compression}");
+    // Less than the closed form's 7.3 m/s: over the strip the car is airborne twice for half
+    // a second, without the engine's thrust and under a drag of 40 N per (m/s)^2.
     let speed: i64 = o.hashes[28].1.parse().unwrap();
-    assert!((7_000..=7_700).contains(&speed), "{speed}");
-    let stopped: i64 = o.hashes[29].1.parse().unwrap();
+    assert!((6_600..=7_100).contains(&speed), "{speed}");
+    let up: i64 = o.hashes[29].1.parse().unwrap();
+    assert!((50..=1_500).contains(&up), "{up}");
+    let down: i64 = o.hashes[30].1.parse().unwrap();
+    assert!((-1_000..=0).contains(&down), "{down}");
+    let stopped: i64 = o.hashes[31].1.parse().unwrap();
     assert!(stopped.abs() <= 50, "{stopped}");
-    assert_eq!(o.hashes[30].1, "", "{:?}", o.hashes[30]);
+    assert_eq!(o.hashes[32].1, "", "{:?}", o.hashes[32]);
 }
 
 #[test]

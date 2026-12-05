@@ -5512,20 +5512,22 @@ const SUSPENSION_TICKS: u64 = 840;
 
 /// The suspension scene (`docs/design/vehicle-dynamics.md`, *Step 1*): the car of the vehicles
 /// scene on tyres, 220 kPa and a wheel of 35 kg at each corner, started a metre above its
-/// rest. It lands and settles (three seconds); `vehicle.set` gives its tyres a quarter of
-/// their pressure while it stands, and the softer tyres take up the load (one second);
-/// `body.teleport` lifts it a metre and it drops onto its rims at that pressure (three
-/// seconds); `vehicle.set` gives the pressure back (one second); it drives straight at full
-/// throttle for three, turns left at half lock for one and brakes for two. The state hash is
+/// rest, ten metres before a strip 5 cm high and 20 cm long across its way. It lands and
+/// settles (three seconds); `vehicle.set` gives its tyres a quarter of their pressure while
+/// it stands, and the softer tyres take up the load (one second); `body.teleport` lifts it a
+/// metre and it drops onto its rims at that pressure (three seconds); `vehicle.set` gives the
+/// pressure back (one second); it drives straight at full throttle for three and takes the
+/// strip at speed, turns left at half lock for one and brakes for two. The state hash is
 /// recorded every 60 ticks and after each command; the springs and tyres are read with
-/// `vehicle.inspect` at every stop and recorded in thousandths at the end, with the problems.
+/// `vehicle.inspect` at every stop and the body's speed over the strip tick by tick, and all
+/// recorded in thousandths at the end, with the problems.
 ///
 /// This is the oracle that the wheel model gives the same bits on every target: the cylinder
 /// casts, the springs, the dampers, the stops and the pneumatic springs are stepped in a
 /// fixed order at the vehicle's substeps. `cargo xtask wasm-hash` and CI compare these hashes
 /// natively and in wasm; the native ones are pinned by the test of this crate.
 pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
-    let mut world = World::new("suspension", SUSPENSION_SEED);
+    let mut world = World::new("suspension-drop", SUSPENSION_SEED);
     world.terrain = Some(Terrain {
         size_m: 256.0,
         cell_m: 2.0,
@@ -5547,6 +5549,20 @@ pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
     ]);
     vehicle.engine_force_n = 4000.0;
     vehicle.drag = 40.0;
+    // The strip across the way, ten metres on: its base on the ground.
+    world
+        .add_entity(EntityDraft {
+            name: "Strip".into(),
+            position: [0.0, 0.0, 90.0],
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [2.4, 0.05, 0.2],
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the strip is not a valid entity: {e}"))?;
     let car = world
         .add_entity(EntityDraft {
             name: "Car".into(),
@@ -5639,7 +5655,28 @@ pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
         &json!({"entity": car, "throttle": 1.0}),
     )?;
     play.mark("full throttle")?;
-    play.step(180)?;
+    // The strip is taken in the second and third seconds: the body's speed up and down is
+    // read every tick of them.
+    play.step(60)?;
+    let (mut most_up, mut most_down) = (0.0f64, 0.0f64);
+    for _ in 0..120 {
+        play.step(1)?;
+        let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+        let up = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .and_then(|bodies| {
+                bodies
+                    .iter()
+                    .find(|body| body.get("id").and_then(Value::as_u64) == Some(car.0))
+            })
+            .and_then(|body| body.get("velocity_mps"))
+            .and_then(|velocity| velocity.get(1))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("the car has no upward speed: {state}"))?;
+        most_up = most_up.max(up);
+        most_down = most_down.min(up);
+    }
     let straight_mps = read(&mut play, "vehicle.inspect", &inspect, "speed_mps")?;
     run(
         &mut play.session,
@@ -5695,6 +5732,16 @@ pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
         thousandths(straight_mps),
     ));
     hashes.push((
+        "greatest upward speed of the body over the strip, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(most_up),
+    ));
+    hashes.push((
+        "least upward speed of the body over the strip, thousandths of a metre per second"
+            .to_owned(),
+        thousandths(most_down),
+    ));
+    hashes.push((
         "speed at the end of the braking, thousandths of a metre per second".to_owned(),
         thousandths(stopped_mps),
     ));
@@ -5703,7 +5750,8 @@ pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
     // tyres their load; a quarter of the pressure squashes the tyre further, by more than
     // twice as much but without a rim strike as it stands; a metre's drop at that pressure
     // strikes the rim and the wheel is off it again at rest; the pressure coming back leaves
-    // the springs where they were, near enough; the car drives, turns and stops.
+    // the springs where they were, near enough; the car takes the strip without harm, drives,
+    // turns and stops.
     if !(0.06..=0.10).contains(&settled_compression_m) {
         return Err(format!(
             "the spring does not carry its share of the car: {settled_compression_m}"
@@ -5734,6 +5782,11 @@ pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
     if !(6.5..=8.0).contains(&straight_mps) {
         return Err(format!(
             "the car did not reach the speed its forces predict: {straight_mps}"
+        ));
+    }
+    if !(0.05..=1.5).contains(&most_up) || !(-1.0..=0.0).contains(&most_down) {
+        return Err(format!(
+            "the strip did not shake the body as a strip does: up {most_up}, down {most_down}"
         ));
     }
     if stopped_mps.abs() > 0.05 {
