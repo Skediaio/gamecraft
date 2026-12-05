@@ -585,7 +585,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   fires with its aim error; when it hears a shot or loses its enemy it searches there for
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
-  `sim.input` and you play it, until `sim.release {entity}`.
+  `sim.input` and you play it, until `sim.release {entity}`. Those steps between idle, patrol,
+  guard, alert, engage, search and return are a state machine that is data: `graph.get {id:
+  "behaviour"}` gives the engine's own, a pack changes it in `graphs/<id>.json` and `ai.set
+  {graph}` names the one a behaviour decides with; `ai.inspect` shows the state it is in and
+  what it was fed (`design/state-machines.md`, *A behaviour's graph*).
 - **A squad that acts together** is a `team` component on an entity of its own:
   `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
   bound_s?}`. Out of contact the members keep a file `spacing_m` behind their leader (the

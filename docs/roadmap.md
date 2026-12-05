@@ -46,8 +46,8 @@ What is left, per milestone (the details are in each section):
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 6 done (step 6, queries and collision layers, 2026-12-05) | joints (7), vehicles (8), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05) built | cover from vegetation, swimming and doors |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-04) built | cover from vegetation, swimming and doors |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
@@ -78,8 +78,12 @@ found these gaps, now part of the milestones named:
   deterministic evaluator in `gamecraft-world`, the locomotion graph in it (a picture to the
   bit with the code graph's), a pack's `graphs/<id>.json` layered by id, a model naming its
   graph, `graph.list`, `graph.get`, `graph.check` and the host's `graph.state`
-  (`design/state-machines.md`). Open: step 2, the behaviours (M7) on the same format, and a
-  window answering `graph.state`.
+  (`design/state-machines.md`). **Step 2 done 2026-12-04:** a behaviour's transitions are the
+  engine's own graph, a file beside the simulation's code written to the bit as the code always
+  decided (888 hashes unchanged), or a pack's that the behaviour's `graph` names; `ai.set
+  {graph}`, `ai.inspect` and `graph.state {graph: "behaviour"}` say what it runs
+  (`design/state-machines.md`, *A behaviour's graph*). Open: a window answering `graph.state`
+  from its own frames.
 - **Music and a mixer** (M8): **done 2026-12-04.** A world lists buses beside the engine's
   five, ducks and music tracks as data (`audio.bus.*`, `audio.duck*`, `music.add`); the
   session plays and crossfades music on its own clock (`music.play`, `music.stop`,

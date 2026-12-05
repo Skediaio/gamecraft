@@ -5295,6 +5295,51 @@ whole.
   frames do not answer it yet, which needs the frame hook `view.screenshot` has and is left
   for step 2 with the behaviours.
 
+### 2026-12-04: A behaviour's transitions are its graph: the engine's own, written to the bit, or a pack's the behaviour names
+
+Decided by the orchestrator's brief of 2026-12-04 for M7, *State machines as data*, step 2
+(`feat/state-machines-2`); built by a worker. `design/state-machines.md`, *A behaviour's
+graph*, has the whole.
+
+- **The graph chooses the doing; the simulation does it.** A state of a behaviour's graph
+  names one of seven doings in `clip` (`idle`, `patrol`, `guard`, `alert`, `engage`, `search`,
+  `return`) and the code of `behaviour.rs` does it, as it always did. The cover, a team's file
+  and overwatch and the stance of a tag stay in the code: a graph has no notion of a cover
+  query, a formation or a stance, and the roadmap item asks for the transitions, not for a
+  rewrite of the actions. Chosen over leaving the transitions in code (a pack could change
+  nothing) and over moving the actions in (no format carries them).
+- **Parity outranks purity.** The built-in graph decides exactly as the code did: all 888
+  hashes of the wasmcheck scenarios are unchanged, natively and as wasm. So the code's own
+  clocks (what is left of an alert's wait and of a search) are fed as numbers a tick less and
+  compared with 0, where an accumulator of its own in the evaluator was not bit-identical (24
+  of 639 984 decisions differed in a trial); the search has the least time `"tick"`, so it is
+  never given up on the tick it begins; and `follows` and `overwatch` are fed as flags that
+  the code acts on after the choice.
+- **What is hashed.** The brain's state with its data is kept and hashed as it always was, so
+  every world on the engine's own graph hashes as it did. A behaviour on a pack's graph has
+  its run (the instance and what it was fed) hashed under `HASH_MARK_GRAPHS`; a pack's copy of
+  the engine's own graph, to the bit and under its name, is the engine's own. Chosen over
+  hashing every run (every hash would change) and over hashing none (a replay on a pack's
+  graph would not say where it was).
+- **`"tick"` joins the least times** of the format in L1 (with seconds and `"clip"`): one step,
+  however long the clip, which a host whose states do not crossfade needs.
+- **The file lives in `gamecraft-sim`**, `behaviour.graph.json` beside `behaviour.rs`, not in
+  `gamecraft-project` beside the locomotion graph: the simulation is its only reader and may
+  not depend upwards; a pack replaces it with `graphs/behaviour.json` as for `locomotion`,
+  and `graph.get {id: "behaviour"}` gives it to copy. Parsed once; a machine without
+  transitions stands in for a broken file, which a test keeps from being.
+- **Refused, not blocked.** A behaviour that names a graph that is not there, or that a
+  behaviour cannot decide with, runs the engine's own, and that is said once: in the
+  simulation's problems, in `ai.inspect` (`graph.refused`) and in `graph.state`. `sim.start`
+  is not refused for it: a running world takes every command (rule 6), and a change a game
+  master makes during play could not be refused after the fact either. What is a warning of
+  `graph.check` is a refusal for a behaviour's graph (a state nothing reaches, a cycle without
+  conditions: a character would be stuck, or spin).
+- **`graph.state` has two sources:** the host's pictures for a locomotion, and with
+  `graph: "behaviour"` the simulation, headless, through `ai.inspect`. `graph.list` lists the
+  engine's own `behaviour` too and says with `behaviour` whether a behaviour may name a graph;
+  the count assertions of its tests changed on purpose.
+
 ### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
 
 A character reached a surface only by walking. It now jumps down a ledge, climbs a ladder and
