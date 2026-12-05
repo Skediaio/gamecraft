@@ -46,6 +46,10 @@
 //! between two points placed the same way ([`nav_link`]); the mesh places it, and a character
 //! crosses it because its behaviour walks the mesh.
 //!
+//! A `team` component is a squad that acts together, of one side: a leader, its members by id
+//! and a spacing, with what a member's knowledge of an enemy is worth to the others and the
+//! step of their bounding overwatch ([`team`]); the simulation derives who leads.
+//!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
@@ -111,6 +115,7 @@ pub mod sound;
 pub mod statemachine;
 mod store;
 mod stowage;
+pub mod team;
 mod terrain;
 pub mod text;
 pub mod tiles;
@@ -206,6 +211,7 @@ pub use sound::{Footsteps, Sound};
 pub use statemachine::{GRAPH_FORMAT, MAX_LAYERS, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
+pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use tiles::CachedBuild;

@@ -19,6 +19,7 @@ use crate::model::Model;
 use crate::nav_link::NavLink;
 use crate::road::Road;
 use crate::scale::Scale;
+use crate::team::Team;
 use crate::water::Water;
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::ser::SerializeStruct;
@@ -87,11 +88,13 @@ pub enum Component {
     Container(Container),
     /// An off-mesh link: a ladder or a vault between two points of the navigation mesh.
     NavLink(NavLink),
+    /// A squad that acts together: a leader, its members and a spacing.
+    Team(Team),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 26] = [
+    pub const KINDS: [&'static str; 27] = [
         "shape",
         "plant",
         "character",
@@ -118,12 +121,13 @@ impl Component {
         "item",
         "magazine",
         "container",
+        "team",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
-    /// `body`, `audio_zone`, `item`, `magazine` or `container`),
+    /// `body`, `audio_zone`, `item`, `magazine`, `container` or `team`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -153,6 +157,7 @@ impl Component {
             Component::Magazine(_) => "magazine",
             Component::Container(_) => "container",
             Component::NavLink(_) => "nav_link",
+            Component::Team(_) => "team",
         }
     }
 
@@ -185,6 +190,7 @@ impl Component {
             Component::Magazine(m) => m.validate(ctx),
             Component::Container(c) => c.validate(ctx),
             Component::NavLink(l) => l.validate(ctx),
+            Component::Team(t) => t.validate(ctx),
         }
     }
 }

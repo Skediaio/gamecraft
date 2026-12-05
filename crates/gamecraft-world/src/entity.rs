@@ -6,7 +6,7 @@ use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
     HitZones, Interactable, Launcher, Light, MadeOf, Model, NavLink, Plant, Plates, Road, Scale,
-    Shape, ShapeCollider, Water, Weapons, WorldError, Zone,
+    Shape, ShapeCollider, Team, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -526,6 +526,22 @@ impl Entity {
     pub fn nav_link_mut(&mut self) -> Option<&mut NavLink> {
         self.components.iter_mut().find_map(|c| match c {
             Component::NavLink(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The `team` component, if any: the squad this entity is.
+    pub fn team(&self) -> Option<&Team> {
+        self.components.iter().find_map(|c| match c {
+            Component::Team(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The `team` component, if any, to change.
+    pub fn team_mut(&mut self) -> Option<&mut Team> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Team(t) => Some(t),
             _ => None,
         })
     }

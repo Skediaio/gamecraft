@@ -84,6 +84,7 @@ mod sound_cmds;
 mod span;
 pub mod spec;
 mod steer;
+mod team_cmds;
 mod terrain_bake_cmds;
 mod terrain_cmds;
 mod timer_cmds;
