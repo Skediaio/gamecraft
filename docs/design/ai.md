@@ -255,12 +255,20 @@ A **patrol with the numbers** (any of the table above) walks its route by its al
 | **alert** | from `alert_at` (default `combat`), or an enemy it reacts to without seeing it | Leaves its route to search where it last knew that enemy or heard that shot, for `search_s` counted from leaving, and returns to the corner of its route it was walking to; once per place, until it is calm again |
 
 A shot heard is remembered for `wary_s`, then forgotten. A patrol that lost sight of an enemy
-it saw leaves at once (a seen enemy is combat alertness), searches where it last knew it and
-returns, where before it searched the same place without returning to its corner first; the
-search itself is the state machine's. What it remembers (the shot, the pause, the corner it
-paused at, the place it searched) is state of the simulation, written to the hash under its
-own mark and only while some patrol remembers something (*The hash*). A patrol without the
-numbers searches towards a shot as it always did, and guards are not touched by any of this.
+it saw leaves at once (a seen enemy is combat alertness), searches where it last knew it,
+once per place, and returns to the corner it was walking to; where before it searched the
+same place as often as it lost the enemy. What it remembers (the shot, the pause, the corner
+it paused at, the place it searched) is state of the simulation, written to the hash under its
+own mark and only while some patrol remembers something (*The hash*).
+
+The state machine chooses the state as for every behaviour
+(`design/state-machines.md`); what it chose is then ruled by the leaves and by the patrol's
+alertness for a behaviour with the numbers (`behaviour.rs`, `Mind::kept_or_left`): one hidden
+in vegetation keeps its state, a patrol on its route stays there and remembers the shot
+instead of searching it, and a patrol that lost an enemy searches once or returns. Where the
+rule decides otherwise, the machine is put back in the state of what the brain does, so a
+graph of a pack's gets the same rule. A patrol without the numbers searches towards a shot as
+it always did, and guards are not touched by any of this.
 
 ## Teams
 

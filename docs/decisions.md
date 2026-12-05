@@ -5458,7 +5458,10 @@ and its alertness*; `design/ballistics.md`, *Cover in vegetation*):
   it search the muzzle at once. Alert (`alert_at`, combat by default: it saw an enemy, or is
   put in combat), it leaves its route to search where it last knew that enemy or heard that
   shot, for `search_s` from leaving, and returns to the corner it was walking to; once per
-  place, so a patrol that keeps hearing shots is not sent to the same spot for ever.
+  place, so a patrol that keeps hearing shots is not sent to the same spot for ever. Since
+  state machines step 2 the graph chooses the state; this rule and the leaves' follow that
+  choice for a behaviour with the numbers (`behaviour.rs`, `Mind::kept_or_left`) and put the
+  machine back in the state of what the brain does.
 - **A patrol without the numbers is not touched**, and neither is any other mode. The seven
   numbers are optional fields of `behaviour` with defaults that keep every hash: what a patrol
     remembers is simulation state, hashed under `patrol::HASH_MARK_PATROL` only while some
