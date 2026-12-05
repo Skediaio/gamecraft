@@ -26,7 +26,9 @@ use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
+use gamecraft_render::WorldRenderer;
 use gamecraft_render::effects::IMPACT_LIFE_S;
+use gamecraft_render::foot_ik::{FootGround, GROUND_LIMIT_M, GroundUnderFoot};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
@@ -34,6 +36,7 @@ use gamecraft_render::held::{
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook};
+use gamecraft_sim::SpatialIndex;
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -362,6 +365,40 @@ fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), S
         ));
     }
     Ok((follow, start.view))
+}
+
+/// The ground under a character's ankle for its foot ([`Game::feet_ground`]): the first
+/// surface a ray down from [`STEP_HEIGHT_M`] over the ankle meets within
+/// [`GROUND_LIMIT_M`] under it, over the entity's position, with its normal; `None` when the
+/// ray starts inside a solid (a hit at no distance), when the surface faces down, or when
+/// there is nothing.
+pub(crate) fn ground_under(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    e: &Entity,
+    ankle: [f32; 3],
+) -> Option<GroundUnderFoot> {
+    let rise = gamecraft_sim::STEP_HEIGHT_M;
+    let origin = [
+        f64::from(ankle[0]),
+        f64::from(ankle[1]) + rise,
+        f64::from(ankle[2]),
+    ];
+    let found = ray::cast_in(
+        world,
+        heights,
+        index,
+        origin,
+        [0.0, -1.0, 0.0],
+        rise + f64::from(GROUND_LIMIT_M),
+        |id| id == e.id || !solid(world, id),
+    )?;
+    if found.hit.distance_m <= 1e-6 || found.hit.normal[1] < 0.0 {
+        return None;
+    }
+    let y = origin[1] - found.hit.distance_m;
+    Some(GroundUnderFoot::under(y, found.hit.normal, e.position[1]))
 }
 
 /// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
@@ -1712,6 +1749,42 @@ impl Game {
                         grounded,
                         run,
                         aiming,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The ground under each character's feet for the picture, by entity
+    /// ([`FootGround`], for the renderer to put the feet on uneven ground:
+    /// `docs/design/animation.md`, *Feet on uneven ground*). It is found under where the
+    /// renderer drew the feet in the picture before ([`WorldRenderer::character_feet`]) with
+    /// the engine's own queries: a ray down from above each ankle, as `query.raycast` casts
+    /// one, through the terrain, a road's surface, a solid's shape and a solid model's
+    /// collider boxes ([`ray::cast_in`]); its height over the entity's position and the
+    /// surface's normal in world axes. The ray starts [`STEP_HEIGHT_M`] over the ankle, as
+    /// high as the simulation lets a character step, and reaches [`GROUND_LIMIT_M`] below
+    /// the ankle; the character's own entity and what is not solid ([`solid`]) are passed
+    /// over, as the character's collisions pass them. No ground there, a ray that started
+    /// inside a solid or a surface that faces down (`None` for that foot): the foot keeps its
+    /// clip. A character the renderer did not pose, or that lies down, is left out. The
+    /// renderer never queries the simulation itself: this is the host's half.
+    pub fn feet_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, FootGround> {
+        let session = self.session();
+        let (world, heights) = (session.current_world(), session.current_heights());
+        let index = session.live().map(Sim::index);
+        world
+            .entities()
+            .filter_map(|e| {
+                e.character()?;
+                let feet = renderer.character_feet(e.id)?;
+                Some((
+                    e.id,
+                    FootGround {
+                        feet: feet
+                            .iter()
+                            .map(|at| ground_under(world, heights, index, e, at.to_array()))
+                            .collect(),
                     },
                 ))
             })
