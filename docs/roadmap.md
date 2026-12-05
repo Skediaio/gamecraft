@@ -43,7 +43,7 @@ What is left, per milestone (the details are in each section):
 |---|---|---|
 | M0 Foundation | done 2026-11-18 | |
 | M1 Walk | almost done | a real native window tried by a person |
-| M2 Direct | done 2026-11-28 | |
+| M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground (2026-12-05) | the rest of step 8 (seats, a vehicle's camera, AI orders, a slope, the glTF conventions, wheels drawn), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
@@ -51,7 +51,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05) built | swimming and doors |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | not begun | all of it, from a design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings (2026-12-05) done | interface from scripts (in progress), action labels cut short at 150 %, pack fonts |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done | action labels cut short at 150 %, pack fonts |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux; windows where a linker is) done | a Windows build on a runner with its linker, the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -1641,7 +1641,8 @@ top-down arcade game, a racer on the vehicles, a short platformer).
    full row clears, the drop quickens as rows clear. Tests pack scripts (M5 step 2), a grid
    kept in the world, an orthographic camera as data, a score and menus (M10), keys.
 2. **Tumble**, a physics puzzle: knock a stack of crates and planks off a plinth with a few
-   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7).
+   thrown balls. Tests bodies, queries and joints (M4 steps 5 to 7). **Done 2026-12-05**
+   (`examples/tumble`).
 3. **Courier**, a top-down game: carry parcels across a small town past patrols that
    search for you. Tests a top-down camera, navigation and behaviours (M7), triggers, the HUD.
 4. **Ridge**, a vehicle game: a time trial over hills in a four-wheeled vehicle. Tests
