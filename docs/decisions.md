@@ -5033,6 +5033,43 @@ The first AI (2026-11-21) was rebuilt in the state machine of the integration li
   more at tick 30, has chosen cover by then and hits first, so the hashes alone are not the
   only oracle.
 
+### 2026-12-04: Off-mesh links are a kind per edge, found at ledges or declared as a `nav_link`; the simulation carries the climb
+
+A character reached a surface only by walking. It now jumps down a ledge, climbs a ladder and
+vaults a fence on its way over the mesh (`design/navigation.md`, *Off-mesh links*). Decisions:
+
+- **A link is a directed edge with a kind: `drop`, `ladder` or `vault`.** A jump down is found
+  by the raster at every ledge of more than `max_climb_m` and at most the agent's `max_drop_m`
+  (a sixth number of the agent, 2 m by default, 0.01 to 10). A ladder and a vault are data: a
+  `nav_link` component (kind, two world points at most 64 m apart, `both_ways`, default
+  true), like a `cable`. `kind: "drop"` is refused: the mesh finds jumps itself, so a
+  declared one could disagree with the geometry.
+- **Links are placed per tile, for every agent; `can` is decided by the search.** The tile of
+  a link's start places it (both ends snapped to the ground within 1 m, the end within 1 m of
+  its height) and a link that cannot be placed is kept as *rejected* with its reason, listed
+  by `nav.links`: a bad link never stops a plan. An agent crosses a kind only when its `can`
+  names it (`character.can`, default `["drop"]`), so two agents that differ only in `can`
+  share their tiles. A link across a tile border is placed by the tile of its start and lands
+  in the tile of its end, snapped the same way on the way.
+- **The cost is the length times a factor per kind**, in metres of walking: a jump down 2, a
+  ladder 3, a vault 2. So a ledge is taken when walking round costs more, a ladder when
+  nothing else goes up, and a character that cannot cross takes the long way or has no way.
+- **A link is a portal of no width in the search**; the funnel runs per stretch of walking
+  between two links, and both points of a link are corners of the path, one after the other
+  (`nav.path`'s `links` names the first).
+- **The walk carries the kind and the landing per corner; the behaviour crosses.** A drop is
+  walked off (the fall is the simulation's), a vault holds `vault` (the vault mechanic takes
+  it), and a ladder is the smallest climb: the body moves along the link at 1 m/s and waits
+  0.5 s at the top (`gamecraft_sim::climb`), hashed only while somebody is on a ladder. A
+  link not crossed in 3 s (a ladder: its length plus 2.5 s) blocks the stretch with the
+  reason and the `path: "straight"` hint; the behaviour re-plans as for a blocked way.
+- **Patrols give way too.** Any character that walks the mesh (a patrol or one that steers)
+  avoids; a character crossing a link is committed to it and does not; a player's character
+  is never moved by avoidance but is avoided. Every hash is unchanged except where patrols
+  walk near each other, and the tiles' (their bytes are `GCNAV02`, with the links).
+- **A wasmcheck scenario, `steer-offmesh`**, pins the paths, the links listed and a patrol
+  over a ledge and up a ladder, natively and in the browser.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
