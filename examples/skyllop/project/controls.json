@@ -1,33 +1,46 @@
 {
   "gamecraft_controls": 1,
   "bindings": {
+    "aim": [],
+    "fire": [],
+    "flashlight": [],
+    "focus": [],
+    "free_look": [],
+    "interact": [],
+    "look_x": [],
+    "look_y": [],
+    "map": [],
+    "map_erase": [],
+    "map_tool": [],
     "move_forward": [
       "KeyD",
       "ArrowRight",
       {
         "input": "PadLeftStickX",
         "scale": 1
-      }
-    ],
-    "move_back": [
-      "KeyA",
-      "ArrowLeft",
+      },
       {
-        "input": "PadLeftStickX",
+        "input": "KeyA",
+        "scale": -1
+      },
+      {
+        "input": "ArrowLeft",
         "scale": -1
       }
     ],
     "move_right": [],
-    "look_x": [],
-    "look_y": [],
-    "fire": [],
-    "aim": [],
-    "focus": [],
-    "vault": [],
-    "interact": [],
     "pace_adjust": [],
-    "free_look": [],
     "raise_held": [],
-    "map": []
+    "toggle_view": [],
+    "vault": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "weapon_switch": []
   }
 }
