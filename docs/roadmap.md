@@ -47,7 +47,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05) | vehicles (8, in progress), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | reviving a character at health 0, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | state machines step 2 (behaviours), models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05) built | cover from vegetation, swimming and doors |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05) built | swimming and doors |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times) | a headless host handing a pack's ambience layers to the session |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings (2026-12-05) done | interface from scripts (in progress), action labels cut short at 150 %, pack fonts |
@@ -1162,8 +1162,7 @@ The AI numbers are done (2026-12-04, `design/ai.md`): skill, precision, spot tim
 aim, courage, cover search, calm and alertness as optional fields of `behaviour`; knowledge of
 an enemy that builds up, derived alertness, stress from near misses, cover with a hide and peek
 cycle; `ai.set`, `ai.inspect` and `query.cover`; the `ai-skill` scenario. A behaviour that
-sets none of them decides as before, and no hash moved. Open: cover from vegetation,
-alertness that changes what a patrol does.
+sets none of them decides as before, and no hash moved.
 
 Teams that act together are done (2026-12-05, `design/ai.md`, *Teams*): a `team` component on
 an entity of its own (members by id, a leader, a spacing, the delay and the loss of a told
@@ -1175,6 +1174,19 @@ half from cover to cover while the other holds and fires, swapping every `bound_
 or down leader is replaced by the next member by id; a world without teams hashes as it did;
 the `ai-teams` scenario pins it natively and in wasm. Open: formations of other shapes, a
 leader that waits for a follower left behind, reporting contact as an event.
+
+Concealment as cover and a patrol's alertness are done (2026-12-05, `design/ai.md`,
+*Concealment* and *A patrol and its alertness*): the cover query takes the place in a bush
+and behind it as candidates that conceal (what the leaves take away from the threats' sight),
+scored below a wall that protects, and a behaviour without hard cover in reach hides there;
+hidden, it holds its fire until the enemy is within 20 m or engages it, and is not drawn out
+by a shot it hears or by an enemy it cannot see. A patrol with the numbers follows its
+alertness: calm it walks, wary (`wary_at`) it slows, pauses at the corners and looks towards
+the last shot or the enemy it knows, alert (`alert_at`) it leaves its route once per place to
+search there and returns. Seven optional numbers with defaults that keep every hash;
+`ai.set`, `ai.inspect` (`patrol`, `cover.concealment`) and `query.cover` (`concealment`,
+`source: "plant"`); the `ai-vegetation` scenario. Open: cover that knows a hedge as a wall or
+a fallen trunk, reporting contact, a stance from alertness.
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an
