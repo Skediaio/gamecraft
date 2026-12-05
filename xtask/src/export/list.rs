@@ -302,8 +302,9 @@ pub fn checked(
 pub fn main() -> Result<(), String> {
     let entries = read(Path::new(LIST))?;
     let target = crate::wasm_hash::target_dir(&crate::cargo())?;
-    // The CLI an export builds, else the one the tests find.
-    let engine = Engine::find(&target, "release").or_else(|_| Engine::find(&target, "debug"));
+    // The CLI built last: the one an export builds, or the one the tests find (a warm target
+    // directory may hold a release CLI older than the tree).
+    let engine = Engine::newest(&target);
     let engine = match &engine {
         Ok(engine) => Some(engine),
         Err(_) => {

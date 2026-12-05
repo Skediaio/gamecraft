@@ -33,6 +33,33 @@ impl Engine {
         }
     }
 
+    /// The `gamecraft-cli` of the target directory that was built last: the release one, the
+    /// debug one, whichever is newer (the release one when they are the same age); the error
+    /// of [`Self::find`] when there is none. A list of games is checked with it, so a warm
+    /// target directory with a release CLI older than its sources does not refuse a field the
+    /// debug CLI of the same tree knows.
+    pub fn newest(target: &Path) -> Result<Engine, String> {
+        let release = target.join("release").join("gamecraft-cli");
+        let debug = target.join("debug").join("gamecraft-cli");
+        let age = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .map_err(|e| e.to_string())
+        };
+        match (age(&release), age(&debug)) {
+            (Ok(release_at), Ok(debug_at)) if debug_at > release_at => Ok(Engine { cli: debug }),
+            (Ok(_), _) => Ok(Engine { cli: release }),
+            (Err(_), Ok(_)) => Ok(Engine { cli: debug }),
+            (Err(release_missing), Err(debug_missing)) => Err(format!(
+                "neither `{}` nor `{}` is there ({}; {})",
+                release.display(),
+                debug.display(),
+                release_missing,
+                debug_missing
+            )),
+        }
+    }
+
     /// Runs `commands` on one host that may read `read_root` and write `write_root` (both
     /// folders that exist), in order, and gives every answer in order. The error names the
     /// command and carries the engine's sentence; a process that cannot start or answer is
@@ -142,6 +169,35 @@ pub fn text_of(answer: &Value, command: &str, field: &str) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cli_built_last_is_the_one_a_list_asks() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("xtask-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let release = dir.join("release/gamecraft-cli");
+        let debug = dir.join("debug/gamecraft-cli");
+        std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(debug.parent().unwrap()).unwrap();
+        let write = |path: &Path, secs: u64| {
+            let file = std::fs::File::create(path).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        // A warm target with a release CLI older than the debug one the tests built: the debug
+        // one answers, so a field only the newer tree knows is not refused.
+        write(&release, 1_000);
+        write(&debug, 2_000);
+        assert!(matches!(Engine::newest(&dir), Ok(Engine { ref cli }) if cli == &debug));
+        write(&release, 3_000);
+        assert!(matches!(Engine::newest(&dir), Ok(Engine { ref cli }) if cli == &release));
+        std::fs::remove_file(&debug).unwrap();
+        assert!(matches!(Engine::newest(&dir), Ok(Engine { ref cli }) if cli == &release));
+        std::fs::remove_file(&release).unwrap();
+        let err = Engine::newest(&dir).unwrap_err();
+        assert!(err.contains("release") && err.contains("debug"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_missing_binary_says_how_it_is_built() {
