@@ -24,6 +24,14 @@
 //! press of jump while crouch or prone is on stands the character up instead of jumping: the record
 //! names the stance standing, the press is no jump, a toggled crouch or prone is turned off,
 //! and Space held on stays without a jump until it is let go.
+//!
+//! Driving is a mode of its own (`docs/design/controls.md`, *Driving*): while the character
+//! the window plays sits in a driver's seat, the window says so
+//! ([`Controls::set_driving`]), the three actions of the driving mode's layer
+//! (`throttle`, `steer`, `brake`: the walking keys there) go into the record and are sent with
+//! it, zeros included, and nothing of them is sent on foot. The view turns with the seat: the
+//! mouse turns the head apart from the body, as far round as it likes, and the body's facing
+//! follows the seat ([`Controls::face`] each frame).
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver, action_of};
@@ -37,9 +45,10 @@ pub use gamecraft_engine::controls::{LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS, PITCH_
 
 /// The actions the record holds in fields of its own (`forward` is `move_forward`, the look
 /// turns `yaw_deg` and `pitch_deg`, or the head's while `free_look` is on; the stance's, the
-/// lean's and the pace's buttons and axes are turned into the simulation's fields); every
-/// other action that feeds `sim.input` is in [`InputRecord::extra`].
-const OWN_FIELDS: [&str; 22] = [
+/// lean's and the pace's buttons and axes are turned into the simulation's fields; the
+/// driving mode's three are the vehicle's shares while the character drives); every other
+/// action that feeds `sim.input` is in [`InputRecord::extra`].
+const OWN_FIELDS: [&str; 25] = [
     "move_forward",
     "move_right",
     "look_x",
@@ -62,6 +71,9 @@ const OWN_FIELDS: [&str; 22] = [
     "free_look",
     "zero_up",
     "zero_down",
+    "throttle",
+    "steer",
+    "brake",
 ];
 
 /// The window's actions the window reads as a level from frame to frame, so their turning on
@@ -347,6 +359,16 @@ pub struct InputRecord {
     /// are on ([`Controls::record`]); 0 for none. The simulation moves the launcher's zero
     /// one setting a tick while it is set.
     pub zero_adjust: i8,
+    /// The character sits in a driver's seat ([`Controls::driving`]): the three below go with
+    /// every record, zeros included, for `sim.input` holds what it was given; on foot none of
+    /// them is sent, and the simulation let go of them when the character got out.
+    pub driving: bool,
+    /// What the driver asks of the engine: -1 (reverse) to 1 (full force); 0 on foot.
+    pub throttle: f64,
+    /// What the driver asks of the steering wheels: -1 (right) to 1 (left); 0 on foot.
+    pub steer: f64,
+    /// What the driver asks of the brakes: 0 (off) to 1 (full force); 0 on foot.
+    pub brake: f64,
     /// The actions a pack declares that are on now, by name with their value: a button that is
     /// on is `true`, a held axis its value, a relative axis its change since the last tick;
     /// one that is off is absent ([`Controls::record`]). The whole set is sent as `sim.input`'s
@@ -364,7 +386,7 @@ impl InputRecord {
     /// actions go with them only when the engine lists the field
     /// ([`InputRecord::params_for`], [`InputRecord::send`]).
     pub fn params(&self, entity: EntityId) -> Value {
-        json!({
+        let mut params = json!({
             "entity": entity.0,
             "forward": self.forward,
             "right": self.right,
@@ -375,7 +397,15 @@ impl InputRecord {
             "pitch_deg": self.pitch_deg,
             "fire": self.fire,
             "aiming": self.aiming,
-        })
+        });
+        if self.driving
+            && let Some(object) = params.as_object_mut()
+        {
+            object.insert("throttle".into(), json!(self.throttle));
+            object.insert("steer".into(), json!(self.steer));
+            object.insert("brake".into(), json!(self.brake));
+        }
+        params
     }
 
     /// The parameters of `sim.input` for `entity` with what the engine's spec lists and no
@@ -466,9 +496,23 @@ impl InputRecord {
                 Kind::Axis | Kind::Relative => json!(0.0),
             }),
             zero_adjust: 0,
+            driving: false,
+            throttle: 0.0,
+            steer: 0.0,
+            brake: 0.0,
             actions: BTreeMap::new(),
             weapon: None,
         }
+    }
+
+    /// A character asked to do nothing but drive ([`InputRecord::still`]): standing still at
+    /// `yaw_deg`, every button off and every axis at rest, and the vehicle's three at rest
+    /// too, which go with it while the character sits in a driver's seat
+    /// ([`InputRecord::driving`]).
+    pub fn parked(yaw_deg: f64, driving: bool) -> InputRecord {
+        let mut still = InputRecord::still(yaw_deg);
+        still.driving = driving;
+        still
     }
 
     /// Stores this record for `entity` through the session (`sim.input`), with the actions
@@ -511,6 +555,8 @@ pub struct Controls {
     /// A press of jump stood the character up (crouch or prone was on): the record says no
     /// jump until the key is let go, so the hold never jumps.
     jump_muted: bool,
+    /// The character sits in a driver's seat ([`Controls::set_driving`]).
+    driving: bool,
     /// The window actions that fired and were not taken yet.
     actions: VecDeque<Action>,
     /// The modes' actions that fired and were not taken yet
@@ -562,6 +608,7 @@ impl Controls {
             requested_stance: gamecraft_sim::stance::Stance::Stand,
             cycle_synced: false,
             jump_muted: false,
+            driving: false,
             actions: VecDeque::new(),
             mode_fired: VecDeque::new(),
             declared,
@@ -580,6 +627,27 @@ impl Controls {
         self.declared = declared_of(&map);
         self.cycle_synced = false;
         self.map = map;
+    }
+
+    /// Whether the character the window plays sits in a driver's seat: the window says so
+    /// each time it changes, with the seat's facing, and installs the driving mode's layer in
+    /// the host's map beside it (`gamecraft_engine::controls::install_driving`). Getting out,
+    /// the head looks forward again and the body keeps the facing it had in the seat.
+    pub fn set_driving(&mut self, driving: bool, seat_yaw_deg: f64) {
+        if driving == self.driving {
+            return;
+        }
+        self.driving = driving;
+        self.head_yaw_deg = 0.0;
+        self.head_pitch_deg = 0.0;
+        if driving {
+            self.face(seat_yaw_deg);
+        }
+    }
+
+    /// Whether the character sits in a driver's seat ([`Controls::set_driving`]).
+    pub fn driving(&self) -> bool {
+        self.driving
     }
 
     /// `ms` milliseconds passed: the holds and the long presses that are due turn on, and
@@ -663,6 +731,12 @@ impl Controls {
                 .clamp(-HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_DEG);
             self.head_pitch_deg = (self.head_pitch_deg - dy * LOOK_DEG_PER_PIXEL)
                 .clamp(-HEAD_PITCH_LIMIT_DEG, HEAD_PITCH_LIMIT_DEG);
+        } else if self.driving {
+            // In a driver's seat the body faces where the seat does (the window keeps it so);
+            // the head turns apart from it as far round as it likes, and the tilt is the aim's.
+            self.head_yaw_deg = wrap_deg(self.head_yaw_deg - dx * LOOK_DEG_PER_PIXEL);
+            self.pitch_deg =
+                (self.pitch_deg - dy * LOOK_DEG_PER_PIXEL).clamp(-PITCH_LIMIT_DEG, PITCH_LIMIT_DEG);
         } else {
             self.yaw_deg = wrap_deg(self.yaw_deg - dx * LOOK_DEG_PER_PIXEL);
             self.pitch_deg =
@@ -967,8 +1041,13 @@ impl Controls {
                 _ => 0,
             },
             lean_adjust,
+            // The simulation's head keeps to its limits; the view ([`Controls::view_yaw_deg`])
+            // turns as far as the mouse did.
             head_yaw_deg: if self.resolver.level("free_look") {
                 self.head_yaw_deg
+            } else if self.driving {
+                self.head_yaw_deg
+                    .clamp(-HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_DEG)
             } else {
                 0.0
             },
@@ -982,6 +1061,22 @@ impl Controls {
             // either is one tick: both at once is nothing).
             zero_adjust: i8::from(self.resolver.level("zero_up"))
                 - i8::from(self.resolver.level("zero_down")),
+            driving: self.driving,
+            throttle: if self.driving {
+                self.resolver.axis("throttle")
+            } else {
+                0.0
+            },
+            steer: if self.driving {
+                self.resolver.axis("steer")
+            } else {
+                0.0
+            },
+            brake: if self.driving {
+                self.resolver.axis("brake")
+            } else {
+                0.0
+            },
             actions: self.declared_on(),
             weapon: self.weapon_asked(),
         }
@@ -1028,7 +1123,7 @@ impl Controls {
         self.stance_steps = asked - asked.signum();
         let asked = self.pace_asked();
         self.pace_steps = asked - asked.signum();
-        if !self.resolver.level("free_look") {
+        if !self.resolver.level("free_look") && !self.driving {
             self.head_yaw_deg = 0.0;
             self.head_pitch_deg = 0.0;
         }
