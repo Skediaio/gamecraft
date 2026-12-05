@@ -195,12 +195,20 @@ impl Content {
         }
     }
 
-    /// A model entity (the asset's own geometry is covered by the assets revision).
+    /// A model entity (the asset's own geometry is covered by the assets revision). Its
+    /// `emissive` override is written only when the entity glows, so a cell of models without
+    /// one keeps its hash.
     pub fn model(&mut self, e: &Entity, m: &Model) {
         self.pose(e);
         self.hasher.write_u8(1);
         self.hasher.write_f64(m.scale);
         self.hasher.write_str(&m.asset);
+        if let Some(glow) = &m.emissive {
+            for c in glow.color {
+                self.hasher.write_f32(c);
+            }
+            self.hasher.write_f64(glow.strength);
+        }
     }
 
     /// The nodes of a model's asset that the attachments mounted on it hide
@@ -525,5 +533,31 @@ mod tests {
             },
         );
         assert_ne!(c.finish(), h, "another model scale");
+        // The `emissive` override is part of the content: a lit model is another cell.
+        let glow = gamecraft_world::Emissive {
+            color: [1.0, 0.5, 0.25],
+            strength: 4.0,
+        };
+        let lit = |glow: Option<gamecraft_world::Emissive>| {
+            let mut c = Content::new(Cell::of(0.0, 0.0), 1);
+            c.model(
+                w.entity(id).unwrap(),
+                &gamecraft_world::Model {
+                    emissive: glow,
+                    ..model.clone()
+                },
+            );
+            c.finish()
+        };
+        assert_eq!(lit(None), h, "no override: the hash as it was");
+        assert_ne!(lit(Some(glow)), h, "an emissive override");
+        assert_ne!(
+            lit(Some(glow)),
+            lit(Some(gamecraft_world::Emissive {
+                strength: 5.0,
+                ..glow
+            })),
+            "another strength"
+        );
     }
 }

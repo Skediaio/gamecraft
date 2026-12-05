@@ -653,6 +653,22 @@ pub fn decal_quad() -> MeshData {
     mesh
 }
 
+/// A quad 1 m by 1 m centred on the origin, in the x-y plane, showing its front to -Z (an
+/// entity's front): seen by whoever the entity faces. No texture coordinates: it glows.
+pub fn glow_quad() -> MeshData {
+    let mut mesh = MeshData::default();
+    let n = [0.0, 0.0, -1.0];
+    // Counter-clockwise seen from the front (from -Z, where the entity's +x is the viewer's
+    // left): bottom-left, bottom-right, top-right, top-left.
+    let a = mesh.vertex([0.5, -0.5, 0.0], n);
+    let b = mesh.vertex([-0.5, -0.5, 0.0], n);
+    let c = mesh.vertex([-0.5, 0.5, 0.0], n);
+    let d = mesh.vertex([0.5, 0.5, 0.0], n);
+    mesh.triangle(a, b, c);
+    mesh.triangle(a, c, d);
+    mesh
+}
+
 /// A sphere 1 m across standing on the origin (centre at y = 0.5): smooth normals, a single
 /// vertex at each pole.
 pub fn unit_sphere() -> MeshData {
