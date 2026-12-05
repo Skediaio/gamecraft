@@ -85,10 +85,10 @@ impl TeamView {
 }
 
 /// Every team of `world` with a member that acts, by the id of its entity.
-pub(crate) fn views(world: &World) -> Vec<TeamView> {
-    let mut views: Vec<TeamView> = world
-        .entities()
-        .filter_map(|e| e.team().map(|t| (e.id, t)))
+pub(crate) fn views(world: &World, team_entities: &[EntityId]) -> Vec<TeamView> {
+    let mut views: Vec<TeamView> = team_entities
+        .iter()
+        .filter_map(|&id| world.entity(id).and_then(|e| e.team().map(|t| (id, t))))
         .filter_map(|(id, t)| {
             let members = t.live(world);
             let leader = t.leader_now(&members)?;

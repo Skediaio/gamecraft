@@ -867,6 +867,9 @@ pub struct Sim {
     /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
     /// the world.
     healths: Vec<EntityId>,
+    /// The entities of the running world with a `team` component, in id order: the teams the
+    /// tick acts on ([`teams`]), found when the world is taken over, never by walking it.
+    team_entities: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
     /// How many characters the substeps of projectiles have tested for a hit so far: the
@@ -1172,6 +1175,7 @@ impl Sim {
             character_cells: cells::CharacterCells::default(),
             character_lookup: CharacterLookup::default(),
             healths: Vec::new(),
+            team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
             layers_crossed: 0,
@@ -3077,7 +3081,7 @@ impl Sim {
         // The teams tell their members what they know, and move their overwatch on by a tick
         // (`teams`): from what the behaviours knew at the end of the tick before, so every
         // member decides on the same telling.
-        let teams = teams::views(&self.world);
+        let teams = teams::views(&self.world, &self.team_entities);
         teams::share(
             &teams,
             &self.world,
@@ -4800,6 +4804,7 @@ impl Sim {
                 self.slotted.clear();
                 self.rigids.clear();
                 self.healths.clear();
+                self.team_entities.clear();
                 self.watch = events::Watch::default();
                 self.solids = solid::Solids::default();
                 let mut ids = Vec::with_capacity(world.entity_count());
@@ -4821,6 +4826,7 @@ impl Sim {
                         &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
+                        &mut self.team_entities,
                         &mut self.watch,
                         &self.world,
                         entity,
@@ -4864,6 +4870,7 @@ impl Sim {
                         &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
+                        &mut self.team_entities,
                         &mut self.watch.zones,
                         &mut self.watch.interactables,
                     ] {
@@ -4883,6 +4890,7 @@ impl Sim {
                             &mut self.slotted,
                             &mut self.rigids,
                             &mut self.healths,
+                            &mut self.team_entities,
                             &mut self.watch,
                             &self.world,
                             entity,
@@ -6649,6 +6657,7 @@ fn gather(
     slotted: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
+    team_entities: &mut Vec<EntityId>,
     watch: &mut events::Watch,
     old: &World,
     entity: &Entity,
@@ -6670,6 +6679,9 @@ fn gather(
     }
     if entity.health().is_some() {
         insert_sorted(healths, entity.id);
+    }
+    if entity.team().is_some() {
+        insert_sorted(team_entities, entity.id);
     }
     if entity.zone().is_some() {
         insert_sorted(&mut watch.zones, entity.id);
