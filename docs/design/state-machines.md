@@ -351,7 +351,11 @@ that was not handed over or is not valid.
 - `gamecraft-automation`: a pack's graph is read, listed with its pack, given, checked and
   handed to the pictures once; a broken one refuses the open naming the file and the field;
   `graph.state` says what the pictures play, or what a window's latest frame played, and why
-  it cannot. The window's own tests pose the mannequin for a frame and ask over its control
-  channel (`apps/gamecraft/tests/offscreen.rs`).
+  it cannot; a host with both asks its frame first. The window's own tests pose the mannequin
+  and ask over its control channel (`apps/gamecraft/tests/offscreen.rs`): before a frame it
+  says why it cannot, walking it names the walk with a share and a clock that advances from
+  one line to the next, the same as what pictures pose for the same world and time (within the
+  graph tests' tolerance), and where the window drew on and the pictures did not, the frame's
+  word stands.
 
 [`Machine`]: ../../crates/gamecraft-world/src/statemachine.rs
