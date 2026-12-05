@@ -23,7 +23,9 @@ milestone below has a *Done when*. The order:
 
 1. **Bodies and scripts**, which every example needs: M4 step 5 (characters and dynamic bodies)
    and M5 step 2 (statements, a `scripts` list, a budget per tick, a `tick` event), both being
-   built on branches not yet merged. M4's vehicles are done, step 8 with them (2026-12-05).
+   built on branches not yet merged; then what is left of M4's vehicles (its joints, queries
+   and collision layers are done, and the vehicle itself with its component, input and commands
+   since 2026-12-05).
 2. **The example games** (*Versatile engine*, below), now a main track: each is an original game
    of our own that tests another part of the engine and is played by an agent to a pinned hash.
    The capabilities they need (cameras as data, 2D, interface from scripts) are built for them.
@@ -43,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 8 done (step 8, vehicles, 2026-12-05: the component, the input, the commands, the oracles on flat ground and on a slope, seats, a camera per seat, `ai.drive`, the glTF conventions checked at import, the wheels drawn); the physics and vehicle examples are not built yet | vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md`, the examples |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive` (2026-12-05) | the rest of step 8 (a slope, the glTF conventions, wheels drawn), vehicle dynamics (`design/vehicle-dynamics.md`: suspension and tyres that hold air, tyre forces from slip, the drivetrain, soft ground with ruts), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05) and state machines step 1 (the locomotion graph as data) built | models from general 3D tools |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming (2026-12-05) built | doors |
@@ -836,23 +838,8 @@ distance, the sag, a change while playing equal to the whole take-over. The
 `vehicles-straight-turn-stop` scenario (a drive, a turn at half lock, the lock narrowed with
 `vehicle.set` while it plays, a stop, the vehicle taken off) is pinned natively and compared
 in wasm; no earlier pinned hash moved. `docs/design/physics.md`, *Vehicles*; `decisions.md`,
-2026-12-05. Seats, a camera per seat and `ai.drive` followed (2026-12-05).
-
-**The rest of step 8 is done (2026-12-05).** *The slope:* the `vehicle-slope` scenario of
-`gamecraft-wasmcheck` drives the oracle car up a ramp of 12 degrees from a standing start at
-full throttle, onto the plateau at the top, and up one of 25 degrees on which it never comes
-near the edge and slides back; the limit between them, 18.96 degrees, is in closed form from
-the engine's force, the mass, `g`, the grip and the rolling resistance (`design/physics.md`,
-*A slope*), and a probe of the scene agrees to the half degree; thirty checkpoints are pinned
-natively and compared in wasm. *The glTF conventions:* what the engine asks of a vehicle's
-model, whatever tool made it, is written there (*The model of a vehicle*) and checked where a
-model enters: `model.check` and `asset.import` take the `vehicle` the file is for and say,
-wheel by wheel and seat by seat, what is missing or misnamed, with the nearest valid name; a
-model without the nodes is still a model. *The wheels are drawn:* the renderer draws each
-wheel of each vehicle where the simulation has it (its spring, its steer, its rolling), the
-file's `wheel_<i>` and `hub_<i>` nodes where the model has them, a plain wheel where it has
-not, proven by GPU picture tests (`tests/wheels.rs`). The turrets, doors and hatches get
-their names when the simulation moves them.
+2026-12-05. **What is left of step 8** is the rest of this list, built as the example games
+ask for it.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:
@@ -861,27 +848,24 @@ needs from one, so that a game can make its vehicles drivable without engine cod
   centre of mass, and a top speed (**done 2026-12-05**, the mass and the centre of mass being
   the body's and the top speed what the forces give);
 - seats with roles (driver, gunner, passenger), entering and leaving by an action, a seated
-  character carried with the vehicle and hit inside it (**done 2026-12-05**);
+  character carried with the vehicle and hit inside it;
 - `steer`, `throttle` and `brake` in `sim.input` (**done 2026-12-05**, by the vehicle's id), and
   the controls for them in the controls file;
 - a camera for each seat: the driver's view, a gunner's optic, a view from behind where the
-  world's `view` rule allows it (**done 2026-12-05**);
-- AI and game-master orders that drive (`ai.drive`), after M7's steering (**done
-  2026-12-05**);
+  world's `view` rule allows it;
+- AI and game-master orders that drive (`gm.order` with a vehicle), after M7's steering;
 - oracles: a straight line at a known speed, a turn of a computed radius, a stop within a
-  braking distance, a vehicle that climbs a stated slope and not a steeper one (**done
-  2026-12-05**, the slope in the `vehicle-slope` scenario);
-- the wheels drawn where the simulation has them (**done 2026-12-05**).
+  braking distance (**done 2026-12-05**), a vehicle that climbs a stated slope and not a
+  steeper one.
 
 Vehicles follow the *Extensions* pattern: their own crate, a cargo feature, and a rule the game
 turns on.
 
 The vehicle models are the game's, not the engine's. What the engine asks of a vehicle's glTF
 file, whatever tool made it: the parts the simulation moves as named nodes (each wheel and
-its hub; road wheels and sprockets, a turret and a gun's cradle, doors and hatches when the
-simulation moves them), the seats and camera points as sockets, and the collision shapes as
-their own named nodes. Step 8 documents those names and checks them at import, as M6 does for
-a skeleton (**done 2026-12-05**: `design/physics.md`, *The model of a vehicle*).
+its hub, road wheels and sprockets, a turret and a gun's cradle, doors and hatches), the
+seats and camera points as sockets, and the collision shapes as their own named nodes. Step 8
+documents those names and checks them at import, as M6 does for a skeleton.
 
 **Done when:** a character stands on a crate and pushes it, a ray and a shot hit a body, a door
 swings on a joint, and a four-wheeled vehicle passes the oracles of step 8 (a straight line, a
