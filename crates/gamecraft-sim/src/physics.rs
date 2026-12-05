@@ -1309,6 +1309,10 @@ pub struct Physics {
     /// Every vehicle by the entity whose it is, in id order when read
     /// ([`Physics::sync_vehicle`]).
     vehicles: BTreeMap<EntityId, Vehicle>,
+    /// The state of the wheels of the vehicles whose body was taken out with its entity's
+    /// change and will be made again: it waits for the vehicle made on the new body, when
+    /// that has as many wheels ([`Physics::sync_vehicle`]).
+    parked: BTreeMap<EntityId, (Dynamics, Vec<f64>)>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
     /// For the tests of the simulation's fence around the terrain
@@ -1373,6 +1377,7 @@ impl Clone for Physics {
             joints: self.joints.clone(),
             anchor: self.anchor,
             vehicles: self.vehicles.clone(),
+            parked: self.parked.clone(),
             dynamic: self.dynamic,
             #[cfg(test)]
             refuse_terrain: self.refuse_terrain,
@@ -1397,6 +1402,7 @@ impl Physics {
             joints: BTreeMap::new(),
             anchor: None,
             vehicles: BTreeMap::new(),
+            parked: BTreeMap::new(),
             dynamic: 0,
             #[cfg(test)]
             refuse_terrain: false,
@@ -1679,9 +1685,11 @@ impl Physics {
             self.world.remove_body(handle);
             self.joints
                 .retain(|_, joint| self.world.impulse_joints.contains(*joint));
-            // A vehicle is the body: it goes with it (the next take-over takes it out of
-            // the simulation's lists).
-            self.vehicles.remove(&id);
+            // A vehicle is the body: it goes with it, and how far its wheels have compressed
+            // waits for the vehicle the next take-over makes on the body's successor.
+            if let Some(vehicle) = self.vehicles.remove(&id) {
+                self.parked.insert(id, (vehicle.state, vehicle.spin));
+            }
             if was_dynamic {
                 self.dynamic = self.dynamic.saturating_sub(1);
             }
@@ -3021,8 +3029,10 @@ impl Physics {
     /// Brings the vehicle of entity `id` in line with `spec`: made when the physics holds
     /// none for it, made again when its body is another than the one it was made on (a body
     /// that starts again at rest, as after a change to its entity) or when the spec changed
-    /// (the wheels, the lock, the forces), kept otherwise, with the state of its wheels (how
-    /// far they have compressed and rolled, how often the tyres struck their rims). Whether
+    /// (the wheels, the lock, the forces), kept otherwise. Made again on the same body with
+    /// as many wheels as before, it keeps the state of its wheels (how far each has
+    /// compressed, how fast, how often its tyre struck its rim, how far it has rolled), so a
+    /// tyre's pressure changes while the vehicle is driven without a jolt. Whether
     /// it was made. The entity needs a dynamic body ([`SimError::NoBody`]); the spec is
     /// checked before anything changes, and its wheels by the wheel model's fence, which
     /// refuses a spring, a damper, a bar or a wheel mass too strong for the mass it acts on
@@ -3057,6 +3067,16 @@ impl Physics {
         let dt = self.world.integration_parameters.dt;
         model.check(mass, dt).map_err(|e| model_refused(id, e))?;
         let count = spec.wheels.len();
+        // What the wheels keep: their state, when the vehicle is made again on its body with
+        // as many wheels as before.
+        let as_many = |state: &Dynamics| state.wheels.len() == model.wheels.len();
+        let kept = match self.vehicles.get(&id) {
+            Some(previous) if previous.chassis == chassis && as_many(&previous.state) => {
+                Some((previous.state.clone(), previous.spin.clone()))
+            }
+            // The body was made again: what its wheels kept waits for it.
+            _ => self.parked.remove(&id).filter(|(state, _)| as_many(state)),
+        };
         let stood = stood_of(body).map(|(stood, _)| stood);
         let frames: Vec<WheelFrame> = spec
             .wheels
@@ -3105,13 +3125,19 @@ impl Physics {
             return Ok(true);
         };
         vehicle.state = vehicle.model.new_state();
+        if let Some((state, spin)) = kept {
+            vehicle.state = state;
+            vehicle.spin = spin;
+        }
         Ok(true)
     }
 
     /// Takes the vehicle of entity `id` out of the world; its body goes on as any body.
     /// Whether there was one.
     pub fn remove_vehicle(&mut self, id: EntityId) -> bool {
-        // What the wheels still hold on the body goes with it.
+        // What the wheels still hold on the body goes with it, and what waited for a vehicle
+        // to come is not waited for any more.
+        self.parked.remove(&id);
         match self.vehicles.remove(&id) {
             Some(vehicle) => {
                 if let Some(body) = self.world.bodies.get_mut(vehicle.chassis) {
@@ -3122,6 +3148,12 @@ impl Physics {
             }
             None => false,
         }
+    }
+
+    /// Forgets the wheel state that waited for the vehicles `keep` says are none: an entity
+    /// that is no vehicle any more, or has no body for one.
+    pub fn forget_parked(&mut self, keep: impl Fn(EntityId) -> bool) {
+        self.parked.retain(|id, _| keep(*id));
     }
 
     /// The entities with a vehicle in the world, in id order.

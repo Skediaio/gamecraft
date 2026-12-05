@@ -6521,6 +6521,12 @@ impl Sim {
             }
         }
         self.vehicle_inputs.retain(|id, _| still.contains(id));
+        let world = &self.world;
+        self.physics.forget_parked(|id| {
+            world
+                .entity(id)
+                .is_some_and(|entity| entity.vehicle().is_some() && entity.body().is_some())
+        });
     }
 
     /// Whether the model of `entity` has the bounding box now that it had in `before`: what
