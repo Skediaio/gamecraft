@@ -6,6 +6,7 @@ use crate::limits::{
 };
 use crate::tests::example_world;
 use crate::{Character, Component, EntityDraft, EntityId, Swim, World};
+use serde_json::{Value, json};
 
 fn swimmer(swim: Option<Swim>) -> World {
     let mut w = World::new("swim", 1);
@@ -23,6 +24,12 @@ fn swimmer(swim: Option<Swim>) -> World {
 
 fn error(w: &mut World) -> String {
     w.validate().unwrap_err().to_string()
+}
+
+/// The `swim` block of the one character of the world, as its document writes it.
+fn written(w: &World) -> Value {
+    let document: Value = serde_json::from_str(&w.to_json().unwrap()).unwrap();
+    document["entities"][0]["components"][0]["swim"].clone()
 }
 
 /// The one character of the world.
@@ -49,8 +56,8 @@ fn a_block_is_written_only_where_it_says_something_and_reads_back() {
     // On at the engine's numbers: the switch alone; and it reads back the same.
     let w = swimmer(Some(Swim::on()));
     w.validate().unwrap();
+    assert_eq!(written(&w), json!({"enabled": true}));
     let text = w.to_json().unwrap();
-    assert!(text.contains("\"swim\":{\"enabled\":true}"), "{text}");
     assert_eq!(World::from_json(&text).unwrap(), w);
     // Off with other numbers: the numbers, without the switch.
     let w = swimmer(Some(Swim {
@@ -59,26 +66,28 @@ fn a_block_is_written_only_where_it_says_something_and_reads_back() {
         ..Swim::default()
     }));
     w.validate().unwrap();
+    assert_eq!(written(&w), json!({"speed_mps": 1.4, "breath_s": 45.0}));
     let text = w.to_json().unwrap();
-    assert!(
-        text.contains("\"swim\":{\"speed_mps\":1.4,\"breath_s\":45.0}"),
-        "{text}"
-    );
     assert_eq!(World::from_json(&text).unwrap(), w);
     // A block that is off at the engine's numbers is an empty object, and the same as one
     // with every field left out.
     let w = swimmer(Some(Swim::default()));
+    assert_eq!(written(&w), json!({}));
     let text = w.to_json().unwrap();
-    assert!(text.contains("\"swim\":{}"), "{text}");
     assert_eq!(World::from_json(&text).unwrap(), w);
 }
 
 #[test]
 fn a_number_that_is_not_allowed_names_the_field_and_the_range() {
-    let mut w = swimmer(Some(Swim {
-        speed_mps: 0.0,
-        ..Swim::on()
-    }));
+    // (An entity is checked as it is added, so the bad numbers are put in afterwards.)
+    let mut w = swimmer(Some(Swim::on()));
+    set_swim(
+        &mut w,
+        Swim {
+            speed_mps: 0.0,
+            ..Swim::on()
+        },
+    );
     let e = error(&mut w);
     assert!(
         e.contains("character.swim.speed_mps")
