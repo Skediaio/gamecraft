@@ -308,7 +308,7 @@ fn seats_are_read_and_written_like_the_rest_of_the_component() {
     );
     // The same seat read from a file with the camera's fields in another order.
     let read = serde_json::from_str::<Component>(
-        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":"gunner","camera":{"look_at":[0,1,-6],"position":[0,1.5,0],"mode":"fixed"}}]}"#,
+        r#"{"type":"vehicle","wheels":[{"position":[0.8,0,-1.3]}],"seats":[{"id":"gunner","position":[0,0.2,0],"exit":[1,0,0],"camera":{"look_at":[0,1,-6],"position":[0,1.5,0],"mode":"fixed"}}]}"#,
     )
     .unwrap();
     let Component::Vehicle(read) = read else {
@@ -317,11 +317,31 @@ fn seats_are_read_and_written_like_the_rest_of_the_component() {
     let seat = read.seat("gunner").map(|(_, seat)| seat).unwrap();
     assert_eq!(seat.role, "passenger");
     assert_eq!(
+        (seat.position, seat.exit),
+        ([0.0, 0.2, 0.0], [1.0, 0.0, 0.0])
+    );
+    assert_eq!(
         seat.camera.as_ref().map(|c| c.position()),
         Some([0.0, 1.5, 0.0])
     );
     assert!(!seat.is_driver());
     assert!(seated_car().seats[0].is_driver());
+    // A seat of a file names its position and its exit: neither has a default.
+    for needle in ["missing field `position`", "missing field `exit`"] {
+        let text = format!(
+            r#"{{"type":"vehicle","wheels":[{{"position":[0.8,0,-1.3]}}],"seats":[{{"id":"gunner"{}}}]}}"#,
+            if needle.contains("position") {
+                ""
+            } else {
+                r#","position":[0,0.2,0]"#
+            }
+        );
+        let e = serde_json::from_str::<Component>(&text)
+            .err()
+            .map(|why| why.to_string())
+            .unwrap_or_default();
+        assert!(e.contains(needle), "{needle}: {e}");
+    }
 }
 
 #[test]
@@ -355,7 +375,7 @@ fn seats_are_checked_by_name_with_the_nearest_valid_value() {
         "{e}"
     );
     // Each field of a seat.
-    let changes: [(SeatChange, &str, &str); 7] = [
+    let changes: [(SeatChange, &str, &str); 8] = [
         (|s| s.role = "  ".into(), "vehicle.seats[1].role", "driver"),
         (
             |s| s.role = "x".repeat(SEAT_ROLE_MAX_CHARS + 1),
@@ -373,11 +393,23 @@ fn seats_are_checked_by_name_with_the_nearest_valid_value() {
             |s| {
                 s.camera = Some(WorldCamera {
                     mode: crate::CameraMode::Follow,
+                    position: Some([0.0, 5.0, 9.0]),
                     ..WorldCamera::default()
                 })
             },
-            "vehicle.seats[1].camera.mode",
-            "fixed",
+            "vehicle.seats[1].camera.position",
+            "applies only to fixed mode",
+        ),
+        (
+            |s| {
+                s.camera = Some(WorldCamera {
+                    mode: crate::CameraMode::ThirdPerson,
+                    look_at: Some([0.0, 0.0, 0.0]),
+                    ..WorldCamera::default()
+                })
+            },
+            "vehicle.seats[1].camera.look_at",
+            "applies only to fixed mode",
         ),
         (
             |s| {

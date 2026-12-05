@@ -24,7 +24,7 @@ use crate::limits::{
     WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
     WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
-use crate::world_camera::{CameraMode, WorldCamera};
+use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
 
 /// A wheel of a vehicle: where it hangs on the entity's body, and how its spring and its tyre
@@ -269,8 +269,8 @@ struct SeatFields {
     #[serde(default)]
     id: String,
     role: Option<String>,
-    position: Option<[f64; 3]>,
-    exit: Option<[f64; 3]>,
+    position: [f64; 3],
+    exit: [f64; 3],
     yaw_deg: Option<f64>,
     camera: Option<serde_json::Value>,
 }
@@ -286,8 +286,8 @@ impl<'de> Deserialize<'de> for Seat {
         Ok(Seat {
             id: fields.id,
             role: fields.role.unwrap_or_else(|| default_role().to_owned()),
-            position: fields.position.unwrap_or([0.0; 3]),
-            exit: fields.exit.unwrap_or([0.0; 3]),
+            position: fields.position,
+            exit: fields.exit,
             yaw_deg: fields.yaw_deg.unwrap_or(0.0),
             camera,
         })
@@ -353,18 +353,22 @@ impl Seat {
             }
         }
         ctx.range(at("yaw_deg"), self.yaw_deg, -180.0, 180.0, " degrees")?;
+        // Every mode of a camera block (`docs/design/camera.md`, *A camera per seat*): a
+        // following or top-down block follows the entity it names, else the vehicle of the
+        // seat, so its target may be left out; it is checked as one that names an entity.
         if let Some(camera) = &self.camera {
-            if !matches!(
-                camera.mode,
-                CameraMode::FirstPerson | CameraMode::ThirdPerson | CameraMode::Fixed
-            ) {
-                return Err(ctx.invalid(
-                    at("camera.mode"),
-                    camera.mode_name(),
-                    "a seat's camera is first_person, third_person or fixed; it follows no \
-                     entity of its own and looks down on nothing",
-                ));
-            }
+            let with_vehicle;
+            let camera = if matches!(camera.mode, CameraMode::Follow | CameraMode::TopDown)
+                && camera.target.is_none()
+            {
+                with_vehicle = WorldCamera {
+                    target: Some(CameraTarget::Reference("vehicle".to_owned())),
+                    ..camera.clone()
+                };
+                &with_vehicle
+            } else {
+                camera
+            };
             camera.validate().map_err(|why| prefixed(why, index, ctx))?;
         }
         Ok(())
