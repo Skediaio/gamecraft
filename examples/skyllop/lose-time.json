@@ -1,0 +1,4 @@
+[
+ ["var.set", {"name": "phase", "value": 1}],
+ ["sim.step", {"ticks": 9120}]
+]

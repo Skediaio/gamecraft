@@ -1,0 +1,5 @@
+[
+ ["var.set", {"name": "phase", "value": 1}],
+ ["sim.input", {"entity": "Player", "yaw_deg": -90.0, "forward": 1.0}],
+ ["sim.step", {"ticks": 1800}]
+]

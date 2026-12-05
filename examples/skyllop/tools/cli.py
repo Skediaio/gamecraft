@@ -1,0 +1,49 @@
+"""Talks to a `gamecraft-cli serve` process over its stdin and stdout, one JSON line each way.
+
+The pack's tools use it on a build server, where the CLI is built (`target/debug/gamecraft-cli`
+from the root of the checkout): never cargo on orca-server (AGENTS.md).
+"""
+
+import json
+import os
+import subprocess
+
+
+class Cli:
+    """A `serve` process. `ask(command, **params)` sends one line and returns the reply;
+    a reply that is not `ok` raises with its error."""
+
+    def __init__(self, root, cli="target/debug/gamecraft-cli", file_=None, extra=()):
+        cmd = [os.path.join(root, cli), "serve"]
+        if file_:
+            cmd += ["--file", os.path.join(root, file_) if not os.path.isabs(file_) else file_]
+        cmd += list(extra)
+        self.root = root
+        self.n = 0
+        self.proc = subprocess.Popen(cmd, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, bufsize=1)
+
+    def ask(self, command, **params):
+        self.n += 1
+        line = json.dumps({"id": self.n, "method": "engine.execute",
+                          "params": {"command": command, "params": params}})
+        assert "\n" not in line
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+        reply = self.proc.stdout.readline()
+        while reply.startswith("{") and json.loads(reply).get("id") != self.n:
+            reply = self.proc.stdout.readline()  # an event the host pushed: skipped
+        if not reply:
+            err = self.proc.stderr.read()
+            raise RuntimeError(f"{command}: the CLI ended: {err[-2000:]}")
+        reply = json.loads(reply)
+        if not reply.get("ok"):
+            raise RuntimeError(f"{command} {json.dumps(params)[:200]}: {json.dumps(reply)[:800]}")
+        return {"result": reply.get("result"), "ms": reply.get("ms")}
+
+    def close(self):
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()

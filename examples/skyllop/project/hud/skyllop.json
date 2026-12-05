@@ -1,0 +1,180 @@
+{
+  "gamecraft_hud": 1,
+  "id": "skyllop",
+  "name": "Skyllop",
+  "inventory_rounds": false,
+  "widgets": [
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.05
+      ],
+      "size": 0.05,
+      "bind": "var.tokens",
+      "format": {
+        "key": "skyllop.hud_tokens"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_left",
+      "offset": [
+        0.03,
+        0.115
+      ],
+      "size": 0.028,
+      "bind": "var.score",
+      "format": {
+        "key": "skyllop.hud_score"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.05
+      ],
+      "size": 0.065,
+      "bind": "var.clock_text",
+      "format": "{}",
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "top_right",
+      "offset": [
+        -0.03,
+        0.05
+      ],
+      "size": 0.05,
+      "bind": "var.lives",
+      "format": {
+        "key": "skyllop.hud_lives"
+      },
+      "when": {
+        "bind": "var.phase",
+        "op": "==",
+        "value": 1
+      },
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.06
+      ],
+      "size": 0.03,
+      "bind": "var.tokens",
+      "format": {
+        "key": "skyllop.hud_hint"
+      },
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.tokens",
+            "op": "<",
+            "value": 8
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ]
+    },
+    {
+      "kind": "text",
+      "anchor": "bottom",
+      "offset": [
+        0.0,
+        -0.06
+      ],
+      "size": 0.03,
+      "bind": "var.tokens",
+      "format": {
+        "key": "skyllop.hud_go"
+      },
+      "when": {
+        "all": [
+          {
+            "bind": "var.phase",
+            "op": "==",
+            "value": 1
+          },
+          {
+            "bind": "var.tokens",
+            "op": ">=",
+            "value": 8
+          }
+        ]
+      },
+      "color": [
+        0.93,
+        0.95,
+        0.98,
+        0.85
+      ]
+    },
+    {
+      "kind": "notices",
+      "anchor": "top",
+      "offset": [
+        0.0,
+        0.13
+      ],
+      "size": 0.03,
+      "lines": 3,
+      "fade_s": 0.5,
+      "backing": true
+    }
+  ]
+}

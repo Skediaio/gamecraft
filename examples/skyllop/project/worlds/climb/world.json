@@ -1,0 +1,1018 @@
+{
+  "gamecraft_world": 1,
+  "name": "Skyllop",
+  "seed": 11,
+  "default_layer": "main",
+  "terrain": null,
+  "environment": {
+    "cloud_cover": 0.45,
+    "day_of_year": 100,
+    "exposure": 0.2,
+    "latitude_deg": 51.0,
+    "longitude_deg": 4.4,
+    "mist": 0.12,
+    "rain": 0.0,
+    "time_of_day_h": 7.4,
+    "turbidity": 3.0,
+    "utc_offset_h": 2.0,
+    "wind_direction_deg": 80.0,
+    "wind_speed_mps": 2.0
+  },
+  "view": {
+    "camera": {
+      "follow_height_m": 1.6,
+      "fov_deg": 40.0,
+      "mode": "follow",
+      "offset": [
+        0.0,
+        0.0,
+        12.5
+      ],
+      "target": 77,
+      "turn_with_entity": false
+    }
+  },
+  "sound": {},
+  "vars": {
+    "checkpoint": 0.0,
+    "clock_text": "2:30",
+    "hurt": 0.0,
+    "lives": 3.0,
+    "over_reason": 0.0,
+    "phase": 0.0,
+    "score": 0.0,
+    "t0": 0.0,
+    "tokens": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "run",
+      "status": "open",
+      "title": "Reach the beacon with 8 tokens before the clock runs out"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 1"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-1",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 1"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 2"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-2",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 2"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 3"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-3",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 3"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 4"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-4",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 4"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 5"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-5",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 5"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 6"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-6",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 6"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 7"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-7",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 7"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 8"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-8",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 8"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 9"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-9",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 9"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 10"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-10",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 10"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 11"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-11",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 11"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.remove",
+          "params": {
+            "id": "Token 12"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "add": 1,
+            "name": "tokens"
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.token",
+            "level_db": 86.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 1.5,
+            "text": {
+              "key": "skyllop.msg_token"
+            },
+            "to": "Player"
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "token-12",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Token 12"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "Beacon flame",
+            "visible": true
+          }
+        },
+        {
+          "command": "entity.set",
+          "params": {
+            "id": "Beacon halo",
+            "visible": false
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Beacon",
+            "event": "skyllop.lit",
+            "level_db": 100.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 4,
+            "text": {
+              "key": "skyllop.msg_lit"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "beacon-lit",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "phase"
+          },
+          {
+            "op": ">=",
+            "value": 8.0,
+            "var": "tokens"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "tokens"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "checkpoint",
+            "value": 1
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Checkpoint pad",
+            "event": "skyllop.checkpoint",
+            "level_db": 92.0
+          }
+        },
+        {
+          "command": "message.show",
+          "params": {
+            "role": "objective",
+            "seconds": 3,
+            "text": {
+              "key": "skyllop.msg_checkpoint"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "checkpoint",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "phase"
+          },
+          {
+            "op": "==",
+            "value": 0.0,
+            "var": "checkpoint"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Checkpoint pad"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "run",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        },
+        {
+          "command": "timer.stop",
+          "params": {
+            "id": "clock"
+          }
+        },
+        {
+          "command": "music.stop",
+          "params": {
+            "fade_s": 2.0
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Beacon",
+            "event": "skyllop.won",
+            "level_db": 100.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "goal",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "phase"
+          },
+          {
+            "op": ">=",
+            "value": 8.0,
+            "var": "tokens"
+          }
+        ]
+      },
+      "once": true,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Beacon"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "message.show",
+          "params": {
+            "role": "warning",
+            "seconds": 3,
+            "text": {
+              "key": "skyllop.msg_shut"
+            }
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "goal-shut",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "phase"
+          },
+          {
+            "op": "<",
+            "value": 8.0,
+            "var": "tokens"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Beacon"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "run",
+            "status": "failed"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "over_reason",
+            "value": 2
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 2
+          }
+        },
+        {
+          "command": "music.stop",
+          "params": {
+            "fade_s": 1.0
+          }
+        },
+        {
+          "command": "sound.emit",
+          "params": {
+            "entity": "Player",
+            "event": "skyllop.lost",
+            "level_db": 96.0
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "time-up",
+      "if": {
+        "op": "==",
+        "value": 1.0,
+        "var": "phase"
+      },
+      "once": true,
+      "when": {
+        "event": "timer",
+        "timer": "clock"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "hurt",
+            "value": 1
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "hazard-sweeper-a",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "phase"
+          },
+          {
+            "op": "==",
+            "value": 0.0,
+            "var": "hurt"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Sweeper A"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "hurt",
+            "value": 1
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "hazard-sweeper-b",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "phase"
+          },
+          {
+            "op": "==",
+            "value": 0.0,
+            "var": "hurt"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "enter",
+        "who": "Player",
+        "zone": "Sweeper B"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "movers",
+      "source": "let f = ((event.tick % 240) * 1.0) / 240.0;\nlet tri = 2.0 * abs(2.0 * f - 1.0) - 1.0;\nemit(\"entity.set\", #{\n  id: \"Sweeper A\",\n  position: [37.6 + 2.2 * tri, 1.2, 0.0]\n});\nlet f = ((event.tick % 180) * 1.0) / 180.0;\nlet tri = 2.0 * abs(2.0 * f - 1.0) - 1.0;\nemit(\"entity.set\", #{\n  id: \"Sweeper B\",\n  position: [112.2 + 2.2 * tri, 7.6, 0.0]\n});\nlet f = ((event.tick % 300) * 1.0) / 300.0;\nlet tri = 2.0 * abs(2.0 * f - 1.0) - 1.0;\nemit(\"entity.set\", #{\n  id: \"Lift\",\n  position: [49.0, 0.15999999999999992 + 1.5 * (1.0 - tri), 0.0]\n});\n// The ferry glides across the gap and back, and carries a hopper that stands on it.\nlet f = ((event.tick % 288) * 1.0) / 288.0;\nlet tri = 2.0 * abs(2.0 * f - 1.0) - 1.0;\nlet ferry = position(\"Ferry\");\nlet fx = 97.0 + 3.0 * tri;\nemit(\"entity.set\", #{id: \"Ferry\", position: [fx, ferry[1], ferry[2]]});\nlet p = position(\"Player\");\nlet on_ferry = abs(p[1] - (ferry[1] + 0.64)) < 0.001\n  && abs(p[0] - ferry[0]) <= 2.45\n  && abs(p[2] - ferry[2]) <= 3.45;\nif on_ferry {\n  emit(\"entity.set\", #{id: \"Player\", position: [p[0] + (fx - ferry[0]), p[1], p[2]]});\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "clock",
+      "source": "if variable(\"phase\") == 1 {\n  let left = 9000 - (event.tick - whole(variable(\"t0\")));\n  if left < 0 { left = 0; }\n  if left % 6 == 0 {\n    emit(\"var.set\", #{name: \"score\", value: variable(\"tokens\") * 100 + left / 6});\n  }\n  // The time left as m:ss, written when the second changes.\n  if left % 60 == 0 {\n    let s = left / 60;\n    let r = s - s / 60 * 60;\n    let ss = text(r);\n    if r < 10 { ss = \"0\" + ss; }\n    emit(\"var.set\", #{name: \"clock_text\", value: text(s / 60) + \":\" + ss});\n  }\n  // Off the course: four metres under the lowest slab.\n  if position(\"Player\")[1] < -4.0 && variable(\"hurt\") == 0 {\n    emit(\"var.set\", #{name: \"hurt\", value: 1});\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "respawn",
+      "source": "if variable(\"hurt\") == 1 {\n  emit(\"var.set\", #{name: \"hurt\", value: 0});\n  let lives = whole(variable(\"lives\")) - 1;\n  emit(\"var.set\", #{name: \"lives\", value: lives});\n  emit(\"sound.emit\", #{entity: \"Player\", level_db: 96.0, event: \"skyllop.hurt\"});\n  if lives <= 0 {\n    emit(\"var.set\", #{name: \"over_reason\", value: 1});\n    emit(\"var.set\", #{name: \"phase\", value: 2});\n  } else {\n    let at = position(\"Start pad\");\n    if variable(\"checkpoint\") == 1 { at = position(\"Checkpoint pad\"); }\n    emit(\"entity.set\", #{id: \"Player\", position: [at[0], at[1] + 0.02, at[2]]});\n    emit(\"message.show\", #{text: #{key: \"skyllop.msg_back\", args: #{value: lives}}, seconds: 2.5, role: \"warning\"});\n  }\n}",
+      "when": {
+        "event": "var",
+        "name": "hurt"
+      }
+    },
+    {
+      "id": "phases",
+      "source": "if variable(\"phase\") == 1 {\n  emit(\"var.set\", #{name: \"t0\", value: event.tick});\n  emit(\"timer.start\", #{id: \"clock\"});\n  emit(\"music.play\", #{track: \"sky\", fade_s: 0.5});\n  emit(\"message.show\", #{text: #{key: \"skyllop.msg_go\"}, seconds: 3, role: \"objective\"});\n}\nif variable(\"phase\") == 2 {\n  let left = 9000 - (event.tick - whole(variable(\"t0\")));\n  if left < 0 { left = 0; }\n  emit(\"var.set\", #{name: \"score\", value: variable(\"tokens\") * 100 + left / 6});\n  emit(\"objective.set\", #{id: \"run\", status: \"failed\"});\n  emit(\"timer.stop\", #{id: \"clock\"});\n  emit(\"music.stop\", #{fade_s: 1.0});\n}\nif variable(\"phase\") == 3 {\n  let left = 9000 - (event.tick - whole(variable(\"t0\")));\n  if left < 0 { left = 0; }\n  emit(\"var.set\", #{name: \"score\", value: variable(\"tokens\") * 100 + left / 6});\n}",
+      "when": {
+        "event": "var",
+        "name": "phase"
+      }
+    }
+  ],
+  "timers": [
+    {
+      "duration_s": 150.0,
+      "id": "clock"
+    }
+  ],
+  "audio": {
+    "music": [
+      {
+        "bus": "music",
+        "files": [
+          "assets/audio/music-sky.wav"
+        ],
+        "id": "sky",
+        "volume_db": -9.0
+      }
+    ]
+  }
+}
