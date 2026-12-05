@@ -432,9 +432,12 @@ fn triggers_fire_on_picked_up_put_down_and_thrown_with_who_and_target() {
 #[test]
 fn a_script_reads_what_a_character_holds() {
     let mut s = yard();
-    for name in ["in_hands", "is_ball"] {
-        run(&mut s, "var.set", json!({"name": name, "value": -1}));
-    }
+    run(&mut s, "var.set", json!({"name": "in_hands", "value": -1}));
+    run(
+        &mut s,
+        "var.set",
+        json!({"name": "is_ball", "value": false}),
+    );
     // `id` names a body for a comparison with `held`, as a judge does that must not count a
     // ball in the thrower's hands as thrown.
     run(
@@ -450,7 +453,8 @@ fn a_script_reads_what_a_character_holds() {
     run(&mut s, "sim.start", json!({}));
     run(&mut s, "sim.step", json!({"ticks": 5}));
     assert_eq!(var(&s, "in_hands"), VarValue::Number(0.0));
-    assert_eq!(var(&s, "is_ball"), VarValue::Number(0.0), "nothing held");
+    // A comparison is a boolean.
+    assert_eq!(var(&s, "is_ball"), VarValue::Bool(false), "nothing held");
     run(
         &mut s,
         "body.pick_up",
@@ -458,15 +462,11 @@ fn a_script_reads_what_a_character_holds() {
     );
     run(&mut s, "sim.step", json!({"ticks": 3}));
     assert_eq!(var(&s, "in_hands"), VarValue::Number(2.0));
-    assert_eq!(
-        var(&s, "is_ball"),
-        VarValue::Number(1.0),
-        "the ball is held"
-    );
+    assert_eq!(var(&s, "is_ball"), VarValue::Bool(true), "the ball is held");
     run(&mut s, "body.throw", json!({"entity": "Ball"}));
     run(&mut s, "sim.step", json!({"ticks": 3}));
     assert_eq!(var(&s, "in_hands"), VarValue::Number(0.0));
-    assert_eq!(var(&s, "is_ball"), VarValue::Number(0.0));
+    assert_eq!(var(&s, "is_ball"), VarValue::Bool(false));
     // `expr.check` lists the function.
     let checked = run(
         &mut s,

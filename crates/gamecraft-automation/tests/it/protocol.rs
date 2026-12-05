@@ -513,8 +513,12 @@ fn every_listed_example_runs() {
         }
         // The body commands' examples need a body on the example world's crate (the
         // example world has none: giving it one would change its hash), and the play
-        // ones a running simulation; so does `query.contacts`.
-        if id.starts_with("body.") || id == "query.contacts" {
+        // ones a running simulation; so does `query.contacts`. Not the throwing three:
+        // their examples ran above with their own world and simulation.
+        if (id.starts_with("body.")
+            && !matches!(id, "body.pick_up" | "body.put_down" | "body.throw"))
+            || id == "query.contacts"
+        {
             let mut world = fresh.session().document().clone();
             world
                 .entity_mut(gamecraft_world::EntityId(1))
