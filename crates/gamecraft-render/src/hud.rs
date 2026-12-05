@@ -2,10 +2,12 @@
 //! player character ([`gamecraft_project::hud::Shown`], worked out by the engine without
 //! pixels), so a window and a headless picture draw the same HUD.
 //!
-//! The widgets (text, icon, bar, compass tape, prompt, marker) are painted with egui
+//! The widgets (text, icon, bar, compass tape, prompt, marker, notices) are painted with egui
 //! ([`paint`], through [`crate::ui`]): its font system draws the text, so every glyph works.
 //! Positions and sizes are shares of the frame's height, so the picture's size does not matter;
-//! a text's `size` is the height of its capitals, the font is sized to match.
+//! a text's `size` is the height of its capitals, the font is sized to match. A `notices`
+//! widget stacks the notices the engine shows for the character, the newest first, each in
+//! its role's colour, fading over the last `fade_s` seconds before it goes.
 //!
 //! The screen effects stay full-frame passes of the renderer ([`effect_quads`], sprite quads of
 //! the engine's white pixel drawn under the widgets). Two are approximations of what a
@@ -14,6 +16,7 @@
 //! filtered). `vignette`, `veil` and `flash` are drawn as they say.
 
 use crate::held_view::Quad;
+use crate::inventory::{MAX_SENTENCE_CHARS, cut_capped, galley_capped};
 use crate::sprites::WHITE;
 use crate::theme::Theme;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
@@ -62,6 +65,8 @@ const KEY_GAP: f32 = 0.6;
 /// The hit marker's ticks (without an image): from and to the centre, in shares of the size.
 const MARKER_NEAR: f32 = 0.35;
 const MARKER_FAR: f32 = 0.9;
+/// A notices line's advance over the height of its capitals: the font's em and a little air.
+const NOTICE_LINE_OVER_CAPS: f32 = EM_OVER_CAPS + 0.35;
 /// A compass tape's ticks: every this many degrees, a medium one every `MEDIUM_EVERY_DEG` and
 /// a number every `NUMBER_EVERY_DEG`.
 const TICK_DEG: f64 = 5.0;
@@ -384,6 +389,62 @@ pub fn paint(
                 );
             }
             Kind::ScreenEffect { .. } => {}
+            Kind::Notices {
+                fade_s,
+                color,
+                role,
+                backing,
+                ..
+            } => {
+                // The lines, the newest first, stacked downward from the anchor; the block
+                // leans on the anchor as any widget does, so a bottom anchor stacks them
+                // upwards to it.
+                let own = theme.color(*role, *color);
+                let caps = theme.scale(widget.size as f32) * size[1];
+                let advance = caps * NOTICE_LINE_OVER_CAPS;
+                let block = Vec2::new(0.0, advance * shown.lines.len() as f32);
+                let top = place(widget, frame_size, block);
+                let max_w = size[0] * MAX_WIDTH_SHARE;
+                for (row, line) in shown.lines.iter().enumerate() {
+                    // A line with a role takes the role's colour under every palette (the
+                    // default's too: a warning is orange whatever the pack's words are).
+                    let mut ink = match line.role {
+                        Some(role) => theme.palette.colors().role(role, own[3]),
+                        None => own,
+                    };
+                    let alpha = if *fade_s > 0.0 {
+                        (line.left_s / fade_s).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    ink[3] *= alpha;
+                    let color = color32(ink, 1.0);
+                    let whole = galley_capped(painter, &line.text, caps, color, MAX_SENTENCE_CHARS);
+                    let g = if whole.size().x > max_w {
+                        cut_capped(painter, &line.text, caps, color, max_w, MAX_SENTENCE_CHARS)
+                    } else {
+                        whole
+                    };
+                    let at = Pos2::new(
+                        top.x - g.size().x * widget.anchor.point()[0] as f32,
+                        top.y + row as f32 * advance,
+                    );
+                    if let Some(back) = backing {
+                        painter.rect_filled(
+                            Rect::from_min_size(at, Vec2::new(g.size().x, caps))
+                                .expand(caps * BACKING_PAD),
+                            0.0,
+                            color32(*back, alpha as f32),
+                        );
+                    }
+                    put_text(
+                        painter,
+                        Pos2::new(at.x, at.y - (g.size().y - caps) * 0.5),
+                        &g,
+                        ink[3] as f32,
+                    );
+                }
+            }
         }
     }
     problems
@@ -633,10 +694,15 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
-    use gamecraft_project::hud::{ViewKind, evaluate};
+    use gamecraft_project::hud::{Notice, ViewKind, evaluate};
     use serde_json::{Value, json};
 
     fn frame_of(widgets: Value, values: &[(&str, Value)]) -> HudFrame {
+        frame_with(widgets, values, &[])
+    }
+
+    /// [`frame_of`] with the notices showing for the character, oldest first.
+    fn frame_with(widgets: Value, values: &[(&str, Value)], notices: &[Notice]) -> HudFrame {
         let text = json!({"gamecraft_hud": 1, "id": "t", "widgets": widgets}).to_string();
         let profile = Arc::new(Profile::parse(&text, "t.json").unwrap());
         let map: std::collections::BTreeMap<String, Value> = values
@@ -650,6 +716,7 @@ mod tests {
             &lookup,
             &|_| Some("F".to_string()),
             &gamecraft_project::locale::CatalogTexts::default(),
+            notices,
         );
         HudFrame { profile, shown }
     }
@@ -801,6 +868,71 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(drawn, "x / y prone");
+    }
+
+    #[test]
+    fn a_notices_widget_stacks_its_lines_newest_first_and_fades_the_one_going() {
+        let notice = |text: &str, role: Option<Role>, left_s: f64| Notice {
+            text: text.into(),
+            text_key: None,
+            role,
+            left_s,
+        };
+        let notices = [
+            notice("the oldest", None, 3.0),
+            notice("a warning", Some(Role::Warning), 2.0),
+            notice("going", None, 0.1),
+        ];
+        let frame = frame_with(
+            json!([{"kind": "notices", "anchor": "top", "offset": [0, 0.1], "size": 0.026,
+                    "lines": 2, "backing": [0, 0, 0, 0.5]}]),
+            &[],
+            &notices,
+        );
+        assert!(has_widgets(&frame));
+        let (painted, problems) = shapes(&frame, [1280.0, 720.0], &[]);
+        assert!(problems.is_empty(), "{problems:?}");
+        // Two lines (the newest two), each a backing and a text with its outline.
+        let rects: Vec<egui::epaint::RectShape> = painted
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        let texts: Vec<&egui::epaint::TextShape> = painted
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.override_text_color.is_none() => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((rects.len(), texts.len()), (2, 2), "{painted:?}");
+        // The newest on top, the second one line under it, each centred on the frame; the
+        // block starts at the anchor (a tenth down), the first line's capitals on it.
+        let caps = 720.0 * 0.026;
+        let (first, second) = (&texts[0], &texts[1]);
+        assert!(
+            (second.pos.y - first.pos.y - caps * NOTICE_LINE_OVER_CAPS).abs() < 1.0,
+            "{first:?} {second:?}"
+        );
+        assert!(
+            (first.pos.x - (640.0 - first.galley.size().x * 0.5)).abs() < 1.5,
+            "{first:?}"
+        );
+        assert!(
+            (720.0 * 0.1 - caps * 0.4..=720.0 * 0.1 + 1.0).contains(&first.pos.y),
+            "{first:?}"
+        );
+        // The one going fades: its backing is fainter, with the default fade of half a second.
+        assert!(
+            rects.iter().any(|r| r.fill.a() < 40) && rects.iter().any(|r| r.fill.a() > 120),
+            "{rects:?}"
+        );
+        // None showing: nothing.
+        let frame = frame_with(json!([{"kind": "notices"}]), &[], &[]);
+        assert!(!has_widgets(&frame));
+        assert!(shapes(&frame, [1280.0, 720.0], &[]).0.is_empty());
     }
 
     #[test]

@@ -689,9 +689,11 @@ fn message_show_spec() -> CommandSpec {
     spec(
         "message.show",
         "Show Message",
-        "Shows a line to the players of the running world, for `seconds` of simulated time; \
-         it is listed in sim.state. Only while playing, since messages are for players and \
-         there are none while editing.",
+        "Shows a line to the players of the running world, for `seconds` of simulated time: a \
+         notice on their HUD (`hud.state` lists it) and a line in sim.state. A script shows one \
+         with emit(\"message.show\", #{...}), a trigger with a step, a game master with this \
+         command. Only while playing, since messages are for players and there are none while \
+         editing. Not in the state hash.",
         vec![
             param(
                 "text",
@@ -714,11 +716,19 @@ fn message_show_spec() -> CommandSpec {
             )
             .unit("s")
             .default(json!(5)),
+            param(
+                "role",
+                T::String,
+                "What the line is for, which colours it on the HUD (docs/design/locale.md, the \
+                 palettes): an objective, a warning, a friend's, a foe's or the player's health. \
+                 Left out: the HUD profile's own colour.",
+            )
+            .allowed(&gamecraft_project::palette::Role::NAMES),
         ],
         "{text (in the language in use), key?, args? (for a text by key), to (an id, \
-         \"tag:<tag>\" or null for everyone), recipients (the characters it reaches now, null \
-         for everyone), shown_at_s, until_s}",
-        json!({"text": "Find the oak.", "to": "Scout", "seconds": 5}),
+         \"tag:<tag>\" or null for everyone), role (null or its name), recipients (the characters \
+         it reaches now, null for everyone), shown_at_s, until_s}",
+        json!({"text": "Find the oak.", "to": "Scout", "seconds": 5, "role": "objective"}),
     )
     .play()
 }
@@ -780,6 +790,17 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
         )));
     }
     let to = recipient(&p, sim.world(), sim.bodies().map(|(id, _)| id))?;
+    let role = match p.str("role")? {
+        Some(name) => Some(
+            gamecraft_project::palette::Role::parse(name).ok_or_else(|| {
+                bad(format!(
+                    "`role` is {name:?}; it must be one of {}",
+                    gamecraft_project::palette::Role::NAMES.join(", ")
+                ))
+            })?,
+        ),
+        None => None,
+    };
     let tick = sim.tick();
     let ticks = ((seconds * f64::from(TICK_HZ)).round() as u64).max(1);
     let shown_at_s = sim.time_s();
@@ -787,6 +808,7 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
         text,
         by_key,
         to,
+        role,
         shown_at_s,
         until_s: shown_at_s + seconds,
         until_tick: tick.saturating_add(ticks),

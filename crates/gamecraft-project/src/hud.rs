@@ -15,6 +15,11 @@
 //! a [`Translate`]. A colour may name its **role** beside its raw colour, which a colour
 //! palette remaps (`crate::palette`).
 //!
+//! A widget may also bind a **world variable** (`var.score`: a number, a boolean or a text of
+//! `vars`, null when there is none), so a pack's scripts put their own numbers and words on the
+//! screen with no second store; and a `notices` widget shows the **notices** a script, a trigger
+//! or a game master showed ([`Notice`], the engine's `message.show`), in show order.
+//!
 //! Pure: no files, no clock.
 
 use crate::ProjectError;
@@ -61,6 +66,16 @@ pub const MAX_WHEN_DEPTH: usize = 4;
 pub const MAX_DECIMALS: usize = 6;
 /// Largest offset or size of a widget, shares of the frame's height.
 pub const MAX_SHARE: f64 = 2.0;
+/// The prefix of a binding to a world variable: `var.<name>` ([`is_var_binding`]).
+pub const VAR_PREFIX: &str = "var.";
+/// Most lines a `notices` widget draws.
+pub const MAX_NOTICE_LINES: usize = 8;
+/// Lines a `notices` widget draws when its file gives none.
+pub const DEFAULT_NOTICE_LINES: usize = 4;
+/// Largest `fade_s` of a `notices` widget, seconds.
+pub const MAX_FADE_S: f64 = 60.0;
+/// Over how many seconds a notice fades out before it goes, when its file gives no `fade_s`.
+pub const DEFAULT_FADE_S: f64 = 0.5;
 /// What kind of value a binding gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindKind {
@@ -70,6 +85,10 @@ pub enum BindKind {
     Number,
     /// A boolean.
     Bool,
+    /// A number, a boolean or a text, known only when it is read: a world variable's
+    /// (`var.<name>`). Every kind of widget takes it; one that wants a number is not drawn
+    /// while the variable holds another kind.
+    Any,
 }
 
 impl BindKind {
@@ -79,6 +98,7 @@ impl BindKind {
             BindKind::Text => "text",
             BindKind::Number => "a number",
             BindKind::Bool => "true or false",
+            BindKind::Any => "a number, true or false, or text",
         }
     }
 }
@@ -116,21 +136,75 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("held.view", BindKind::Text),
 ];
 
-/// The kind of the binding `name`; `None` for no such binding.
-pub fn binding_kind(name: &str) -> Option<BindKind> {
-    BINDINGS
-        .iter()
-        .find_map(|(known, kind)| (*known == name).then_some(*kind))
+/// The variable a binding to a world variable names (`var.score` gives `score`), `None` for
+/// another binding or for a `var.` followed by no variable: the name is at most
+/// [`gamecraft_world::limits::MAX_NAME_CHARS`] characters with at least one that is not a
+/// space, as the world names its variables.
+pub fn is_var_binding(name: &str) -> Option<&str> {
+    let variable = name.strip_prefix(VAR_PREFIX)?;
+    (variable.chars().count() <= gamecraft_world::limits::MAX_NAME_CHARS
+        && !variable.trim().is_empty())
+    .then_some(variable)
 }
 
-/// The names of the bindings, as an error lists them.
+/// The kind of the binding `name`: one of [`BINDINGS`], or [`BindKind::Any`] for a world
+/// variable (`var.<name>`, [`is_var_binding`]); `None` for no such binding.
+pub fn binding_kind(name: &str) -> Option<BindKind> {
+    if let Some((_, kind)) = BINDINGS.iter().find(|(known, _)| *known == name) {
+        return Some(*kind);
+    }
+    is_var_binding(name).map(|_| BindKind::Any)
+}
+
+/// The names of the bindings, as an error lists them: the engine's own (those of the kinds
+/// `of`), and the form of a binding to a world variable.
 fn binding_names(of: Option<&[BindKind]>) -> String {
-    BINDINGS
+    let mut names: Vec<&str> = BINDINGS
         .iter()
         .filter(|(_, kind)| of.is_none_or(|kinds| kinds.contains(kind)))
         .map(|(name, _)| *name)
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect();
+    names.push(VAR_BINDING_FORM);
+    names.join(", ")
+}
+
+/// How an error writes a binding to a world variable.
+const VAR_BINDING_FORM: &str = "var.<name> for a world variable (var.score)";
+
+/// Whether `name` is a binding, one of [`BINDINGS`] or a world variable's; the error names
+/// `path` and says what a binding is.
+fn check_binding(at: &Where<'_>, path: &str, name: &str) -> Result<(), ProjectError> {
+    if let Some(variable) = name.strip_prefix(VAR_PREFIX) {
+        if variable.chars().count() > gamecraft_world::limits::MAX_NAME_CHARS {
+            return Err(at.fail(
+                path,
+                format!(
+                    "is longer than {} characters: the name of a variable at most that many",
+                    gamecraft_world::limits::MAX_NAME_CHARS
+                ),
+            ));
+        }
+        if variable.trim().is_empty() {
+            return Err(at.fail(
+                path,
+                format!(
+                    "`{VAR_PREFIX}{variable}` names no variable; it is {VAR_BINDING_FORM}, a name of \
+                     at least one character other than a space"
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    if binding_kind(name).is_some() {
+        return Ok(());
+    }
+    Err(at.fail(
+        path,
+        format!(
+            "{name:?} is not a binding; the bindings are {}",
+            binding_names(None)
+        ),
+    ))
 }
 
 /// The words of a text: as a pack writes them, or by key.
@@ -663,6 +737,20 @@ pub enum Kind {
         /// it is, 0 to 1 (a boolean is 0 or 1).
         curve: Vec<[f64; 2]>,
     },
+    /// The notices showing for the character ([`Notice`]): the lines a script, a trigger or a
+    /// game master showed, the newest first. Reads no binding.
+    Notices {
+        /// How many lines at most, the newest first.
+        lines: usize,
+        /// Over how many seconds a line fades out before it goes; 0: it goes at once.
+        fade_s: f64,
+        /// The colour of a line that names no role.
+        color: Color,
+        /// The colour's role ([`Role`]), for a line that names none.
+        role: Option<Role>,
+        /// A bar behind each line, so that it reads on a bright ground.
+        backing: Option<Color>,
+    },
 }
 
 impl Kind {
@@ -675,7 +763,8 @@ impl Kind {
             | Kind::CompassTape { color, role, .. }
             | Kind::Prompt { color, role, .. }
             | Kind::Marker { color, role, .. }
-            | Kind::ScreenEffect { color, role, .. } => (*color, *role),
+            | Kind::ScreenEffect { color, role, .. }
+            | Kind::Notices { color, role, .. } => (*color, *role),
         })
     }
 
@@ -689,12 +778,13 @@ impl Kind {
             Kind::Prompt { .. } => "prompt",
             Kind::Marker { .. } => "marker",
             Kind::ScreenEffect { .. } => "screen_effect",
+            Kind::Notices { .. } => "notices",
         }
     }
 }
 
 /// The names of the widget kinds, as an error lists them.
-pub const KIND_NAMES: [&str; 7] = [
+pub const KIND_NAMES: [&str; 8] = [
     "text",
     "icon",
     "bar",
@@ -702,6 +792,7 @@ pub const KIND_NAMES: [&str; 7] = [
     "prompt",
     "marker",
     "screen_effect",
+    "notices",
 ];
 
 /// One widget of a profile.
@@ -1135,15 +1226,7 @@ fn parse_when(
         return Err(at.fail(path, forms));
     };
     let bind = text_of(at, &format!("{path}.bind"), bind)?;
-    if binding_kind(bind).is_none() {
-        return Err(at.fail(
-            &format!("{path}.bind"),
-            format!(
-                "{bind:?} is not a binding; the bindings are {}",
-                binding_names(None)
-            ),
-        ));
-    }
+    check_binding(at, &format!("{path}.bind"), bind)?;
     let op_text = text_of(at, &format!("{path}.op"), op)?;
     let op = CompareOp::from_symbol(op_text).ok_or_else(|| {
         at.fail(
@@ -1186,6 +1269,7 @@ fn own_fields(kind: &str) -> &'static [&'static str] {
         "prompt" => &["key_action", "image", "color", "role"],
         "marker" => &["image", "fade_s", "color", "role"],
         "screen_effect" => &["effect", "color", "role", "curve"],
+        "notices" => &["lines", "fade_s", "color", "role", "backing"],
         _ => &[],
     }
 }
@@ -1278,13 +1362,12 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
     let bind = match field("bind") {
         Some(v) => {
             let name = text_of(at, &format!("{here}.bind"), v)?;
-            if binding_kind(name).is_none() {
+            check_binding(at, &format!("{here}.bind"), name)?;
+            if kind_name == "notices" {
                 return Err(at.fail(
                     &format!("{here}.bind"),
-                    format!(
-                        "{name:?} is not a binding; the bindings are {}",
-                        binding_names(None)
-                    ),
+                    "a notices widget reads no binding; it shows the messages showing for the \
+                     character",
                 ));
             }
             Some(name.to_string())
@@ -1322,7 +1405,10 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
     let needs = |kinds: &[BindKind], what: &str| -> Result<String, ProjectError> {
         match &bind {
             Some(name) => {
-                let ok = binding_kind(name).is_some_and(|k| kinds.contains(&k));
+                // A world variable may hold any kind, so any widget may read one; a value of
+                // another kind than the widget draws is not drawn.
+                let ok =
+                    binding_kind(name).is_some_and(|k| k == BindKind::Any || kinds.contains(&k));
                 if ok {
                     Ok(name.clone())
                 } else {
@@ -1568,6 +1654,41 @@ fn parse_widget(at: &Where<'_>, index: usize, value: &Value) -> Result<Widget, P
                 },
                 color: own_color("color", [1.0, 1.0, 1.0, 1.0])?,
                 role,
+            }
+        }
+        "notices" => {
+            let lines = match field("lines") {
+                Some(v) => {
+                    let n = number(
+                        at,
+                        &format!("{here}.lines"),
+                        v,
+                        1.0,
+                        MAX_NOTICE_LINES as f64,
+                    )?;
+                    if n.fract() != 0.0 {
+                        return Err(at.fail(
+                            &format!("{here}.lines"),
+                            format!("must be a whole number from 1 to {MAX_NOTICE_LINES}, got {n}"),
+                        ));
+                    }
+                    n as usize
+                }
+                None => DEFAULT_NOTICE_LINES,
+            };
+            let fade_s = match field("fade_s") {
+                Some(v) => number(at, &format!("{here}.fade_s"), v, 0.0, MAX_FADE_S)?,
+                None => DEFAULT_FADE_S,
+            };
+            let backing = field("backing")
+                .map(|v| color(at, &format!("{here}.backing"), v))
+                .transpose()?;
+            Kind::Notices {
+                lines,
+                fade_s,
+                color: own_color("color", DEFAULT_COLOR)?,
+                role,
+                backing,
             }
         }
         _ => {
@@ -1831,6 +1952,21 @@ pub fn builtin_text() -> &'static str {
     BUILTIN_TEXT
 }
 
+/// A notice showing for the character: a message a script, a trigger or a game master showed
+/// (the engine's `message.show`), as a `notices` widget lists and draws it. The engine gives
+/// the notices in the order they were shown; a widget shows the newest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// The words, in the language in use.
+    pub text: String,
+    /// The key of the language files the words came from, for a text by key.
+    pub text_key: Option<String>,
+    /// Its role, which colours it (`warning`, `objective`, ...); `None`: the widget's colour.
+    pub role: Option<Role>,
+    /// How long it still shows, seconds (0 at the tick it goes).
+    pub left_s: f64,
+}
+
 /// What a widget shows for a set of bound values, without pixels: what `hud.state` reports and
 /// the renderer draws.
 #[derive(Clone, Debug, PartialEq)]
@@ -1853,6 +1989,8 @@ pub struct Shown {
     pub strength: Option<f64>,
     /// The name of the key a prompt draws.
     pub key: Option<String>,
+    /// The lines a `notices` widget draws, the newest first (empty for every other kind).
+    pub lines: Vec<Notice>,
     /// Whether it is drawn.
     pub drawn: bool,
 }
@@ -1945,20 +2083,22 @@ pub fn curve_strength(curve: &[[f64; 2]], value: &Value) -> Option<f64> {
 
 /// What `profile` shows in `view` for the bound values `lookup` gives (`null` for a binding
 /// with none; a widget bound to null is not drawn), the key names `keys` gives for the
-/// actions of prompts and the language `texts` resolves keys in. One [`Shown`] per widget,
-/// in the profile's order.
+/// actions of prompts, the language `texts` resolves keys in and the `notices` showing for the
+/// character, in the order they were shown (what a `notices` widget draws, the newest first).
+/// One [`Shown`] per widget, in the profile's order.
 pub fn evaluate(
     profile: &Profile,
     view: ViewKind,
     lookup: &dyn Fn(&str) -> Value,
     keys: &dyn Fn(&str) -> Option<String>,
     texts: &dyn Translate,
+    notices: &[Notice],
 ) -> Vec<Shown> {
     profile
         .widgets
         .iter()
         .enumerate()
-        .map(|(index, widget)| show(index, widget, view, lookup, keys, texts))
+        .map(|(index, widget)| show(index, widget, view, lookup, keys, texts, notices))
         .collect()
 }
 
@@ -1969,6 +2109,7 @@ fn show(
     lookup: &dyn Fn(&str) -> Value,
     keys: &dyn Fn(&str) -> Option<String>,
     texts: &dyn Translate,
+    notices: &[Notice],
 ) -> Shown {
     let value = widget.bind.as_deref().map_or(Value::Null, lookup);
     let mut shown = Shown {
@@ -1981,6 +2122,7 @@ fn show(
         image: None,
         strength: None,
         key: None,
+        lines: Vec::new(),
         drawn: false,
     };
     let allowed = widget.in_view(view) && widget.when.as_ref().is_none_or(|c| c.holds(lookup));
@@ -2064,6 +2206,11 @@ fn show(
                 shown.drawn = allowed && strength > 0.0;
             }
         }
+        Kind::Notices { lines, .. } => {
+            // The newest first, as many as the widget draws; drawn while there is one.
+            shown.lines = notices.iter().rev().take(*lines).cloned().collect();
+            shown.drawn = allowed && !shown.lines.is_empty();
+        }
     }
     shown
 }
@@ -2123,7 +2270,7 @@ mod tests {
             ("de", "YOU ARE DEAD", "42 M AWAY"),
         ] {
             let texts = (&engine, lang.to_string());
-            let shown = evaluate(&profile, ViewKind::First, &lookup, &keys, &texts);
+            let shown = evaluate(&profile, ViewKind::First, &lookup, &keys, &texts, &[]);
             let words: Vec<&str> = shown.iter().filter_map(|s| s.text.as_deref()).collect();
             assert!(words.contains(&dead), "{lang}: {words:?}");
             assert!(words.contains(&away), "{lang}: {words:?}");
@@ -2190,18 +2337,7 @@ mod tests {
             ("weapon.pouch.partly", json!(1)),
         ]);
         let none = |_: &str| None;
-        // A translator for a test: the key with its arguments.
-        struct Show;
-        impl Translate for Show {
-            fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
-                let args: Vec<String> = args
-                    .iter()
-                    .map(|(n, v)| format!("{n}={}", display(v)))
-                    .collect();
-                format!("[{key}: {}]", args.join(" "))
-            }
-        }
-        let shown = evaluate(&p, ViewKind::First, &lookup, &none, &Show);
+        let shown = evaluate(&p, ViewKind::First, &lookup, &none, &Show, &[]);
         assert_eq!(
             shown[0].text.as_deref(),
             Some("[hud.killed_by: value=Scout]")
@@ -2441,6 +2577,19 @@ mod tests {
         move |name: &str| map.get(name).cloned().unwrap_or(Value::Null)
     }
 
+    /// A translator for a test: the key with its arguments.
+    struct Show;
+
+    impl Translate for Show {
+        fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+            let args: Vec<String> = args
+                .iter()
+                .map(|(n, v)| format!("{n}={}", display(v)))
+                .collect();
+            format!("[{key}: {}]", args.join(" "))
+        }
+    }
+
     #[test]
     fn text_formats_bands_and_decimals() {
         assert_eq!(
@@ -2561,7 +2710,7 @@ mod tests {
         ]);
         let keys = |action: &str| (action == "interact").then(|| "F".to_string());
         let texts = (&crate::locale::Catalog::engine(), "en".to_string());
-        let shown = evaluate(&p, ViewKind::First, &lookup, &keys, &texts);
+        let shown = evaluate(&p, ViewKind::First, &lookup, &keys, &texts, &[]);
         assert_eq!(shown.len(), 10);
         assert_eq!(shown[0].text.as_deref(), Some("SEMI"));
         assert_eq!(shown[1].text.as_deref(), Some("ABOUT HALF"));
@@ -2575,24 +2724,32 @@ mod tests {
         assert!(!shown[8].drawn, "third person only");
         assert!(!shown[9].drawn, "its condition fails");
         assert!(shown.iter().take(7).all(|s| s.drawn));
-        let third = evaluate(&p, ViewKind::Third, &lookup, &keys, &texts);
+        let third = evaluate(&p, ViewKind::Third, &lookup, &keys, &texts, &[]);
         assert!(third[8].drawn);
         // Nothing bound: nothing drawn but a text of its own words.
-        let none = evaluate(&p, ViewKind::First, &values([]), &keys, &texts);
+        let none = evaluate(&p, ViewKind::First, &values([]), &keys, &texts, &[]);
         assert!(none.iter().all(|s| !s.drawn));
     }
 
     #[test]
     fn a_widget_may_bind_a_world_variable_and_a_bad_one_names_the_field() {
         assert_eq!(binding_kind("var.score"), Some(BindKind::Any));
-        assert_eq!(binding_kind("var.a b"), Some(BindKind::Any), "as the world names them");
+        assert_eq!(
+            binding_kind("var.a b"),
+            Some(BindKind::Any),
+            "as the world names them"
+        );
         assert_eq!(binding_kind("var"), None);
         assert_eq!(binding_kind("vars.score"), None);
         let long = format!("var.{}", "x".repeat(200));
         assert_eq!(binding_kind(&long), Some(BindKind::Any));
         let too_long = format!("var.{}", "x".repeat(201));
         assert_eq!(binding_kind(&too_long), None);
-        assert!(binding_names(None).contains("var.<name>"), "{}", binding_names(None));
+        assert!(
+            binding_names(None).contains("var.<name>"),
+            "{}",
+            binding_names(None)
+        );
         assert!(
             binding_names(Some(NUMERIC)).contains("var.<name>"),
             "a variable may be a number"
@@ -2604,27 +2761,34 @@ mod tests {
             {"kind": "text", "bind": "var.level", "format": "{upper}",
              "when": {"bind": "var.level", "op": ">", "value": 1}},
             {"kind": "text", "bind": "stance", "format": "LIVES {var.lives}"},
-            {"kind": "text", "format": {"key": "x.y"}, "bind": "var.who",
-             "bands": [[1, {"key": "x.z", "args": {"other": {"bind": "var.other"}}}]]},
+            {"kind": "text", "format": {"key": "x.y"}, "bind": "var.who"},
+            {"kind": "text", "bind": "var.score",
+             "bands": [[5, {"key": "x.z", "args": {"other": {"bind": "var.other"}}}]]}
         ])))
         .unwrap();
+        // The widgets' and their conditions' bindings, each once (a format's placeholder
+        // and an argument's binding are read too, but not listed here, as before).
         assert_eq!(
             p.binds(),
             vec![
                 "stance",
                 "var.health_share",
                 "var.level",
-                "var.lives",
-                "var.other",
                 "var.score",
                 "var.stance_word",
                 "var.who"
             ]
         );
         for (bind, expect) in [
-            (json!("var"), "widgets[0].bind: \"var\" is not a binding; the bindings are"),
+            (
+                json!("var"),
+                "widgets[0].bind: \"var\" is not a binding; the bindings are",
+            ),
             (json!("var."), "widgets[0].bind: `var.` names no variable"),
-            (json!("var.   "), "widgets[0].bind: `var.   ` names no variable"),
+            (
+                json!("var.   "),
+                "widgets[0].bind: `var.   ` names no variable",
+            ),
             (
                 json!(format!("var.{}", "x".repeat(201))),
                 "widgets[0].bind: is longer than 200 characters",
@@ -2641,12 +2805,72 @@ mod tests {
         .widgets
         .len();
         assert_eq!(count, 1, "a variable may be a number: a bar takes one");
+        // What they show for the values the engine reads.
+        let lookup = values([
+            ("var.score", json!(12.0)),
+            ("var.health_share", json!(0.25)),
+            ("var.stance_word", json!("up")),
+            ("var.level", json!(2.0)),
+            ("var.lives", json!(3)),
+            ("var.who", json!("Scout")),
+            ("var.other", json!(4)),
+            ("stance", json!("stand")),
+        ]);
+        let none = |_: &str| None;
+        let shown = evaluate(&p, ViewKind::First, &lookup, &none, &Show, &[]);
+        assert_eq!(
+            (
+                shown[0].value.clone(),
+                shown[0].text.as_deref(),
+                shown[0].drawn
+            ),
+            (json!(12.0), Some("SCORE 12"), true)
+        );
+        assert_eq!((shown[1].strength, shown[1].drawn), (Some(0.25), true));
+        assert_eq!(
+            (shown[2].image.as_deref(), shown[2].drawn),
+            (Some("a.png"), true)
+        );
+        assert_eq!(shown[3].text.as_deref(), Some("2"), "its condition holds");
+        assert_eq!(shown[4].text.as_deref(), Some("LIVES 3"));
+        assert_eq!(shown[5].text.as_deref(), Some("[x.y: value=Scout]"));
+        assert_eq!(
+            (shown[6].text.as_deref(), shown[6].text_key.as_deref()),
+            (Some("[x.z: value=12 other=4]"), Some("x.z")),
+            "a band's key for a number variable"
+        );
+        // Absent: null and not drawn. A text where a bar wants a number: not drawn; a
+        // number where a prompt wants words: not drawn; an icon takes any value's reading.
+        let other = values([
+            ("var.score", json!("many")),
+            ("var.health_share", json!("a quarter")),
+            ("var.stance_word", json!(true)),
+            ("var.level", json!(1.0)),
+            ("var.lives", json!(3)),
+        ]);
+        let shown = evaluate(&p, ViewKind::First, &other, &none, &Show, &[]);
+        assert_eq!(
+            (
+                shown[0].value.clone(),
+                shown[0].text.as_deref(),
+                shown[0].drawn
+            ),
+            (json!("many"), Some("SCORE many"), true)
+        );
+        assert_eq!((shown[1].strength, shown[1].drawn), (None, false));
+        assert_eq!(
+            shown[2].image.as_deref(),
+            Some("b.png"),
+            "a value without an image of its own falls back on `image`"
+        );
+        assert!(!shown[3].drawn, "1 is not above 1");
+        assert!(shown[5].value.is_null() && !shown[5].drawn);
+        assert!(!shown[6].drawn, "a band wants a number");
     }
 
     #[test]
     fn a_notices_widget_parses_its_fields_and_refuses_what_is_wrong() {
-        let p = parse(&profile(json!([{"kind": "notices"}])))
-            .unwrap();
+        let p = parse(&profile(json!([{"kind": "notices"}]))).unwrap();
         assert!(matches!(
             &p.widgets[0].kind,
             Kind::Notices {
@@ -2692,7 +2916,7 @@ mod tests {
             (
                 json!({"kind": "notices", "bands": [[1, "x"]]}),
                 "widgets[0].bands: is not a field of a notices widget; the fields are kind, \
-                 anchor, offset, size, bind, when, views, lines, color, role, backing, fade_s",
+                 anchor, offset, size, bind, when, views, lines, fade_s, color, role, backing",
             ),
         ] {
             let error = parse(&profile(json!([widget.clone()])))
@@ -2700,6 +2924,65 @@ mod tests {
                 .to_string();
             assert!(error.contains(expect), "{widget}: {error}");
         }
+        // What it shows: the notices of the character, the newest first, at most `lines`.
+        let p = parse(&profile(json!([
+            {"kind": "notices", "anchor": "top", "offset": [0, 0.1], "size": 0.026, "lines": 2,
+             "role": "health"}
+        ])))
+        .unwrap();
+        let notice = |text: &str, role: Option<Role>, left_s: f64| Notice {
+            text: text.into(),
+            text_key: None,
+            role,
+            left_s,
+        };
+        let notices = [
+            notice("first", None, 3.0),
+            notice("second", Some(Role::Warning), 2.0),
+            notice("third", None, 1.0),
+        ];
+        let none = |_: &str| None;
+        let shown = evaluate(&p, ViewKind::First, &values([]), &none, &Show, &notices);
+        assert!(shown[0].drawn);
+        assert!(shown[0].value.is_null() && shown[0].text.is_none());
+        let lines: Vec<&str> = shown[0].lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(lines, ["third", "second"], "the newest first, at most two");
+        assert_eq!(
+            (shown[0].lines[0].role, shown[0].lines[1].role),
+            (None, Some(Role::Warning))
+        );
+        assert_eq!(shown[0].lines[0].left_s, 1.0);
+        // None showing: not drawn. Its `when` and `views` hold as for any widget.
+        let shown = evaluate(&p, ViewKind::First, &values([]), &none, &Show, &[]);
+        assert!(!shown[0].drawn && shown[0].lines.is_empty());
+        let p = parse(&profile(json!([
+            {"kind": "notices", "when": {"bind": "stance", "op": "==", "value": "crouch"}, "views": ["third"]}
+        ])))
+        .unwrap();
+        let shown = evaluate(&p, ViewKind::First, &values([]), &none, &Show, &notices);
+        assert!(!shown[0].drawn, "first person only");
+        let shown = evaluate(&p, ViewKind::Third, &values([]), &none, &Show, &notices);
+        assert!(!shown[0].drawn, "its condition fails");
+        let crouch = values([("stance", json!("crouch"))]);
+        let shown = evaluate(&p, ViewKind::Third, &crouch, &none, &Show, &notices);
+        assert!(shown[0].drawn);
+        // A text by key is resolved by the engine; the widget shows the words and the key.
+        let p = parse(&profile(json!([{"kind": "notices", "lines": 8}]))).unwrap();
+        let keyed = [Notice {
+            text: "[a.b: value=]".into(),
+            text_key: Some("a.b".into()),
+            role: Some(Role::Objective),
+            left_s: 0.25,
+        }];
+        let shown = evaluate(&p, ViewKind::First, &values([]), &none, &Show, &keyed);
+        assert_eq!(
+            (
+                shown[0].lines[0].text_key.as_deref(),
+                shown[0].lines[0].role
+            ),
+            (Some("a.b"), Some(Role::Objective))
+        );
+        assert_eq!(shown[0].lines.len(), 1);
     }
 
     #[test]

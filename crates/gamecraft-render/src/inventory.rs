@@ -489,7 +489,8 @@ pub(crate) fn galley_of(
 }
 
 /// [`galley_of`] with its own cap on the characters.
-fn galley_capped(
+/// A line of at most `cap` characters laid out by egui at capital height `caps`.
+pub(crate) fn galley_capped(
     painter: &egui::Painter,
     text: &str,
     caps: f32,
@@ -517,7 +518,7 @@ fn cut_with_ellipsis(
 }
 
 /// [`cut_with_ellipsis`] with its own cap on the characters.
-fn cut_capped(
+pub(crate) fn cut_capped(
     painter: &egui::Painter,
     text: &str,
     caps: f32,

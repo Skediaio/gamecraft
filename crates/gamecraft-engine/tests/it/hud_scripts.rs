@@ -82,44 +82,46 @@ fn hud_state(s: &mut Session, for_: &str) -> Value {
 }
 
 /// The widget of `kind` bound to `bind` in a `hud.state` answer.
-fn widget<'a>(state: &'a Value, kind: &str, bind: &str) -> &'a Value {
+fn widget(state: &Value, kind: &str, bind: &str) -> Value {
     state["widgets"]
         .as_array()
         .unwrap()
         .iter()
         .find(|w| w["kind"] == kind && w["bind"] == bind)
+        .cloned()
         .unwrap_or_else(|| panic!("no {kind} bound to {bind} in {state}"))
 }
 
 /// The notices widget of a `hud.state` answer.
-fn notices_widget<'a>(state: &'a Value) -> &'a Value {
+fn notices_widget(state: &Value) -> Value {
     state["widgets"]
         .as_array()
         .unwrap()
         .iter()
         .find(|w| w["kind"] == "notices")
+        .cloned()
         .unwrap_or_else(|| panic!("no notices widget in {state}"))
 }
 
 /// The texts of the lines a notices widget shows.
-fn lines(widget: &Value) -> Vec<&str> {
+fn lines(widget: &Value) -> Vec<String> {
     widget["lines"]
         .as_array()
         .map(|list| {
             list.iter()
-                .filter_map(|l| l["text"].as_str())
+                .filter_map(|l| l["text"].as_str().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()
 }
 
 /// The texts of the notices `hud.state` lists for a character.
-fn listed(state: &Value) -> Vec<&str> {
+fn listed(state: &Value) -> Vec<String> {
     state["notices"]
         .as_array()
         .map(|list| {
             list.iter()
-                .filter_map(|n| n["text"].as_str())
+                .filter_map(|n| n["text"].as_str().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()
@@ -144,8 +146,12 @@ fn a_widget_bound_to_a_variable_shows_what_a_script_set_and_null_before() {
     let state = hud_state(&mut s, "Scout");
     let score = widget(&state, "text", "var.score");
     assert_eq!(
-        (score["value"].clone(), score["text"].clone(), score["drawn"].clone()),
-        (json!(7), json!("SCORE 7"), json!(true))
+        (
+            score["value"].clone(),
+            score["text"].clone(),
+            score["drawn"].clone()
+        ),
+        (json!(7.0), json!("SCORE 7"), json!(true))
     );
     s.run("var.remove", &json!({"name": "score"})).unwrap();
     assert!(widget(&hud_state(&mut s, "Scout"), "text", "var.score")["value"].is_null());
@@ -165,19 +171,29 @@ fn a_widget_bound_to_a_variable_shows_what_a_script_set_and_null_before() {
     let state = hud_state(&mut s, "Scout");
     let score = widget(&state, "text", "var.score");
     assert_eq!(
-        (score["value"].clone(), score["text"].clone(), score["drawn"].clone()),
-        (json!(2), json!("SCORE 2"), json!(true)),
+        (
+            score["value"].clone(),
+            score["text"].clone(),
+            score["drawn"].clone()
+        ),
+        (json!(2.0), json!("SCORE 2"), json!(true)),
         "set at ticks 10 and 20"
     );
     // The same for the other character: a variable is the world's, not the character's.
     let other = hud_state(&mut s, "Other");
-    assert_eq!(widget(&other, "text", "var.score")["text"], json!("SCORE 2"));
+    assert_eq!(
+        widget(&other, "text", "var.score")["text"],
+        json!("SCORE 2")
+    );
     // A bar reads a number; a text where the bar wants one is not drawn.
     s.run("var.set", &json!({"name": "share", "value": 0.25}))
         .unwrap();
     let state = hud_state(&mut s, "Scout");
     let bar = widget(&state, "bar", "var.share");
-    assert_eq!((bar["strength"].clone(), bar["drawn"].clone()), (json!(0.25), json!(true)));
+    assert_eq!(
+        (bar["strength"].clone(), bar["drawn"].clone()),
+        (json!(0.25), json!(true))
+    );
     s.run("var.set", &json!({"name": "share", "value": "a quarter"}))
         .unwrap();
     let state = hud_state(&mut s, "Scout");
@@ -211,16 +227,28 @@ fn a_notice_from_a_script_is_listed_for_its_duration_in_ticks_and_leaves_the_has
     let notice = &shown[0];
     assert_eq!(notice["text"], json!("Find the crate."));
     assert_eq!(notice["role"], json!("objective"));
-    assert_eq!((notice["shown_at_s"].clone(), notice["until_s"].clone()), (json!(0.0), json!(2.0)));
-    assert!((notice["left_s"].as_f64().unwrap() - 2.0).abs() < 1e-9, "{notice}");
+    assert_eq!(
+        (notice["shown_at_s"].clone(), notice["until_s"].clone()),
+        (json!(0.0), json!(2.0))
+    );
+    assert!(
+        (notice["left_s"].as_f64().unwrap() - 2.0).abs() < 1e-9,
+        "{notice}"
+    );
     let widget = notices_widget(&state);
-    assert_eq!((widget["drawn"].clone(), widget["lines"][0]["role"].clone()), (json!(true), json!("objective")));
-    assert_eq!(lines(widget), ["Find the crate."]);
+    assert_eq!(
+        (widget["drawn"].clone(), widget["lines"][0]["role"].clone()),
+        (json!(true), json!("objective"))
+    );
+    assert_eq!(lines(&widget), ["Find the crate."]);
     // One and a half seconds on (90 ticks): half a second left.
     s.run("sim.step", &json!({"ticks": 90})).unwrap();
     let state = hud_state(&mut s, "Scout");
     assert_eq!(listed(&state), ["Find the crate."]);
-    assert!((state["notices"][0]["left_s"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{state}");
+    assert!(
+        (state["notices"][0]["left_s"].as_f64().unwrap() - 0.5).abs() < 1e-9,
+        "{state}"
+    );
     // Tick 114: still showing; the tick it ends on (120) is the first without it.
     s.run("sim.step", &json!({"ticks": 24})).unwrap();
     assert_eq!(listed(&hud_state(&mut s, "Scout")), ["Find the crate."]);
@@ -228,7 +256,10 @@ fn a_notice_from_a_script_is_listed_for_its_duration_in_ticks_and_leaves_the_has
     let state = hud_state(&mut s, "Scout");
     assert_eq!(state["notices"], json!([]));
     let widget = notices_widget(&state);
-    assert_eq!((widget["drawn"].clone(), lines(widget).len()), (json!(false), 0));
+    assert_eq!(
+        (widget["drawn"].clone(), lines(&widget).len()),
+        (json!(false), 0)
+    );
     // A notice is never in the state hash: a message the game master shows changes no hash,
     // before or after the steps that follow.
     let mut with = range();
@@ -239,9 +270,11 @@ fn a_notice_from_a_script_is_listed_for_its_duration_in_ticks_and_leaves_the_has
     without.run("sim.start", &json!({})).unwrap();
     let hash = |s: &mut Session| s.run("sim.state", &json!({})).unwrap()["hash"].clone();
     let before = hash(&mut with);
-    with
-        .run("message.show", &json!({"text": "Hello.", "role": "warning"}))
-        .unwrap();
+    with.run(
+        "message.show",
+        &json!({"text": "Hello.", "role": "warning"}),
+    )
+    .unwrap();
     assert_eq!(hash(&mut with), before, "a message changes no hash");
     assert_eq!(listed(&hud_state(&mut with, "Scout")), ["Hello."]);
     with.run("sim.step", &json!({"ticks": 100})).unwrap();
@@ -276,11 +309,8 @@ fn notices_go_to_whom_they_are_addressed_and_come_from_a_trigger_and_the_game_ma
     .unwrap();
     s.run("sim.start", &json!({})).unwrap();
     s.run("sim.step", &json!({"ticks": 1})).unwrap();
-    s.run(
-        "message.show",
-        &json!({"text": "All hear this."}),
-    )
-    .unwrap();
+    s.run("message.show", &json!({"text": "All hear this."}))
+        .unwrap();
     s.run(
         "message.show",
         &json!({"text": "Only you.", "to": "Scout", "role": "warning"}),
@@ -292,11 +322,22 @@ fn notices_go_to_whom_they_are_addressed_and_come_from_a_trigger_and_the_game_ma
     )
     .unwrap();
     let scout = hud_state(&mut s, "Scout");
-    assert_eq!(listed(&scout), ["All hear this.", "Only you.", "For the team."]);
-    assert_eq!(lines(notices_widget(&scout)), ["All hear this.", "Only you.", "For the team."]);
+    assert_eq!(
+        listed(&scout),
+        ["All hear this.", "Only you.", "For the team."]
+    );
+    assert_eq!(
+        lines(&notices_widget(&scout)),
+        ["For the team.", "Only you.", "All hear this."],
+        "the widget stacks the newest first"
+    );
     let other = hud_state(&mut s, "Other");
-    assert_eq!(listed(&other), ["All hear this."], "only what is for everyone");
-    assert_eq!(lines(notices_widget(&other)), ["All hear this."]);
+    assert_eq!(
+        listed(&other),
+        ["All hear this."],
+        "only what is for everyone"
+    );
+    assert_eq!(lines(&notices_widget(&other)), ["All hear this."]);
     // The messages of `sim.state` carry the role too.
     let messages = s.run("sim.state", &json!({})).unwrap()["messages"].clone();
     assert_eq!(messages[1]["role"], json!("warning"));
@@ -308,15 +349,25 @@ fn notices_go_to_whom_they_are_addressed_and_come_from_a_trigger_and_the_game_ma
     s.run("sim.input", &json!({"entity": "Scout", "interact": false}))
         .unwrap();
     assert!(
-        step["fired"].as_array().unwrap().iter().any(|f| f["trigger"] == "searched"),
+        step["fired"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["trigger"] == "searched"),
         "{step}"
     );
     let scout = hud_state(&mut s, "Scout");
-    assert_eq!(listed(&scout).last(), Some(&"The crate is empty."));
-    assert_eq!(scout["notices"][3]["role"], json!("warning"));
-    assert_eq!(widget(&scout, "text", "var.score")["text"], json!("SCORE 5"));
     assert_eq!(
-        lines(notices_widget(&scout)),
+        listed(&scout).last().map(String::as_str),
+        Some("The crate is empty.")
+    );
+    assert_eq!(scout["notices"][3]["role"], json!("warning"));
+    assert_eq!(
+        widget(&scout, "text", "var.score")["text"],
+        json!("SCORE 5")
+    );
+    assert_eq!(
+        lines(&notices_widget(&scout)),
         ["The crate is empty.", "For the team.", "Only you."]
     );
     let other = hud_state(&mut s, "Other");
@@ -328,7 +379,10 @@ fn notices_go_to_whom_they_are_addressed_and_come_from_a_trigger_and_the_game_ma
     }
     let scout = hud_state(&mut s, "Scout");
     assert_eq!(listed(&scout).len(), 7);
-    assert_eq!(lines(notices_widget(&scout)), ["Extra 2.", "Extra 1.", "Extra 0."]);
+    assert_eq!(
+        lines(&notices_widget(&scout)),
+        ["Extra 2.", "Extra 1.", "Extra 0."]
+    );
 }
 
 #[test]
@@ -347,5 +401,10 @@ fn bad_parameters_name_the_field() {
         json!({"text": "x", "seconds": 0}),
         &["seconds"],
     );
-    refuse(&mut s, "message.show", json!({"role": "warning"}), &["text"]);
+    refuse(
+        &mut s,
+        "message.show",
+        json!({"role": "warning"}),
+        &["text"],
+    );
 }
