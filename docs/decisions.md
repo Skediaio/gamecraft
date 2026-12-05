@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-05: Seats are data of the vehicle, a driver's input drives it beside the vehicle's own, an order that drives is pure pursuit, and the walking keys drive in a mode's layer
+
+Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Driving*;
+`design/camera.md`, *A camera per seat*; `design/controls.md`, *Driving*): `seats` on the
+`vehicle` component, `vehicle.enter` and `vehicle.exit`, a driver's `sim.input`, `ai.drive`, the
+`entered` and `exited` events, a camera per seat and the window's driving keys. Decisions:
+
+- **A seated character has no capsule.** It follows its seat each tick, after the vehicles
+  step, and is left out of the character controller and the colliders until it stands again, so
+  it never collides with its own vehicle and costs nothing while it rides. Chosen over a
+  kinematic capsule carried by the vehicle, which the vehicle's rays would have seen.
+- **The driver's input adds to the vehicle's own.** Each tick the drivers of a vehicle are
+  summed, clamped, and added to the input the vehicle was given by its own id, clamped again:
+  part 1's way of driving stays as it was (rule 5), a driver's throttle is bit-identical to the
+  vehicle's own, and a vehicle may be driven by a script and a player at once. A passenger is
+  refused the three, by name. An input of the driver's own ends its order that drives.
+- **Who sits where is hashed only while anybody sits**, under a mark of its own, and an order
+  too, only while one has one: every pinned hash stayed; `vehicle-seats` is the wasmcheck
+  oracle.
+- **The seat's exit point, else the nearest free ground outwards.** Rings of 0.5 m from the
+  vehicle's base through the seat's `exit` point, 2.5 m at most, a step up or a drop of at most
+  3 m down, a way to it a slim capsule clears; nothing free is a refusal that says so, never a
+  character inside a wall or under the ground.
+- **The order that drives is pure pursuit**, the look-ahead 4 m at least and 0.8 s of travel,
+  the speed held by the throttle's error and the brakes before the point, over within 2 m at a
+  walking pace, given up after 30 s without progress. Chosen over a spline or a behaviour-graph
+  state: one closed form, no road network, the same bits in wasm. No nav mesh for vehicles in
+  this step (open).
+- **A seat's camera block follows the vehicle when it names no target**, the one case of the
+  camera format where `target` may be left out; the other modes are as for a character on foot.
+  Without a block the player's usual camera stands at the seat (a seated pose is open).
+- **The walking keys drive, in a mode's layer.** `throttle`, `steer` and `brake` are engine
+  actions of a group *vehicles* that the defaults leave unbound; the window installs the driving
+  mode's layer (W and S, A and D, Space, and the pad's stick and south button) while the
+  character it plays sits in a driver's seat and takes it off when it gets out, as the game
+  master's mode does. Chosen over default bindings on the walking keys (a standing conflict in
+  `input.conflicts`) and over unbound actions only (nobody could drive out of the box). While
+  the mode is on the shared keys are reported, as the game master's `KeyE` is: both act, and
+  nothing comes of walking while seated. The view turns with the seat: the body's facing is the
+  seat's and the mouse turns the head apart from it.
+
 ### 2026-12-05: A vehicle is driven by its own id, its resistance is data, and the springs see the velocity the body moved with
 
 Roadmap M4 step 8 (`design/physics.md`, *Vehicles*): the `vehicle` component, the library's

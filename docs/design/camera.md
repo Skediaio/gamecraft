@@ -59,6 +59,26 @@ For a fixed orthographic board, use these `camera.set` parameters:
 All commands address the current world, including a running simulation. Rendering an
 override does not edit the document or running world.
 
+## A camera per seat
+
+A seat of a vehicle may carry a camera block (`physics.md`, *Seats*; the format is *Camera
+fields*): it is the camera of the player seated there, and of nobody else. Without a block the
+seated player keeps its usual camera at the seat: the first-person eye or the third-person boom
+of a character standing where the seat put it. With one:
+
+- `first_person` and `third_person` keep the player's rig where the seat is and take the
+  block's field of view, projection and clipping (`camera.fov_deg`, `projection`, `near_m`,
+  `far_m`), as the world's camera does for a character on foot;
+- `fixed` is the block as it stands (a mirror, a look back down the road);
+- `follow` and `top_down` follow the entity the block names (`target`), else the vehicle of the
+  seat (the one case of the format where `target` may be left out), at its pose: a block with
+  no `target` is checked as one that names an entity.
+
+The window reads the block of the seat the player sits in each frame (`game.rs`,
+`seat_camera`), the seats come from the simulation, and nothing of it is simulation state: no
+hash moves. `view.render` with `follow` names a character; a seated one is drawn from its
+seat's camera the same way.
+
 ## Projection
 
 The renderer adapter supplies a finite orthographic projection and VisionCraft applies

@@ -203,6 +203,20 @@ built, saved and changed with commands like everything else.
   `vehicle.remove {entity: "Car"}` takes the wheels away. Its speed on the straight is the
   closed form of the engine's force, the drag and the rolling resistance, and its turn the
   bicycle model's radius (`design/physics.md`, *Vehicles*). The wheels are not drawn yet.
+- **Seats** are data of the vehicle: `vehicle.set {entity: "Car", seats: [{id: "driver", role:
+  "driver", position: [-0.4, 0.1, -0.5], exit: [-1.6, 0, -0.5]}, {id: "passenger", position:
+  [0.4, 0.1, -0.5], exit: [1.6, 0, -0.5]}]}` (in the entity's own frame: where a seated
+  character's base goes and where it gets out; a seat may carry a `camera` block for the player
+  seated there). While playing, `vehicle.enter {entity: "Scout", vehicle: "Car"}` seats a
+  character within the vehicle's `enter_reach_m` (3 m) in the nearest free seat, or in the one
+  `seat` names; from then it rides with the vehicle, and in the driver's seat
+  `sim.input {entity: "Scout", throttle: 1}` drives it (added to the vehicle's own input; a
+  passenger's is refused). `vehicle.exit {entity: "Scout"}` puts it on the seat's `exit` point or
+  the nearest free ground beside it. `entered` and `exited` are events for triggers, and a seated
+  character is `seated` in `sim.state`. `ai.drive {entity: "Scout", to: [40, -60], speed_mps: 8}`
+  steers a seated driver's vehicle to a point by pure pursuit and `ai.inspect` shows the order
+  (`arrived`, `distance_m`); `to` left out ends it (`design/physics.md`, *Seats*; `design/ai.md`,
+  *Driving*).
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
   `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?}` puts a
