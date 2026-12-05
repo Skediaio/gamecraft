@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Renders the stills of an exported game from its bundle: `GAMECRAFT_APPDIR` is the AppDir of
-# the export (or a folder with `AppRun` in it). The bundle's `AppRun cli` opens the game the
-# bundle holds and draws the pictures, so they prove the exported game, not the checkout.
+# Renders the stills of an exported game from its bundle: `GAMECRAFT_APPIMAGE` is the AppImage
+# of the export (it is unpacked beside itself) or `GAMECRAFT_APPDIR` a folder with `AppRun` in
+# it. The bundle's `AppRun cli` opens the game the bundle holds and draws the pictures, so they
+# prove the exported game, not the checkout.
 #
-#   GAMECRAFT_APPDIR=/path/to/skyllop.AppDir bash examples/skyllop/tools/shots.sh [OUT_DIR]
+#   GAMECRAFT_APPIMAGE=dist/skyllop/skyllop-0.1.0-x86_64.AppImage bash examples/skyllop/tools/shots.sh [OUT_DIR]
 #
 # They land in OUT_DIR (default examples/skyllop/shots-bundle): start.png, start-nl-BE.png,
 # mid-game-<tick>.png, won.png, gameover.png.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-appdir="${GAMECRAFT_APPDIR:?set GAMECRAFT_APPDIR to the exported AppDir}"
+if [ -z "${GAMECRAFT_APPDIR:-}" ] && [ -n "${GAMECRAFT_APPIMAGE:-}" ]; then
+  (cd "$(dirname "$GAMECRAFT_APPIMAGE")" && "./$(basename "$GAMECRAFT_APPIMAGE")" --appimage-extract > /dev/null)
+  appdir="$(dirname "$GAMECRAFT_APPIMAGE")/squashfs-root"
+else
+  appdir="${GAMECRAFT_APPDIR:?set GAMECRAFT_APPIMAGE or GAMECRAFT_APPDIR to the export}"
+fi
 out="${1:-examples/skyllop/shots-bundle}"
 mkdir -p "$out"
 # The marker names the game's folder in the bundle.
