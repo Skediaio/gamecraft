@@ -6345,6 +6345,7 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
     let refusal = state["refusal"].as_str().unwrap_or_default();
     assert!(refusal.contains("`quick_load`"), "{state}");
     assert!(game.menu_open());
+}
 
 // ---- driving: the seat's controls, the view that turns with it, a camera per seat ----
 use gamecraft_engine::controls::DRIVING_MODE;
