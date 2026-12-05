@@ -9,10 +9,25 @@
 //!
 //! A **vertical** portal lies on a line of x and runs along z, between a rectangle west of
 //! the line and one east of it; a **horizontal** portal lies on a line of z and runs along x.
+//!
+//! An **off-mesh link** ([`OffLink`]) is a directed edge from a rectangle to the rectangle a
+//! jump down, a ladder or a vault lands on (`docs/design/navigation.md`, *Off-mesh links*): the
+//! jumps down the raster found at the tile's ledges, and the `nav_link` components of the
+//! entities on the tile, each placed on the walkable ground its start lies on and kept with the
+//! reason when it cannot be ([`RejectedLink`]). A link's landing may lie in another tile: it is
+//! found there when a search asks for it. The tile's bytes cover its links.
 
 use crate::raster::{Cell, Raster, TileInput, rasterise};
-use crate::{AgentKey, FIXED, VOXEL_M};
+use crate::{AgentKey, FIXED, MM_PER_M, VOXEL_M, quantise_mm, to_fixed};
 use gamecraft_math::StateHasher;
+use gamecraft_world::{EntityId, LinkKind};
+
+/// How far a `nav_link`'s start and end may lie from anything walkable for the agent, metres:
+/// the mesh snaps them onto it, or keeps the link as rejected.
+pub const LINK_SNAP_M: f64 = 1.0;
+/// How far the height of a link's landing may be from the walkable ground there, metres: a
+/// point whose ground is farther than this is not on the mesh.
+pub const LINK_LANDING_M: f64 = 1.0;
 
 /// The west border of a tile.
 pub const WEST: usize = 0;
@@ -179,6 +194,35 @@ pub struct BorderEdge {
     pub rect: u32,
 }
 
+/// An off-mesh link of a tile: a directed edge from the rectangle `from` to the rectangle a
+/// jump down, a ladder or a vault lands on, between two points of the ground plane with their
+/// heights ([`Point`]). The landing rectangle is kept when it lies in this tile ([`OffLink::to`]);
+/// else it is in the tile of [`OffLink::q`], and a search finds it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OffLink {
+    /// What crosses it.
+    pub kind: LinkKind,
+    /// The rectangle it starts from, into [`TileMesh::rects`].
+    pub from: u32,
+    /// The rectangle it lands on, into [`TileMesh::rects`], when that lies in this tile.
+    pub to: Option<u32>,
+    /// Where it starts: on walkable ground, at least the agent's reach from the edge.
+    pub p: Point,
+    /// Where it lands.
+    pub q: Point,
+    /// The entity whose `nav_link` declares it; `None` for a jump down the raster found.
+    pub entity: Option<EntityId>,
+}
+
+/// A `nav_link` of an entity on the tile that could not be placed on the mesh, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedLink {
+    /// The entity, which the reason names.
+    pub entity: EntityId,
+    /// Why, a sentence an agent can act on.
+    pub reason: String,
+}
+
 /// The mesh of one tile for one agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileMesh {
@@ -197,6 +241,13 @@ pub struct TileMesh {
     /// The edges on each border of the tile ([`WEST`], [`EAST`], [`NORTH`], [`SOUTH`]), by
     /// place on the border, then by rectangle.
     pub border: [Vec<BorderEdge>; 4],
+    /// The off-mesh links that start in the tile: the jumps down its ledges, in the scan
+    /// order of the columns they start from, then those of the `nav_link` components on it,
+    /// in the order of their entities and directions.
+    pub offmesh: Vec<OffLink>,
+    /// The `nav_link` components on the tile that could not be placed, in the order of their
+    /// entities. Not part of the bytes or the hash: nothing is placed for them.
+    pub rejected: Vec<RejectedLink>,
     /// The walkable columns of the tile.
     pub cells: u32,
     /// The regions of the tile.
@@ -231,6 +282,8 @@ impl TileMesh {
             rects: Vec::new(),
             links: Vec::new(),
             border: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            offmesh: Vec::new(),
+            rejected: Vec::new(),
             cells: 0,
             regions: 0,
             spans: 0,
@@ -239,18 +292,21 @@ impl TileMesh {
         }
     }
 
-    /// Builds the tile of `input`: rasterised, cut into rectangles, linked.
+    /// Builds the tile of `input`: rasterised, cut into rectangles, linked, and its off-mesh
+    /// links placed (the jumps down of the raster and the `nav_link` components of
+    /// [`TileInput::links`]).
     pub fn build(input: &TileInput<'_>) -> Result<TileMesh, crate::NavError> {
         let solids = crate::raster::solids(input);
         let raster = rasterise(input, &solids)?;
-        Ok(TileMesh::from_raster(
-            input.tile, input.n, input.key, &raster,
-        ))
+        let mut mesh = TileMesh::from_raster(input.tile, input.n, input.key, &raster);
+        mesh.place_links(input);
+        Ok(mesh)
     }
 
-    /// The tile of a raster: its columns cut into rectangles, the rectangles linked.
+    /// The tile of a raster: its columns cut into rectangles, the rectangles linked, and a
+    /// link for every jump down the raster found.
     pub fn from_raster(tile: [i64; 2], n: u32, key: AgentKey, raster: &Raster) -> TileMesh {
-        let mut rects = cut_rectangles(&raster.cells);
+        let (mut rects, rect_of) = cut_rectangles(&raster.cells);
         let links = link_rectangles(tile, n, &rects);
         for (index, link) in links.iter().enumerate() {
             let Some(index) = u32::try_from(index).ok() else {
@@ -263,6 +319,39 @@ impl TileMesh {
             }
         }
         let border = border_edges(tile, n, &rects);
+        // The jumps down at the ledges: from the rectangle of the column they start from to
+        // the rectangle of the landing when it lies inside the tile.
+        let origin = [
+            tile[0].saturating_mul(i64::from(n)),
+            tile[1].saturating_mul(i64::from(n)),
+        ];
+        let mut offmesh = Vec::with_capacity(raster.drops.len());
+        for drop in &raster.drops {
+            let Some(&from) = rect_of.get(drop.from) else {
+                continue;
+            };
+            let to = drop
+                .to_cell
+                .and_then(|cell| rect_of.get(cell).copied())
+                .filter(|r| *r != u32::MAX);
+            let Some(from_cell) = raster.cells.get(drop.from) else {
+                continue;
+            };
+            let p = column_point(
+                origin,
+                (i64::from(from_cell.i), i64::from(from_cell.j)),
+                from_cell.h,
+            );
+            let q = column_point(origin, drop.to, drop.to_h);
+            offmesh.push(OffLink {
+                kind: LinkKind::Drop,
+                from,
+                to,
+                p,
+                q,
+                entity: None,
+            });
+        }
         TileMesh {
             tile,
             n,
@@ -271,12 +360,169 @@ impl TileMesh {
             rects,
             links,
             border,
+            offmesh,
+            rejected: Vec::new(),
             cells: u32::try_from(raster.cells.len()).unwrap_or(u32::MAX),
             regions: raster.regions,
             spans: raster.spans,
             surfaces: raster.surfaces,
             micros: 0,
         }
+    }
+
+    /// Places the `nav_link` components of [`TileInput::links`] on the tile: each direction of
+    /// each link whose start lies in the tile becomes an [`OffLink`] from the polygon its
+    /// start snaps to, within [`LINK_SNAP_M`]; a start that cannot be placed, or an end in
+    /// this tile that cannot, is kept as [`RejectedLink`] with its reason. A link whose start
+    /// lies in another tile is placed there.
+    fn place_links(&mut self, input: &TileInput<'_>) {
+        let snap = (LINK_SNAP_M / VOXEL_M * FIXED as f64).round() as i64;
+        let landing = quantise_mm(LINK_LANDING_M).unwrap_or(1000);
+        for &id in input.links {
+            let Some(entity) = input.world.entity(id) else {
+                continue;
+            };
+            let Some(link) = entity.nav_link() else {
+                continue;
+            };
+            let Some(placed) = link.placed(entity) else {
+                self.reject(
+                    id,
+                    "its points are not finite numbers within 1000000 m of the origin, in its \
+                     entity's frame",
+                );
+                continue;
+            };
+            let ways = [(placed.from, placed.to), (placed.to, placed.from)];
+            for (start, end) in ways.into_iter().take(if link.both_ways { 2 } else { 1 }) {
+                let (Some(sx), Some(sz), Some(ex), Some(ez)) = (
+                    to_fixed(start[0]),
+                    to_fixed(start[2]),
+                    to_fixed(end[0]),
+                    to_fixed(end[2]),
+                ) else {
+                    self.reject(
+                        id,
+                        "a point of the link is beyond a million metres from the origin",
+                    );
+                    continue;
+                };
+                if self.tile_of_fixed(sx, sz) != Some(self.tile) {
+                    continue;
+                }
+                let near = quantise_mm(start[1]).unwrap_or(0);
+                let Some((from, p)) = self.snap_point(sx, sz, near, snap) else {
+                    self.reject(
+                        id,
+                        &format!(
+                            "its start [{}, {}, {}] is not on walkable ground for this agent \
+                             within {LINK_SNAP_M} m: move it onto the ground the character \
+                             stands on before the link",
+                            start[0], start[1], start[2]
+                        ),
+                    );
+                    continue;
+                };
+                let h = quantise_mm(end[1]).unwrap_or(0);
+                let q = Point { x: ex, z: ez, h };
+                let to = if self.tile_of_fixed(ex, ez) == Some(self.tile) {
+                    match self.snap_point(ex, ez, h, snap) {
+                        Some((rect, point))
+                            if (i64::from(point.h) - i64::from(h)).abs() <= i64::from(landing) =>
+                        {
+                            Some(rect)
+                        }
+                        _ => {
+                            self.reject(
+                                id,
+                                &format!(
+                                    "its end [{}, {}, {}] is not on walkable ground for this \
+                                     agent within {LINK_SNAP_M} m and {LINK_LANDING_M} m of \
+                                     its height: put it on the ground the character lands on",
+                                    end[0], end[1], end[2]
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                self.offmesh.push(OffLink {
+                    kind: link.kind,
+                    from,
+                    to,
+                    p,
+                    q,
+                    entity: Some(id),
+                });
+            }
+        }
+    }
+
+    /// Keeps a `nav_link` of entity `id` as not placed, with its reason.
+    fn reject(&mut self, id: EntityId, reason: &str) {
+        self.rejected.push(RejectedLink {
+            entity: id,
+            reason: reason.to_owned(),
+        });
+    }
+
+    /// The tile a point of the ground plane (fixed voxels) lies in.
+    pub fn tile_of_fixed(&self, x: i64, z: i64) -> Option<[i64; 2]> {
+        let side = i64::from(self.n).saturating_mul(FIXED);
+        if side <= 0 {
+            return None;
+        }
+        let at = |v: i64| i64::try_from((v as i128).div_euclid(side as i128)).ok();
+        Some([at(x)?, at(z)?])
+    }
+
+    /// The polygon a point of the ground plane (fixed voxels) is on: the one holding it, else
+    /// the nearest within `snap` (fixed voxels); of several, the one whose height there is
+    /// nearest `near_h`. A polygon whose ground there is farther than [`LINK_LANDING_M`] from
+    /// `near_h` does not count: a link's point is on the ground at the height it names. The
+    /// point as placed: clamped into the polygon, with the height of the ground there.
+    pub fn snap_point(&self, x: i64, z: i64, near_h: i32, snap: i64) -> Option<(u32, Point)> {
+        let mut best: Option<(i64, i64, u32, Point)> = None;
+        let landing = (LINK_LANDING_M * MM_PER_M).round() as i64;
+        for (index, rect) in self.rects.iter().enumerate() {
+            let [x0, z0, x1, z1] = self.rect_bounds(rect);
+            let (cx, cz) = (x.clamp(x0, x1), z.clamp(z0, z1));
+            let far = (cx - x) * (cx - x) + (cz - z) * (cz - z);
+            if far > snap * snap {
+                continue;
+            }
+            let Some(h) = self.height_at(rect, cx, cz) else {
+                continue;
+            };
+            let dh = (i64::from(h) - i64::from(near_h)).abs();
+            if dh > landing {
+                continue;
+            }
+            let rank = (far, (i64::from(h) - i64::from(near_h)).abs());
+            let better = best.is_none_or(|(bf, bh, _, _)| (far, rank.1) < (bf, bh));
+            if better && let Some(index) = u32::try_from(index).ok() {
+                best = Some((far, rank.1, index, Point { x: cx, z: cz, h }));
+            }
+        }
+        best.map(|(_, _, index, point)| (index, point))
+    }
+
+    /// How many off-mesh links of each kind the tile holds: drops, ladders, vaults.
+    pub fn link_counts(&self) -> [usize; 3] {
+        let mut out = [0usize; 3];
+        for link in &self.offmesh {
+            let i = match link.kind {
+                LinkKind::Drop => 0,
+                LinkKind::Ladder => 1,
+                LinkKind::Vault => 2,
+            };
+            if let Some(slot) = out.get_mut(i) {
+                *slot = slot.saturating_add(1);
+            }
+        }
+        out
     }
 
     /// Whether the tile has no polygon.
@@ -418,7 +664,9 @@ impl TileMesh {
         })
     }
 
-    /// The bytes of the tile: one layout for the same tile, whatever built it.
+    /// The bytes of the tile: one layout for the same tile, whatever built it. The links are
+    /// in them since layout 2 (`GCNAV02`): a tile without any has the same polygons, portals
+    /// and borders as before, and another hash.
     pub fn bytes(&self) -> Vec<u8> {
         fn u32s(out: &mut Vec<u8>, v: u32) {
             out.extend_from_slice(&v.to_le_bytes());
@@ -426,8 +674,13 @@ impl TileMesh {
         fn i64s(out: &mut Vec<u8>, v: i64) {
             out.extend_from_slice(&v.to_le_bytes());
         }
+        fn point(out: &mut Vec<u8>, p: &Point) {
+            i64s(out, p.x);
+            i64s(out, p.z);
+            out.extend_from_slice(&p.h.to_le_bytes());
+        }
         let mut out = Vec::new();
-        out.extend_from_slice(b"GCNAV01\0");
+        out.extend_from_slice(b"GCNAV02\0");
         i64s(&mut out, self.tile[0]);
         i64s(&mut out, self.tile[1]);
         u32s(&mut out, self.n);
@@ -436,6 +689,8 @@ impl TileMesh {
         u32s(&mut out, self.key.climb_mm);
         u32s(&mut out, self.key.cos_q);
         u32s(&mut out, self.key.depth_mm);
+        u32s(&mut out, self.key.drop_mm);
+        u32s(&mut out, u32::from(self.key.can));
         u32s(&mut out, self.cells);
         u32s(&mut out, self.regions);
         u32s(&mut out, u32::try_from(self.spans).unwrap_or(u32::MAX));
@@ -470,6 +725,22 @@ impl TileMesh {
                 i64s(&mut out, edge.hi);
             }
         }
+        u32s(&mut out, self.offmesh.len() as u32);
+        for link in &self.offmesh {
+            u32s(
+                &mut out,
+                match link.kind {
+                    LinkKind::Drop => 0,
+                    LinkKind::Ladder => 1,
+                    LinkKind::Vault => 2,
+                },
+            );
+            u32s(&mut out, link.from);
+            u32s(&mut out, link.to.unwrap_or(u32::MAX));
+            point(&mut out, &link.p);
+            point(&mut out, &link.q);
+            out.extend_from_slice(&link.entity.map_or(u64::MAX, |id| id.0).to_le_bytes());
+        }
         out
     }
 
@@ -481,10 +752,22 @@ impl TileMesh {
     }
 }
 
+/// The point at the centre of a column of the tile, in fixed voxels, with a height:
+/// `column` in voxels from the tile's origin (negative when it lies in the padding).
+fn column_point(origin: [i64; 2], column: (i64, i64), h: i32) -> Point {
+    Point {
+        x: origin[0].saturating_add(column.0).saturating_mul(FIXED) + FIXED / 2,
+        z: origin[1].saturating_add(column.1).saturating_mul(FIXED) + FIXED / 2,
+        h,
+    }
+}
+
 /// Cuts the columns of a raster into rectangles: each row's runs of one region and layer,
-/// merged over the rows where the run is the same.
-fn cut_rectangles(cells: &[Cell]) -> Vec<Rect> {
+/// merged over the rows where the run is the same. Also gives, for every column of the raster,
+/// the rectangle it ended up in (`u32::MAX` for none).
+fn cut_rectangles(cells: &[Cell]) -> (Vec<Rect>, Vec<u32>) {
     let mut rects: Vec<Rect> = Vec::new();
+    let mut rect_of: Vec<u32> = Vec::with_capacity(cells.len());
     let mut prev: Vec<Run> = Vec::new();
     let mut row_start = 0usize;
     while row_start < cells.len() {
@@ -541,12 +824,13 @@ fn cut_rectangles(cells: &[Cell]) -> Vec<Rect> {
                 k: first.k,
                 rect,
             });
+            rect_of.extend(cells.get(at..run_end).into_iter().flatten().map(|_| rect));
             at = run_end;
         }
         prev = cur;
         row_start = row_end;
     }
-    rects
+    (rects, rect_of)
 }
 
 /// An edge of a rectangle on a line of the tile, as sorted for the sweep.

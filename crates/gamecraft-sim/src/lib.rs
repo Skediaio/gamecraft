@@ -222,8 +222,8 @@ use gamecraft_math::{
 };
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
-    Entity, EntityId, FireMode, Ground, HeightField, Launcher, LoadFactors, Part, PartRole,
-    PartStates, WalkStyle, World,
+    Entity, EntityId, FireMode, Ground, HeightField, Launcher, LinkKind, LoadFactors, Part,
+    PartRole, PartStates, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -239,6 +239,7 @@ pub mod behaviour;
 mod bleed;
 pub mod carry;
 pub mod cells;
+pub mod climb;
 pub mod clock;
 mod colliders;
 pub mod combat;
@@ -289,13 +290,14 @@ pub use steer::Steer;
 pub use treat::{DropReason, MAX_TREAT_S, Treat, TreatKind, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
-pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
+pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 pub use weapon::{Breath, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
 pub use zones::Spot;
 
+use climb::Climb;
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
 
@@ -352,6 +354,8 @@ const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 const HASH_MARK_SOUND: u64 = 0x50A1_5D5E_90A7_5E17;
 /// Marks the vaults in progress in the state hash.
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
+/// The ladders being climbed: written only while somebody climbs.
+const HASH_MARK_CLIMB: u64 = 0xC11B_0C11_B0C1_1B0C;
 /// Marks the pace of characters whose input is not at the default pace in the state hash.
 const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
@@ -411,6 +415,9 @@ pub enum TimerRun {
 const HASH_MARK_WALK: u64 = 0x7A1C_07A1_C07A_1C07;
 /// Marks the ways towards what moves handed to the behaviours in the state hash.
 const HASH_MARK_STEER: u64 = 0x57EE_7057_EE70_57EE;
+/// The links on routes and ways ([`walk::LinkStart`]) and the crossings in progress: written
+/// only for a world where a route has any, so every other world hashes as it did.
+const HASH_MARK_LINKS: u64 = 0x11A6_11A6_11A6_ED11;
 /// Marks the rigid bodies in the state hash.
 const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
 /// Marks the time of the clock in the state hash, written only where the clock runs.
@@ -642,6 +649,10 @@ pub struct Body {
     /// The vault in progress, from the tick a press of `vault` starts it to the tick its feet
     /// land ([`vault`] docs); `None` while the character walks, stands or falls.
     pub vaulting: Option<Vault>,
+    /// The climb of a ladder in progress, from the tick the behaviour asks for it at the
+    /// foot of the link to the tick the character stands at its landing ([`climb`] docs);
+    /// `None` while the character walks, stands, vaults or falls.
+    pub climbing: Option<Climb>,
 }
 
 /// The incapacitation a wound counts down to ([`zones`] docs, [`bleed`] docs): a hit left
@@ -970,10 +981,14 @@ pub struct Sim {
     /// The ways the behaviours asked for in the last tick ([`Sim::wanted`]): character and
     /// goal. Asked again every tick; not in the state hash.
     wanted: BTreeMap<EntityId, [f64; 3]>,
-    /// The characters that steer this tick, with the enemy each closes on, if any
-    /// ([`avoid`]): they give way to other characters. Decided every tick; not in the state
-    /// hash.
+    /// The characters that give way this tick, with the enemy each closes on, if any
+    /// ([`avoid`]): they walk over the mesh towards something. Decided every tick; not in
+    /// the state hash.
     steering: BTreeMap<EntityId, Option<EntityId>>,
+    /// The characters whose behaviour asks for a ladder this tick, with the landing of the
+    /// link they reached ([`climb`]). Decided every tick; not in the state hash (the climb
+    /// itself is).
+    climb_asks: BTreeMap<EntityId, [f64; 3]>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, where it started), in order.
@@ -1195,6 +1210,7 @@ impl Sim {
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
+            climb_asks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
             strides: BTreeMap::new(),
@@ -3092,9 +3108,11 @@ impl Sim {
             let decision = mind.decide(&mut next, walk, steer.as_mut());
             decided.push((id, next, decision, steer));
         }
-        // Asked for and steering again from this tick on: what the last tick asked is gone.
+        // Asked for, giving way and climbing again from this tick on: what the last tick
+        // asked is gone.
         self.wanted.clear();
         self.steering.clear();
+        self.climb_asks.clear();
         for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
             let input = decision.input;
@@ -3107,8 +3125,13 @@ impl Sim {
             if let Some(goal) = decision.wanted {
                 self.wanted.insert(id, goal);
             }
-            if decision.steering {
+            if decision.gives_way {
                 self.steering.insert(id, decision.closes_on);
+            }
+            if let Some(link) = decision.link
+                && link.kind == LinkKind::Ladder
+            {
+                self.climb_asks.insert(id, link.landing);
             }
             if let Some(steer) = steer {
                 self.steers.insert(id, steer);
@@ -3671,13 +3694,30 @@ impl Sim {
                     body: self.bodies.get(&id).copied().unwrap_or_default(),
                 };
                 // A character that is down takes no input; a vault it was on ends where it
-                // stands, and it falls from there.
+                // stands, a ladder it was on is let go, and it falls from there.
                 let input = if entity.is_down() {
                     state.body.vaulting = None;
+                    state.body.climbing = None;
                     None
                 } else {
                     self.inputs.get(&id).cloned()
                 };
+                // A ladder: the behaviour asks for the climb of the link it reached, and the
+                // body goes up from where it stands ([`climb`]) until it lets go (the ask
+                // stops) or stands at the landing.
+                if let Some(&landing) = self.climb_asks.get(&id) {
+                    if state.body.climbing.is_none()
+                        && state.body.grounded
+                        && state.body.vaulting.is_none()
+                        && let Some(climb) = Climb::new(state.position, landing)
+                    {
+                        state.body.climbing = Some(climb);
+                    }
+                } else if state.body.climbing.is_some() {
+                    state.body.climbing = None;
+                    state.body.grounded = false;
+                    state.body.velocity = [0.0; 3];
+                }
                 if let Some(i) = input.as_ref()
                     && i.vault
                 {
@@ -4831,6 +4871,7 @@ impl Sim {
         self.revealed.retain(|id, _| world.entity(*id).is_some());
         self.wanted.retain(|id, _| self.brains.contains_key(id));
         self.steering.retain(|id, _| self.brains.contains_key(id));
+        self.climb_asks.retain(|id, _| self.brains.contains_key(id));
         // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
         // with the character, its behaviour or its `path`.
         self.steers.retain(|id, steer| {
@@ -5678,6 +5719,7 @@ impl Sim {
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
+        self.hash_climb(&mut hasher);
         self.lower.write_hash(&mut hasher);
         self.hash_wear(&mut hasher);
         hasher.finish()
@@ -5863,6 +5905,31 @@ impl Sim {
         for (id, gone) in &self.strides {
             hasher.write_u64(id.0);
             hasher.write_f64(*gone);
+        }
+    }
+
+    /// The characters on a ladder, in id order, with the whole of their climb, written only
+    /// while anybody climbs: a world where nobody climbs hashes as it did.
+    fn hash_climb(&self, hasher: &mut StateHasher) {
+        let climbing: Vec<(EntityId, Climb)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.climbing.map(|c| (*id, c)))
+            .collect();
+        if climbing.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_CLIMB);
+        hasher.write_u64(climbing.len() as u64);
+        for (id, c) in climbing {
+            hasher.write_u64(id.0);
+            for w in [c.from, c.to] {
+                for x in w {
+                    hasher.write_f64(x);
+                }
+            }
+            hasher.write_f64(c.gone_m);
+            hasher.write_u64(u64::from(c.top_ticks));
         }
     }
 
@@ -6358,6 +6425,40 @@ impl Sim {
             hasher.write_u64(walk.next as u64);
             hasher.write_u64(walk.corner as u64);
         }
+        // The links on routes, and the crossings in progress, under their own mark and only
+        // for a world where a route has any: every other world hashes as it did.
+        let linked = self.walks.iter().any(|(_, walk)| {
+            walk.crossing.is_some() || walk.stretches.iter().any(|s| !s.kinds.is_empty())
+        });
+        if linked {
+            hasher.write_u64(HASH_MARK_LINKS);
+            hasher.write_u64(self.walks.len() as u64);
+            for (id, walk) in &self.walks {
+                hasher.write_u64(id.0);
+                hasher.write_u64(walk.stretches.len() as u64);
+                for stretch in &walk.stretches {
+                    hasher.write_u64(stretch.kinds.len() as u64);
+                    for link in &stretch.kinds {
+                        match link {
+                            Some(link) => {
+                                hasher.write_u64(u64::from(link.kind.index()));
+                                for v in link.landing {
+                                    hasher.write_f64(v);
+                                }
+                            }
+                            None => hasher.write_u64(u64::MAX),
+                        }
+                    }
+                }
+                match walk.crossing {
+                    Some(c) => {
+                        hasher.write_u64(c.corner as u64);
+                        hasher.write_u64(c.since);
+                    }
+                    None => hasher.write_u64(u64::MAX),
+                }
+            }
+        }
         // Written only for rounds a surface turned: a world without materials hashes as before.
         let turned: Vec<(u64, u32)> = self
             .projectiles
@@ -6424,6 +6525,37 @@ impl Sim {
                     hasher.write_str(reason);
                 }
                 None => hasher.write_u64(steer.next as u64),
+            }
+        }
+        // The links on ways and the crossings in progress, as for routes.
+        let linked = self
+            .steers
+            .iter()
+            .any(|(_, steer)| steer.crossing.is_some() || !steer.kinds.is_empty());
+        if linked {
+            hasher.write_u64(HASH_MARK_LINKS);
+            hasher.write_u64(self.steers.len() as u64);
+            for (id, steer) in &self.steers {
+                hasher.write_u64(id.0);
+                hasher.write_u64(steer.kinds.len() as u64);
+                for link in &steer.kinds {
+                    match link {
+                        Some(link) => {
+                            hasher.write_u64(u64::from(link.kind.index()));
+                            for v in link.landing {
+                                hasher.write_f64(v);
+                            }
+                        }
+                        None => hasher.write_u64(u64::MAX),
+                    }
+                }
+                match steer.crossing {
+                    Some(c) => {
+                        hasher.write_u64(c.corner as u64);
+                        hasher.write_u64(c.since);
+                    }
+                    None => hasher.write_u64(u64::MAX),
+                }
             }
         }
         // What the behaviours know and feel, under their own mark and only where any does: a

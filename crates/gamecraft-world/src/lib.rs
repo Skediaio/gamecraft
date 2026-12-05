@@ -42,6 +42,10 @@
 //! offset ([`cable`]); where the ends are follows from those entities, so a cable follows an
 //! end that moves.
 //!
+//! A `nav_link` component is an off-mesh link of the navigation mesh, a ladder or a vault
+//! between two points placed the same way ([`nav_link`]); the mesh places it, and a character
+//! crosses it because its behaviour walks the mesh.
+//!
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
@@ -95,6 +99,7 @@ pub mod limits;
 mod material;
 pub mod mixer;
 mod model;
+pub mod nav_link;
 mod placement;
 mod prefab;
 pub mod road;
@@ -184,6 +189,7 @@ pub use model::{
     MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,
     NodePart, NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
+pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,

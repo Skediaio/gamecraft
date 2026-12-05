@@ -11,11 +11,12 @@ use crate::error::Ctx;
 use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{
     INTERACT_REACH_MAX_M, LIGHT_FLUX_MAX_LM, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M,
-    MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS, MAX_TEXT_CHARS,
-    SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
+    MAX_DROP_MAX_M, MAX_DROP_MIN_M, MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS,
+    MAX_TEXT_CHARS, SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
 };
 use crate::material::MadeOf;
 use crate::model::Model;
+use crate::nav_link::NavLink;
 use crate::road::Road;
 use crate::scale::Scale;
 use crate::water::Water;
@@ -84,11 +85,13 @@ pub enum Component {
     Magazine(Magazine),
     /// Named slots that hold items.
     Container(Container),
+    /// An off-mesh link: a ladder or a vault between two points of the navigation mesh.
+    NavLink(NavLink),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 25] = [
+    pub const KINDS: [&'static str; 26] = [
         "shape",
         "plant",
         "character",
@@ -105,6 +108,7 @@ impl Component {
         "water",
         "camera",
         "cable",
+        "nav_link",
         "decal",
         "material",
         "hit_zones",
@@ -118,8 +122,8 @@ impl Component {
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
-    /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones`, `plates`, `body`,
-    /// `audio_zone`, `item`, `magazine` or `container`),
+    /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
+    /// `body`, `audio_zone`, `item`, `magazine` or `container`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -148,6 +152,7 @@ impl Component {
             Component::Item(_) => "item",
             Component::Magazine(_) => "magazine",
             Component::Container(_) => "container",
+            Component::NavLink(_) => "nav_link",
         }
     }
 
@@ -179,6 +184,7 @@ impl Component {
             Component::Item(i) => i.validate(ctx),
             Component::Magazine(m) => m.validate(ctx),
             Component::Container(c) => c.validate(ctx),
+            Component::NavLink(l) => l.validate(ctx),
         }
     }
 }
@@ -458,6 +464,14 @@ pub struct Character {
     /// *Transfer*).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub transfers: Vec<crate::transfer::Transfer>,
+    /// What it crosses where nobody walks, over the navigation mesh: any of `drop` (a jump
+    /// down), `ladder` and `vault`, each once. Left out: a jump down only; `[]`: nothing, it
+    /// walks (`docs/design/navigation.md`, *The agent*).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can: Option<Vec<crate::nav_link::LinkKind>>,
+    /// The deepest it jumps down, metres, above 0 and at most 10. Left out: 2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_drop_m: Option<f64>,
 }
 
 impl Default for Character {
@@ -473,6 +487,8 @@ impl Default for Character {
             reach_m: None,
             load: None,
             transfers: Vec::new(),
+            can: None,
+            max_drop_m: None,
         }
     }
 }
@@ -528,6 +544,26 @@ impl Character {
                 reach,
                 crate::transfer::REACH_MIN_M,
                 crate::transfer::REACH_MAX_M,
+                " metres",
+            )?;
+        }
+        if let Some(can) = &self.can {
+            for (i, kind) in can.iter().enumerate() {
+                if can.iter().take(i).any(|seen| seen == kind) {
+                    return Err(ctx.invalid(
+                        format!("character.can[{i}]"),
+                        kind.name(),
+                        "each kind appears once in character.can",
+                    ));
+                }
+            }
+        }
+        if let Some(drop) = self.max_drop_m {
+            ctx.range(
+                "character.max_drop_m",
+                drop,
+                MAX_DROP_MIN_M,
+                MAX_DROP_MAX_M,
                 " metres",
             )?;
         }
