@@ -63,6 +63,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "skirmish-playthrough",
             "hollow-bell-playthrough",
             "tumble-playthrough",
+            "skyllop-playthrough",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -658,6 +659,21 @@ fn the_tumble_playthrough_is_won() {
     assert_eq!(o.hashes[30].1, TUMBLE_END_HASH, "golden hash changed");
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective clear");
+    assert_eq!(won, "done");
+}
+
+/// The state hash after the Skyllop playthrough and 35 s in all, as the CLI test of the
+/// example pins it (`apps/gamecraft-cli/tests/prototypes.rs`): both hosts step the same world.
+const SKYLLOP_END_HASH: &str = "d7855bbcd32d9106";
+
+#[test]
+fn the_skyllop_playthrough_is_won() {
+    let o = outcome("skyllop-playthrough");
+    assert_eq!(o.hashes.len(), 35 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[35].0, "tick 2100");
+    assert_eq!(o.hashes[35].1, SKYLLOP_END_HASH, "golden hash changed");
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective run");
     assert_eq!(won, "done");
 }
 

@@ -1,4 +1,4 @@
-//! The three example games of `examples/`, through the built binary: each is rebuilt from its
+//! The example games of `examples/`, through the built binary: each is rebuilt from its
 //! `build.json` and must equal the committed world, its `playthrough.json` must win it with a
 //! pinned state hash that a second run repeats, and a player who does nothing useful loses.
 #![allow(
@@ -259,4 +259,57 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
     for chamber in ["east", "south-east", "south", "south-west", "west"] {
         assert_eq!(status(&state, &format!("chime-{chamber}")), "open");
     }
+}
+
+/// The state hash after the Skyllop playthrough and 35 s in all (its playthrough wins at
+/// 34.4 s with every token and three lives). A change means the simulation, the scripts, the
+/// triggers or the example changed.
+const SKYLLOP_HASH: &str = "d7855bbcd32d9106";
+/// After the script that runs east and never jumps: three falls, three lives lost, the game
+/// over at 5.8 s, and the hopper back on the pad; the script steps 7.5 s in all.
+const SKYLLOP_LOST_HASH: &str = "dffcae6561b68067";
+/// After the script that stands still until the clock runs out (150 s) and 152 s in all.
+const SKYLLOP_TIMED_OUT_HASH: &str = "1c32feb053bdf3bb";
+
+#[test]
+fn skyllop_world_is_what_its_build_script_builds() {
+    assert_build_matches("skyllop", r#"{"name": "Skyllop", "seed": 11}"#);
+}
+
+#[test]
+fn skyllop_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
+    let script = text(&game("skyllop").join("playthrough.json"));
+    let first = play("skyllop", Some(&script), "35");
+    assert_eq!(status(&first, "run"), "done", "{first}");
+    assert_eq!(first["trigger_errors"], json!([]), "{first}");
+    assert_eq!(first["problems"], json!([]), "{first}");
+    assert_eq!(first["hash"], SKYLLOP_HASH, "golden hash changed");
+    // The hopper stands on the beacon's slab, on the ground, and the clock is stopped.
+    let x = first["characters"][0]["position"][0].as_f64().unwrap();
+    assert!(x > 144.0 && x < 148.0, "not at the beacon: {x}");
+    assert_eq!(first["characters"][0]["grounded"], json!(true), "{first}");
+    assert_eq!(first["timers"][0]["state"], json!("idle"), "{first}");
+    let second = play("skyllop", Some(&script), "35");
+    assert_eq!(first["hash"], second["hash"]);
+}
+
+#[test]
+fn skyllop_is_lost_by_three_falls() {
+    let script = text(&game("skyllop").join("lose.json"));
+    let state = play("skyllop", Some(&script), "7");
+    assert_eq!(status(&state, "run"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], SKYLLOP_LOST_HASH, "golden hash changed");
+    // The last fall brings the hopper back to the pad, where the game-over screen leaves it.
+    let x = state["characters"][0]["position"][0].as_f64().unwrap();
+    assert!(x > 2.0 && x < 6.0, "not on the start pad: {x}");
+}
+
+#[test]
+fn skyllop_is_lost_when_the_clock_runs_out() {
+    let script = text(&game("skyllop").join("lose-time.json"));
+    let state = play("skyllop", Some(&script), "152");
+    assert_eq!(status(&state, "run"), "failed", "{state}");
+    assert_eq!(state["trigger_errors"], json!([]), "{state}");
+    assert_eq!(state["hash"], SKYLLOP_TIMED_OUT_HASH, "golden hash changed");
 }

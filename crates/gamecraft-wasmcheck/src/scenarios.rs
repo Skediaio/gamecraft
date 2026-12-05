@@ -49,6 +49,12 @@ const TUMBLE_WORLD: &str = include_str!("../../../examples/tumble/world.gamecraf
 const TUMBLE_PLAYTHROUGH: &str = include_str!("../../../examples/tumble/playthrough.json");
 /// Tumble is played to 30 s, as its CLI test does (the last crate comes off at 11 s).
 const TUMBLE_END_S: u64 = 30;
+/// The Skyllop example, as committed, and the playthrough that wins it: twelve tokens, the
+/// lift, the ferry, two bars, the beacon.
+const SKYLLOP_WORLD: &str = include_str!("../../../examples/skyllop/world.gamecraft");
+const SKYLLOP_PLAYTHROUGH: &str = include_str!("../../../examples/skyllop/playthrough.json");
+/// Skyllop is played to 35 s, as its CLI test does (its playthrough wins at 34.4 s).
+const SKYLLOP_END_S: u64 = 35;
 
 /// Rows of the 4 km height field hashed together, so a difference names a band of rows.
 const TERRAIN_BAND_ROWS: usize = 128;
@@ -268,6 +274,17 @@ pub fn tumble(hashes: &mut Hashes) -> Result<(), String> {
         TUMBLE_PLAYTHROUGH,
         TUMBLE_END_S,
         "clear",
+    )
+}
+
+/// Skyllop won by its playthrough: a hopper's run east over the slabs, the lift and the ferry.
+pub fn skyllop(hashes: &mut Hashes) -> Result<(), String> {
+    prototype(
+        hashes,
+        SKYLLOP_WORLD,
+        SKYLLOP_PLAYTHROUGH,
+        SKYLLOP_END_S,
+        "run",
     )
 }
 

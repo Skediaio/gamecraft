@@ -775,3 +775,43 @@ fn town(houses: usize) -> World {
     }
     world
 }
+
+/// Skyllop as a project: its pack's HUD, menus and keys aside, it is the committed world, its
+/// camera included, and it plays the same.
+#[test]
+fn the_skyllop_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("skyllop-project");
+    let dir = examples().join("skyllop");
+    let project = exported(&dir.join("project"), &temp);
+    let camera = project
+        .view
+        .camera
+        .clone()
+        .expect("the project keeps its camera");
+    assert_eq!(
+        camera.mode,
+        gamecraft_world::CameraMode::Follow,
+        "the project keeps the side-on follow camera"
+    );
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    assert_eq!(without_layers(project.clone()), without_layers(committed));
+    let played = json_of(&[
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "35",
+    ]);
+    let lone = json_of(&[
+        "play",
+        &text(&dir.join("world.gamecraft")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--seconds",
+        "35",
+    ]);
+    assert_eq!(played["hash"], lone["hash"], "{played}");
+    assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
+}
