@@ -60,15 +60,17 @@ pub(crate) fn door_json(door: &Door) -> Value {
         "swing_deg": door.swing_deg,
         "hinge": door.hinge.name(),
         "key": door.key.map(|id| id.0),
+        "close_after_s": door.close_after_s,
     })
 }
 
-const DOOR_SHAPE: &str = "{open, locked, open_s, swing_deg, hinge, key}";
+const DOOR_SHAPE: &str = "{open, locked, open_s, swing_deg, hinge, key, close_after_s}";
 
 const OPEN_S_DOC: &str = "How long the swing takes, 0.05 to 60 s. Left out, 1.";
 const SWING_DOC: &str = "How far the panel turns from its closed pose, -180 to 180 and never 0: positive swings into the entity's front (-z), negative into its back. Left out, 90.";
 const HINGE_DOC: &str = "Which vertical edge of the panel stays: `left` (its -x edge, seen from the entity's own front) or `right`. Left out, `left`.";
 const KEY_DOC: &str = "The item that unlocks it while it is locked: the id of an entity with an `item` component, which a character holds when the item is inside a container it holds. Left out, nothing unlocks it but door.unlock; `null` takes the key off.";
+const CLOSE_AFTER_DOC: &str = "How long after it stood open the door closes by itself, the same swing back: 0.05 to 3600 s. It never closes on a character standing where the panel sweeps, nor before a behaviour that opened it on its way has passed it. Left out in door.add, it stays open until somebody closes it; `null` in door.set takes the time off.";
 
 /// How the answers name the entity: its name when it has one, its id otherwise.
 fn shown(world: &gamecraft_world::World, id: EntityId) -> String {
@@ -179,6 +181,11 @@ fn door_of(
     if let Some(v) = p.bool("open")? {
         door.open = v;
     }
+    if p.is_null("close_after_s") {
+        door.close_after_s = None;
+    } else if let Some(v) = p.f64("close_after_s")? {
+        door.close_after_s = Some(v);
+    }
     Ok(door)
 }
 
@@ -186,7 +193,7 @@ fn add_spec() -> CommandSpec {
     spec(
         "door.add",
         "Add Door",
-        "Gives the entity a `door` component: its solid box `shape` is the panel (x its width along the wall, z its thickness, y its height), standing upright, and the entity's pose is the panel's closed pose. While the simulation runs the panel swings about one of its edges over `open_s` seconds when a character interacts with it, a behaviour reaches it on its route or door.open asks for it: closed it blocks walking, rays, lines of sight and shots as its box does, open it does not block the doorway, and the navigation mesh places a way through it. A locked door is opened only by whoever holds its `key` or by door.unlock. An entity with a body, a joint, a vehicle or a character cannot be a door. Every number is checked and refused by name.",
+        "Gives the entity a `door` component: its solid box `shape` is the panel (x its width along the wall, z its thickness, y its height), standing upright, and the entity's pose is the panel's closed pose. While the simulation runs the panel swings about one of its edges over `open_s` seconds when a character interacts with it, a behaviour reaches it on its route or door.open asks for it: closed it blocks walking, rays, lines of sight and shots as its box does, open it does not block the doorway, and the navigation mesh places a way through it. A locked door is opened only by whoever holds its `key` (which unlocks it) or by door.unlock. With `close_after_s` it closes by itself once it stood open that long. An entity with a body, a joint, a vehicle or a character cannot be a door. Every number is checked and refused by name.",
         vec![
             param(
                 "entity",
@@ -208,6 +215,7 @@ fn add_spec() -> CommandSpec {
                 "Whether it stands open from the start. Left out, false.",
             ),
             param("key", T::Entity, KEY_DOC),
+            param("close_after_s", T::Number, CLOSE_AFTER_DOC).unit("s"),
         ],
         &format!("{{entity, door: {DOOR_SHAPE}}}"),
         json!({"entity": "Crate", "open_s": 0.6}),
@@ -231,16 +239,17 @@ fn set_spec() -> CommandSpec {
     spec(
         "door.set",
         "Set Door",
-        "Changes the door of the entity: a field left out keeps its value. While the simulation runs, a panel that is on its way goes on to where the component says, a changed hinge or swing is read from the panel's closed pose. Refused for an entity without a door (door.add gives one).",
+        "Changes the door of the entity: a field left out keeps its value. While the simulation runs, a panel that is on its way goes on to where the component says, a changed hinge or swing is read from the panel's closed pose, and a door that stands open with a new `close_after_s` counts from now. Refused for an entity without a door (door.add gives one).",
         vec![
             param("entity", T::Entity, "The door: its id or name.").required(),
             param("open_s", T::Number, OPEN_S_DOC).unit("s"),
             param("swing_deg", T::Number, SWING_DOC).unit("deg"),
             param("hinge", T::String, HINGE_DOC).allowed(&["left", "right"]),
             param("key", T::Entity, KEY_DOC),
+            param("close_after_s", T::Number, CLOSE_AFTER_DOC).unit("s"),
         ],
         &format!("{{entity, door: {DOOR_SHAPE}}}"),
-        json!({"entity": "Crate", "swing_deg": -90}),
+        json!({"entity": "Crate", "swing_deg": -90, "close_after_s": 5}),
     )
 }
 
@@ -378,7 +387,7 @@ fn open_spec() -> CommandSpec {
     spec(
         "door.open",
         "Open Door",
-        "Swings the door open: the document shows it as `open`, and while the simulation runs the panel turns about its hinge from the next tick over `open_s` seconds, raising `door_opened` when it arrives. A locked door is refused unless `who` holds its key. With `who` (a character within an interactable's reach of the panel) the character is the one who opens it: the event names it, and a locked door without the key raises `door_locked_refused`. A door that stands open or is opening does nothing.",
+        "Swings the door open: the document shows it as `open`, and while the simulation runs the panel turns about its hinge from the next tick over `open_s` seconds, raising `door_opened` when it arrives. A locked door is refused unless `who` holds its key; a character that holds it unlocks the door as it opens it (`door_unlocked`, and from then on it is a door like any other until door.lock). With `who` (a character within an interactable's reach of the panel) the character is the one who opens it: the events name it, and a locked door without the key raises `door_locked_refused`. A door that stands open or is opening does nothing.",
         vec![
             param("entity", T::Entity, "The door: its id or name.").required(),
             param(
@@ -395,12 +404,31 @@ fn open_spec() -> CommandSpec {
 fn open(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let (id, door) = door_of_entity(&p, &edit.world)?;
     let who = p.entity_named("who", &edit.world)?;
+    let mut locked = door.locked;
     if !door.open {
         reaches(who, id, DoorWant::Open, &edit.world)?;
         unlocked_for(edit, id, &door, who)?;
+        locked = unlock_for(edit, id, &door, who);
         set_open(edit, id, true, who)?;
     }
-    Ok(json!({"entity": id.0, "open": true, "locked": door.locked}))
+    Ok(json!({"entity": id.0, "open": true, "locked": locked}))
+}
+
+/// A character `who` that holds the key of the locked door unlocks it as it opens it: the
+/// component is no longer locked (until `door.lock`) and, while the simulation runs,
+/// `door_unlocked` is raised for it before the swing's `door_opened`. The game master
+/// (`who` left out) opens a locked door and leaves it locked. Whether the door is locked
+/// after that.
+fn unlock_for(edit: &mut Edit<'_>, id: EntityId, door: &Door, who: Option<EntityId>) -> bool {
+    let holds = who.is_some_and(|w| door.key.is_some_and(|key| edit.world.holder_of(key) == w));
+    if !door.locked || !holds {
+        return door.locked;
+    }
+    if let Some(component) = edit.world.entity_mut(id).and_then(|e| e.door_mut()) {
+        component.locked = false;
+    }
+    edit.raise_even_when_failed(EventKind::DoorUnlocked { who, target: id });
+    false
 }
 
 fn close_spec() -> CommandSpec {
@@ -501,9 +529,9 @@ fn inspect_spec() -> CommandSpec {
     spec(
         "door.inspect",
         "Inspect Door",
-        "Reads the door as the last step left it, while a simulation runs: whether it stands open or is on its way there (`open`, the component's), whether it is locked and which item is its key, how far the panel has turned from its closed pose (`angle_deg`) and how far it turns (`swing_deg`), how long the swing takes, whether it is on its way, who asked for the swing under way, and the character a closing panel stopped for in the last tick (`held_by`). Before the first step the panel is where the document puts it.",
+        "Reads the door as the last step left it, while a simulation runs: whether it stands open or is on its way there (`open`, the component's), whether it is locked and which item is its key, how far the panel has turned from its closed pose (`angle_deg`) and how far it turns (`swing_deg`), how long the swing takes, whether it is on its way, who asked for the swing under way, and the character a closing panel stopped for in the last tick (`held_by`). A door that closes by itself says after how long (`close_after_s`) and how long is left (`closes_in_s`: 0 once the time is up and it waits for the way to be free), and one a character will close behind itself names it (`closes_by`). Before the first step the panel is where the document puts it.",
         vec![param("entity", T::Entity, "The door: its id or name.").required()],
-        "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, asked_by, held_by}",
+        "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, asked_by, held_by, close_after_s, closes_in_s, closes_by}",
         json!({"entity": "Crate"}),
     )
     .play()
@@ -542,5 +570,8 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
         "on_the_way": state.on_the_way,
         "asked_by": state.asked_by.map(|id| id.0),
         "held_by": state.held_by.map(|id| id.0),
+        "close_after_s": state.close_after_s,
+        "closes_in_s": state.closes_in_s,
+        "closes_by": state.closes_by.map(|id| id.0),
     }))
 }

@@ -1087,6 +1087,13 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
          mesh, round walls and through gates, with its own radius, height and slope.",
     ),
     field(
+        "close_behind",
+        "boolean",
+        None,
+        "Whether it closes a door it opened on its way once it is through and clear of the \
+         panel's sweep (the `door_closed` event names it). Written only when true.",
+    ),
+    field(
         "team",
         "string",
         None,
@@ -1486,6 +1493,15 @@ const DOOR_FIELDS: &[Field] = &[
         "How long the swing takes, 0.05 to 60. Left out: 1. Written only when not 1.",
     ),
     field(
+        "close_after_s",
+        "number",
+        Some("s"),
+        "How long after it stood open the door closes by itself, the same swing back: 0.05 to \
+         3600. It never closes on a character standing where the panel sweeps (it waits, and \
+         door.inspect says who holds it), nor before a behaviour that opened it on its way has \
+         passed it. Left out: it stays open until somebody closes it. Written only when set.",
+    ),
+    field(
         "swing_deg",
         "number",
         Some("deg"),
@@ -1872,7 +1888,7 @@ const KINDS: &[Kind] = &[
                   vehicle or a character cannot be a door.",
         fields: DOOR_FIELDS,
         minimal: || json!({"type": "door"}),
-        example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12}),
+        example: || json!({"type": "door", "open": true, "locked": true, "open_s": 0.6, "swing_deg": -90.0, "hinge": "right", "key": 12, "close_after_s": 5}),
     },
 ];
 

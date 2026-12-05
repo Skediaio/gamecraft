@@ -136,7 +136,7 @@ fn decide(
         };
         src.slot.steer_plans = src.slot.steer_plans.saturating_add(1);
         src.slot.steer_planned.insert(id, src.slot.edits);
-        out.push((id, plan(src, entity, goal, heights)));
+        out.push((id, plan(src, id, entity, goal, heights)));
     }
     out
 }
@@ -152,6 +152,7 @@ fn agent_key(entity: &Entity) -> Option<AgentKey> {
 /// a place beyond a million metres): the character walks in a straight line.
 fn plan(
     src: &mut Source<'_>,
+    who: EntityId,
     entity: &Entity,
     goal: [f64; 3],
     heights: Option<&HeightField>,
@@ -175,7 +176,7 @@ fn plan(
     let world = src.world;
     Some(
         match path::find_path_opening(src, key, from, to, DEFAULT_SNAP_M, &|door| {
-            crate::nav_cmds::opens(world, door)
+            crate::nav_cmds::opens(world, Some(who), door)
         }) {
             PathResult::Found(found) if found.points.len() <= MAX_WALK_CORNERS => {
                 Steer::linked(goal, corners(&found), link_starts(&found))
