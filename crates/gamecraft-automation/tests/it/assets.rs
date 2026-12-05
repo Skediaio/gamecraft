@@ -2089,3 +2089,76 @@ fn ofl_bitmap_fonts_are_credited_and_restricted_to_font_fields() {
         "{problem}"
     );
 }
+
+/// `asset.list`'s `warnings` say what a model's file leaves out, in the words of `model.check`
+/// (`design/projects.md`, *What a glTF file may assume*): an extension the engine does not
+/// read, an emissive texture. Nothing is left out silently.
+#[test]
+fn asset_list_says_what_a_model_s_file_leaves_out() {
+    let dir = TempDir::new("assets-features");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let models = dir.join("demo/assets/models");
+    let whole = glb_with_image(
+        &embedded_image(&fs::read(models.join("crate.glb")).unwrap()),
+        "lamp",
+    );
+    let json_len = u32::from_le_bytes(whole[12..16].try_into().unwrap()) as usize;
+    let mut doc: Value = serde_json::from_slice(&whole[20..20 + json_len]).unwrap();
+    let bin = whole[20 + json_len + 8..].to_vec();
+    let material = &mut doc["materials"][0];
+    material["name"] = json!("lamp");
+    material["emissiveFactor"] = json!([1.0, 0.1, 0.0]);
+    material["emissiveTexture"] = material["pbrMetallicRoughness"]["baseColorTexture"].clone();
+    doc["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+    fs::write(
+        models.join("lamp.glb"),
+        glb(&serde_json::to_vec(&doc).unwrap(), &bin),
+    )
+    .unwrap();
+    fs::write(
+        models.join("lamp.glb.license.json"),
+        r#"{"license": "CC0-1.0", "author": "a", "source_url": "u"}"#,
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let lamp = list["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"] == "models/lamp.glb")
+        .cloned()
+        .unwrap_or_else(|| panic!("no asset models/lamp.glb: {list}"));
+    assert_eq!(lamp["problem"], json!(null), "{lamp}");
+    let unlit = "the file uses the extension `KHR_materials_unlit`, which the engine does not \
+                read: an unlit material is drawn as a lit one; export without it";
+    let emissive = "material `lamp` has an emissive texture, which the engine does not read: it \
+                    glows with its emissive factor and strength alone";
+    assert_eq!(lamp["warnings"], json!([unlit, emissive]), "{lamp}");
+    // `model.check` says the same of the file, with the file named.
+    let report = ok(
+        &mut h,
+        "model.check",
+        json!({"path": "demo/assets/models/lamp.glb"}),
+    );
+    assert_eq!(report["verdict"], json!("drawn_with_problems"), "{report}");
+    assert_eq!(
+        report["extensions"]["left_out"],
+        json!(["KHR_materials_unlit"])
+    );
+    assert_eq!(
+        report["materials"][0]["textures"]["emissive"],
+        json!("image 0")
+    );
+    assert_eq!(report["materials"][0]["name"], json!("lamp"));
+    let problems = report["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    for (problem, warning) in problems.iter().zip([unlit, emissive]) {
+        let problem = problem.as_str().unwrap();
+        assert!(
+            problem.ends_with(warning) && problem.starts_with("demo/assets/models/lamp.glb: "),
+            "{problem}"
+        );
+    }
+}

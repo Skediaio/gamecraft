@@ -493,8 +493,13 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              with the `mesh` collider (`collider`: a box per `*_collider` or `*-collider` node \
              of its scene or per mesh, and \
              where they come from; a collider node outside its scene is not read and is named), \
-             `warnings` (all that is wrong with its file, as sentences: its `lod_warnings` and \
-             the `note` of its `collider`), the names of its nodes (`nodes`: what a socket's \
+             `warnings` (all that is wrong with its file, as sentences: its `lod_warnings`, \
+             the `note` of its `collider` and what its glTF features leave out or approximate: \
+             an extension the engine does not read, an image it does not decode, an emissive or \
+             a transmission texture, a texture on another texture coordinate set, morph \
+             targets; `design/projects.md`, *What a glTF file may assume*; a model that requires \
+             an extension the engine does not read or has a mesh in a compression it cannot \
+             decode cannot be drawn at all and is a `problem`), the names of its nodes (`nodes`: what a socket's \
              `hides` can name), what each socket hides while something is mounted on it \
               (`hides`) and which other sockets of the model it covers then (`covers`: nothing \
               mounts on those while it is there; `sockets` names them), and the reticles its \

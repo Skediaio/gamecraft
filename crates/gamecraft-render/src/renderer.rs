@@ -8283,7 +8283,9 @@ struct MaterialMaps {
 /// The renderer material of a glTF material. Ported from `model_material` of VisionCraft's
 /// `apps/visioncraft/src/library.rs` (MIT): glass as the renderer's thin glass, a masked
 /// double-sided material lit as leaves, blending as blending; here also the normal map's scale,
-/// a separate occlusion map, and the emissive colour in cd/m2 ([`GLTF_EMISSIVE_CD_M2`]).
+/// a separate occlusion map, the emissive colour in cd/m2 ([`GLTF_EMISSIVE_CD_M2`]), the
+/// occlusion map's strength and a transmission as thin glass (`design/projects.md`, *What a
+/// glTF file may assume*).
 fn model_material(m: &ModelMaterial, maps: MaterialMaps) -> vc::Material {
     let mut out = vc::Material {
         base_color: m.base_color,
@@ -8293,6 +8295,21 @@ fn model_material(m: &ModelMaterial, maps: MaterialMaps) -> vc::Material {
         double_sided: m.double_sided,
         ..Default::default()
     };
+    if m.transmission > 0.0 {
+        // `KHR_materials_transmission` as the renderer's thin glass: the base colour is the
+        // tint and the opacity is what is not transmitted (times the coverage alpha of a
+        // blended material). A transmission texture is not read, said when the file was read.
+        let coverage = if m.alpha == Alpha::Blend {
+            m.base_color[3]
+        } else {
+            1.0
+        };
+        out.base_color[3] = ((1.0 - m.transmission) * coverage).clamp(0.0, 1.0);
+        out.surface = vc::Surface::Glass;
+        out.metallic = 0.0;
+        out.roughness = m.roughness.min(0.15);
+        return out;
+    }
     if m.glass {
         // The renderer's glass: `base_color.rgb` is the tint, alpha the opacity.
         let opacity = if m.alpha == Alpha::Blend {
@@ -8311,6 +8328,7 @@ fn model_material(m: &ModelMaterial, maps: MaterialMaps) -> vc::Material {
     out.relief = m.normal_scale;
     out.orm_map = maps.orm;
     out.occlusion_map = maps.occlusion;
+    out.occlusion_strength = m.occlusion_strength;
     out.emissive = m.emissive;
     out.emissive_strength = m.emissive_strength * GLTF_EMISSIVE_CD_M2;
     match m.alpha {
@@ -10873,5 +10891,62 @@ mod tests {
             missing_room(&wanted, &failed, &files, &BTreeMap::new()),
             without_fence
         );
+    }
+
+    /// A transmissive material is the renderer's thin glass of its factor, whatever its name:
+    /// the base colour the tint, the opacity what is not transmitted (times the coverage of a
+    /// blended material). Glass by name keeps its own opacity. An ordinary material takes its
+    /// occlusion map's strength and its glow (`design/projects.md`, *What a glTF file may
+    /// assume*).
+    #[test]
+    fn a_transmissive_material_is_thin_glass_of_its_factor() {
+        let maps = || MaterialMaps {
+            base: None,
+            normal: None,
+            orm: None,
+            occlusion: None,
+        };
+        let mut m = ModelMaterial {
+            base_color: [0.6, 0.9, 0.8, 1.0],
+            metallic: 1.0,
+            roughness: 0.4,
+            transmission: 0.8,
+            ..Default::default()
+        };
+        let glass = model_material(&m, maps());
+        assert_eq!(glass.surface, vc::Surface::Glass);
+        assert_eq!(glass.base_color[..3], [0.6, 0.9, 0.8]);
+        assert!(
+            (glass.base_color[3] - 0.2).abs() < 1e-6,
+            "{}",
+            glass.base_color[3]
+        );
+        assert_eq!((glass.metallic, glass.roughness), (0.0, 0.15));
+        assert!(glass.base_color_map.is_none() && glass.emissive == [0.0; 3]);
+        // Blended: the coverage multiplies what is not transmitted; a smoother glass stays smooth.
+        m.alpha = Alpha::Blend;
+        m.base_color[3] = 0.5;
+        m.roughness = 0.05;
+        let glass = model_material(&m, maps());
+        assert!((glass.base_color[3] - 0.1).abs() < 1e-6);
+        assert_eq!(glass.roughness, 0.05);
+        // Nothing transmitted: an ordinary material with its maps' settings and its glow.
+        m.transmission = 0.0;
+        m.alpha = Alpha::Opaque;
+        m.base_color[3] = 1.0;
+        m.occlusion_strength = 0.6;
+        m.emissive = [1.0, 0.5, 0.0];
+        m.emissive_strength = 2.0;
+        let lit = model_material(&m, maps());
+        assert_eq!(lit.surface, vc::Surface::Standard);
+        assert_eq!(lit.base_color[3], 1.0);
+        assert_eq!(lit.occlusion_strength, 0.6);
+        assert_eq!(lit.emissive, [1.0, 0.5, 0.0]);
+        assert!((lit.emissive_strength / GLTF_EMISSIVE_CD_M2 - 2.0).abs() < 1e-4);
+        // Glass by name: its own opacity, and the factor wins over the name.
+        m.glass = true;
+        assert_eq!(model_material(&m, maps()).base_color[3], 0.12);
+        m.transmission = 0.5;
+        assert!((model_material(&m, maps()).base_color[3] - 0.5).abs() < 1e-6);
     }
 }

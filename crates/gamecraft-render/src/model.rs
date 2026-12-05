@@ -13,13 +13,17 @@
 //! metallic-roughness image), the texture samplers' wrap modes are kept, and the walk over the
 //! scene is `gamecraft_project::lod::walk`, which tells the levels of detail of every
 //! primitive (the same walk as the host's `inspect`, so both read the same levels), and the
-//! reticles the nodes declare are read with the sockets (`ModelData::reticles`). Glass is still
-//! recognised by its name only: the workspace builds `gltf` without
-//! `KHR_materials_transmission`.
+//! reticles the nodes declare are read with the sockets (`ModelData::reticles`). What the file
+//! uses beyond the glTF core is read here as every reader reads it
+//! (`gamecraft_project::features`): a file the engine cannot draw is refused with its reason, a
+//! texture transform is applied to the texture coordinates, a transmission is thin glass, and
+//! what is left out is a sentence in [`ModelData::warnings`] (`design/projects.md`, *What a
+//! glTF file may assume*).
 
 use crate::keyframes;
 use crate::locomotion::ClipInfo;
 use crate::rig::{CharacterRig, LocomotionGraph, wearable};
+use gamecraft_project::features::{self, DataImages};
 use gamecraft_project::lod::{self, Levels, LodSource};
 use gamecraft_project::model::{check_accessor, check_primitive, decode_uri, open};
 use gamecraft_project::rig_check::{self, RigCheck, Verdict};
@@ -75,12 +79,17 @@ pub struct ModelMaterial {
     pub emissive: [f32; 3],
     /// `KHR_materials_emissive_strength` (1 when absent).
     pub emissive_strength: f32,
+    /// `occlusionTexture.strength` (1 when absent): the occlusion map's share.
+    pub occlusion_strength: f32,
     /// Alpha mode.
     pub alpha: Alpha,
     /// Draw both sides.
     pub double_sided: bool,
     /// Named like glass.
     pub glass: bool,
+    /// `KHR_materials_transmission`'s factor (0 without the extension): drawn as thin glass of
+    /// it, whatever its name.
+    pub transmission: f32,
 }
 
 impl Default for ModelMaterial {
@@ -97,9 +106,11 @@ impl Default for ModelMaterial {
             occlusion_image: None,
             emissive: [0.0; 3],
             emissive_strength: 1.0,
+            occlusion_strength: 1.0,
             alpha: Alpha::Opaque,
             double_sided: false,
             glass: false,
+            transmission: 0.0,
         }
     }
 }
@@ -209,7 +220,8 @@ pub struct ModelData {
     /// ([`gamecraft_project::reticle`]), read as the host reads them with the sockets: where
     /// each lens is and how it is turned, in the model's own axes. Empty for a model without.
     pub reticles: Vec<gamecraft_project::Reticle>,
-    /// What could not be read of the animation or of a reticle, as sentences.
+    /// What could not be read of the animation, of a reticle or of what the file uses beyond
+    /// the glTF core (`gamecraft_project::features`), as sentences.
     pub warnings: Vec<String>,
 }
 
@@ -653,6 +665,15 @@ pub fn parse_with_graphs(
     graphs: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<ModelData, String> {
     let (doc, blob) = open(bytes)?;
+    // What the file uses beyond the core, read as every reader reads it: a file the engine
+    // cannot draw is refused here with the reason a character is the magenta box for.
+    let root: Option<serde_json::Value> =
+        serde_json::from_slice(gamecraft_project::model::split_glb(bytes)?.0).ok();
+    if let Some(root) = &root
+        && let Some(why) = features::refusal(&doc, root, DataImages::Refuse)
+    {
+        return Err(why);
+    }
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for b in doc.buffers() {
         buffers.push(match b.source() {
@@ -685,18 +706,21 @@ pub fn parse_with_graphs(
                     .to_vec()
             }
             gltf::image::Source::Uri { uri, .. } => {
-                if uri.starts_with("data:") {
-                    return Err("an image is a data: URI, which is not supported".into());
-                }
                 let file = decode_uri(uri)?;
                 resource(&file).ok_or_else(|| format!("the image file {file:?} is missing"))?
             }
         };
         out.images.push(bytes);
     }
-    for m in doc.materials() {
+    // What the file uses beyond the core, and what is left out of it: said with the
+    // animation's and the reticles' sentences, in the picture's `problems`.
+    let found = match &root {
+        Some(root) => features::read(&doc, root),
+        None => Default::default(),
+    };
+    for (i, m) in doc.materials().enumerate() {
         let pbr = m.pbr_metallic_roughness();
-        let name = m.name().unwrap_or_default().to_lowercase();
+        let name = m.name().unwrap_or_default();
         out.materials.push(ModelMaterial {
             base_color: pbr.base_color_factor(),
             metallic: pbr.metallic_factor(),
@@ -710,13 +734,15 @@ pub fn parse_with_graphs(
             occlusion_image: m.occlusion_texture().map(|i| tex_ref(i.texture())),
             emissive: m.emissive_factor(),
             emissive_strength: m.emissive_strength().unwrap_or(1.0),
+            occlusion_strength: m.occlusion_texture().map_or(1.0, |t| t.strength()),
             alpha: match m.alpha_mode() {
                 gltf::material::AlphaMode::Opaque => Alpha::Opaque,
                 gltf::material::AlphaMode::Mask => Alpha::Mask(m.alpha_cutoff().unwrap_or(0.5)),
                 gltf::material::AlphaMode::Blend => Alpha::Blend,
             },
             double_sided: m.double_sided(),
-            glass: name.contains("glass"),
+            glass: features::is_glass(name),
+            transmission: found.transmission.get(i).copied().unwrap_or(0.0),
         });
     }
     // A primitive without a material uses this one.
@@ -728,7 +754,7 @@ pub fn parse_with_graphs(
     let json = gamecraft_project::model::split_glb(bytes)?.0;
     let mut plan = lod::plan(&doc, json);
     plan.hide(&doc, hidden);
-    let mut warnings = Vec::new();
+    let mut warnings = found.problems.clone();
     // The reticles, read in the walk that measures the sockets (as the host reads them for
     // `asset.list`); a file whose JSON cannot be read has none, as it has no levels.
     let reticles = lod::declared_in_json(&doc, json, &mut warnings)
@@ -935,6 +961,16 @@ pub fn parse_with_graphs(
             .index()
             .unwrap_or(default_material)
             .min(default_material);
+        // The material's texture transform (`KHR_texture_transform`), applied to the texture
+        // coordinates once: one set per vertex serves every texture of the material, and an
+        // affine map is the same before and after interpolation.
+        let uvs: Vec<[f32; 2]> = match found.uv_transforms.get(material).copied().flatten() {
+            Some(transform) => {
+                let sin_cos = transform.sin_cos();
+                uvs.iter().map(|&uv| transform.apply(uv, sin_cos)).collect()
+            }
+            None => uvs,
+        };
         let xf = Mat4::from_cols_array(&visit.world.map(|v| v as f32));
         let normal_xf = Mat3::from_mat4(xf).inverse().transpose();
         let flip = xf.determinant() < 0.0;
