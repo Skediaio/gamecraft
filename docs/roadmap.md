@@ -47,7 +47,7 @@ What is left, per milestone (the details are in each section):
 | M4 Physics | steps 1 to 4 done | characters and bodies (5), queries (6), joints (7), vehicles (8), the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, inventories, ballistics done | statements and scripts (step 2), healing, rules a pack writes as scripts |
 | M6 Characters and animation | skinning, poses and clips built | the weapon's states and slots, feet on uneven ground, models from general 3D tools |
-| M7 Navigation and AI | mesh, paths, steering, avoidance built | off-mesh links, avoidance for patrols and players, teams |
+| M7 Navigation and AI | mesh, paths, steering, avoidance, AI numbers and teams built | off-mesh links, avoidance for patrols and players |
 | M8 Audio | four steps built | flyby, surfaces for steps, ambience by weather and place, arrival times in `sound.audible` |
 | M9 Many players | not begun | all of it, from a design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done | menus as data (pause, settings, key bindings), interface from scripts |
@@ -1124,15 +1124,25 @@ was pushed off the way; it holds and says why when there is no way) and local av
 never walk through each other and pass a doorway in order; nobody else is ever moved, so no
 hash moves where nobody steers on the mesh). Open: off-mesh links (what they need:
 `design/navigation.md`, *What is not here yet*); a patrol pushed off its way by a moving
-obstacle; avoidance for a patrol and a player's character; AI teams that act together
-(squads with a leader, bounding overwatch, shared knowledge of threats).
+obstacle; avoidance for a patrol and a player's character.
 
 The AI numbers are done (2026-12-04, `design/ai.md`): skill, precision, spot time, settling
 aim, courage, cover search, calm and alertness as optional fields of `behaviour`; knowledge of
 an enemy that builds up, derived alertness, stress from near misses, cover with a hide and peek
 cycle; `ai.set`, `ai.inspect` and `query.cover`; the `ai-skill` scenario. A behaviour that
-sets none of them decides as before, and no hash moved. Open: teams that act together, cover
-from vegetation, alertness that changes what a patrol does.
+sets none of them decides as before, and no hash moved. Open: cover from vegetation,
+alertness that changes what a patrol does.
+
+Teams that act together are done (2026-12-05, `design/ai.md`, *Teams*): a `team` component on
+an entity of its own (members by id, a leader, a spacing, the delay and the loss of a told
+knowledge, the step of the bounds) with `team.add`, `team.set`, `team.remove` and
+`team.inspect`; out of contact the members keep a file behind their leader, over the mesh
+when their behaviour walks it; what a member knows of an enemy is told to the others after
+the delay (`ai.inspect` says who told); in contact the team takes cover, then bounds: one
+half from cover to cover while the other holds and fires, swapping every `bound_s`. A removed
+or down leader is replaced by the next member by id; a world without teams hashes as it did;
+the `ai-teams` scenario pins it natively and in wasm. Open: formations of other shapes, a
+leader that waits for a follower left behind, reporting contact as an event.
 
 **Done when:** a group of characters crosses a town to a goal over the navigation mesh, uses
 off-mesh links (a jump, a ladder, a door), gives way to each other and to a moving obstacle, and an

@@ -583,6 +583,15 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
+- **A squad that acts together** is a `team` component on an entity of its own:
+  `team.add {name, members: ["tag:squad"], leader?, spacing_m?, share_delay_s?, share_loss?,
+  bound_s?}`. Out of contact the members keep a file `spacing_m` behind their leader (the
+  first member, or `leader`), over the navigation mesh when their behaviour walks it; what one
+  member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
+  (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
+  moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
+  `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
+  member and the overwatch (`design/ai.md`, *Teams*).
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
