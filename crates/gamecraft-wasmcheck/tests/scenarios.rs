@@ -477,6 +477,19 @@ fn the_door_scenario_hashes_its_swings_its_events_its_refusals_and_the_patrol() 
         ])
         .collect();
     assert_eq!(labels(&o), expected);
+    // The locked gate is no way on the mesh: the order goes round through the door; the
+    // unlocked gate is the way.
+    let hash_of = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_default()
+    };
+    assert_ne!(
+        hash_of("locked: round through the door"),
+        hash_of("unlocked: through the gate")
+    );
 }
 
 #[test]
