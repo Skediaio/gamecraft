@@ -231,7 +231,17 @@ a list that would get fewer rows than its `min_rows` gives way with its heading 
 do, under three rows); else it takes the least of its rows, its `max_rows`, and what is left
 less the minimums of the lists after it. The `bindings` list is the one that fills the column:
 it is never dropped while it has a row, and it scrolls with the menu's `scroll` (its heading
-says `3-14 of 66`). A column without a list whose items do not all fit (the settings at
+says `3-14 of 66`). A **bindings row is measured**, not guessed (2026-12-05): the layout asks
+the renderer's fonts (`gamecraft_render::menu::Measure`; a window measures with the same
+fonts before any frame, so its hit test is the picture's) how wide its label and its keys are,
+and the list takes the rows that fit by their height. A row whose label and keys fit side by
+side is one row; one whose label does not (the engine's longest in Dutch at 150 %) takes the
+label over more lines, wrapped at a word, and the keys on a line of their own below: up to
+150 % no label of the engine is cut, in English or in Dutch. A label takes at most the lines
+that fit the room of its list (`Placed::label_lines`, derived, not chosen), so one row never
+fills the column nor crosses into the foot; a longer one (a sentence at 200 %) is cut on the
+last of them with `...`, and a list of keys longer than the row still is. A
+column without a list whose items do not all fit (the settings at
 200 %) moves by **blocks**, a block starting at the first item and at each item with a
 heading: from the top while the scroll is 0, else the first block from which all the rest fit,
 so the last block is reached with one notch of the wheel. The foot's buttons are stacked at the

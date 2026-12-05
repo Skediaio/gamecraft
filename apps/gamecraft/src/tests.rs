@@ -5846,7 +5846,9 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
         .iter()
         .position(|a| a["id"] == "jump")
         .unwrap();
-    let mut placed = placed;
+    // Laid out again: a row's height follows its label and its keys (a row wraps), and the
+    // keys of `run` just changed.
+    let mut placed = game.menu_placed().unwrap();
     if jump_row >= placed.list.fits {
         game.menu_op(&MenuOp::Scroll {
             by: (jump_row + 1 - placed.list.fits) as i64,
