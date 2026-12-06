@@ -32,7 +32,8 @@ use std::sync::Arc;
 pub const UNDO_LIMIT: usize = 100;
 
 /// Most turns a turn-based world keeps for `sim.undo` (`docs/design/turns.md`): the
-/// simulation as it stood before each of its last ticks, the oldest dropped first.
+/// simulation as it stood at the end of each of its last ticks. The state the run started
+/// from stays as the oldest, so the number kept always leads back to it or further.
 pub const TURN_HISTORY_LIMIT: usize = 256;
 
 /// A clock, in milliseconds: what a host hands the session ([`Session::set_clock`]) to time
@@ -338,10 +339,11 @@ pub struct Session {
     /// since the last step.
     play: PlayLog,
     /// The turns of a turn-based world ([`crate::play_cmds`], `docs/design/turns.md`): the
-    /// simulation as it stood before each of its last ticks, oldest first, at most
-    /// [`TURN_HISTORY_LIMIT`]; what `sim.undo` gives back. Empty while editing and in a world
-    /// that steps by the clock. Shared with the copies a transaction keeps of the session
-    /// ([`Session::transaction`]), copied only when one of them changes it.
+    /// states `sim.undo` can give back, oldest first: the simulation as it stood when the run
+    /// started, then as it stood at the end of each of its last ticks (at most
+    /// [`TURN_HISTORY_LIMIT`] ends; the oldest end goes first). Empty while editing and in a
+    /// world that steps by the clock. Shared with the copies a transaction keeps of the
+    /// session ([`Session::transaction`]), copied only when one of them changes it.
     turns: Arc<VecDeque<Sim>>,
     /// The journal of the current simulation, or of the last one until the next `sim.start`.
     journal: Option<Journal>,
@@ -987,32 +989,46 @@ impl Session {
     }
 
     /// How many turns `sim.undo` can take the running simulation back, 0 while editing or in
-    /// a world that steps by the clock (`docs/design/turns.md`).
+    /// a world that steps by the clock (`docs/design/turns.md`): the ends kept, without the
+    /// state the run started from.
     pub fn turns_kept(&self) -> usize {
-        self.turns.len()
+        self.turns.len().saturating_sub(1)
     }
 
-    /// Keeps `before`, the simulation as it stood before a tick of a turn-based world, as
-    /// its newest turn; over [`TURN_HISTORY_LIMIT`] the oldest goes.
-    pub(crate) fn keep_turn(&mut self, before: Sim) {
-        let turns = Arc::make_mut(&mut self.turns);
-        while turns.len() >= TURN_HISTORY_LIMIT {
-            turns.pop_front();
+    /// Keeps the simulation as it stood when the run of a turn-based world started, if it is
+    /// not kept yet: the oldest state `sim.undo` gives back.
+    pub(crate) fn keep_turn_start(&mut self) {
+        if !self.turns.is_empty() {
+            return;
         }
-        turns.push_back(before);
+        if let Some(sim) = self.live.clone() {
+            Arc::make_mut(&mut self.turns).push_back(sim);
+        }
     }
 
-    /// The simulation as it stood before its last `turns` ticks (the state `sim.undo`
-    /// gives back), and the history without those turns ([`Self::keep_turn`]). `None` when
-    /// `turns` is 0 or more than are kept.
+    /// Keeps the simulation as it stood at the end of a tick of a turn-based world, as its
+    /// newest turn ([`Self::keep_turn_start`] first, when it was not yet); over
+    /// [`TURN_HISTORY_LIMIT`] ends the oldest end goes.
+    pub(crate) fn keep_turn(&mut self, end: Sim) {
+        self.keep_turn_start();
+        let turns = Arc::make_mut(&mut self.turns);
+        while turns.len() > TURN_HISTORY_LIMIT {
+            turns.remove(1);
+        }
+        turns.push_back(end);
+    }
+
+    /// The simulation as it stood at the end of the turn `turns` moves ago (the state
+    /// `sim.undo` gives back), with the later ends dropped from the history, as a clone
+    /// that becomes the running one. `None` when `turns` is 0 or more than are kept.
     pub(crate) fn take_turns(&mut self, turns: usize) -> Option<Sim> {
-        if turns == 0 || turns > self.turns.len() {
+        let ends = self.turns.len().saturating_sub(1);
+        if turns == 0 || turns > ends {
             return None;
         }
-        // The kept states are oldest first: the one before the last `turns` ticks is the
-        // first of the tail, and the tail is what the undo drops.
         let kept = Arc::make_mut(&mut self.turns);
-        kept.split_off(kept.len() - turns).into_iter().next()
+        kept.truncate(kept.len() - turns);
+        kept.back().cloned()
     }
 
     /// Makes `sim`, the simulation of an earlier turn ([`Self::take_turns`]), the running

@@ -1,8 +1,8 @@
 //! How a world is seen when it is played in a window ([`View`]): the view a window starts in,
 //! whether the third person may be chosen, whether the first person draws a crosshair, how
 //! wide the player's camera sees, whether the game master's mode may be entered, and whether
-//! the game is played in turns (the simulation steps for a changed input record, never by the
-//! clock; `docs/design/turns.md`). A game rule of the document, like the environment: a
+//! the game is played in turns (the simulation steps for a move, an input record with a
+//! control on, never by the clock; `docs/design/turns.md`). A game rule of the document, like the environment: a
 //! realism-first game starts in the first person and forbids the third, a sandbox turns the
 //! game master on, a board game steps on its input, and a mod changes it with the keys of its
 //! `world.json`.
@@ -143,11 +143,11 @@ pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<WorldCamera>,
     /// Whether the game is played in turns (since 2026-12-06; `docs/design/turns.md`). While
-    /// playing, the simulation advances a tick only for an input record that changed (a move),
-    /// never by the clock: a window steps when the player's input changes, `sim.step` gives
-    /// one tick at the most and only for a changed record, and the session remembers each
-    /// turn for `sim.undo`. Default false: a world that says nothing about it steps 60 ticks a
-    /// second, as every world did before.
+    /// playing, the simulation advances a tick only for a move (an input record sent with a
+    /// control on; a key let go is none), never by the clock: a window steps when the player
+    /// presses, `sim.step` gives one tick at the most and only for a move, and the session
+    /// remembers each turn for `sim.undo`. Default false: a world that says nothing about it
+    /// steps 60 ticks a second, as every world did before.
     #[serde(skip_serializing_if = "is_false")]
     pub turn_based: bool,
 }

@@ -79,9 +79,9 @@ fn view_set_spec() -> CommandSpec {
                 "turn_based",
                 T::Boolean,
                 "Whether the game is played in turns (docs/design/turns.md). While playing, \
-                 the simulation then advances a tick only for an input record that changed (a \
-                 move) and never by the clock: a window steps when the player's input changes, \
-                 sim.step gives one tick at the most and only for a changed record, and the last \
+                 the simulation then advances a tick only for an input record with a control on (a \
+                 move; a window sends one when the player presses) and never by the clock: \
+                 sim.step gives one tick at the most and only for a move, and the last \
                  turns are kept for sim.undo. Default false: the simulation steps 60 ticks a \
                  second. A mod may turn it on with `view.set {turn_based: true}`, in a \
                  `world.json` as here.",

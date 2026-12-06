@@ -28,6 +28,22 @@ const NEEDS_SOCKETS: &str = "attachment.";
 /// adds a timer called `bell`.
 const NEEDS_TIMER: &str = "timer.";
 
+/// For `sim.undo`: the example world played in turns (a view rule the document lacks, so
+/// it is set here, which changes no hash of the example), after one move.
+fn session_with_a_turn() -> Session {
+    let mut world = example().document().clone();
+    world.view.turn_based = true;
+    let mut s = Session::new(world);
+    s.run("sim.start", &serde_json::json!({})).unwrap();
+    s.run(
+        "sim.input",
+        &serde_json::json!({"entity": "Scout", "forward": 1}),
+    )
+    .unwrap();
+    s.run("sim.step", &serde_json::json!({"ticks": 1})).unwrap();
+    s
+}
+
 fn session_with_timer(playing: bool) -> Session {
     let mut world = example().document().clone();
     world.timers.push(gamecraft_world::Timer {
@@ -434,6 +450,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
             source: "emit(\"var.set\", #{name: \"count\", add: 1});".into(),
         });
         Session::new(world)
+    } else if name == "sim.undo" {
+        session_with_a_turn()
     } else if needs_timer {
         session_with_timer(scope == Scope::Play)
     } else if name.starts_with(NEEDS_INVENTORY) {
