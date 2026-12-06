@@ -3,8 +3,8 @@
 //! wheels and its numbers, or take it off (World commands: the component is document data, and
 //! the running world's physics makes the vehicle again, or drops it, from the next tick), and
 //! `vehicle.inspect`, a play command that reads a vehicle as the last step left it: its speed,
-//! its yaw rate, its input, each wheel's contact, suspension, steering and impulses, and who
-//! sits in its seats. Driving is input: `sim.input` with `throttle`, `steer` and `brake` names
+//! its yaw rate, its input, each wheel's contact, suspension, steering, spin, slip and what
+//! its tyre gave, and who sits in its seats. Driving is input: `sim.input` with `throttle`, `steer` and `brake` names
 //! the vehicle itself, or a character seated in a driver's seat (seat_cmds.rs has the commands
 //! that seat one).
 
@@ -13,6 +13,7 @@ use crate::params::Params;
 use crate::seat_cmds::{seats_json, seats_of, seats_param_doc};
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, nearest, param, spec};
+use gamecraft_math::rad_to_deg;
 use gamecraft_world::limits::{VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M};
 use gamecraft_world::{AntiRollBar, Component, EntityId, Vehicle, Wheel};
 use serde_json::{Value, json};
@@ -40,10 +41,13 @@ pub(crate) const SPECS: &[Registration] = &[
 /// The notation of a wheel in the parameters' documentation.
 const WHEEL_DOC: &str = "{position, radius_m, suspension_m, stiffness, damping, friction_slip, \
      drive, steer, spring_n_per_m, bump_n_s_per_m, rebound_n_s_per_m, travel_m, bump_stop_m, \
-     wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, tyre_damping_n_s_per_m}";
+     wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, tyre_damping_n_s_per_m, \
+     peak_friction, load_sensitivity, reference_load_n, cornering_stiffness_n_per_rad, \
+     slip_stiffness, relaxation_length_m, lateral_shape, lateral_curvature, longitudinal_shape, \
+     longitudinal_curvature}";
 
 /// The fields of a wheel, as its object in `wheels` may name them.
-const WHEEL_FIELDS: [&str; 18] = [
+const WHEEL_FIELDS: [&str; 28] = [
     "position",
     "radius_m",
     "suspension_m",
@@ -62,6 +66,16 @@ const WHEEL_FIELDS: [&str; 18] = [
     "tyre_width_m",
     "tyre_sidewall_m",
     "tyre_damping_n_s_per_m",
+    "peak_friction",
+    "load_sensitivity",
+    "reference_load_n",
+    "cornering_stiffness_n_per_rad",
+    "slip_stiffness",
+    "relaxation_length_m",
+    "lateral_shape",
+    "lateral_curvature",
+    "longitudinal_shape",
+    "longitudinal_curvature",
 ];
 
 const WHEELS_PARAM_DOC: &str = "The wheels: an array of {position, radius_m, suspension_m, \
@@ -76,7 +90,18 @@ const WHEELS_PARAM_DOC: &str = "The wheels: an array of {position, radius_m, sus
      kilogram of the body), `bump_n_s_per_m` and `rebound_n_s_per_m` 0 to 1e6 (the `damping` \
      for each kilogram), `travel_m` above 0 to 50 m (the rest length) and `bump_stop_m` above \
      0 and below the travel, 0.05 m: over that distance before full compression the spring \
-     stiffens up to twenty times.";
+     stiffens up to twenty times. Any wheel's tyre has a grip, and since step 2 it follows \
+     from its slip, with a tyre or without (`design/vehicle-dynamics.md`, *Step 2*): \
+     `peak_friction` 0.01 to 5 (1.0), the friction's peak at the reference load; \
+     `load_sensitivity` 0 to 1 (0.1), how much of its peak the friction loses for each unit of \
+     load over `reference_load_n` 100 to 1e6 newtons (4000); `cornering_stiffness_n_per_rad` \
+     100 to 1e7 (46000), the sideways force per radian of slip angle at that load; \
+     `slip_stiffness` 0.1 to 500 (20), the lengthways force for each unit of slip ratio and \
+     each newton of load; `relaxation_length_m` 0.01 to 5 m (0.2), how far it rolls before its \
+     sideways force follows a new slip; and the shape and the curvature of its two force \
+     curves, `lateral_shape` and `longitudinal_shape` 1 to 2 (1.3 and 1.65), `lateral_curvature` \
+     and `longitudinal_curvature` -5 to 0.9 (0). `friction_slip` is no longer read: it is kept \
+     so that worlds from before still open.";
 
 /// A wheel as the answers show it: every field; the strut's own numbers and the tyre's when
 /// they are given.
@@ -106,6 +131,19 @@ fn wheel_json(wheel: &Wheel) -> Value {
         ("tyre_width_m", wheel.tyre_width_m),
         ("tyre_sidewall_m", wheel.tyre_sidewall_m),
         ("tyre_damping_n_s_per_m", wheel.tyre_damping_n_s_per_m),
+        ("peak_friction", wheel.peak_friction),
+        ("load_sensitivity", wheel.load_sensitivity),
+        ("reference_load_n", wheel.reference_load_n),
+        (
+            "cornering_stiffness_n_per_rad",
+            wheel.cornering_stiffness_n_per_rad,
+        ),
+        ("slip_stiffness", wheel.slip_stiffness),
+        ("relaxation_length_m", wheel.relaxation_length_m),
+        ("lateral_shape", wheel.lateral_shape),
+        ("lateral_curvature", wheel.lateral_curvature),
+        ("longitudinal_shape", wheel.longitudinal_shape),
+        ("longitudinal_curvature", wheel.longitudinal_curvature),
     ] {
         if let Some(given) = given {
             object.insert(name.to_string(), json!(given));
@@ -137,7 +175,7 @@ pub(crate) fn vehicle_json(vehicle: &Vehicle) -> Value {
 
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
-     friction_slip, drive, steer}], seats: [{id, role, position, exit, yaw_deg, camera}], \
+     friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
      enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}]}";
 
@@ -302,6 +340,16 @@ fn wheel_of(value: &Value, index: usize) -> Result<Wheel, CommandError> {
         tyre_width_m: given("tyre_width_m")?,
         tyre_sidewall_m: given("tyre_sidewall_m")?,
         tyre_damping_n_s_per_m: given("tyre_damping_n_s_per_m")?,
+        peak_friction: given("peak_friction")?,
+        load_sensitivity: given("load_sensitivity")?,
+        reference_load_n: given("reference_load_n")?,
+        cornering_stiffness_n_per_rad: given("cornering_stiffness_n_per_rad")?,
+        slip_stiffness: given("slip_stiffness")?,
+        relaxation_length_m: given("relaxation_length_m")?,
+        lateral_shape: given("lateral_shape")?,
+        lateral_curvature: given("lateral_curvature")?,
+        longitudinal_shape: given("longitudinal_shape")?,
+        longitudinal_curvature: given("longitudinal_curvature")?,
         radius_m: number("radius_m", Wheel::default().radius_m)?,
         suspension_m: number("suspension_m", Wheel::default().suspension_m)?,
         stiffness: number("stiffness", Wheel::default().stiffness)?,
@@ -655,10 +703,16 @@ fn inspect_spec() -> CommandSpec {
          is its rest length less that) and how fast (`rate_mps`), what it pushes with: the \
          whole (`force_n`), and the spring's, the bump stop's, the anti-roll bar's and the \
          damper's share (`spring_force_n`, `stop_force_n`, `bar_force_n`, `damper_force_n`); \
-         how far it steers (`steer_deg`), how fast it slips sideways along its axle \
-         (`slip_mps`), how far it has spun (`spin_deg`), the impulses it gave along its \
-         rolling direction and along its axle in the last step, and `skid`, the share of its \
-         grip it kept (1: it held). A wheel with a tyre is cast as a cylinder (`cast`): how \
+         how far it steers (`steer_deg`); how fast it spins (`spin_rad_s`) and how far it has \
+         rolled (`spin_deg`); its tyre's slip: the ratio of the rim's speed over its contact's \
+         (`slip_ratio`: 0 for a wheel that rolls, negative under the brakes, positive when it \
+         wheelspins) and the angle of its sideways slide (`slip_angle_deg`, negative in a turn \
+         to the left), with how fast the contact slides sideways (`slip_mps`); what the \
+         tyre gave in the last step along its rolling direction (`longitudinal_force_n`: \
+         positive drives the vehicle) and along its axle, to the left (`lateral_force_n`: in a \
+         turn it points to its centre), as forces and as impulses \
+         (`forward_impulse_ns`, `side_impulse_ns`); and `skid`, the share of its grip the tyre \
+         kept (1: it held). A wheel with a tyre is cast as a cylinder (`cast`): how \
          far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
          `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
          whether it is on it now (`on_rim`). The vehicle's `substeps`, and `problem`: null, \
@@ -669,7 +723,8 @@ fn inspect_spec() -> CommandSpec {
         "{entity, speed_mps, yaw_rate_dps, sleeping, substeps, problem, input, wheels: [{index, \
          position, cast, contact, on, point, normal, suspension_m, compression_m, rate_mps, \
          steer_deg, force_n, spring_force_n, stop_force_n, bar_force_n, damper_force_n, \
-         slip_mps, spin_deg, forward_impulse_ns, side_impulse_ns, skid, tyre_deflection_m, \
+         spin_rad_s, slip_ratio, slip_angle_deg, slip_mps, spin_deg, longitudinal_force_n, \
+         lateral_force_n, forward_impulse_ns, side_impulse_ns, skid, tyre_deflection_m, \
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim}], seats: [{id, role, \
          occupant}], enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
@@ -719,8 +774,13 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 "stop_force_n": wheel.stop_force_n,
                 "bar_force_n": wheel.bar_force_n,
                 "damper_force_n": wheel.damper_force_n,
+                "spin_rad_s": wheel.spin_rad_s,
+                "slip_ratio": wheel.slip_ratio,
+                "slip_angle_deg": rad_to_deg(wheel.slip_angle),
                 "slip_mps": wheel.slip_mps,
                 "spin_deg": wheel.spin_deg,
+                "longitudinal_force_n": wheel.longitudinal_force_n,
+                "lateral_force_n": wheel.lateral_force_n,
                 "forward_impulse_ns": wheel.forward_impulse_ns,
                 "side_impulse_ns": wheel.side_impulse_ns,
                 "skid": wheel.skid,

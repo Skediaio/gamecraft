@@ -17,6 +17,7 @@ use crate::common;
 
 use common::{example, refuse, undo_depth};
 use gamecraft_engine::Session;
+use gamecraft_math::Portable;
 use gamecraft_world::{Body, Component, Shape, ShapeKind, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 
@@ -573,8 +574,10 @@ fn a_car_drives_while_playing_and_the_state_reads_it() {
         );
     }
     assert_eq!(resting["wheels"][0]["position"], json!([-0.8, 0.0, -1.3]));
-    // Full throttle: the answer is the input stored; after two seconds it goes 5.5 m/s (the
-    // closed form of its engine force, drag and rolling resistance, within a tenth).
+    // Full throttle: the answer is the input stored; after two seconds it goes 5.2 m/s (the
+    // closed form of its engine force, drag and rolling resistance, with the spin its four
+    // wheels must gain: `v inf tanh(drag v inf t / (m + 0.8 x 4 x 35 kg))`, within a
+    // tenth).
     let answer = s
         .run("sim.input", &json!({"entity": "Car", "throttle": 1}))
         .unwrap();
@@ -586,7 +589,12 @@ fn a_car_drives_while_playing_and_the_state_reads_it() {
     let _ = step;
     let driving = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
     let speed = driving["speed_mps"].as_f64().unwrap();
-    assert!((speed - 5.5).abs() < 0.3, "{speed}");
+    let v_inf = ((4000.0_f64 - 0.015 * 1200.0 * 9.81) / 40.0).sqrt();
+    let after_two = v_inf * (40.0 * v_inf * 2.0 / (1200.0 + 112.0)).ptanh();
+    assert!(
+        (speed - after_two).abs() < 0.3,
+        "{speed} against {after_two}"
+    );
     assert_eq!(driving["input"]["throttle"], 1.0);
     assert_eq!(driving["input"]["entity"], crate_car_id(&s));
     // `sim.state` lists it with the same reading.
@@ -1012,4 +1020,231 @@ fn a_spring_too_stiff_for_its_steps_is_refused_by_name_while_playing() {
     let made = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
     assert_eq!(made["substeps"], 16.0, "{made}");
     assert!(made["problem"].is_null(), "{made}");
+}
+
+#[test]
+fn the_grip_of_a_tyre_is_data_through_the_commands_and_refused_by_name() {
+    let mut s = Session::new(world_with_body());
+    let grip = json!({"peak_friction": 1.2, "load_sensitivity": 0.05, "reference_load_n": 3500,
+        "cornering_stiffness_n_per_rad": 50000, "slip_stiffness": 18, "relaxation_length_m": 0.3,
+        "lateral_shape": 1.4, "lateral_curvature": -1, "longitudinal_shape": 1.5,
+        "longitudinal_curvature": 0.5});
+    let mut front = json!({"position": [-0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 220});
+    for (name, value) in grip.as_object().unwrap() {
+        front[name] = value.clone();
+    }
+    let answer = s
+        .run(
+            "vehicle.add",
+            &json!({"entity": CRATE, "wheels": [
+                front,
+                {"position": [0.8, 0.0, -1.3], "steer": true, "tyre_pressure_kpa": 220},
+                {"position": [-0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": 220},
+                {"position": [0.8, 0.0, 1.3], "drive": true, "tyre_pressure_kpa": 220}
+            ]}),
+        )
+        .unwrap();
+    let wheel = &answer["vehicle"]["wheels"][0];
+    for (name, value) in grip.as_object().unwrap() {
+        assert!(same(&wheel[name], value), "{name}: {wheel}");
+    }
+    // A wheel without the field does not show it, as with the strut's numbers; the
+    // document keeps what is not the default.
+    assert!(
+        answer["vehicle"]["wheels"][1]
+            .get("peak_friction")
+            .is_none()
+    );
+    let kept = crate_vehicle(&mut s).unwrap();
+    assert_eq!(kept["wheels"][0]["relaxation_length_m"], 0.3, "{kept}");
+    assert!(kept["wheels"][1].get("peak_friction").is_none(), "{kept}");
+    // Out of range: by name, with the nearest valid value.
+    let wheel = |field: &str, value: Value| {
+        let mut w = json!({"position": [0.8, 0.0, -1.3], "steer": true});
+        w[field] = value;
+        w
+    };
+    for (field, value, expected) in [
+        (
+            "peak_friction",
+            json!(0),
+            vec!["vehicle.wheels[0].peak_friction", "0.01"],
+        ),
+        (
+            "load_sensitivity",
+            json!(3),
+            vec!["vehicle.wheels[0].load_sensitivity", "1"],
+        ),
+        (
+            "reference_load_n",
+            json!(10),
+            vec!["vehicle.wheels[0].reference_load_n", "100"],
+        ),
+        (
+            "cornering_stiffness_n_per_rad",
+            json!(0),
+            vec!["vehicle.wheels[0].cornering_stiffness_n_per_rad", "100"],
+        ),
+        (
+            "slip_stiffness",
+            json!(600),
+            vec!["vehicle.wheels[0].slip_stiffness", "500"],
+        ),
+        (
+            "relaxation_length_m",
+            json!(0),
+            vec!["vehicle.wheels[0].relaxation_length_m", "0.01"],
+        ),
+        (
+            "lateral_shape",
+            json!(2.5),
+            vec!["vehicle.wheels[0].lateral_shape", "2"],
+        ),
+        (
+            "longitudinal_shape",
+            json!(0.5),
+            vec!["vehicle.wheels[0].longitudinal_shape", "1"],
+        ),
+        (
+            "lateral_curvature",
+            json!(1),
+            vec!["vehicle.wheels[0].lateral_curvature", "0.9"],
+        ),
+        (
+            "longitudinal_curvature",
+            json!(-9),
+            vec!["vehicle.wheels[0].longitudinal_curvature", "-5"],
+        ),
+    ] {
+        refuse(
+            &mut s,
+            "vehicle.add",
+            json!({"entity": CRATE, "wheels": [wheel(field, value)]}),
+            &expected,
+        );
+    }
+    // `vehicle.set` takes them as `vehicle.add` does, on a wheel named by its place.
+    let answer = s
+        .run(
+            "vehicle.set",
+            &json!({"entity": CRATE, "wheels": [
+                {"position": [-0.8, 0.0, -1.3], "steer": true, "peak_friction": 0.9},
+                {"position": [0.8, 0.0, -1.3], "steer": true},
+                {"position": [-0.8, 0.0, 1.3], "drive": true},
+                {"position": [0.8, 0.0, 1.3], "drive": true}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(answer["vehicle"]["wheels"][0]["peak_friction"], 0.9);
+}
+
+#[test]
+fn a_driven_car_s_tyres_read_their_slip_and_their_forces() {
+    // The car on tyres; what its tyres do is read per wheel while it plays, in
+    // `vehicle.inspect` and in `sim.state` alike.
+    let mut s = Session::new(world_with_car_at("Car", 0.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(220.0);
+        }
+    }));
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 120})).unwrap();
+    let resting = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    for wheel in resting["wheels"].as_array().unwrap() {
+        assert_eq!(wheel["skid"], 1.0, "{wheel}");
+        assert!(
+            wheel["slip_ratio"].as_f64().unwrap().abs() < 1.0e-6,
+            "{wheel}"
+        );
+        assert!(
+            wheel["slip_angle_deg"].as_f64().unwrap().abs() < 1.0e-4,
+            "{wheel}"
+        );
+        assert!(
+            wheel["lateral_force_n"].as_f64().unwrap().abs() < 1.0e-3,
+            "{wheel}"
+        );
+    }
+    // Full throttle from rest: the driven wheels read a slip ratio and push, the free
+    // wheels in front roll with the car.
+    s.run("sim.input", &json!({"entity": "Car", "throttle": 1}))
+        .unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let driving = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(driving["speed_mps"].as_f64().unwrap() > 2.5, "{driving}");
+    for wheel in &driving["wheels"].as_array().unwrap()[2..] {
+        let ratio = wheel["slip_ratio"].as_f64().unwrap();
+        assert!(ratio > 0.005 && ratio < 0.2, "{wheel}");
+        assert!(
+            wheel["longitudinal_force_n"].as_f64().unwrap() > 500.0,
+            "{wheel}"
+        );
+        assert!(wheel["skid"].as_f64().unwrap() > 0.9, "{wheel}");
+    }
+    for wheel in &driving["wheels"].as_array().unwrap()[..2] {
+        assert!(
+            wheel["slip_ratio"].as_f64().unwrap().abs() < 0.02,
+            "{wheel}"
+        );
+    }
+    // `sim.state` says the same of every wheel.
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert!(same(&state["vehicles"][0]["wheels"], &driving["wheels"]));
+    // A turn to the left: every tyre slips towards the outside, a negative slip angle of
+    // some tenths of a degree, and pushes to the left, into the turn; it holds.
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    s.run(
+        "sim.input",
+        &json!({"entity": "Car", "throttle": 0.4, "steer": 0.08}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 180})).unwrap();
+    let turning = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(turning["yaw_rate_dps"].as_f64().unwrap() > 2.0, "{turning}");
+    let side: f64 = turning["wheels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|wheel| wheel["lateral_force_n"].as_f64().unwrap())
+        .sum();
+    assert!(side > 400.0, "{side}");
+    for wheel in turning["wheels"].as_array().unwrap() {
+        let angle = wheel["slip_angle_deg"].as_f64().unwrap();
+        assert!(angle < -0.05 && angle > -6.0, "{wheel}");
+        assert!(wheel["lateral_force_n"].as_f64().unwrap() > 50.0, "{wheel}");
+        assert!(wheel["skid"].as_f64().unwrap() > 0.9, "{wheel}");
+    }
+    // The brakes: the slip ratio turns negative, the force with it, and the car stops.
+    s.run(
+        "sim.input",
+        &json!({"entity": "Car", "throttle": 0, "brake": 0.3, "steer": 0}),
+    )
+    .unwrap();
+    let mut braked = false;
+    let mut least = 0.0_f64;
+    for _ in 0..240 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let now = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+        if now["speed_mps"].as_f64().unwrap() > 1.5 {
+            let along: f64 = now["wheels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|wheel| wheel["longitudinal_force_n"].as_f64().unwrap())
+                .sum();
+            assert!(along < -200.0, "{now}");
+            for wheel in now["wheels"].as_array().unwrap() {
+                least = least.min(wheel["slip_ratio"].as_f64().unwrap());
+            }
+            braked = true;
+        }
+    }
+    assert!(braked);
+    assert!(least < -0.005, "{least}");
+    assert!(braked);
+    let stopped = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(
+        stopped["speed_mps"].as_f64().unwrap().abs() < 0.05,
+        "{stopped}"
+    );
 }
