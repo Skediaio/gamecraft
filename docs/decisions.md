@@ -8,6 +8,54 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: Ambient occlusion follows the quality, a world may switch it off, and its radius and strength stay the renderer's
+
+The showcase block's open items said (2026-11-24) that facade recesses, lane corners and the
+ground under cars and gates read flat, and asked for ambient occlusion. At the pinned renderer
+(VisionCraft v0.2.6) screen-space ambient occlusion was on all along: the presets the adapter
+hands the renderer carry it (medium: 8 taps at half the resolution; high: 16 taps with the
+sun's contact shadows), and `view.render` draws at the highest quality, so the window above
+`low` and every picture had it. Measured on an integrated GPU (`gamecraft-render`'s `ssao`
+test): the ground 10 cm from a 4 m wall is 17 % darker in the shade than in the same picture
+without it, 19 % at a gate pier's inner face, 6 % beside a 1 m box; in the sun 2 % and 1 %,
+because there the sky is a small share of the light; the open ground and the ground 1.5 m from
+the wall do not change (no halo). What reads flat is beyond the effect's reach: the renderer
+darkens within a radius of 0.6 m only.
+
+- **On above `low`, by GameCraft's own word.** The adapter sets the occlusion from GameCraft's
+  quality instead of inheriting whatever a preset carries (`with_ambient_occlusion` in
+  `gamecraft-render/src/renderer.rs`):
+  none at `low`; the medium preset's amount at `medium`; the high preset's at `high`, contact
+  shadows included; a picture the high preset's. A preset of a later release moves the amounts
+  only where these levels say so, and a unit test pins the mapping.
+- **The world's word is data of the environment: `ambient_occlusion`, null, true or false.**
+  `environment.set` takes it; null (the default, written only when set, so no file and no hash
+  moves) lets the quality decide, true draws it at every quality, false at none, for a flat
+  look or a picture that shows what the occlusion contributes. Pictures only: no tick writes
+  it. It is one setting of the picture, as `turbidity` and `ground_albedo` are, not a
+  component.
+- **A picture without the occlusion is a photo's single sample.** `render_still` is fixed at
+  the highest quality; the only still the pinned renderer draws at a quality of its own is a
+  photo's, which GameCraft already used for a picture with a shadow filter of its own. So that
+  picture keeps the finest levels of plants twice as far, as those do.
+- **Not strength and radius: the pinned renderer keeps them.** `AO_RADIUS` (0.6 m) and
+  `AO_INTENSITY` (1.5) are constants of `visioncraft-render`; a quality says the taps, whether
+  they are taken at the full resolution, and the contact shadows, nothing more. Data GameCraft
+  could not honour would break *nothing is hidden*, so a world that wants a lane's corners
+  darker at the scale of metres, or the ground under a wide car, waits for the renderer:
+  **VisionCraft must expose the occlusion's radius in metres and its strength** (a setter on
+  `Renderer`, or fields of `Quality`; the defaults stay 0.6 m and 1.5), **and a still at a
+  quality of its own**, so a picture takes them without the photo's path. Then they become
+  `ambient_occlusion` as an object (`radius_m`, 0.1 to 5, and `strength`, 0 to 4, with those
+  defaults) beside the boolean, which stays its short form. Baked sky visibility (the
+  renderer's grid over a plot) is the other way to the lanes, and wants a grid per cell.
+- **The cost is three draw calls a frame** (the pass and its two blurs; no triangles of the
+  scene). In a live frame of 1280x720 on the integrated GPU the pass took 0.24 to 0.33 ms at
+  `medium` and 0.58 to 0.73 ms at `high` (three runs), 0.19 to 0.25 ms at `low` where a world
+  asks for it; the forward pass, which reads its result, took 0.4 to 0.7 ms more with it on.
+  Nothing changed for a world that says nothing: the presets already drew it. More taps or the
+  full resolution were not taken: they sharpen the band, they do not widen it.
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse

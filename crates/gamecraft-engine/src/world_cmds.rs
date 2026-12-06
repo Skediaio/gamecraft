@@ -454,10 +454,21 @@ fn environment_set_spec() -> CommandSpec {
                  it. null (the default, written only when set) is a clear day, 2.5. Picture \
                  only, outside the state hash. Works on a running world too.",
             ),
+            param(
+                "ambient_occlusion",
+                T::Boolean,
+                "Whether the sky's light is darkened where a surface meets another (ambient \
+                 occlusion): the ground where it meets a wall, a car or a gate, a wall where it \
+                 meets the ground. null (the default, written only when set) lets the quality \
+                 decide: none at low, on above it. true draws it at every quality, false at \
+                 none, for a flat look. The renderer's own radius (0.6 m) and strength apply. \
+                 Pictures only: no tick writes it. Works on a running world too.",
+            ),
         ],
         &format!(
             "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
-             utc_offset_h, time_scale, dark_night, ground_albedo, turbidity, wind_direction_deg, wind_speed_mps, \
+             utc_offset_h, time_scale, dark_night, ground_albedo, turbidity, ambient_occlusion, wind_direction_deg, \
+             wind_speed_mps, \
              cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}}, sun: \
              {{azimuth_deg, elevation_deg}}, moon: {MOON_DOC}, sidereal_deg}}"
         ),
@@ -532,6 +543,7 @@ pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError>
         );
         m.insert("ground_albedo".into(), json!(env.ground_albedo));
         m.insert("turbidity".into(), json!(env.turbidity));
+        m.insert("ambient_occlusion".into(), json!(env.ambient_occlusion));
     }
     Ok(v)
 }
@@ -601,6 +613,12 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
         env.turbidity = None;
     } else if let Some(v) = p.f64("turbidity")? {
         env.turbidity = Some(v);
+    }
+    // null takes the quality's word back: none at low, on above it.
+    if p.is_null("ambient_occlusion") {
+        env.ambient_occlusion = None;
+    } else if let Some(v) = p.bool("ambient_occlusion")? {
+        env.ambient_occlusion = Some(v);
     }
     // The date says the day of the year.
     if let Some(date) = env.date {

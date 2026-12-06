@@ -350,8 +350,15 @@ the project's `ENGINE-WISHLIST.md`):
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
   is images of the pack in tiles*). Open: markings by id, and terrain layers are colour plus
   roughness, with no detail texture or ruts in lanes.
-- **Ambient occlusion** (SSAO or baked per-vertex): facade recesses, lane corners and the ground
-  under cars and gates read flat.
+- ~~**Ambient occlusion** (SSAO or baked per-vertex)~~: done 2026-12-06 as far as the pinned
+  renderer allows. Screen-space ambient occlusion was on all along, through the presets (8 taps
+  at `medium`, 16 with contact shadows at `high`, every picture at the highest); GameCraft now
+  sets it by its own quality, a world switches it with `environment.set {ambient_occlusion}`,
+  and a GPU test measures the ground at a wall and at a gate a fifth darker in the shade, the
+  open ground unchanged (`decisions.md`, *Ambient occlusion follows the quality*). Open: the
+  radius (0.6 m) and the strength are VisionCraft's constants at v0.2.6, so lane corners at the
+  scale of metres and the ground under a wide car keep reading flat until the renderer exposes
+  them (then they become data of the environment), or sky visibility is baked per cell.
 - ~~**Shared textures between model assets**~~: done 2026-11-25. `asset.import` moves a model's
   images into the pack's texture store (`assets/textures/<content hash>`), each with its own
   licence record, listed once by `asset.list` and `asset.credits` (`docs/design/projects.md`).

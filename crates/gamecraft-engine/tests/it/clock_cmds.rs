@@ -571,3 +571,61 @@ fn environment_set_takes_a_turbidity_and_null_clears_it() {
     );
     assert_eq!(s.document().environment.turbidity, None);
 }
+
+#[test]
+fn environment_set_takes_whether_corners_are_occluded_and_null_follows_the_quality() {
+    let mut s = example();
+    assert_eq!(s.document().environment.ambient_occlusion, None);
+    let r = run(
+        &mut s,
+        "environment.set",
+        json!({"ambient_occlusion": false}),
+    );
+    assert_eq!(s.document().environment.ambient_occlusion, Some(false));
+    assert_eq!(r["environment"]["ambient_occlusion"], json!(false));
+    let text = s.document().to_json().unwrap();
+    assert_eq!(
+        World::from_json(&text)
+            .unwrap()
+            .environment
+            .ambient_occlusion,
+        Some(false)
+    );
+    let r = run(
+        &mut s,
+        "environment.set",
+        json!({"ambient_occlusion": true}),
+    );
+    assert_eq!(r["environment"]["ambient_occlusion"], json!(true));
+    // null takes the quality's word back, and nothing is written.
+    let r = run(
+        &mut s,
+        "environment.set",
+        json!({"ambient_occlusion": null}),
+    );
+    assert_eq!(s.document().environment.ambient_occlusion, None);
+    assert_eq!(r["environment"]["ambient_occlusion"], Value::Null);
+    assert!(
+        !s.document()
+            .to_json()
+            .unwrap()
+            .contains("ambient_occlusion")
+    );
+    // On a running world too: it has the word at once, and plays on.
+    let mut p = playing();
+    run(
+        &mut p,
+        "environment.set",
+        json!({"ambient_occlusion": false}),
+    );
+    assert_eq!(p.current_world().environment.ambient_occlusion, Some(false));
+    run(&mut p, "sim.step", json!({"seconds": 2}));
+    // Not a boolean: refused, naming the parameter; nothing changes.
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"ambient_occlusion": "on"}),
+        &["`ambient_occlusion` must be boolean"],
+    );
+    assert_eq!(s.document().environment.ambient_occlusion, None);
+}
