@@ -418,7 +418,7 @@ pub fn map_bones(
                 "the skeleton has no joint `{required}`, so it cannot take a motion clip"
             ));
         };
-        if !bones.to_target.iter().any(|t| *t == Some(i)) {
+        if !bones.to_target.contains(&Some(i)) {
             let source_names: Vec<&str> = source.iter().map(String::as_str).collect();
             let near = nearest(required, &source_names)
                 .map(|n| format!("; the nearest name in the file is `{n}`"))

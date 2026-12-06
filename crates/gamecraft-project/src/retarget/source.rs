@@ -55,22 +55,40 @@ impl Source {
                     super::MAX_JOINT_FRAMES
                 )
             })?;
-        let joints: Vec<SourceJoint> = motion
-            .joints
+        // The joints of the body. The end sites are left out: a leaf that only says where a
+        // bone ends is no joint to move, and the leaf a glTF file gives a bone is not read
+        // either, so both files give the same bones.
+        let body: Vec<usize> = (0..motion.joints.len())
+            .filter(|i| motion.joints.get(*i).is_some_and(|j| !j.end_site))
+            .collect();
+        let number_of: Vec<Option<usize>> = (0..motion.joints.len())
+            .map(|old| body.iter().position(|b| *b == old))
+            .collect();
+        let joints: Vec<SourceJoint> = body
             .iter()
-            .map(|j| SourceJoint {
-                name: j.name.clone(),
-                parent: j.parent,
+            .filter_map(|old| {
+                let joint = motion.joints.get(*old)?;
+                Some(SourceJoint {
+                    name: joint.name.clone(),
+                    parent: joint
+                        .parent
+                        .and_then(|p| number_of.get(p).copied().flatten()),
+                })
             })
             .collect();
+        let count = joints.len();
         // The rest pose: every rotation is identity, so the positions are the offsets added up.
         let mut rest = Rest {
             position: vec![[0.0; 3]; count],
             rotation: vec![IDENTITY; count],
         };
-        for (i, joint) in motion.joints.iter().enumerate() {
-            let above = joint
-                .parent
+        for (i, old) in body.iter().enumerate() {
+            let Some(joint) = motion.joints.get(*old) else {
+                continue;
+            };
+            let above = joints
+                .get(i)
+                .and_then(|j| j.parent)
                 .and_then(|p| rest.position.get(p).copied())
                 .unwrap_or([0.0; 3]);
             if let Some(slot) = rest.position.get_mut(i) {
@@ -84,19 +102,23 @@ impl Source {
                 position: vec![[0.0; 3]; count],
                 rotation: vec![IDENTITY; count],
             };
-            for (i, joint) in motion.joints.iter().enumerate() {
+            for (i, old) in body.iter().enumerate() {
+                let Some(joint) = motion.joints.get(*old) else {
+                    continue;
+                };
                 let mut t = joint.offset;
                 let mut q = IDENTITY;
                 for channel in &joint.channels {
-                    let v = motion.value(frame, i, *channel).unwrap_or(0.0);
+                    let v = motion.value(frame, *old, *channel).unwrap_or(0.0);
                     if channel.is_rotation() {
                         q = qmul(qaxis(channel.axis(), v * PI / 180.0), q);
                     } else if let Some(slot) = t.get_mut(channel.axis()) {
                         *slot += v;
                     }
                 }
-                let (above_p, above_q) = joint
-                    .parent
+                let (above_p, above_q) = joints
+                    .get(i)
+                    .and_then(|j| j.parent)
                     .and_then(|p| pose.position.get(p).zip(pose.rotation.get(p)))
                     .map_or(([0.0; 3], IDENTITY), |(p, q)| (*p, *q));
                 if let Some(slot) = pose.position.get_mut(i) {
@@ -128,7 +150,7 @@ impl Source {
         animation: usize,
         fps: f64,
     ) -> Result<Source, String> {
-        if !(fps.is_finite() && fps >= 1.0 && fps <= 240.0) {
+        if !fps.is_finite() || !(1.0..=240.0).contains(&fps) {
             return Err(format!("fps {fps} is not a frame rate between 1 and 240"));
         }
         let nodes: Vec<gltf::Node> = doc.nodes().collect();
@@ -466,7 +488,11 @@ impl Curve {
                 "{what}: key {bad} is at a time that is not a number"
             ));
         }
-        if let Some(bad) = times.windows(2).position(|w| w[0] > w[1]) {
+        if let Some(bad) = times
+            .iter()
+            .zip(times.iter().skip(1))
+            .position(|(a, b)| a > b)
+        {
             let (back, to) = (
                 times.get(bad).copied().unwrap_or(0.0),
                 times.get(bad + 1).copied().unwrap_or(0.0),

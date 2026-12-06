@@ -56,6 +56,9 @@ pub const GROUND_TOLERANCE_M: f64 = 0.03;
 /// How fast a planted foot may slide in the world before the clip's speed and its step are
 /// said to disagree.
 pub const SLIDE_TOLERANCE_MPS: f64 = 0.25;
+/// A foot is a contact only while it is low and still for at least this long: the slowed
+/// first and last frames of a swing are not one.
+pub const MIN_CONTACT_S: f64 = 0.1;
 /// A root that travels at least this far, and ends at least half its path from where it
 /// started, faces the way it goes.
 const TRAVEL_M: f64 = 0.3;
@@ -276,7 +279,7 @@ impl Target {
             })
             .collect();
         let rest = Rest {
-            position: crate::canonical::REST.iter().map(|p| *p).collect(),
+            position: crate::canonical::REST.to_vec(),
             rotation: vec![IDENTITY; joints.len()],
         };
         let scale = vec![[1.0; 3]; joints.len()];
@@ -728,7 +731,7 @@ impl Clip {
             times.push(t as f32);
         }
         if times.first().copied().unwrap_or(1.0).abs() > 1e-3
-            || times.windows(2).any(|w| w[1] <= w[0])
+            || times.iter().zip(times.iter().skip(1)).any(|(a, b)| b <= a)
         {
             return Err(bad("`times` does not start at 0 and go up".into()));
         }
@@ -963,10 +966,10 @@ pub fn retarget(
         ),
         (Some(options.contact_height_m), "contact_height_m", 0.0, 1.0),
     ] {
-        if let Some(v) = value {
-            if !(v.is_finite() && lo <= v && v <= hi) {
-                return Err(format!("{what} {v} is not a number between {lo} and {hi}"));
-            }
+        if let Some(v) = value
+            && !(v.is_finite() && lo <= v && v <= hi)
+        {
+            return Err(format!("{what} {v} is not a number between {lo} and {hi}"));
         }
     }
     let names: Vec<String> = source.joints.iter().map(|j| j.name.clone()).collect();
@@ -978,10 +981,10 @@ pub fn retarget(
     let n = target.joints.len();
     let mut from_target: Vec<Option<usize>> = vec![None; n];
     for (j, to) in mapping.bones.to_target.iter().enumerate() {
-        if let Some(i) = to {
-            if let Some(slot) = from_target.get_mut(*i) {
-                *slot = Some(j);
-            }
+        if let Some(i) = to
+            && let Some(slot) = from_target.get_mut(*i)
+        {
+            *slot = Some(j);
         }
     }
     // A canonical joint and the joint of the file mapped to it.
@@ -1097,10 +1100,10 @@ pub fn retarget(
                 (own(source), theirs)
             }
         };
-        if let (Some(d_source), Some(d_target)) = (d_source, d_target) {
-            if let Some(slot) = swings.get_mut(j) {
-                *slot = Some(qbetween(d_target, qrot(ry, d_source)));
-            }
+        if let (Some(d_source), Some(d_target)) = (d_source, d_target)
+            && let Some(slot) = swings.get_mut(j)
+        {
+            *slot = Some(qbetween(d_target, qrot(ry, d_source)));
         }
     }
     // A joint without a bone of its own (a leaf) takes the swing of the nearest joint above it.
@@ -1350,10 +1353,9 @@ pub fn retarget(
         .fold(0.0, f64::max);
 
     // The contacts, on the skeleton: a foot low on the ground and still in the world while
-    // the body moves at the clip's speed.
+    // the body moves at the clip's speed. A foot low for a while without a contact is said.
     let mut notes = source.notes.clone();
     let mut contacts = Vec::new();
-    let mut sliding: Option<(String, f64, f64, f64)> = None;
     for (foot, from, to, slide) in low_runs(
         target,
         &bound,
@@ -1362,23 +1364,25 @@ pub fn retarget(
         options.contact_height_m,
         Some(options.contact_speed_mps),
     ) {
-        let (from_s, to_s) = (
-            clip.times.get(from).copied().unwrap_or(0.0) as f64,
-            clip.times.get(to.saturating_sub(1)).copied().unwrap_or(0.0) as f64,
-        );
-        if slide <= options.contact_speed_mps {
-            contacts.push(Contact {
-                foot,
-                from_s,
-                to_s,
-                slide_mps: slide,
-            });
-        } else if sliding.is_none() {
-            sliding = Some((foot, from_s, to_s, slide));
-        }
+        contacts.push(Contact {
+            foot,
+            from_s: clip.times.get(from).copied().unwrap_or(0.0) as f64,
+            to_s: clip.times.get(to.saturating_sub(1)).copied().unwrap_or(0.0) as f64,
+            slide_mps: slide,
+        });
     }
     if contacts.is_empty() {
-        if let Some((foot, from_s, to_s, slide)) = sliding {
+        let longest = low_runs(
+            target,
+            &bound,
+            &clip.times,
+            speed,
+            options.contact_height_m,
+            None,
+        )
+        .into_iter()
+        .max_by_key(|(_, from, to, _)| to.saturating_sub(*from));
+        if let Some((foot, from, to, slide)) = longest {
             if !traveling && options.speed_mps.is_none() {
                 notes.push(
                     "no foot is still: the capture is in place and `speed_mps` is 0, so its \
@@ -1387,9 +1391,11 @@ pub fn retarget(
                 );
             } else {
                 notes.push(format!(
-                    "no foot is still while planted: `{foot}` is low from {from_s:.2} to \
-                     {to_s:.2} s and slides {slide:.2} m/s, so the clip's speed and its step \
-                     disagree"
+                    "no foot is still while planted: ``{foot}`` is low from {:.2} to {:.2} s \
+                     and slides {slide:.2} m/s in the world, so the clip's speed and its step \
+                     disagree",
+                    clip.times.get(from).copied().unwrap_or(0.0),
+                    clip.times.get(to.saturating_sub(1)).copied().unwrap_or(0.0),
                 ));
             }
         }
@@ -1429,7 +1435,7 @@ pub fn retarget(
             .joints
             .iter()
             .filter(|joint| {
-                options.map.get(&joint.name).is_none()
+                !options.map.contains_key(&joint.name)
                     && mapping.scheme.canonical(&joint.name) == Some(canonical.as_str())
             })
             .map(|joint| joint.name.clone())
@@ -1559,6 +1565,9 @@ fn low_runs(
                 (true, None) => start = Some(f),
                 (false, Some(s)) => {
                     start = None;
+                    if time(f.saturating_sub(1)) - time(s) < MIN_CONTACT_S {
+                        continue;
+                    }
                     let slides: Vec<f64> =
                         (s..f).filter_map(|m| velocity(m, p).map(vlen)).collect();
                     let slide = if slides.is_empty() {
@@ -1638,7 +1647,11 @@ pub fn check(clip: &Clip, target: &Target, contact_height_m: f64) -> Result<Verd
         }
     }
     if clip.times.first().copied().unwrap_or(1.0).abs() > 1e-3
-        || clip.times.windows(2).any(|w| w[1] <= w[0])
+        || clip
+            .times
+            .iter()
+            .zip(clip.times.iter().skip(1))
+            .any(|(a, b)| b <= a)
     {
         verdict
             .problems
@@ -2013,10 +2026,10 @@ pub fn animation_index(doc: &gltf::Document, wanted: Option<&str>) -> Result<usi
             if let Some(i) = names.iter().position(|n| n.to_lowercase() == lower) {
                 return Ok(i);
             }
-            if let Ok(n) = w.parse::<usize>() {
-                if n < animations.len() {
-                    return Ok(n);
-                }
+            if let Ok(n) = w.parse::<usize>()
+                && n < animations.len()
+            {
+                return Ok(n);
             }
             let mut message = format!("animation `{w}`: {}", said(names.clone()));
             if let Some(near) = gamecraft_world::statemachine::nearest(

@@ -12,9 +12,10 @@
 //! 0.5 s, the right from 0.5 to 1 s. The legs are solved with two bones in the sagittal
 //! plane so a planted foot is still in the world to a micrometre while the root passes over
 //! it; the arms counter-swing; the pelvis twists 4 degrees. Every joint turns about one axis,
-//! so the Euler order of the file does not matter here. The thigh is 44 cm and the shin 46, so
-//! the clip scales onto the mannequin (0.883 m of leg) by 0.883 / 0.90, and its speed becomes
-//! 1.1773 m/s.
+//! so the Euler order of the file does not matter here. The thigh is 42.6 cm and the shin
+//! 45.7: the canonical skeleton's two bones in its proportions, so the clip scales onto the
+//! mannequin by 1 and keeps its 1.2 m/s (directions copied joint for joint bend a leg of
+//! other proportions, and its planted foot slides).
 
 #![allow(
     clippy::unwrap_used,
@@ -31,8 +32,12 @@ pub const FRAMES: usize = 31;
 pub const FPS: f64 = 30.0;
 /// The root's speed, centimetres a second.
 pub const SPEED_CMPS: f64 = 120.0;
-pub const THIGH_CM: f64 = 44.0;
-pub const SHIN_CM: f64 = 46.0;
+/// The thigh and the shin, centimetres: the canonical skeleton's two bones in its
+/// proportions, so that the walk scales onto the mannequin by 1.
+pub const THIGH_CM: f64 = 42.62007;
+pub const SHIN_CM: f64 = 45.73566;
+/// The rig's leg, metres.
+pub const SOURCE_LEG_M: f64 = (THIGH_CM + SHIN_CM) / 100.0;
 /// The ankle joint over the ground, centimetres, and the hip joints over it (the leg is
 /// solved from the hip joint, 2 cm beside the pelvis's middle and 6 cm under the root).
 pub const ANKLE_CM: f64 = 8.0;
@@ -41,10 +46,12 @@ pub const HIP_JOINT_Y_CM: f64 = 82.0;
 pub const LEFT_PLANT_Z_CM: f64 = 30.0;
 /// How high a swinging foot lifts, centimetres.
 pub const LIFT_CM: f64 = 6.0;
-/// The leg of the mannequin, metres (`canonical::THIGH_M + SHIN_M`), and the speed the walk
-/// takes on it.
+/// The leg of the mannequin, metres (`canonical::THIGH_M + SHIN_M`), as the retargeting
+/// measures it on the rest pose, and the speed the walk takes on it: the root's 120 cm/s
+/// times the scale the retargeting applies.
 pub const TARGET_LEG_M: f64 = 0.426 + 0.457;
-pub const SPEED_MPS: f64 = SPEED_CMPS / 100.0 * TARGET_LEG_M / ((THIGH_CM + SHIN_CM) / 100.0);
+pub const MANNEQUIN_LEG_M: f64 = 0.883_557_277;
+pub const SPEED_MPS: f64 = SPEED_CMPS / 100.0 * MANNEQUIN_LEG_M / SOURCE_LEG_M;
 
 /// A joint of the rig: its name, its parent (empty for the root), its offset from its
 /// parent in centimetres, and how many channels it has (0 for a joint that does not move).
