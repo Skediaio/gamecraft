@@ -199,17 +199,22 @@ fn replay_from_a_save_can_open_the_worlds_heightmap() {
     );
     server.ok("sim.start", json!({}));
     server.ok("sim.step", json!({"ticks": 2}));
+    // A relative save path lies in the open project's `saves/<world>/`, not beside the journal
+    // (which lies in the write root).
     server.ok("sim.save", json!({"path": "save.json"}));
     server.ok("sim.step", json!({"ticks": 3}));
     let expected = server.ok("sim.state", json!({}));
     server.ok("journal.save", json!({"path": "run.json"}));
     assert!(server.finish());
+    let save = temp.path("map/saves/main/save.json");
+    assert!(save.is_file(), "the save root of the project");
+    assert!(!temp.path("save.json").exists());
 
     let ran = run(&[
         "replay",
         &text(&temp.path("run.json")),
         "--from",
-        &text(&temp.path("save.json")),
+        &text(&save),
         "--file",
         &text(&temp.path("map")),
         "--check",

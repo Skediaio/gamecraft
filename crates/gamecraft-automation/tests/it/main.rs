@@ -48,6 +48,7 @@ mod projects;
 mod protocol;
 mod reimport;
 mod render;
+mod saves;
 mod terrain;
 mod terrain_bake;
 mod world_file_pack;

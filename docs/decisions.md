@@ -6200,6 +6200,47 @@ lens showed them four times as large. Built on `fix/lens-lod`.
   view looked through a lens again, so a third-person picture after a look through a scope
   had the scope's black disc over it, in a still and in the window alike.
 
+### 2026-12-06: One root for a save: a project's `saves/<world>/`, else the user's data; an exported game never writes its bundle
+
+Found by the roadmap item *One root for a save's relative path* (2026-12-06). A relative
+`path` of `sim.save` and `sim.load` was inside the automation's write root
+(`--automation-write-root`), which a window does not have; the window's quick save (F5) kept
+its own file in the user's configuration folder, under a key of its own
+(`<config>/gamecraft/saves/<key>.json`). One game had two roots for the same thing: an agent
+over the window's socket could neither find the person's quick save nor write one, and a
+journal written beside a save (`gamecraft-cli serve`) did not lie beside it any more once a
+project was open.
+
+- **The rule, in order** (`design/save.md`, *The save root*; `gamecraft-automation/src/saves.rs`).
+  A project that is open: its own folder, `saves/<world>/`, made when something is written
+  there, with a `.gitignore` in `saves/` (saves of play are the player's, never a pack's
+  files). Otherwise a world file or a document without a source: `gamecraft/saves/worlds/<key>/`
+  under the user's data folder (`XDG_DATA_HOME`, else `$HOME/.local/share`; `%LOCALAPPDATA%` on
+  Windows), `<key>` being 16 hex digits of FNV-1a over the file's path, or the document's name
+  and seed. A host may name the root (`Host::set_save_root`) or the data folder
+  (`Host::set_data_dir`).
+- **Decided by what an exported game can write:** nothing of its bundle. An AppImage is mounted
+  read-only and at another path at every start, so neither can the bundle hold saves nor can
+  its path say which game it is. The window of a bundle names its root itself:
+  `gamecraft/saves/games/<pack id>/<world>/` for one that opens a project,
+  `gamecraft/saves/games/<key of the game's name>/<file>/` for one that opens a world file.
+  A project under development does keep its saves in the project: its folder is written anyway,
+  and the developer finds a play's checkpoints beside the game.
+- **One list.** `sim.saves {}` answers `{root, saves: [{path, bytes, modified_s}]}`: the root
+  and the `.json` files below it by path, sorted; it reads none, since a menu asks for names
+  and what a save holds says `sim.load`. The walk is bounded (16 folders deep, 4096 files).
+- **Absolute paths stay** where they were: inside the write root (`sim.save`) or the read root
+  (`sim.load`), refused where there is none. A relative path needs no root: the window, which
+  writes nothing of the project, saves a checkpoint of the running game as its F5 does.
+  `..` anywhere in a path, another extension than `.json` and a link out of the root are
+  refused, naming `path`.
+- **The window's F5 and F9 go through the same commands** natively (`sim.save {path:
+  "quick-save.json", overwrite: true}`, `sim.saves`, `sim.load {path}`): one code path writes
+  the file, and an agent finds the person's quick save. In the browser the page keeps its quick
+  save in local storage, as before: it has no files. The command line's own file arguments
+  (`--file`, `--from`, a journal's path) stay relative to the folder it runs in.
+
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

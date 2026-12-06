@@ -61,7 +61,11 @@ found these gaps, now part of the milestones named:
 - **Save and resume a running game** (M2): today a kept world drops what only the simulation
   holds (velocities, timers, what is in flight), and a journal replays only from the start. A
   save of the running state, loaded to the same state hash as the run it came from, and a
-  journal that replays from such a save.
+  journal that replays from such a save (**done 2026-12-05**). **One root for a save (done
+  2026-12-06):** a relative `path` of `sim.save`, `sim.load` and the new `sim.saves` lies in
+  one folder for every host, the open project's `saves/<world>/`, else one of the user's data
+  for the open world, an exported game's under its pack's id and never in its bundle; the
+  window's quick save is a file there (`design/save.md`, *The save root*; `decisions.md`).
 - **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
   `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
   stays required for every asset. `asset.credits` keeps its credit lines and lists every other

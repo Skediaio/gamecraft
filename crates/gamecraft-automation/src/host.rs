@@ -709,6 +709,14 @@ pub struct Host {
     /// `--pack DIR`); it overrides the pack above the file too.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) default_pack: Option<PathBuf>,
+    /// The folder a relative `path` of a save lies in, as the host named it
+    /// ([`Host::set_save_root`]); `None`: by what is open ([`Host::save_root`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) save_root: Option<PathBuf>,
+    /// The user's data folder as the host named it ([`Host::set_data_dir`]); `None`: the
+    /// platform's own ([`crate::saves::data_dir`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) data_dir: Option<PathBuf>,
     /// The controls: every action with its bindings, layered (`crate::controls`). The host's,
     /// not the document's: never hashed and never in a journal.
     pub(crate) controls: gamecraft_engine::controls::ActionMap,
@@ -765,6 +773,10 @@ impl Host {
             pack: None,
             #[cfg(not(target_arch = "wasm32"))]
             default_pack: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            save_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            data_dir: None,
             controls: gamecraft_engine::controls::ActionMap::defaults(),
         }
     }

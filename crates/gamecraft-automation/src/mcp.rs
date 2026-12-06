@@ -66,7 +66,7 @@ Start with command_list {\"brief\": true} (its `enabled` says what the window al
 Act with command_run or command_batch: world commands (entity.add, entity.set, environment.set, clock.set, terrain.set, ...), gm.order, message.show, var.set and objective.set steer the running game; to direct it as its game master, read the resource gamecraft://guide/game-master. \
 Look with doc_render_preview: over the bridge it is the window's own frame (view.screenshot), what the person sees, with the window's camera. \
 The window steps the simulation itself, 60 ticks a second while it plays: do not call sim.step to pass time; read gm.overview or sim.state to see the tick. sim.input drives a character until the person's own keys replace it: never send it to the character the person plays. \
-The window writes nothing: file.save and journal.save are refused (the person saves), edit.undo is refused while playing, and file.open replaces the world the person is in. \
+The window writes nothing of the project: file.save and journal.save are refused (the person saves), edit.undo is refused while playing, and file.open replaces the world the person is in; a checkpoint of the running game (sim.save with a path, sim.saves, sim.load with a path) goes to the save root and back, as the person's own F5 does. \
 Units are metres, seconds and degrees; Y is up, north is -Z, east is +X; an entity's position is its base; entities are named by id or by name. The resource gamecraft://guide is the agent guide.";
 
 const GUIDE_URI: &str = "gamecraft://guide";
@@ -531,7 +531,7 @@ fn tools(bridged: bool) -> Vec<Value> {
         }),
         json!({
             "name": "command_run",
-            "description": "Runs one command by id and returns its JSON result (its wall-clock milliseconds in the tool result's _meta.ms). A failed command returns isError with a message that starts with the command's id and names the parameter. World: world.set, terrain.set, environment.set, view.set, entity.*, prefab.*; play: sim.start, sim.input, sim.step, sim.state, sim.stop, journal.get; look: world.inspect, view.render (an image block), attachment.posed (where a body's pose puts its sockets); files: file.new, file.open, file.save, journal.save; history: edit.undo, edit.redo. Over a bridge to a window the commands run in the window, and view.screenshot is its frame.",
+            "description": "Runs one command by id and returns its JSON result (its wall-clock milliseconds in the tool result's _meta.ms). A failed command returns isError with a message that starts with the command's id and names the parameter. World: world.set, terrain.set, environment.set, view.set, entity.*, prefab.*; play: sim.start, sim.input, sim.step, sim.state, sim.stop, journal.get, sim.save, sim.load, sim.saves; look: world.inspect, view.render (an image block), attachment.posed (where a body's pose puts its sockets); files: file.new, file.open, file.save, journal.save; history: edit.undo, edit.redo. Over a bridge to a window the commands run in the window, and view.screenshot is its frame.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "A command id from command_list, e.g. \"entity.add\"."},
                 "command": {"type": "string", "description": "The same as id (the name the JSON-lines protocol uses); give one of the two."},

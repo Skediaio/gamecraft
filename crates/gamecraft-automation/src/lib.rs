@@ -55,6 +55,8 @@ mod projects;
 #[cfg(not(target_arch = "wasm32"))]
 mod reimport;
 pub mod rpc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod saves;
 #[cfg(unix)]
 pub mod socket;
 #[cfg(not(target_arch = "wasm32"))]
@@ -62,6 +64,8 @@ mod terrain_cache;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
+#[cfg(not(target_arch = "wasm32"))]
+pub use saves::{QUICK_SAVE, data_dir, key as save_key};
 mod settings;
 pub use docs::{CommandDoc, ParamDoc};
 #[cfg(not(target_arch = "wasm32"))]

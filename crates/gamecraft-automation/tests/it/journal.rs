@@ -57,16 +57,25 @@ fn a_saved_journal_replays_to_the_same_hash() {
 }
 
 #[test]
-fn a_running_save_can_be_kept_in_the_write_root_and_loaded_from_the_read_root() {
+fn a_running_save_can_be_kept_in_a_file_and_loaded_from_it() {
     let dir = TempDir::new("sim-save");
     let mut h = host_in(&dir);
+    // No project, no world file: the save root is a folder of the user's data for the document
+    // (its name and seed), named by the test so that nothing touches the account's own.
+    let data = dir.join("data");
+    h.set_data_dir(data.clone());
+    let root = gamecraft_automation::saves::user_root(&data, &h.save_key());
 
     ok(&mut h, "sim.start", json!({}));
     ok(&mut h, "sim.step", json!({"ticks": 3}));
     let saved = ok(&mut h, "sim.save", json!({"path": "quick.json"}));
     assert_eq!(saved["tick"], 3);
-    let bytes = std::fs::read(dir.join("quick.json")).unwrap();
+    let bytes = std::fs::read(root.join("quick.json")).unwrap();
     assert_eq!(saved["bytes"], bytes.len());
+    assert!(
+        !dir.join("quick.json").exists(),
+        "not the write root: the save root"
+    );
     let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(file["tick"], saved["tick"]);
     assert_eq!(file["hash"], saved["hash"]);
@@ -80,10 +89,10 @@ fn a_running_save_can_be_kept_in_the_write_root_and_loaded_from_the_read_root() 
     );
     assert!(e.contains("path") && e.contains("save"), "{e}");
     let e = err(&mut h, "sim.load", json!({"path": "../quick.json"}));
-    assert!(e.contains(".."), "{e}");
+    assert!(e.contains("`path`") && e.contains(".."), "{e}");
 
     ok(&mut h, "sim.step", json!({"ticks": 5}));
-    std::fs::write(dir.join("cut.json"), &bytes[..bytes.len() / 2]).unwrap();
+    std::fs::write(root.join("cut.json"), &bytes[..bytes.len() / 2]).unwrap();
     let e = err(&mut h, "sim.load", json!({"path": "cut.json"}));
     assert!(e.starts_with("sim.load:") && e.contains("cut.json"), "{e}");
     assert_eq!(ok(&mut h, "sim.state", json!({}))["tick"], 8);

@@ -343,6 +343,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         specs.extend(crate::map::specs());
         specs.extend(crate::model_check::specs());
         specs.extend(crate::geodata::specs());
+        specs.push(crate::saves::saves_spec());
         specs.push(crate::heightmap::spec());
         specs
     };
@@ -461,14 +462,19 @@ fn checkpoint_file_spec(spec: &CommandSpec) -> Option<CommandSpec> {
     };
     let mut spec = spec.clone();
     if save {
-        spec.summary
-            .push_str(" A native host can also write the JSON to a file.");
+        spec.summary.push_str(
+            " A native host can also write the JSON to a file: a relative `path` lies in the \
+             save root (`sim.saves` says which), an absolute one inside the write root.",
+        );
         spec.result
             .push_str(" or with path {path, bytes, tick, hash}");
         spec.params.push(param(
             "path",
             T::String,
-            "A .json file inside the write root.",
+            "A .json file in the save root (the open project's `saves/<world>/`, else a \
+             folder of the user's data for the open world: `sim.saves` says which), its \
+             folders made when needed; or an absolute path inside the write root. `..`, which \
+             would leave the root, is refused.",
         ));
         spec.params.push(
             param("overwrite", T::Boolean, "Replace an existing save at path.")
@@ -483,7 +489,8 @@ fn checkpoint_file_spec(spec: &CommandSpec) -> Option<CommandSpec> {
         spec.params.push(param(
             "path",
             T::String,
-            "A .json file inside the read root, instead of save.",
+            "A .json file in the save root (as sim.save's `path`; `sim.saves` lists them), \
+             instead of save; or an absolute path inside the read root. `..` is refused.",
         ));
     }
     Some(spec)
@@ -744,6 +751,8 @@ impl Host {
             "journal.save" => self.journal_save(p),
             #[cfg(not(target_arch = "wasm32"))]
             "file.save" => self.file_save(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "sim.saves" => Ok(self.sim_saves()),
             #[cfg(not(target_arch = "wasm32"))]
             "project.new" => self.project_new(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2111,14 +2120,14 @@ impl Host {
     }
 
     fn checkpoint_file(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
-        use crate::files::{Direction, read_save_json, resolve, write_save_json};
+        use crate::files::{Direction, read_save_json, write_save_json};
 
         let path = p.required_str("path").map_err(strip_owner)?;
         if command == "sim.load" {
             if p.get("save").is_some() {
                 return Err("give either `path` or `save`".into());
             }
-            let target = resolve(&self.access, path, Direction::Read, "json")?;
+            let target = crate::saves::resolve(self, path, Direction::Read)?;
             let save = read_save_json(&target, self.access.max_world_bytes())?;
             return self
                 .session
@@ -2126,7 +2135,7 @@ impl Host {
                 .map_err(|e| format!("`{path}`: {}", strip_owner(e.to_string())));
         }
 
-        let target = resolve(&self.access, path, Direction::Write, "json")?;
+        let target = crate::saves::resolve(self, path, Direction::Write)?;
         let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
         let save = self
             .session
