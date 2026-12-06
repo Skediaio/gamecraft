@@ -734,6 +734,7 @@ mod tests {
                 size_m: [8.0, 10.0],
                 crown_base_m: 0.0,
                 density_per_m: 0.0,
+                deciduous: false,
             },
         );
         let plants = Arc::new(plants);
