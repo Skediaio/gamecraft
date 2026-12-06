@@ -1,14 +1,15 @@
-//! The first person: the viewer's own body, without its head, posed by the weapon it holds
-//! (`docs/design/held-weapon.md`, *The body in the first person*). The
-//! mannequin with the example weapon in its right hand, seen through its own eyes: both hands
-//! are on the weapon, at the hip, on the way up and aimed; aimed, the body's right eye is the
-//! camera and nothing of the body or the gear is in the window round the sight; looking down
-//! 60 degrees shows the chest and the carrier as closed surfaces (no pixel of the ground
-//! where the body is), the head, a helmet skinned to it and a rigid one on `socket_head` draw
-//! nothing. The stills (1280x720) are written to `out/arms-evidence/` (or `GAMECRAFT_OUT_DIR`),
-//! each beside a picture of the same view with the body, the gear and the weapon in id
-//! colours. The tests
-//! skip without a GPU adapter and fail with `GAMECRAFT_REQUIRE_GPU=1`.
+//! The first person of a soldier of the mannequin (`examples/characters/mannequin.glb`) with
+//! the example weapon, which declares its sight: the adapter, a renderer with the models
+//! provided, and the same with the body, the gear and the weapon in id colours; a flat world;
+//! the views through the soldier's eyes and from its side; the first person set up as the
+//! window does, and pictures of 1280x720 until the clips have faded in; gear built in code (a
+//! carrier, helmets, gloves, a garment that hides the whole body); the hands checked against
+//! the weapon; the sight's point; and what the pixels of an id picture show. Shared by
+//! `tests/first_person_body.rs`, `tests/first_person_view.rs` and
+//! `tests/first_person_stills.rs` (until 2026-12-06 one file, `tests/first_person_arms.rs`).
+//! With the adapter of [`gpu`]: a test takes it and keeps the guard for its whole life, so the
+//! tests of a binary draw one at a time; it is `None` without an adapter (and panics with
+//! `GAMECRAFT_REQUIRE_GPU=1`).
 
 #![allow(
     clippy::unwrap_used,
@@ -19,9 +20,7 @@
     clippy::type_complexity
 )]
 
-mod common;
-
-use common::glb::box_mesh;
+use super::glb::box_mesh;
 use gamecraft_project::model::split_glb;
 use gamecraft_project::textures::pack_glb;
 use gamecraft_render::held::Held;
@@ -41,33 +40,47 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const BODY: &str = "characters/mannequin.glb";
+
 const WEAPON: &str = "models/example-weapon.glb";
-const VEST: &str = "gear/vest.glb";
-const HELMET_SKINNED: &str = "gear/helmet-skinned.glb";
-const HELMET_RIGID: &str = "gear/helmet-rigid.glb";
+
+pub const VEST: &str = "gear/vest.glb";
+
+pub const HELMET_SKINNED: &str = "gear/helmet-skinned.glb";
+
+pub const HELMET_RIGID: &str = "gear/helmet-rigid.glb";
+
 const GLOVES: &str = "gear/gloves.glb";
+
 /// A garment that hides every region of the wearer's body (the mannequin's 16) and draws
 /// nothing of its own that the viewer could see: with it, the first person shows the weapon
 /// alone, through the same pose as with the body.
 const CONCEAL: &str = "gear/conceal.glb";
+
 /// The id colours of the body, of the gear and of the weapon in the id pictures
 /// ([`Adapter::renderer_ids`]): their colour as emissive light over black.
 const BODY_ID: [f32; 3] = [1.0, 0.0, 1.0];
+
 const GEAR_ID: [f32; 3] = [0.0, 1.0, 0.0];
+
 const WEAPON_ID: [f32; 3] = [1.0, 0.25, 0.0];
+
 /// Half the width of the window round the sight's point in the aimed first-person picture, in
 /// pixels of a 1280x720 picture at 70 degrees: 2.5% of the width and 3.5 degrees, more than
 /// twice the angular radius of a sight aperture of 1 cm at the hold's relief of 0.2 m. The
 /// rear sight and the front post lie in it, and the target a shooter sees through them. A
 /// wider window (64 px, 7 degrees) takes in the support hand on the handguard, which is the
 /// weapon file's `socket_handguard` to place (see the report).
-const SIGHT_WINDOW_PX: f64 = 32.0;
+pub const SIGHT_WINDOW_PX: f64 = 32.0;
+
 /// The most of the frame the viewer's own body and gear may cover at the hip and lowered,
 /// as a share of the pixels: what a first person of a weapon carried low looks like in a
 /// game one can play (the hands and the forearms from the lower corners, no more).
-const COVER_MAX_SHARE: f64 = 0.20;
-const W: u32 = 1280;
-const H: u32 = 720;
+pub const COVER_MAX_SHARE: f64 = 0.20;
+
+pub const W: u32 = 1280;
+
+pub const H: u32 = 720;
+
 /// The eye of the character, level, looking north (`-Z`): where a view through its eyes is
 /// taken, as the simulation keeps it (`Character::default`).
 const EYE: [f64; 3] = [0.0, 1.65, 0.0];
@@ -76,7 +89,7 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn read(path: &str) -> Vec<u8> {
+pub fn read(path: &str) -> Vec<u8> {
     let path = repo().join(path);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
@@ -89,7 +102,7 @@ fn out_dir() -> PathBuf {
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The adapter, and a renderer on it with the models of the scene provided.
-fn gpu() -> Option<(MutexGuard<'static, ()>, Adapter)> {
+pub fn gpu() -> Option<(MutexGuard<'static, ()>, Adapter)> {
     static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
@@ -110,14 +123,14 @@ fn gpu() -> Option<(MutexGuard<'static, ()>, Adapter)> {
     }
 }
 
-struct Adapter {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+pub struct Adapter {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
 }
 
 impl Adapter {
     /// A renderer with the mannequin, the weapon and the gear of these tests provided.
-    fn renderer(&self) -> WorldRenderer {
+    pub fn renderer(&self) -> WorldRenderer {
         let mut r = WorldRenderer::new(self.device.clone(), self.queue.clone());
         r.provide_asset(BODY, read("examples/characters/mannequin.glb"));
         r.provide_asset(WEAPON, weapon());
@@ -132,7 +145,7 @@ impl Adapter {
     /// The same with the body, the gear and the weapon each in an id colour (black, and
     /// their colour as emissive light, whatever falls on them): the body magenta, the gear
     /// green, the weapon orange. The world is as in any picture.
-    fn renderer_ids(&self) -> WorldRenderer {
+    pub fn renderer_ids(&self) -> WorldRenderer {
         let mut r = WorldRenderer::new(self.device.clone(), self.queue.clone());
         r.provide_asset(
             BODY,
@@ -148,7 +161,7 @@ impl Adapter {
     }
 }
 
-fn save(name: &str, p: &Picture) {
+pub fn save(name: &str, p: &Picture) {
     let dir = out_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
@@ -226,8 +239,6 @@ fn flat() -> (World, gamecraft_world::HeightField) {
     (world, hf)
 }
 
-// ---------------------------------------------------------------- gear built in code
-
 /// A garment skinned on the mannequin's skeleton: the body's joints, skin and sockets, with
 /// boxes of its own, each bound to one joint (`name`, `lo` and `hi` in the model's rest axes,
 /// the joint's name, a colour). `hides` names the regions of the wearer it hides.
@@ -282,12 +293,14 @@ fn garment(
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-const OLIVE: [f32; 3] = [0.3, 0.35, 0.2];
+pub const OLIVE: [f32; 3] = [0.3, 0.35, 0.2];
+
 const TAN: [f32; 3] = [0.75, 0.6, 0.4];
+
 const DARK: [f32; 3] = [0.1, 0.1, 0.1];
 
 /// A plate carrier: an olive box over the chest and the back, bound to `spine_03`.
-fn vest(hides: &[&str]) -> Vec<u8> {
+pub fn vest(hides: &[&str]) -> Vec<u8> {
     garment(
         "vest",
         hides,
@@ -405,7 +418,7 @@ fn gloves() -> Vec<u8> {
 /// metres in its own axes.
 const HAND_R_AT_REST: [f32; 3] = [0.519, 1.055, -0.275];
 
-fn worn(mesh: &str, id: &str, slot: &str, layer: u32, first_person: FirstPerson) -> Worn {
+pub fn worn(mesh: &str, id: &str, slot: &str, layer: u32, first_person: FirstPerson) -> Worn {
     let mut w = Worn::of(mesh);
     w.id = id.into();
     w.slot = slot.into();
@@ -414,9 +427,7 @@ fn worn(mesh: &str, id: &str, slot: &str, layer: u32, first_person: FirstPerson)
     w
 }
 
-// ---------------------------------------------------------------- the scene
-
-fn slot() -> WeaponSlot {
+pub fn slot() -> WeaponSlot {
     WeaponSlot {
         name: "rifle".into(),
         launcher: Launcher::default(),
@@ -430,7 +441,7 @@ fn slot() -> WeaponSlot {
 
 /// A soldier at the origin facing -Z with the example weapon in its right hand, wearing
 /// `wears`.
-fn soldier(wears: Vec<Worn>) -> (World, gamecraft_world::HeightField, EntityId) {
+pub fn soldier(wears: Vec<Worn>) -> (World, gamecraft_world::HeightField, EntityId) {
     let (mut world, hf) = flat();
     let (sockets, held) = measured(&[
         (BODY, &read("examples/characters/mannequin.glb")),
@@ -462,7 +473,7 @@ fn soldier(wears: Vec<Worn>) -> (World, gamecraft_world::HeightField, EntityId) 
     (world, hf, id)
 }
 
-fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
+pub fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
     r.render(&PictureRequest {
         width: W,
         height: H,
@@ -475,7 +486,7 @@ fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
 }
 
 /// The body of the soldier standing, aiming or not, its look `pitch_deg` up.
-fn body(aiming: bool, pitch_deg: f32) -> BodyMotion {
+pub fn body(aiming: bool, pitch_deg: f32) -> BodyMotion {
     BodyMotion {
         upright: 1.0,
         head_pitch_deg: pitch_deg,
@@ -486,7 +497,7 @@ fn body(aiming: bool, pitch_deg: f32) -> BodyMotion {
 
 /// A view through the soldier's eyes: `pitch_deg` down is negative, as the window's is
 /// (`gamecraft`'s `rig::first_person_at`, 70 degrees).
-fn eyes(pitch_deg: f64, yaw_deg: f64) -> Camera {
+pub fn eyes(pitch_deg: f64, yaw_deg: f64) -> Camera {
     let (yaw, pitch) = (yaw_deg.to_radians(), pitch_deg.to_radians());
     let ahead = DVec3::new(
         -yaw.sin() * pitch.cos(),
@@ -501,8 +512,8 @@ fn eyes(pitch_deg: f64, yaw_deg: f64) -> Camera {
     }
 }
 
-/// From the soldier's left side, three metres off, as `tests/pose_gear.rs` looks at a soldier.
-fn side() -> Camera {
+/// From the soldier's left side, three metres off, as `tests/weapon_pose.rs` looks at a soldier.
+pub fn side() -> Camera {
     Camera {
         position: [-3.0, 1.1, 0.0],
         target: [0.0, 0.95, 0.0],
@@ -512,7 +523,7 @@ fn side() -> Camera {
 
 /// The renderer as the window sets it up in the first person, then pictures of the same state
 /// until the clips have faded in: the last is the one kept.
-fn first_person(
+pub fn first_person(
     r: &mut WorldRenderer,
     world: &World,
     hf: &gamecraft_world::HeightField,
@@ -543,7 +554,7 @@ fn first_person(
 }
 
 /// How many pixels of `a` differ from `b` by more than a little.
-fn differing_pixels(a: &Picture, b: &Picture) -> usize {
+pub fn differing_pixels(a: &Picture, b: &Picture) -> usize {
     a.rgba
         .as_chunks::<4>()
         .0
@@ -555,7 +566,7 @@ fn differing_pixels(a: &Picture, b: &Picture) -> usize {
 
 /// How many pixels of `p` in the rows `rows` (a share of the height) and the columns `cols`
 /// (a share of the width) are within `tolerance` of `color`, and how many the window has.
-fn near(
+pub fn near(
     p: &Picture,
     rows: (f32, f32),
     cols: (f32, f32),
@@ -594,7 +605,7 @@ fn near(
 /// stock, since 2026-12-04) may leave the support hand a couple of centimetres short of the
 /// handguard (`left_reached` is false under a centimetre): the weapon is out of the picture,
 /// and the pose reaches as far as the arm goes.
-fn check_hands(r: &WorldRenderer, id: EntityId, what: &str, lowered_by_a_vault: bool) {
+pub fn check_hands(r: &WorldRenderer, id: EntityId, what: &str, lowered_by_a_vault: bool) {
     let held = r.hold_of(id).expect("the viewer's own pose is reported");
     println!("{what}: {:?}", held.report);
     assert!(held.report.supported, "{what}");
@@ -608,7 +619,7 @@ fn check_hands(r: &WorldRenderer, id: EntityId, what: &str, lowered_by_a_vault: 
 }
 
 /// What the viewer wears in the stills: the carrier and the gloves.
-fn dressed() -> Vec<Worn> {
+pub fn dressed() -> Vec<Worn> {
     vec![
         worn(VEST, "vest", "armour", 40, FirstPerson::Both),
         worn(GLOVES, "gloves", "hands", 10, FirstPerson::Both),
@@ -617,7 +628,7 @@ fn dressed() -> Vec<Worn> {
 
 /// The point the held weapon is aimed on, in the world: where its frame was drawn
 /// ([`WorldRenderer::held_frame`]) carries the sight its hold declares.
-fn sight_point(r: &WorldRenderer, world: &World, camera: &Camera) -> (usize, usize) {
+pub fn sight_point(r: &WorldRenderer, world: &World, camera: &Camera) -> (usize, usize) {
     let frame = r
         .held_frame()
         .expect("the weapon was drawn on the held frame");
@@ -669,7 +680,7 @@ fn id_of(px: [u8; 4]) -> Id {
 
 /// How many pixels of an id picture are the body's and the gear's: what they cover, each
 /// (a share of the frame is had by dividing by the pixels of the picture).
-fn covered(p: &Picture) -> (usize, usize) {
+pub fn covered(p: &Picture) -> (usize, usize) {
     let mut body = 0;
     let mut gear = 0;
     for px in p.rgba.as_chunks::<4>().0 {
@@ -685,7 +696,7 @@ fn covered(p: &Picture) -> (usize, usize) {
 /// How many pixels of `a` differ from `b` inside the square of half-width `half` round
 /// (`cx`, `cy`), and how many the square has: what the body and the gear changed there,
 /// against the same view without them.
-fn differing_in(a: &Picture, b: &Picture, cx: usize, cy: usize, half: f64) -> (usize, usize) {
+pub fn differing_in(a: &Picture, b: &Picture, cx: usize, cy: usize, half: f64) -> (usize, usize) {
     let (w, h) = (a.width as usize, a.height as usize);
     let side = half.round() as i64;
     let (cx, cy) = (cx as i64, cy as i64);
@@ -706,7 +717,7 @@ fn differing_in(a: &Picture, b: &Picture, cx: usize, cy: usize, half: f64) -> (u
 
 /// What the pixels of an id picture inside the square of half-width `half` round (`cx`,
 /// `cy`) show: how many of each id, and how many the square has.
-fn ids_in(p: &Picture, cx: usize, cy: usize, half: f64) -> [usize; 5] {
+pub fn ids_in(p: &Picture, cx: usize, cy: usize, half: f64) -> [usize; 5] {
     let (w, h) = (p.width as usize, p.height as usize);
     let side = half.round() as i64;
     let (cx, cy) = (cx as i64, cy as i64);
@@ -728,7 +739,7 @@ fn ids_in(p: &Picture, cx: usize, cy: usize, half: f64) -> [usize; 5] {
 
 /// The picture of the same view with the body, the gear and the weapon in id colours
 /// ([`Adapter::renderer_ids`]).
-fn id_picture(adapter: &Adapter, held: Held, motion: BodyMotion, camera: Camera) -> Picture {
+pub fn id_picture(adapter: &Adapter, held: Held, motion: BodyMotion, camera: Camera) -> Picture {
     let mut r = adapter.renderer_ids();
     let (world, hf, id) = soldier(dressed());
     first_person(&mut r, &world, &hf, id, held, motion, camera)
@@ -742,312 +753,8 @@ fn soldier_with_a_concealed_body() -> (World, gamecraft_world::HeightField, Enti
     soldier(vec![worn(CONCEAL, "conceal", "skin", 1, FirstPerson::Both)])
 }
 
-fn weapon_alone(adapter: &Adapter, held: Held, motion: BodyMotion, camera: Camera) -> Picture {
+pub fn weapon_alone(adapter: &Adapter, held: Held, motion: BodyMotion, camera: Camera) -> Picture {
     let mut r = adapter.renderer();
     let (world, hf, id) = soldier_with_a_concealed_body();
     first_person(&mut r, &world, &hf, id, held, motion, camera)
-}
-
-// ---------------------------------------------------------------- tests
-
-/// Looking down 60 degrees in the first person, the rifle at the hip: the chest and the
-/// carrier are there as closed surfaces (not one pixel of the ground where the body is), and
-/// the hands are on the weapon. The still is `fp-look-down.png`.
-#[test]
-fn looking_down_shows_the_chest_and_the_carrier() {
-    let Some((_gpu, adapter)) = gpu() else {
-        return;
-    };
-    let mut r = adapter.renderer();
-    let (world, hf, id) = soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
-    let p = first_person(
-        &mut r,
-        &world,
-        &hf,
-        id,
-        Held::HIP,
-        body(false, -60.0),
-        eyes(-60.0, 0.0),
-    );
-    save("fp-look-down.png", &p);
-    check_hands(&r, id, "looking down", false);
-    // The ground, as this picture shows it where nothing stands: a corner of the sky-less
-    // view (60 degrees down, 35 degrees of field: the top of the frame is still ground).
-    let ground = [p.rgba[8 * 4], p.rgba[8 * 4 + 1], p.rgba[8 * 4 + 2]];
-    println!("ground colour {ground:?}");
-    // Where the chest is: the window over the middle of the frame is the body's.
-    let (hole, window) = near(&p, (0.25, 0.55), (0.35, 0.65), ground, 10);
-    assert_eq!(
-        hole, 0,
-        "{hole} of {window} pixels of the chest's window show the ground"
-    );
-    // The carrier is in the picture, and so is skin beside it (the arms, the shoulders).
-    let carrier: [u8; 3] = OLIVE.map(|c| (c * 255.0) as u8);
-    let (vest, _) = near(&p, (0.0, 1.0), (0.0, 1.0), carrier, 40);
-    assert!(vest > 2000, "{vest} pixels of the carrier");
-}
-
-/// The body is single-sided as the engine reads it, so the viewer's own body never shows
-/// the inside of its chest: its back faces are culled (the near plane of a view through a
-/// character's eyes is [`gamecraft_render::NEAR_EYE_M`], 1 cm, so nothing of the body is cut
-/// away to get that).
-#[test]
-fn the_body_is_drawn_with_its_back_faces_culled() {
-    let data =
-        gamecraft_render::model::parse(&read("examples/characters/mannequin.glb"), &|_: &str| None)
-            .unwrap();
-    assert!(
-        !data.materials.iter().any(|m| m.double_sided),
-        "the body's material draws both sides"
-    );
-    assert_eq!(gamecraft_render::NEAR_EYE_M, 0.01);
-}
-
-/// The head draws nothing in the first person: the picture is the same with the head's and
-/// the neck's meshes hidden by a garment as without, and differs from the side (the same
-/// garment hides them there).
-#[test]
-fn the_head_and_the_helmet_draw_nothing_in_the_first_person() {
-    let Some((_gpu, adapter)) = gpu() else {
-        return;
-    };
-    let aim = Held::settled(true);
-    let look = body(true, 0.0);
-    let camera = eyes(0.0, 0.0);
-    // (a) The head and the neck themselves.
-    let mut plain = adapter.renderer();
-    let (world, hf, id) = soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
-    let a = first_person(&mut plain, &world, &hf, id, aim, look, camera);
-    let mut r = adapter.renderer();
-    r.provide_asset(VEST, vest(&["body_head", "body_neck"]));
-    let (world, hf, id) = soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
-    let b = first_person(&mut r, &world, &hf, id, aim, look, camera);
-    assert_eq!(
-        differing_pixels(&a, &b),
-        0,
-        "the head changed the viewer's own picture"
-    );
-    drop(r);
-    // (b) A helmet skinned to the head, worn in the first person too.
-    let mut r = adapter.renderer();
-    let (world, hf, id) = soldier(vec![
-        worn(VEST, "vest", "armour", 40, FirstPerson::Both),
-        worn(HELMET_SKINNED, "helmet", "helmet", 50, FirstPerson::Both),
-    ]);
-    let c = first_person(&mut r, &world, &hf, id, aim, look, camera);
-    assert_eq!(
-        differing_pixels(&a, &c),
-        0,
-        "a helmet on the head changed the viewer's own picture"
-    );
-    drop(r);
-    // (c) A rigid helmet on `socket_head`, worn in the first person too.
-    let mut rigid = Worn::of(HELMET_RIGID);
-    rigid.id = "helmet".into();
-    rigid.slot = "helmet".into();
-    rigid.layer = 50;
-    rigid.mount = "socket_head".into();
-    let mut r = adapter.renderer();
-    let (world, hf, id) = soldier(vec![
-        worn(VEST, "vest", "armour", 40, FirstPerson::Both),
-        rigid.clone(),
-    ]);
-    let d = first_person(&mut r, &world, &hf, id, aim, look, camera);
-    assert_eq!(
-        differing_pixels(&a, &d),
-        0,
-        "a rigid helmet changed the viewer's own picture"
-    );
-    drop(r);
-    // From the side the same helmet is drawn, and the hidden head is not: the garment's
-    // `hides` does what it says where the head is seen.
-    let mut bare = adapter.renderer();
-    let (world, hf, _id) = soldier(vec![
-        worn(VEST, "vest", "armour", 40, FirstPerson::Both),
-        rigid,
-    ]);
-    let _ = bare.sync(&world, Some(&hf));
-    let with = picture(&mut bare, side(), 0.0);
-    let (world, hf, _id) = soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
-    let _ = bare.sync(&world, Some(&hf));
-    let without = picture(&mut bare, side(), 0.0);
-    assert!(
-        differing_pixels(&with, &without) > 500,
-        "the helmet is drawn from the side"
-    );
-}
-
-/// The stills, 1280x720: the rifle at the hip, aimed, lowered (a vault), with gloves, and
-/// the look down at the chest; both hands on the weapon in each (lowered by a vault, the
-/// support hand within 2 cm: the weapon is out of the view). Aimed, the eye the renderer
-/// reports for the body is the camera. Each still has its id picture beside it
-/// (`fp-id-rifle-*.png`): the body magenta, the gear green, the weapon orange.
-#[test]
-fn the_first_person_stills() {
-    let Some((_gpu, adapter)) = gpu() else {
-        return;
-    };
-    let mut r = adapter.renderer();
-    let (world, hf, id) = soldier(dressed());
-    let mut stills: Vec<(&str, Held, BodyMotion, Camera)> = Vec::new();
-    for (name, held) in [
-        ("hip", Held::HIP),
-        ("aimed", Held::settled(true)),
-        (
-            "lowered",
-            Held {
-                lower: 1.0,
-                ..Held::HIP
-            },
-        ),
-    ] {
-        stills.push((name, held, body(held.aim > 0.5, 0.0), eyes(0.0, 0.0)));
-    }
-    stills.push((
-        "aimed-look-down",
-        Held::settled(true),
-        body(true, -60.0),
-        eyes(-60.0, 0.0),
-    ));
-    stills.push(("look-down", Held::HIP, body(false, -60.0), eyes(-60.0, 0.0)));
-    for (name, held, motion, camera) in &stills {
-        let p = first_person(&mut r, &world, &hf, id, *held, *motion, *camera);
-        check_hands(&r, id, name, held.lower > 0.5);
-        let still = if *name == "look-down" {
-            "fp-look-down.png".to_string()
-        } else {
-            format!("fp-rifle-{name}.png")
-        };
-        save(&still, &p);
-        if held.aim > 0.5 {
-            // The eye of the body as it was drawn is the camera ([`WorldRenderer::hold_of`]).
-            let eye = r.hold_of(id).unwrap().report.eye;
-            let off = (DVec3::from(eye) - DVec3::from(camera.position)).length();
-            let report = r.hold_of(id).unwrap().report;
-            println!(
-                "{name}: the body's right eye as drawn {eye:?}, {off:.4} m from the camera; the body moved {:.3} m for it, the butt {:.3} m from the pocket",
-                report.eye_shift_m,
-                report.butt_miss_m.unwrap_or(0.0)
-            );
-            assert!(
-                off < 0.002,
-                "{name}: the right eye is {off:.3} m from the camera"
-            );
-        }
-        let q = id_picture(&adapter, *held, *motion, *camera);
-        let (body_px, gear_px) = covered(&q);
-        let all = f64::from(q.width * q.height);
-        println!(
-            "{name}: the body covers {:.1} % of the frame, the gear {:.1} %, together {:.1} %",
-            100.0 * body_px as f64 / all,
-            100.0 * gear_px as f64 / all,
-            100.0 * (body_px + gear_px) as f64 / all
-        );
-        save(&still.replace("fp-", "fp-id-"), &q);
-    }
-}
-
-/// Aimed, nothing of the viewer's own body or gear is between the eye and the sight: in the
-/// square of [`SIGHT_WINDOW_PX`] round the point the weapon's sight is drawn on (the middle
-/// of the view), every pixel of the id picture is the weapon's or the world's, none the
-/// body's or the gear's. How many pixels of the square differ from the picture of the same
-/// soldier in [`CONCEAL`] (the weapon alone) is printed beside it: what the body and the
-/// gear change there, shadows included. Elsewhere the body is drawn (it is what the hands on
-/// the weapon are). With the weapon on the default sight line instead ([`weapon`] without its
-/// declared sight) the window holds the hand on the grip, before and after the body was moved
-/// onto the camera: that line, not the body, is what blocked the sight.
-#[test]
-fn aimed_nothing_of_the_body_is_between_the_eye_and_the_sight() {
-    let Some((_gpu, adapter)) = gpu() else {
-        return;
-    };
-    let aim = Held::settled(true);
-    let look = body(true, 0.0);
-    let camera = eyes(0.0, 0.0);
-    let mut with = adapter.renderer();
-    let (world, hf, id) = soldier(dressed());
-    let a = first_person(&mut with, &world, &hf, id, aim, look, camera);
-    check_hands(&with, id, "aimed", false);
-    let (cx, cy) = sight_point(&with, &world, &camera);
-    assert!(
-        (cx as f64 - f64::from(W) / 2.0).abs() <= 1.0
-            && (cy as f64 - f64::from(H) / 2.0).abs() <= 1.0,
-        "a settled aim draws the sight at the middle of the view, not ({cx}, {cy})"
-    );
-    let alone = weapon_alone(&adapter, aim, look, camera);
-    save("fp-rifle-aimed-weapon-alone.png", &alone);
-    let (changed, window) = differing_in(&a, &alone, cx, cy, SIGHT_WINDOW_PX);
-    println!(
-        "{changed} of {window} pixels within {SIGHT_WINDOW_PX} px of the sight differ from the picture without the body"
-    );
-    assert!(
-        differing_pixels(&a, &alone) > 1000,
-        "the viewer's body is not in the picture"
-    );
-    let q = id_picture(&adapter, aim, look, camera);
-    save("fp-id-rifle-aimed.png", &q);
-    let [body_px, gear_px, weapon_px, world_px, id_window] = ids_in(&q, cx, cy, SIGHT_WINDOW_PX);
-    println!(
-        "within {SIGHT_WINDOW_PX} px of the sight: {body_px} body, {gear_px} gear, {weapon_px} weapon, {world_px} world, of {id_window} pixels"
-    );
-    assert!(
-        weapon_px > 0,
-        "the weapon is not in the window round its own sight"
-    );
-    assert_eq!(
-        body_px + gear_px,
-        0,
-        "{body_px} body and {gear_px} gear pixels within {SIGHT_WINDOW_PX} px of the sight"
-    );
-    // The same in the wider window, for the record (the support hand on the handguard).
-    let wide = ids_in(&q, cx, cy, 2.0 * SIGHT_WINDOW_PX);
-    println!(
-        "within {} px: {} body, {} gear, {} weapon, {} world, of {}",
-        2.0 * SIGHT_WINDOW_PX,
-        wide[0],
-        wide[1],
-        wide[2],
-        wide[3],
-        wide[4]
-    );
-}
-
-/// At the hip and lowered (a vault) the body and the gear together cover less than
-/// [`COVER_MAX_SHARE`] of the frame: a first person a player can play. Measured on the id
-/// pictures; printed for the aimed picture too.
-#[test]
-fn at_the_hip_and_lowered_the_body_and_the_gear_cover_less_than_a_share_of_the_frame() {
-    let Some((_gpu, adapter)) = gpu() else {
-        return;
-    };
-    let lowered = Held {
-        lower: 1.0,
-        ..Held::HIP
-    };
-    for (name, held, motion, camera) in [
-        ("hip", Held::HIP, body(false, 0.0), eyes(0.0, 0.0)),
-        ("lowered", lowered, body(false, 0.0), eyes(0.0, 0.0)),
-        (
-            "aimed",
-            Held::settled(true),
-            body(true, 0.0),
-            eyes(0.0, 0.0),
-        ),
-    ] {
-        let q = id_picture(&adapter, held, motion, camera);
-        let (body_px, gear_px) = covered(&q);
-        let all = f64::from(q.width * q.height);
-        let share = (body_px + gear_px) as f64 / all;
-        println!(
-            "{name}: the body {:.2} %, the gear {:.2} %, together {:.2} % of the frame",
-            100.0 * body_px as f64 / all,
-            100.0 * gear_px as f64 / all,
-            100.0 * share
-        );
-        assert!(
-            share < COVER_MAX_SHARE,
-            "{name}: the body and the gear cover {:.1} % of the frame",
-            100.0 * share
-        );
-    }
 }

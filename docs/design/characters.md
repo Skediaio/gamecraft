@@ -278,10 +278,12 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   pipelines of the picture's own quality (VisionCraft v0.2.4). Until v0.2.4 the renderer made
   them for the live quality only, and `view.render` set the picture's quality for the picture
   and the live one back after it, two pipeline sets a picture; that workaround is gone.
-- **Checked** (`tests/skinned.rs`): a skinned plank and the mannequin draw as their rigid twins
+- **Checked** (`tests/skinned_poses.rs`; the reader's numbers are `tests/skinned_parse.rs`): a
+  skinned plank and the mannequin draw as their rigid twins
   in the bind pose (0 of 4 785 covered pixels differ; the base body differed in 78 of 4 453:
-  edge pixels of single-precision vertices); a character walks without a rebuild; the hidden character's body is drawn without its head
-  and neck since 2026-12-04 (`tests/first_person_arms.rs`; before, it was left out of its
+  edge pixels of single-precision vertices); a character walks without a rebuild; the hidden
+  character's body is drawn without its head
+  and neck since 2026-12-04 (`tests/first_person_body.rs`; before, it was left out of its
   skinned item); the palette the renderer hands over is what the maths gives, to the bit; the
   top of the head is drawn within 4 pixels of where the maths puts it; crouched, the body is
   lower; prone, it is long and flat from the side.
@@ -320,7 +322,7 @@ has none); `hides` is the union over what is worn. The inventory's container slo
   (`attachments::visit_assets`).
 - **Command surface**: `entity.set_component` / `entity.add` take `wears` in the model
   component's JSON (`control-protocol.md`).
-- **Checked** (`tests/pose_gear.rs`, `gamecraft-world` `gear::tests`): the table's rules; the
+- **Checked** (`tests/gear_worn.rs`, `gamecraft-world` `gear::tests`): the table's rules; the
   vest's torso hidden (the body's triangles fall); a rigid helmet's origin on `socket_head`,
   standing and crouched; `third_only` not drawn for the viewer; a model that does not fit named.
 

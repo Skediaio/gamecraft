@@ -119,7 +119,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`) |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code); CI guards the lockfile since 2026-12-04; a release is quicker since 2026-12-05 (the binaries and the games built beside the gate, twelve GPU shards balanced by measured times, a push cancelling the ci run it supersedes; `decisions.md`); the three heaviest picture test files are split by subject since 2026-12-06 (no picture binary over 25 minutes by weight but `skinned_clips`, which is said why) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -1112,7 +1112,7 @@ Open, in this order:
   2026-12-03: `tools/characters/mannequin.py` (headless Blender 5.2 LTS, the same bytes on
   every run) makes `examples/characters/mannequin.glb` on the base body's joints (the table's
   `rest`) with the 16 regions, the sockets, the stance clips and the locomotion clips; the body
-  tests read it (`crates/gamecraft-render/tests/base_body.rs`, `skinned.rs`,
+  tests read it (`crates/gamecraft-render/tests/base_body.rs`, the `skinned_*` tests,
   `apps/gamecraft/tests/frame_bench.rs`) with their thresholds unchanged,
   `the_committed_file_is_what_the_script_makes` regenerates it where `GAMECRAFT_BLENDER` names
   a Blender (never in CI), and `the_mannequin_stands_where_the_base_body_stood` prints the
