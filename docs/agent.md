@@ -820,8 +820,8 @@ What happens:
 - Line 5 reads the state before the first tick: every count of `work` is 0.
 - Line 6 steps one tick. Line 7's `work.physics` says the physics stepped 362 bodies, all
   awake (`awake_bodies: 362`, `sleeping_bodies: 0`), each already in contact with the ground
-  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests` and `character_tests` are 0, as
-  nobody walks.
+  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests`, `character_tests` and
+  `task_looks` are 0, as nobody walks or looks for work.
 - Line 8 steps two seconds (120 ticks). Line 9's `work.physics` says `awake_bodies: 0,
   sleeping_bodies: 362`: the crates lie still and sleep, each still in contact with the
   ground, and a tick of this world now costs almost nothing. A `body.impulse` on one of them
