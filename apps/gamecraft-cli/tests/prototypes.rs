@@ -264,8 +264,10 @@ fn hollow_bell_is_lost_by_standing_still_until_the_tide_comes() {
 /// The state hash after the Courier playthrough and 290 s in all (it ends at 277 s). A change
 /// means the simulation, the triggers or the example changed. The project folder numbers its
 /// entities by layer (a project's entities have string ids), so it has a hash of its own
-/// (`tests/projects.rs`).
-const COURIER_HASH: &str = "7e4e2abb3a90e1a3";
+/// (`tests/projects.rs`). Moved on 2026-12-06: the navigation marks only the tiles where a
+/// removed entity stood (before, every tile went stale and every patrol planned its way again
+/// from where it stood when a parcel left the world).
+const COURIER_HASH: &str = "cf7c7380a0ada92e";
 
 #[test]
 fn courier_world_is_what_its_build_script_builds() {
@@ -300,8 +302,8 @@ fn courier_is_lost_by_standing_in_the_street_until_caught_three_times() {
 }
 
 /// The state hash after Courier's losing script and 120 s in all (the watch has caught the
-/// courier three times by 37 s).
-const COURIER_LOST_HASH: &str = "b6af6f420842bedd";
+/// courier three times by 37 s). Moved with `COURIER_HASH`.
+const COURIER_LOST_HASH: &str = "209e5ad364be398c";
 
 /// The state hash after the Stackfall playthrough and 10 s in all (its playthrough wins at
 /// 6 s). A change means the simulation, the scripts or the example changed. Re-pinned
