@@ -711,7 +711,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   first member, or `leader`), over the navigation mesh when their behaviour walks it; what one
   member knows of an enemy is told to the others after `share_delay_s`, less `share_loss`
   (`ai.inspect` says who told: `from`); in contact the team takes cover, then bounds: one half
-  moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
+  moves from cover to cover for `bound_s` while the other holds its cover and fires
+  from its peeks, and they swap.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
