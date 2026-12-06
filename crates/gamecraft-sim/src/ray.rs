@@ -21,7 +21,7 @@
 use crate::index::SpatialIndex;
 use gamecraft_math::Orientation;
 use gamecraft_world::{
-    Entity, EntityId, HeightField, Road, Shape, ShapeKind, World, raycast_roads,
+    Entity, EntityId, HeightField, Road, Shape, ShapeKind, World, prism::contains, raycast_roads,
 };
 
 /// Where a ray meets a shape.
@@ -594,10 +594,103 @@ pub fn cut_capsule(
     Some(Cut::new(entry?, exit?))
 }
 
+/// A ray against a prism in its own frame: the triangles of its surface over `rings` (as
+/// [`gamecraft_world::prism::rings_of`] gives them), from the floor at y = 0 to the roof at
+/// y = `height`, and a ray in that frame. Where it enters and where it leaves again, each
+/// with the outward normal of the wall, the roof or the floor met. A ray that starts inside
+/// (or on the surface) enters at distance 0. `None` for a ray that misses, has no direction,
+/// or a prism without height.
+pub fn cut_prism(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    rings: &[Vec<[f64; 2]>],
+    height: f64,
+) -> Option<Cut> {
+    let dir = normalize(direction)?;
+    if !(height.is_finite() && height > 0.0) {
+        return None;
+    }
+    let [ox, oy, oz] = origin;
+    let mut hits: Vec<RayHit> = Vec::new();
+    // The roof and the floor, where the ray meets their plane within the outline.
+    for (y, sign) in [(0.0, -1.0), (height, 1.0)] {
+        if dir[1] == 0.0 {
+            continue;
+        }
+        let t = (y - oy) / dir[1];
+        let p = along(origin, dir, t);
+        if contains(rings, [p[0], p[2]])
+            && let Some(hit) = finish(t, [0.0, sign, 0.0])
+        {
+            hits.push(hit);
+        }
+    }
+    // A wall per edge of every ring, from the floor to the roof; its outward normal is the
+    // right-hand one of the way along the edge (the solid is on the left).
+    for ring in rings {
+        for (i, a) in ring.iter().enumerate() {
+            let Some(b) = ring.get((i + 1) % ring.len().max(1)) else {
+                continue;
+            };
+            let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+            let length_sq = ex * ex + ez * ez;
+            if !(length_sq.is_finite() && length_sq > 0.0) {
+                continue;
+            }
+            let length = length_sq.sqrt();
+            let normal = [ez / length, 0.0, -ex / length];
+            let facing = dot(dir, normal);
+            if facing == 0.0 {
+                continue;
+            }
+            let t = ((a[0] - ox) * normal[0] + (a[1] - oz) * normal[2]) / facing;
+            let p = along(origin, dir, t);
+            let along_edge = ((p[0] - a[0]) * ex + (p[2] - a[1]) * ez) / length_sq;
+            if (0.0..=1.0).contains(&along_edge)
+                && (0.0..=height).contains(&p[1])
+                && let Some(hit) = finish(t, normal)
+            {
+                hits.push(hit);
+            }
+        }
+    }
+    hits.sort_by(|x, y| x.distance_m.total_cmp(&y.distance_m));
+    let starts_inside = (0.0..=height).contains(&oy) && contains(rings, [ox, oz]);
+    // The entry: where the ray is when it starts inside, else the first surface it meets.
+    let entry = if starts_inside {
+        inside(dir)?
+    } else {
+        hits.first().copied()?
+    };
+    // The exit: the first surface ahead of the entry, so a ray through a courtyard measures
+    // the wall it is in, not the whole building.
+    let exit = hits
+        .iter()
+        .copied()
+        .find(|hit| hit.distance_m > entry.distance_m + CUT_SAME_POINT_M)
+        .unwrap_or(entry);
+    Some(Cut::new(entry, exit))
+}
+
+/// Two surface points of a prism further apart than this along a ray are two surfaces: a
+/// wall's corner met by its two walls is one.
+const CUT_SAME_POINT_M: f64 = 1e-7;
+
+/// A ray against a prism ([`cut_prism`]) without the exit.
+pub fn ray_prism(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    rings: &[Vec<[f64; 2]>],
+    height: f64,
+) -> Option<RayHit> {
+    cut_prism(origin, direction, rings, height).map(|cut| cut.hit)
+}
+
 /// A ray against one entity's shape: sized by `size` times the entity's scale along its own
 /// axes, standing on the entity's position and turned as the entity is (by its yaw, and by
 /// its pitch and roll when it is tilted). A sphere or a cylinder, which has one width, takes
-/// the middle of the three scales for it (and the y scale for a cylinder's height).
+/// the middle of the three scales for it (and the y scale for a cylinder's height). A prism
+/// is its outline's walls and its flat roof and floor.
 pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> Option<RayHit> {
     cut_shape(origin, dir, e, shape).map(|cut| cut.hit)
 }
@@ -608,6 +701,26 @@ pub fn cut_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
     let [sx, sy, sz] = e.scale.times(shape.size);
     let round = e.scale.middle() * shape.size[0];
     let orientation = e.orientation();
+    if shape.kind == ShapeKind::Prism {
+        // Upright by the document's rule: the ray in the prism's own frame, the normals back
+        // on the world axes.
+        let height = shape.height_m.unwrap_or(0.0) * e.scale.y;
+        let rings = shape.prism_rings(e.scale);
+        let local = |v: [f64; 3]| orientation.unturn(v);
+        let back = |normal: [f64; 3]| orientation.turn(normal);
+        return cut_prism(local(sub(origin, e.position)), local(dir), &rings, height).map(|cut| {
+            Cut {
+                hit: RayHit {
+                    distance_m: cut.hit.distance_m,
+                    normal: back(cut.hit.normal),
+                },
+                exit: RayHit {
+                    distance_m: cut.exit.distance_m,
+                    normal: back(cut.exit.normal),
+                },
+            }
+        });
+    }
     if !orientation.is_upright() {
         // The middle of the shape, turned with it, is where it is centred.
         let middle = |local: [f64; 3]| add(e.position, orientation.turn(local));
@@ -624,6 +737,8 @@ pub fn cut_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
             ShapeKind::Cylinder => {
                 cut_cylinder_oriented(origin, dir, e.position, round / 2.0, sy, orientation)
             }
+            // The document refuses a tilted prism: an upright one was cut above.
+            ShapeKind::Prism => None,
         };
     }
     match shape.kind {
@@ -636,6 +751,8 @@ pub fn cut_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
         ),
         ShapeKind::Sphere => cut_sphere(origin, dir, [px, py + sy / 2.0, pz], round / 2.0),
         ShapeKind::Cylinder => cut_cylinder(origin, dir, e.position, round / 2.0, sy),
+        // Cut above, in the prism's own frame.
+        ShapeKind::Prism => None,
     }
 }
 
@@ -1303,6 +1420,118 @@ mod tests {
         assert_eq!((h.distance_m, h.normal), (0.0, [-0.0, -1.0, -0.0]));
         let h = ray_cylinder([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3], 1.0, 2.0).unwrap();
         assert_eq!(h.distance_m, 0.0);
+    }
+
+    #[test]
+    fn a_prism_is_cut_through_its_walls_roof_and_floor() {
+        use gamecraft_world::prism::rings_of;
+        let ell = vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 4.0],
+            [0.0, 4.0],
+        ];
+        let (rings, _) = rings_of(&ell, &[], [1.0, 1.0]);
+        // Through the long arm: in at x = 0, out at x = 4.
+        let cut = cut_prism([-5.0, 1.0, 1.0], [2.0, 0.0, 0.0], &rings, 3.0).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 5.0) && close3(cut.hit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 9.0) && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert_eq!(
+            ray_prism([-5.0, 1.0, 1.0], [1.0, 0.0, 0.0], &rings, 3.0),
+            Some(cut.hit)
+        );
+        // Through the short arm: out at the inner wall x = 2.
+        let cut = cut_prism([-5.0, 1.0, 3.0], [1.0, 0.0, 0.0], &rings, 3.0).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 5.0)
+                && close(cut.exit.distance_m, 7.0)
+                && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        // Over the missing quadrant: in at z = 2, out at z = 0.
+        let cut = cut_prism([3.0, 1.0, 10.0], [0.0, 0.0, -2.0], &rings, 3.0).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 8.0) && close3(cut.hit.normal, [0.0, 0.0, 1.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 10.0) && close3(cut.exit.normal, [0.0, 0.0, -1.0]),
+            "{cut:?}"
+        );
+        // Down through the roof, out through the floor.
+        let cut = cut_prism([1.0, 10.0, 1.0], [0.0, -1.0, 0.0], &rings, 3.0).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 7.0) && close3(cut.hit.normal, [0.0, 1.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 10.0) && close3(cut.exit.normal, [0.0, -1.0, 0.0]),
+            "{cut:?}"
+        );
+        // From inside: in at 0 against the ray, out at x = 4.
+        let cut = cut_prism([1.0, 1.0, 1.0], [2.0, 0.0, 0.0], &rings, 3.0).unwrap();
+        assert_eq!(cut.hit.distance_m, 0.0);
+        assert!(close3(cut.hit.normal, [-1.0, 0.0, 0.0]));
+        assert!(close(cut.exit.distance_m, 3.0), "{cut:?}");
+        // Misses: away from it, over the roof, through the missing quadrant, no height, no
+        // direction, a number that is not finite.
+        assert!(cut_prism([3.0, 1.0, 10.0], [0.0, 0.0, 1.0], &rings, 3.0).is_none());
+        assert!(cut_prism([1.0, 5.0, 10.0], [0.0, 0.0, -1.0], &rings, 3.0).is_none());
+        assert!(cut_prism([3.0, 1.0, 3.0], [1.0, 0.0, 0.0], &rings, 3.0).is_none());
+        assert!(cut_prism([-5.0, 1.0, 1.0], [1.0, 0.0, 0.0], &rings, 0.0).is_none());
+        assert!(cut_prism([-5.0, 1.0, 1.0], [0.0; 3], &rings, 3.0).is_none());
+        assert!(cut_prism([-5.0, 1.0, 1.0], [f64::NAN, 0.0, 0.0], &rings, 3.0).is_none());
+        // From very far away: a hit at a distance that is still finite, or none.
+        if let Some(cut) = cut_prism([1e300, 1.0, 1.0], [-1.0, 0.0, 0.0], &rings, 3.0) {
+            assert!(cut.hit.distance_m.is_finite() && cut.hit.normal.iter().all(|c| c.is_finite()));
+        }
+    }
+
+    #[test]
+    fn a_prism_with_a_courtyard_is_cut_wall_by_wall() {
+        use gamecraft_world::prism::rings_of;
+        let square = vec![[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]];
+        let (rings, _) = rings_of(
+            &square,
+            &[vec![[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0]]],
+            [1.0, 1.0],
+        );
+        // In at x = 0 and out at x = 2, the inner wall: the first wall, not the building.
+        let cut = cut_prism([-5.0, 1.0, 3.0], [1.0, 0.0, 0.0], &rings, 3.0).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 5.0) && close(cut.exit.distance_m, 7.0),
+            "{cut:?}"
+        );
+        assert!(close3(cut.exit.normal, [1.0, 0.0, 0.0]), "{cut:?}");
+        // Down from above the courtyard, and up from its floor: through the hole, a miss.
+        assert!(cut_prism([3.0, 10.0, 3.0], [0.0, -1.0, 0.0], &rings, 3.0).is_none());
+        assert!(cut_prism([3.0, 0.5, 3.0], [0.0, 1.0, 0.0], &rings, 3.0).is_none());
+        // From the courtyard into the east wall: in at x = 4, out at x = 6.
+        let cut = cut_prism([3.0, 1.0, 3.0], [1.0, 0.0, 0.0], &rings, 3.0).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 1.0) && close3(cut.hit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 3.0) && close3(cut.exit.normal, [1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
+        // From inside the west wall, west: in at 0 against the ray, out at x = 0.
+        let cut = cut_prism([1.0, 1.0, 3.0], [-1.0, 0.0, 0.0], &rings, 3.0).unwrap();
+        assert_eq!(cut.hit.distance_m, 0.0);
+        assert!(close3(cut.hit.normal, [1.0, 0.0, 0.0]), "{cut:?}");
+        assert!(
+            close(cut.exit.distance_m, 1.0) && close3(cut.exit.normal, [-1.0, 0.0, 0.0]),
+            "{cut:?}"
+        );
     }
 
     #[test]

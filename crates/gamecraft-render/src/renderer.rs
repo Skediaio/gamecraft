@@ -179,11 +179,14 @@ struct UnitMeshes {
 }
 
 impl UnitMeshes {
+    /// The unit mesh a shape is drawn with. A prism has none: its walls and roof are its own
+    /// mesh ([`prism_surface`]), and it is never drawn as a unit shape.
     fn of(&self, kind: ShapeKind) -> vc::MeshId {
         match kind {
             ShapeKind::Box => self.cube,
             ShapeKind::Sphere => self.sphere,
             ShapeKind::Cylinder => self.cylinder,
+            ShapeKind::Prism => self.cube,
         }
     }
 }
@@ -428,6 +431,14 @@ enum Placed {
         kind: ShapeKind,
         color: [u32; 3],
     },
+    /// A prism: its walls and roof in metres ([`prism_surface`]), the entity's extent along
+    /// its own axes (how far the merged mesh may inset them), and the bits of its colour.
+    Prism {
+        at: Mat4,
+        mesh: MeshData,
+        size: [f32; 3],
+        color: [u32; 3],
+    },
     /// A model: its asset (resident on the GPU), every part of its coarsest level, the nodes
     /// the mounts on it hide ([`hidden_nodes`]: the level without those nodes,
     /// [`ResidentModel::shown`]) and the bits of its entity's `emissive` override (`None`: the
@@ -472,8 +483,22 @@ fn merge(
                     ShapeKind::Box => mesh::unit_box(),
                     ShapeKind::Sphere => mesh::unit_sphere(),
                     ShapeKind::Cylinder => mesh::unit_cylinder(),
+                    // A prism is never a unit shape: `Placed::Prism` carries its mesh.
+                    ShapeKind::Prism => mesh::unit_box(),
                 };
                 out.over |= !out.colours.entry(color).or_default().push_mesh(&unit, at);
+            }
+            Placed::Prism {
+                at,
+                ref mesh,
+                size,
+                color,
+            } => {
+                out.over |= !out
+                    .colours
+                    .entry(color)
+                    .or_default()
+                    .push_mesh_sized(mesh, at, size);
             }
             Placed::Model {
                 at: pose,
@@ -543,16 +568,29 @@ fn placed(
     for &id in members {
         let Some(e) = world.entity(id) else { continue };
         if let Some(shape) = e.visible_shape() {
-            out.push(Placed::Shape {
-                at: placement_of(e, shape_size(e, shape)),
-                kind: shape.kind,
-                color: shape.color.map(f32::to_bits),
-            });
-            vertices += match shape.kind {
-                ShapeKind::Box => box_v,
-                ShapeKind::Sphere => sphere_v,
-                ShapeKind::Cylinder => cylinder_v,
-            };
+            if shape.kind == ShapeKind::Prism {
+                if let Some((mesh, size)) = prism_surface(e, shape) {
+                    vertices += mesh.positions.len();
+                    out.push(Placed::Prism {
+                        at: placement_of(e, [1.0; 3]),
+                        mesh,
+                        size,
+                        color: shape.color.map(f32::to_bits),
+                    });
+                }
+            } else {
+                out.push(Placed::Shape {
+                    at: placement_of(e, shape_size(e, shape)),
+                    kind: shape.kind,
+                    color: shape.color.map(f32::to_bits),
+                });
+                vertices += match shape.kind {
+                    ShapeKind::Box => box_v,
+                    ShapeKind::Sphere => sphere_v,
+                    ShapeKind::Cylinder => cylinder_v,
+                    ShapeKind::Prism => box_v,
+                };
+            }
         } else if let Some(m) = e.model()
             && let Some(Ok(model)) = resident.get(&m.asset)
         {
@@ -924,6 +962,9 @@ impl HlodPlan {
                         ShapeKind::Box => box_v,
                         ShapeKind::Sphere => sphere_v,
                         ShapeKind::Cylinder => cylinder_v,
+                        ShapeKind::Prism => {
+                            prism_surface(e, shape).map_or(0, |(mesh, _)| mesh.positions.len())
+                        }
                     },
                 )
             } else {
@@ -7192,6 +7233,7 @@ impl WorldRenderer {
             scene.shapes(world, units, &plan);
             scene.cables(world, units.tube);
         }
+        scene.prisms(world, &plan);
         if let Some(wheel) = self.wheel_meshes {
             scene.wheels(world, wheel);
         }
@@ -9164,7 +9206,54 @@ pub(crate) fn shape_size(e: &Entity, shape: &Shape) -> [f64; 3] {
         ShapeKind::Box => e.scale.times(shape.size),
         ShapeKind::Cylinder => [round, shape.size[1] * e.scale.y, round],
         ShapeKind::Sphere => [round; 3],
+        // A prism's mesh is in metres already: it is placed unscaled.
+        ShapeKind::Prism => [1.0; 3],
     }
+}
+
+/// The walls and roof of `e`'s prism, in metres in the entity's own frame (its rings scaled by
+/// its scale, its height by the scale along y), and how far it reaches along its own axes,
+/// which the far levels inset it by. `None` for rings the document should have refused.
+fn prism_surface(e: &Entity, shape: &Shape) -> Option<(MeshData, [f32; 3])> {
+    let surface = gamecraft_world::prism::PrismMesh::build_surface(
+        &shape.prism_rings(e.scale),
+        shape.height_m.unwrap_or(0.0) * e.scale.y,
+    )
+    .ok()?;
+    let positions: Vec<[f32; 3]> = surface
+        .positions
+        .iter()
+        .map(|p| p.map(|v| v as f32))
+        .collect();
+    let normals: Vec<[f32; 3]> = surface
+        .normals
+        .iter()
+        .map(|n| n.map(|v| v as f32))
+        .collect();
+    let indices: Vec<u32> = surface.indices;
+    if positions.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let size = e.scale.times(shape.extent());
+    Some((
+        MeshData {
+            positions,
+            normals,
+            indices,
+            uvs: None,
+        },
+        size.map(|v| v as f32),
+    ))
+}
+
+/// Why `e`'s prism has no walls: the sentence of the surface that could not be made.
+fn prism_problem(e: &Entity, shape: &Shape) -> String {
+    gamecraft_world::prism::PrismMesh::build_surface(
+        &shape.prism_rings(e.scale),
+        shape.height_m.unwrap_or(0.0) * e.scale.y,
+    )
+    .err()
+    .unwrap_or_else(|| "its rings are not finite".to_owned())
 }
 
 /// What a model draws as along the entity's own axes: the model's own scale times the entity's,
@@ -9402,10 +9491,15 @@ impl Scene<'_> {
         let mut groups: ShapeGroups = BTreeMap::new();
         for e in world.entities() {
             let Some(s) = e.visible_shape() else { continue };
+            // A prism has no unit mesh: `prisms` draws it.
+            if s.kind == ShapeKind::Prism {
+                continue;
+            }
             let order = match s.kind {
                 ShapeKind::Box => 0,
                 ShapeKind::Sphere => 1,
                 ShapeKind::Cylinder => 2,
+                ShapeKind::Prism => 3,
             };
             // One item per take-over distance too: only where a cell's merged mesh takes
             // over does the item end, a cell's diagonal past it.
@@ -9435,6 +9529,87 @@ impl Scene<'_> {
                 self.built.items.push(item);
             } else {
                 self.add_item(&[(units.of(kind), material)], &instances);
+            }
+        }
+    }
+
+    /// Prisms: one item per cell and colour, the walls and roofs of the cell's prisms merged
+    /// in world coordinates ([`prism_surface`]), as a far level merges them: a prism has no
+    /// unit mesh to instance. Where the cell's far level takes over, the item draws until a
+    /// cell's diagonal past that; otherwise never. A mesh that could not take everything says
+    /// so, and the prisms over it are missing.
+    fn prisms(&mut self, world: &World, plan: &HlodPlan) {
+        let mut groups: BTreeMap<(hlod::Cell, [u32; 3], u64), hlod::Merged> = BTreeMap::new();
+        let mut counts: BTreeMap<(hlod::Cell, [u32; 3], u64), (f64, usize)> = BTreeMap::new();
+        for e in world.entities() {
+            let Some(s) = e.visible_shape() else {
+                continue;
+            };
+            if s.kind != ShapeKind::Prism {
+                continue;
+            }
+            let Some((mesh, size)) = prism_surface(e, s) else {
+                self.problems.push(format!(
+                    "Entity {} (\"{}\") is a prism whose walls could not be made, so it is \
+                     not drawn: {}.",
+                    e.id,
+                    e.name,
+                    prism_problem(e, s)
+                ));
+                continue;
+            };
+            let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
+            let until = if near.is_finite() {
+                until_of(near)
+            } else {
+                0.0
+            };
+            let key = (
+                hlod::Cell::of(e.position[0], e.position[2]),
+                s.color.map(f32::to_bits),
+                until.to_bits(),
+            );
+            let merged = groups.entry(key).or_default();
+            if !merged.push_mesh_sized(&mesh, placement_of(e, [1.0; 3]), size) {
+                let over = counts.entry(key).or_insert((until, 0));
+                over.1 += 1;
+            }
+        }
+        for ((cell, color, until_bits), merged) in groups {
+            if merged.positions.is_empty() {
+                continue;
+            }
+            let data = MeshData {
+                positions: merged.positions,
+                normals: merged.normals,
+                indices: merged.indices,
+                uvs: None,
+            };
+            let what = format!("the prisms of cell ({}, {})", cell.x, cell.z);
+            let Some(mesh) = self.add_mesh(&data, &what) else {
+                continue;
+            };
+            let material = self.color(color.map(f32::from_bits));
+            let until = f64::from_bits(until_bits);
+            let item = if until > 0.0 {
+                let item = self
+                    .r
+                    .add_lod_item(&[(mesh, material, until as f32)], &[Mat4::IDENTITY]);
+                self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                item
+            } else {
+                self.r
+                    .add_lod_item(&[(mesh, material, f32::INFINITY)], &[Mat4::IDENTITY])
+            };
+            self.built.items.push(item);
+            if let Some((_, over)) = counts.get(&(cell, color, until_bits)) {
+                self.problems.push(format!(
+                    "The prisms of cell ({}, {}) with one colour hold more than {} vertices \
+                     together: {over} of them are missing from the picture.",
+                    cell.x,
+                    cell.z,
+                    hlod::MAX_CELL_VERTICES
+                ));
             }
         }
     }
@@ -11074,6 +11249,7 @@ mod tests {
                 color: [0.5, 0.5, 0.5],
                 solid: true,
                 visible: true,
+                ..Shape::default()
             }),
         ]);
         world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
@@ -11438,6 +11614,7 @@ mod tests {
                         size: [4.0, 3.0, 4.0],
                         color,
                         solid: false,
+                        ..Shape::default()
                     })],
                     ..EntityDraft::default()
                 })
@@ -11545,6 +11722,7 @@ mod tests {
                             size: [4.0, 3.0, 4.0],
                             color: colours[i % 2],
                             solid: false,
+                            ..Shape::default()
                         })],
                         ..EntityDraft::default()
                     })

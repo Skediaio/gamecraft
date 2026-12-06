@@ -326,6 +326,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::behaviour_graph,
     },
     Scenario {
+        name: "prism-footprint",
+        run: scenarios::prism_footprint,
+    },
+    Scenario {
         name: "save-resume",
         run: save_resume::scenario,
     },

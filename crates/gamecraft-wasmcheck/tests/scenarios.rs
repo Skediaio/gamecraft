@@ -115,9 +115,19 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "leaves-and-season",
             "revive-downed",
             "behaviour-graph",
+            "prism-footprint",
             "save-resume",
         ]
     );
+}
+
+/// The prism scenario (`prism-footprint`) hashes every second for ten seconds, then where
+/// its four walkers stopped and its three rays hit, each checked against the outlines.
+#[test]
+fn the_prism_scenario_hashes_each_second_the_stops_and_the_rays() {
+    let mut expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    expected.extend(["where they stopped".to_owned(), "the rays".to_owned()]);
+    assert_eq!(labels(&outcome("prism-footprint")), expected);
 }
 
 /// The two teams of four (`ai-teams`) hash every 30 ticks for 50 s, each follower's distance

@@ -22,6 +22,7 @@ use crate::limits::{
 use crate::material::MadeOf;
 use crate::model::Model;
 use crate::nav_link::NavLink;
+use crate::prism;
 use crate::road::Road;
 use crate::scale::Scale;
 use crate::team::Team;
@@ -42,7 +43,7 @@ use serde::{Deserialize, Serialize, Serializer};
 // `Component::Launcher` in the workspace for a few hundred bytes of an enum held in vectors.
 #[allow(clippy::large_enum_variant)]
 pub enum Component {
-    /// A simple solid: box, sphere or cylinder.
+    /// A simple solid: box, sphere, cylinder or prism (an extruded polygon).
     Shape(Shape),
     /// A plant grown by the plant library.
     Plant(Plant),
@@ -246,6 +247,11 @@ pub enum ShapeKind {
     Sphere,
     /// An upright cylinder; `size` is `[diameter, height, diameter]`.
     Cylinder,
+    /// A prism standing upright on the entity's position: its `outline` (and `holes`)
+    /// extruded over `height_m` ([`crate::prism`]). A fixed collider, never a rigid body.
+    /// The last kind: the ones before keep their number, as a far level's content hash
+    /// writes it.
+    Prism,
 }
 
 impl ShapeKind {
@@ -255,6 +261,7 @@ impl ShapeKind {
             ShapeKind::Box => "box",
             ShapeKind::Sphere => "sphere",
             ShapeKind::Cylinder => "cylinder",
+            ShapeKind::Prism => "prism",
         }
     }
 }
@@ -301,6 +308,26 @@ pub struct Shape {
     /// of sight and projectiles. Default true; written only when it is false.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub visible: bool,
+    /// A prism's outline: `[x, z]` points in the entity's own frame, metres before the entity's
+    /// scale (x by its x scale, z by its z scale), 3 to 256 of them, consecutive points at
+    /// least 0.01 m apart (the last and the first included), a simple polygon that does not
+    /// cross itself within ±10000 m of the entity's position, enclosing at least 0.01 m2. It
+    /// runs counter-clockwise as the algebra counts it in (x, z); one given the other way
+    /// round is reversed when it is stored ([`Shape::wind_rings`]). A prism reads no `size`:
+    /// its width is its outline's. Empty for every other kind, and written only when it is
+    /// not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outline: Vec<[f64; 2]>,
+    /// A prism's holes: each an outline like `outline` that lies inside it, not touching it or
+    /// another hole (a courtyard); each runs clockwise, and one given the other way round is
+    /// reversed when it is stored. At most 16, and 512 points in the outline and the holes
+    /// together. Empty for every other kind, and written only when it is not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<Vec<[f64; 2]>>,
+    /// A prism's height: metres before the entity's y scale, 0.001 to 10000; the prism stands
+    /// on the entity's position. Left out for every other kind, and written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_m: Option<f64>,
 }
 
 impl Default for Shape {
@@ -312,6 +339,9 @@ impl Default for Shape {
             color: default_shape_color(),
             solid: true,
             visible: true,
+            outline: Vec::new(),
+            holes: Vec::new(),
+            height_m: None,
         }
     }
 }
@@ -320,7 +350,7 @@ impl Default for Shape {
 /// (its base is the origin): one place for what the simulation's physics builds a body or a
 /// fixed collider from, and for the volume a body's default mass is worked out from, so the
 /// document's check and the simulation agree to the bit.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShapeCollider {
     /// A box: half its extents along the entity's own x, y and z.
     Cuboid {
@@ -338,6 +368,17 @@ pub enum ShapeCollider {
         half_height: f64,
         /// Its radius, metres.
         radius: f64,
+    },
+    /// A prism: its rings in the entity's frame, scaled ([`crate::prism::rings_of`]: the
+    /// outline counter-clockwise, every hole clockwise), from its base `2 * half_height`
+    /// high, and the solid's area on the ground.
+    Prism {
+        /// The outline, then each hole.
+        rings: Vec<Vec<[f64; 2]>>,
+        /// Half its height, metres.
+        half_height: f64,
+        /// The area between the outline and its holes, square metres.
+        area_m2: f64,
     },
 }
 
@@ -374,6 +415,20 @@ impl ShapeCollider {
                     [0.0, round / 2.0, 0.0],
                 )
             }
+            // The document refuses a prism without a height: nothing to size one by.
+            ShapeKind::Prism => {
+                let height = shape.height_m.unwrap_or(0.0) * scale.y;
+                let (rings, area_m2) =
+                    prism::rings_of(&shape.outline, &shape.holes, [scale.x, scale.z]);
+                (
+                    ShapeCollider::Prism {
+                        rings,
+                        half_height: height / 2.0,
+                        area_m2,
+                    },
+                    [0.0, height / 2.0, 0.0],
+                )
+            }
         }
     }
 
@@ -389,6 +444,11 @@ impl ShapeCollider {
                 half_height,
                 radius,
             } => core::f64::consts::PI * radius * radius * half_height * 2.0,
+            ShapeCollider::Prism {
+                half_height,
+                area_m2,
+                ..
+            } => area_m2 * half_height * 2.0,
         }
     }
 }
@@ -404,9 +464,59 @@ impl Shape {
                 " metres",
             )?;
         }
+        if self.kind != ShapeKind::Prism {
+            // Only a prism has an outline, holes and a height of its own.
+            if !self.outline.is_empty() {
+                return Err(ctx.invalid(
+                    "shape.outline",
+                    format!("{} points", self.outline.len()),
+                    "only a prism has an outline: give \"kind\": \"prism\" and \"height_m\", \
+                     or leave the outline out",
+                ));
+            }
+            if !self.holes.is_empty() {
+                return Err(ctx.invalid(
+                    "shape.holes",
+                    format!("{} holes", self.holes.len()),
+                    "only a prism has holes: give \"kind\": \"prism\" and \"height_m\", or \
+                     leave them out",
+                ));
+            }
+            if let Some(height) = self.height_m {
+                return Err(ctx.invalid(
+                    "shape.height_m",
+                    height,
+                    "only a prism has a height of its own: a box's or a cylinder's is size[1] \
+                     and a sphere's its diameter; leave it out",
+                ));
+            }
+        }
         let [x, y, z] = self.size;
         match self.kind {
             ShapeKind::Box => {}
+            ShapeKind::Prism => {
+                let Some(height) = self.height_m else {
+                    return Err(ctx.invalid(
+                        "shape.height_m",
+                        "left out",
+                        "a prism needs its height in metres, for example 3",
+                    ));
+                };
+                ctx.range(
+                    "shape.height_m",
+                    height,
+                    SHAPE_SIZE_MIN_M,
+                    SHAPE_SIZE_MAX_M,
+                    " metres",
+                )?;
+                prism::check(&self.outline, &self.holes).map_err(|fault| {
+                    ctx.invalid(
+                        || format!("shape.{}", fault.field()),
+                        &fault.value,
+                        &fault.expected,
+                    )
+                })?;
+            }
             ShapeKind::Sphere => {
                 if x != y || y != z {
                     return Err(ctx.invalid(
@@ -438,6 +548,48 @@ impl Shape {
             )?;
         }
         Ok(())
+    }
+
+    /// What the shape measures along the entity's own axes at scale 1, metres: a box's
+    /// `size`; a sphere's diameter on every axis; a cylinder's diameter, its height and its
+    /// diameter; a prism's box around its outline, its height and that box's depth. What a
+    /// far level, a light, a camera or a spawn take as its extent.
+    pub fn extent(&self) -> [f64; 3] {
+        match self.kind {
+            ShapeKind::Box => self.size,
+            ShapeKind::Sphere => [self.size[0]; 3],
+            ShapeKind::Cylinder => [self.size[0], self.size[1], self.size[0]],
+            ShapeKind::Prism => {
+                let (lo, hi) = prism::bounds(std::slice::from_ref(&self.outline))
+                    .unwrap_or(([0.0; 2], [0.0; 2]));
+                [hi[0] - lo[0], self.height_m.unwrap_or(0.0), hi[1] - lo[1]]
+            }
+        }
+    }
+
+    /// Stores a prism's rings the way the document keeps them: the outline counter-clockwise
+    /// and every hole clockwise. A ring given the other way round is reversed here, once, so
+    /// that the document of a prism is the same however it was drawn (it diffs and merges);
+    /// `entity.add` says in a note when that happened. Any other kind is left as it is.
+    pub fn wind_rings(&mut self) {
+        if self.kind != ShapeKind::Prism {
+            return;
+        }
+        self.outline = prism::counter_clockwise(std::mem::take(&mut self.outline));
+        for hole in &mut self.holes {
+            if !prism::is_clockwise(hole) {
+                hole.reverse();
+            }
+        }
+    }
+
+    /// A prism's rings in the entity's frame, scaled by the entity's `scale`, as every
+    /// consumer reads them ([`crate::prism::rings_of`]); empty for any other kind.
+    pub fn prism_rings(&self, scale: Scale) -> Vec<Vec<[f64; 2]>> {
+        match ShapeCollider::of(self, scale).0 {
+            ShapeCollider::Prism { rings, .. } => rings,
+            _ => Vec::new(),
+        }
     }
 }
 

@@ -788,8 +788,9 @@ impl World {
         }
         let id = self.next_entity_id;
         let next = id.0.checked_add(1).ok_or(WorldError::IdsExhausted)?;
-        let entity = draft.into_entity(id);
+        let mut entity = draft.into_entity(id);
         entity.validate()?;
+        entity.wind_prisms();
         self.entities.insert(id, entity);
         self.next_entity_id = EntityId(next);
         Ok(id)
@@ -799,6 +800,7 @@ impl World {
     /// dropped magazine that was in flight): refused when the id is in use, is not below
     /// `next_entity_id`, or the entity is not valid, and nothing changes.
     pub fn restore_entity(&mut self, entity: Entity) -> Result<EntityId, WorldError> {
+        let mut entity = entity;
         let id = entity.id;
         if self.entities.contains_key(id) {
             return Err(WorldError::Invalid {
@@ -821,6 +823,7 @@ impl World {
             });
         }
         entity.validate()?;
+        entity.wind_prisms();
         self.entities.insert(id, entity);
         Ok(id)
     }

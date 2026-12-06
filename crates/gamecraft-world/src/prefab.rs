@@ -307,15 +307,20 @@ pub fn components_box(
     let mut out: Option<GroundBox> = None;
     for component in components {
         let mine = match component {
-            Component::Shape(shape) => {
-                let [sx, _, sz] = shape.size;
-                let (hx, hz) = match shape.kind {
-                    ShapeKind::Box => (sx / 2.0, sz / 2.0),
-                    // A cylinder or a sphere is as wide along z as along x.
-                    ShapeKind::Cylinder | ShapeKind::Sphere => (sx / 2.0, sx / 2.0),
-                };
-                Some(([-hx, -hz], [hx, hz]))
-            }
+            Component::Shape(shape) => match shape.kind {
+                // A prism's box is the one around its outline.
+                ShapeKind::Prism => crate::prism::bounds(std::slice::from_ref(&shape.outline)),
+                _ => {
+                    let [sx, _, sz] = shape.size;
+                    let (hx, hz) = match shape.kind {
+                        ShapeKind::Box => (sx / 2.0, sz / 2.0),
+                        // A cylinder or a sphere is as wide along z as along x.
+                        ShapeKind::Cylinder | ShapeKind::Sphere => (sx / 2.0, sx / 2.0),
+                        ShapeKind::Prism => (0.0, 0.0),
+                    };
+                    Some(([-hx, -hz], [hx, hz]))
+                }
+            },
             Component::Model(model) => bounds.get(&model.asset).map(|b| {
                 let s = model.scale;
                 let mid = |lo: f64, hi: f64| (lo + hi) / 2.0 * s;

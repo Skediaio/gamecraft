@@ -6948,6 +6948,9 @@ impl Sim {
                 self.physics.add_fixed(id, pose, shape, at, material)
             }
             colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
+            colliders::Fixed::Prism { pose, mesh } => {
+                self.physics.add_fixed_prism(id, pose, &mesh, material)
+            }
         }
         .and_then(|()| self.physics.set_groups(id, groups));
         match made {

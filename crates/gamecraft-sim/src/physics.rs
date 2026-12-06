@@ -411,6 +411,15 @@ impl Standing {
         }
     }
 
+    /// The surface of a prism, the triangles of `mesh` in the frame of `pose`; `None` for a
+    /// mesh the library refuses (one without a triangle).
+    pub(crate) fn prism(pose: Pose, mesh: &gamecraft_world::prism::PrismMesh) -> Standing {
+        Standing::One {
+            shape: mesh_shared(mesh),
+            at: library_pose(pose),
+        }
+    }
+
     /// The cuboids of a model's collider, each with its centre at its `pose` and its half
     /// extents.
     pub(crate) fn boxes(boxes: &[(Pose, [f64; 3])]) -> Standing {
@@ -434,6 +443,27 @@ impl Standing {
             Standing::Boxes(boxes) => boxes.iter().map(|(shape, at)| (&**shape, *at)).collect(),
         }
     }
+}
+
+/// The library's shape of a prism's surface, at its own origin.
+fn mesh_shared(mesh: &gamecraft_world::prism::PrismMesh) -> SharedShape {
+    mesh_collider(mesh)
+        .map(|collider| collider.shared_shape().clone())
+        // The library refused the mesh: a ball of no radius meets nothing.
+        .unwrap_or_else(|_| SharedShape::ball(0.0))
+}
+
+/// The library's collider of a prism's surface, at its own origin; `Err` with the sentence
+/// when the library refuses it.
+fn mesh_collider(mesh: &gamecraft_world::prism::PrismMesh) -> Result<Collider, SimError> {
+    let points: Vec<Vector> = mesh.positions.iter().map(|v| vector(*v)).collect();
+    let mut triangles = Vec::with_capacity(mesh.indices.len() / 3);
+    for [a, b, c] in mesh.indices.as_chunks::<3>().0 {
+        triangles.push([*a, *b, *c]);
+    }
+    ColliderBuilder::trimesh(points, triangles)
+        .map(|collider| collider.build())
+        .map_err(|e| SimError::BadInput(format!("the surface was refused: {e}")))
 }
 
 /// Where a ray or a swept shape first meets a collider.
@@ -1582,6 +1612,78 @@ impl Physics {
         for collider in colliders {
             self.world.insert_collider(collider, Some(handle));
         }
+        self.bodies.insert(id, handle);
+        Ok(())
+    }
+
+    /// A fixed triangle mesh for entity `id` in the frame `pose` puts: the surface of a
+    /// prism, its walls, roof and floor, standing on the base of the pose. Never moves; a
+    /// body, a ray and a swept shape meet its triangles as they meet a box's faces. Nothing
+    /// is inserted until the mesh checked out.
+    pub fn add_fixed_prism(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        mesh: &gamecraft_world::prism::PrismMesh,
+        material: Material,
+    ) -> Result<(), SimError> {
+        self.check_new(id)?;
+        let material = check_material(id, material)?;
+        let pose = check_pose(id, pose)?;
+        if mesh.triangle_count() == 0 {
+            return Err(SimError::BadInput(format!(
+                "the surface of entity {id} has no triangles; a prism needs at least one"
+            )));
+        }
+        if mesh.triangle_count() > MAX_MESH_TRIANGLES {
+            return Err(SimError::BadInput(format!(
+                "the surface of entity {id} has {} triangles, and the most is \
+                 {MAX_MESH_TRIANGLES}; give the prism fewer points or fewer holes",
+                mesh.triangle_count()
+            )));
+        }
+        if mesh.positions.len() > MAX_MESH_VERTICES {
+            return Err(SimError::BadInput(format!(
+                "the surface of entity {id} has {} vertices, and the most is \
+                 {MAX_MESH_VERTICES}; give the prism fewer points or fewer holes",
+                mesh.positions.len()
+            )));
+        }
+        for (n, vertex) in mesh.positions.iter().enumerate() {
+            for (component, value) in COMPONENTS.into_iter().zip(*vertex) {
+                if !value.is_finite() {
+                    return Err(SimError::BadInput(format!(
+                        "vertex {n} of the surface of entity {id} is not a finite number \
+                         ({component} is {value}); give metres"
+                    )));
+                }
+            }
+        }
+        let last = u32::try_from(mesh.positions.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        for (n, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            for vertex in triangle {
+                if *vertex > last {
+                    return Err(SimError::BadInput(format!(
+                        "triangle {n} of the surface of entity {id} names vertex {vertex}, \
+                         which does not exist: the surface has {} vertices, 0 to {last}",
+                        mesh.positions.len()
+                    )));
+                }
+            }
+        }
+        let mut collider = mesh_collider(mesh).map_err(|e| match e {
+            SimError::BadInput(why) => {
+                SimError::BadInput(format!("the surface of entity {id} {why}"))
+            }
+            other => other,
+        })?;
+        collider.set_translation(vector(pose.position));
+        collider.set_rotation(rotation(pose.rotation));
+        collider.set_friction(material.friction);
+        collider.set_restitution(material.restitution);
+        // One fixed body at the origin of the world: the surface is where its pose puts it.
+        let handle = self.world.insert_body(fixed_body(rest()));
+        self.world.insert_collider(collider, Some(handle));
         self.bodies.insert(id, handle);
         Ok(())
     }

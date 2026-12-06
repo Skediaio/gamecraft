@@ -3,7 +3,8 @@
 //! (`docs/design/geodata.md`). The engine core touches no files: this reads them; the rules
 //! and the plan are `gamecraft_project::geodata`, the raster `gamecraft_project::geotiff`,
 //! and what they make is written into the document with the engine's own components (a road,
-//! a box, water), then saved as a project by `project.new`. The sources are recorded in the
+//! a building as a prism over its own outline or, where the engine refuses that outline, a
+//! box, water), then saved as a project by `project.new`. The sources are recorded in the
 //! pack with the licences the user gives (`assets/geodata/*.json`): the importer assumes
 //! none. `geodata.to_world` projects longitude and latitude into the open world's frame.
 
@@ -48,9 +49,11 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
              EPSG 32601 to 32660 or 32701 to 32760; any other CRS is refused) and, when \
              `osm` is given, an OpenStreetMap extract (.osm, XML; PBF is refused): the \
              terrain from the DEM, roads (`highway=*` ways, a width by class from the \
-             rules), buildings (`building=*` areas as boxes standing on the lowest ground \
-             under their footprint, a height from `height`, `building:levels` (3 m a level) \
-             or a default) and water (`natural=water`, `waterway=riverbank` or `water=*` \
+             rules), buildings (`building=*` areas as prisms over their own outline, their \
+             holes kept, standing on the lowest ground under them, a height from `height`, \
+             `building:levels` (3 m a level) or a default; the least rectangle around the \
+             footprint as a box where the engine refuses the outline, counted by reason and \
+             said in a warning) and water (`natural=water`, `waterway=riverbank` or `water=*` \
              areas, at the median height of their shore) in the layers `roads`, `buildings` \
              and `water`. Everything else is skipped and counted by key. The world's origin \
              is the centre of the DEM, or of a `window_m` wide window of it around \
@@ -871,10 +874,21 @@ fn apply(session: &mut Session, plan: &Plan, rules: &ImportRules) -> Result<usiz
         added += 1;
     }
     for building in &plan.buildings {
-        let shape = Shape {
-            kind: ShapeKind::Box,
-            size: building.size_m,
-            ..Shape::default()
+        // A building keeps its footprint: a prism over its own outline, its courtyards as
+        // holes. Where the plan has no outline for it, the box around it.
+        let shape = match &building.outline {
+            Some(outline) => Shape {
+                kind: ShapeKind::Prism,
+                outline: outline.clone(),
+                holes: building.holes.clone(),
+                height_m: Some(building.size_m[1]),
+                ..Shape::default()
+            },
+            None => Shape {
+                kind: ShapeKind::Box,
+                size: building.size_m,
+                ..Shape::default()
+            },
         };
         world
             .add_entity(EntityDraft {

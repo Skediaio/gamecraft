@@ -39,6 +39,7 @@ fn beacon() -> Prefab {
                     size: [0.2, 2.0, 0.2],
                     color: [0.5, 0.4, 0.3],
                     solid: true,
+                    ..crate::Shape::default()
                 })],
             },
             PrefabChild {
@@ -418,6 +419,7 @@ fn remove_entities_takes_children_along_in_one_pass() {
                     size: [2.0, 1.0, 2.0],
                     color: [0.5; 3],
                     solid: false,
+                    ..crate::Shape::default()
                 })],
                 ..EntityDraft::default()
             })

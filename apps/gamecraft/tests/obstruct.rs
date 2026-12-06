@@ -120,6 +120,7 @@ fn world(ahead_m: Option<f64>, solid: bool) -> World {
                     size: [2.0, 2.0, 0.1],
                     color: [0.6, 0.6, 0.6],
                     solid,
+                    ..Shape::default()
                 })],
                 ..EntityDraft::default()
             })

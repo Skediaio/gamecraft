@@ -172,6 +172,30 @@ fn key_of(sources: &[Placed], assets: u64) -> u64 {
                 }
                 (at, 0, 1)
             }
+            // A prism is its own mesh: the key writes it, so another outline is another level.
+            Placed::Prism {
+                at,
+                mesh,
+                size,
+                color,
+            } => {
+                for c in color {
+                    h.write_u32(*c);
+                }
+                for v in size {
+                    h.write_f32(*v);
+                }
+                h.write_u64(mesh.positions.len() as u64);
+                for p in &mesh.positions {
+                    for v in p {
+                        h.write_f32(*v);
+                    }
+                }
+                for i in &mesh.indices {
+                    h.write_u32(*i);
+                }
+                (at, gamecraft_world::ShapeKind::Prism as u8, 2)
+            }
         };
         for f in at.to_cols_array() {
             h.write_f32(f);
@@ -794,6 +818,7 @@ mod tests {
                     },
                     color: colours[i % 2],
                     solid: false,
+                    ..Shape::default()
                 })],
                 ..EntityDraft::default()
             })
@@ -1060,6 +1085,7 @@ mod tests {
                 size: [4.0, 3.0, 4.0],
                 color: [0.3, 0.3, 0.3],
                 solid: false,
+                ..Shape::default()
             }));
         assert_ne!(key, key_of(&placed_of(&recoloured), 1), "colour");
         let mut turned = w.clone();

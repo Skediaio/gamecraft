@@ -100,8 +100,10 @@ Per voxel column, in the order of height:
   the water over it is at most `max_depth_m` deep. Outside the terrain there is no ground.
 - **Solid shapes** (`shape` with `solid: true`): a box or a cylinder is a span from the entity's
   base to its top, over its footprint (scaled and turned as the simulation turns it); a sphere
-  is taken as the cylinder around it, which blocks a little more than the ball does. The top of
-  a box or cylinder is a surface to walk on; a sphere's is not. A door's panel, 4 cm as a rule
+  is taken as the cylinder around it, which blocks a little more than the ball does. A prism is
+  a span over its own rings, the material between its outline and its holes (2026-12-06): a
+  courtyard is walkable ground and the missing quadrant of an L is not blocked. The top of
+  a box, a cylinder or a prism is a surface to walk on; a sphere's is not. A door's panel, 4 cm as a rule
   and so thinner than a voxel, takes every column whose square it crosses, not only those whose
   centre it holds (2026-12-04): the only way through a doorway is the door's link.
 - **Solid models** (`model` with `solid: true`): one span per box of its collider, as the

@@ -302,8 +302,9 @@ Actions:
                 the world's origin its centre sample, or the centre of a window --window-m
                 metres wide around --origin longitude,latitude or --origin-utm easting,northing),
                 roads from highway ways (a width by class, --road-width CLASS=M for one),
-                buildings from building areas as boxes on the lowest ground under their
-                footprint (--building-height-m M for those that say neither height nor
+                buildings from building areas as prisms over their own outline (a box where
+                the outline cannot be one) on the lowest ground under their footprint
+                (--building-height-m M for those that say neither height nor
                 building:levels), water from water areas, in the layers roads, buildings and
                 water (--layer KIND=NAME for one). Each source gets a record in the pack beside
                 the licence record you give: the DEM's with --dem-licence, --dem-author and

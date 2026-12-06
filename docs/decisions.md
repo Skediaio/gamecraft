@@ -110,6 +110,62 @@ night picture that now glows through its texture, their bytes; the native hash r
 52 scenarios is the baseline's, entry for entry (1829); `cargo xtask ci --no-gpu-tests` and
 `panic_hunt` pass.
 
+### 2026-12-06: A prism keeps a building's footprint: a `shape` kind, a fixed triangle mesh, cut by slabs
+
+Roadmap M3, *Open: found by building a large real-place map*, item 22; the open point of
+2026-12-05 (*a footprint shape*). A building from OpenStreetMap is an L, a U or a ring round a
+courtyard, and the least rectangle around it filled the corner again. Decisions:
+
+- **A prism is a kind of `shape`, not a component of its own.** `kind: "prism"` with
+  `outline`, `holes` and `height_m`: it is a simple solid standing on the entity's position
+  like the box, drawn with the colour, `solid` and `visible` of the shape, scaled by the
+  entity's scale (x and z by their own, the height by y) and placed by every command that
+  places a shape. Chosen over a `polygon` component (one more thing for every reader,
+  command, the far levels and the GM to know) and over a model (a file for what is three
+  numbers). The three fields are written only when set and the kind is the last of the enum,
+  so no file or hash of a world without a prism moved.
+- **The rings are checked once, in `gamecraft-world`, with named limits**: 3 to 256 points a
+  ring, 16 holes, 512 points together, 0.01 m between consecutive points, 0.01 m2 of area,
+  within ±10000 m; no edge crosses or touches another of its own ring, a hole lies inside the
+  outline and touches neither it nor another hole. A fault names its field
+  (`shape.outline[3]`, `shape.holes[1][2]`, `shape.holes`), the value and the nearest valid
+  thing, as every refusal does. A ring written the other way round is not refused
+  (OpenStreetMap has both): it is validated as given, so that an error names the point as
+  written, and then stored the one way round (the outline counter-clockwise as the algebra
+  counts it in (x, z), every hole clockwise), so the document of a prism is the same however
+  it was drawn and diffs and merges; `entity.add` says in `notes` when it reversed a ring. A
+  prism stands upright (a pitch or a roll is refused) and is never a `body`.
+- **It is a fixed triangle mesh in the physics, never a convex decomposition.** Rapier's
+  `trimesh` collider takes the surface (walls, roof, floor) as the renderer draws it; a body
+  rests on the roof, a projectile and a swept shape meet the walls. Chosen over convex
+  decomposition (a solver and a dependency for what Rapier already collides with exactly,
+  and a decomposition is derived data that has to be rebuilt and kept) and over one convex
+  hull (which fills the courtyard and the missing quadrant). A prism with a `body` is refused
+  by the document: a dynamic trimesh is not a shape the engine has a use for yet (open).
+- **The caps are cut into triangles by slabs, not by ear clipping.** The outline and its holes
+  are cut into trapezoids, one slab from each distinct x to the next, the crossings of the
+  rings with the slab's middle paired even-odd, and each trapezoid closed by a sweep over the
+  corners of its two sides. Ear clipping needs a bridge from every hole to the outline, and
+  a bridged ring of two holes that share a bridge corner is weakly simple: it has no valid
+  ear to cut (found with a probe, 2026-12-06), so the cut stalled. The slabs
+  always end, in O(n² log n) at worst for n points, give triangles inside the material only
+  (checked: every triangle's middle lies in the solid, the areas add up to the ring's), and
+  need no library. The surface is derived data, built where it is read (the physics, the
+  renderer), never stored.
+- **Characters are pushed by the walls, rays are cut wall by wall.** A character's circle is
+  pushed off the nearest wall, a push a wall for a corner (at most eight passes); a ray is cut
+  by every wall, the roof and the floor, and its exit is the first surface ahead of its entry,
+  so a ray through a courtyard measures the wall it is in, not the building. The navigation
+  raster takes the rings themselves (a courtyard is walkable), and the index keeps the box
+  around them. The floor is drawn nowhere (it is under the ground); the walls and the roof are
+  merged per cell and colour near, into the far levels of a cell as the other shapes are.
+- **The importer places the outline itself.** The ring is thinned to what the engine takes
+  (Douglas–Peucker to 256 points), the 16 largest holes of a multipolygon are kept, the
+  engine's check decides, and where it refuses the outline the least rectangle is placed as a
+  box, counted by reason (`buildings_as_boxes_crosses`, `..._points`, ...) and said in a
+  warning for that building. Chosen over refusing the building (a map loses a
+  house for a knot in the data) and over always placing a box (the thing this closes).
+
 ### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
 
 Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing
@@ -236,6 +292,8 @@ Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodat
   standing on the lowest ground under its corners. No component carries a polygon today (a
   `shape` is a box, a sphere or a cylinder), and a new component is the developer's to decide.
   Open: a footprint shape; the importer then places it and keeps the holes of a multipolygon.
+  Closed 2026-12-06: the `shape` kind `prism` (*A prism keeps a building's footprint*); the
+  importer places it and keeps the holes, the box only where the outline is refused.
 - **Water is one flat surface at the median height of its shore** (the `water` component is
   flat): robust against one wrong shore sample; a lake on a slope is a step at one side.
 - **The licences are parameters; the importer assumes none.** A record of each source goes

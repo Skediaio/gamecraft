@@ -12,6 +12,7 @@ fn boxed(size: [f64; 3]) -> Vec<Component> {
         size,
         color: [0.58, 0.54, 0.48],
         solid: true,
+        ..crate::Shape::default()
     })]
 }
 

@@ -144,6 +144,7 @@ fn town() -> World {
                 size: [4.0, 3.0, 4.0],
                 color: THREE_COLOURS[i % THREE_COLOURS.len()],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

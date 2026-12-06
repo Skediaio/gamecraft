@@ -94,6 +94,7 @@ fn scene_of(color: [f32; 3]) -> (World, HeightField) {
                 size: [6.0, 3.0, THICK_M],
                 color,
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
