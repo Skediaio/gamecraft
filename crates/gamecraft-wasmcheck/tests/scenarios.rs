@@ -71,6 +71,9 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "tumble-person",
             "stackfall-playthrough",
             "skyllop-playthrough",
+            "mirror-garden-playthrough",
+            "mirror-garden-24-levels",
+            "mirror-garden-undo",
             "query-aim",
             "terrain-4km",
             "scatter",
@@ -933,6 +936,60 @@ fn the_stackfall_playthrough_is_won() {
     let (label, won) = o.hashes.last().unwrap();
     assert_eq!(label, "objective five");
     assert_eq!(won, "done");
+}
+
+#[test]
+fn the_mirror_garden_playthrough_is_won() {
+    // Its end, the last of its 24 turns, is hashed: a world that steps on its input is not
+    // played on by the clock. The hash is the one `apps/gamecraft-cli` pins for the same
+    // playthrough.
+    let o = outcome("mirror-garden-playthrough");
+    assert_eq!(o.hashes.len(), 1 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[0].0, "tick 0");
+    assert_eq!(
+        o.hashes[1],
+        ("tick 24".to_string(), "24297bbe6fc14752".to_string())
+    );
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective light");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_mirror_garden_playthrough_of_24_levels_is_won() {
+    // The hash of every level's end, its won screen, and the one of the whole play: the
+    // hashes `apps/gamecraft-cli` pins for the same playthrough.
+    let o = outcome("mirror-garden-24-levels");
+    assert_eq!(o.hashes.len(), 1 + 3 + 24 + 1 + 1, "{:?}", labels(&o));
+    assert_eq!(o.hashes[0].0, "tick 0");
+    assert_eq!(
+        o.hashes
+            .iter()
+            .filter(|(label, _)| label.starts_with("level "))
+            .count(),
+        24
+    );
+    assert_eq!(
+        o.hashes[o.hashes.len() - 2],
+        ("tick 215".to_string(), "2ddb2bc276fc788b".to_string())
+    );
+    let (label, won) = o.hashes.last().unwrap();
+    assert_eq!(label, "objective light");
+    assert_eq!(won, "done");
+}
+
+#[test]
+fn the_mirror_garden_undo_gives_the_first_move_back() {
+    let o = outcome("mirror-garden-undo");
+    let get = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_else(|| panic!("{label} is missing: {:?}", labels(&o)))
+    };
+    assert_eq!(get("after the first move"), get("after sim.undo"));
+    assert_ne!(get("after the first move"), get("after the second move"));
 }
 
 #[test]

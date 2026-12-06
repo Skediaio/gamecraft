@@ -60,6 +60,12 @@
       "project": "examples/skyllop/project",
       "world": "climb",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "mirror-garden",
+      "project": "examples/mirror-garden/project",
+      "world": "garden",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

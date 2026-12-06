@@ -1,0 +1,88 @@
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {
+      "name": "select_next",
+      "kind": "button",
+      "label": "Choose the next piece",
+      "group": "mirror_garden",
+      "bindings": [
+        {
+          "input": "ArrowRight"
+        },
+        {
+          "input": "KeyD"
+        }
+      ]
+    },
+    {
+      "name": "select_prev",
+      "kind": "button",
+      "label": "Choose the previous piece",
+      "group": "mirror_garden",
+      "bindings": [
+        {
+          "input": "ArrowLeft"
+        },
+        {
+          "input": "KeyA"
+        }
+      ]
+    },
+    {
+      "name": "turn_cw",
+      "kind": "button",
+      "label": "Turn the piece one step clockwise",
+      "group": "mirror_garden",
+      "bindings": [
+        {
+          "input": "ArrowUp"
+        },
+        {
+          "input": "KeyW"
+        }
+      ]
+    },
+    {
+      "name": "turn_ccw",
+      "kind": "button",
+      "label": "Turn the piece one step counter-clockwise",
+      "group": "mirror_garden",
+      "bindings": [
+        {
+          "input": "ArrowDown"
+        },
+        {
+          "input": "KeyS"
+        }
+      ]
+    }
+  ],
+  "bindings": {
+    "move_forward": [],
+    "move_right": [],
+    "run": [],
+    "jump": [],
+    "vault": [],
+    "pace_adjust": [],
+    "fire": [],
+    "aim": [],
+    "focus": [],
+    "flashlight": [],
+    "weapon_switch": [],
+    "weapon_slot_1": [],
+    "weapon_slot_2": [],
+    "weapon_slot_3": [],
+    "weapon_slot_4": [],
+    "weapon_slot_5": [],
+    "weapon_slot_6": [],
+    "weapon_slot_7": [],
+    "weapon_slot_8": [],
+    "raise_held": [],
+    "toggle_view": [],
+    "interact": [],
+    "map": [],
+    "map_tool": [],
+    "map_erase": []
+  }
+}

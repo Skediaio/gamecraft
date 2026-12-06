@@ -1,0 +1,23 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "en",
+  "messages": {
+    "mirror-garden.title": "Mirror Garden",
+    "mirror-garden.goal": "Light every crystal with the colour it asks",
+    "mirror-garden.hud_level": "Level {value}",
+    "mirror-garden.hud_moves": "Moves {value}",
+    "mirror-garden.won": "The garden is lit",
+    "mirror-garden.won_moves": "Solved in {moves} moves",
+    "mirror-garden.undo": "Take back a move",
+    "mirror-garden.next": "Next level",
+    "mirror-garden.again": "Play this level again",
+    "mirror-garden.keys_select": "Left and right: choose a piece",
+    "mirror-garden.keys_turn": "Up and down: turn it",
+    "mirror-garden.keys_pause": "Esc: pause",
+    "mirror-garden.rules1": "Three emitters shine red, green and blue light over a garden of hexagons.",
+    "mirror-garden.rules2": "Mirrors bend a beam sixty degrees; prisms split it in two.",
+    "mirror-garden.rules3": "A crystal is lit when the light it receives matches the pips at its foot.",
+    "mirror-garden.rules4": "Turn the mirrors and prisms until every crystal is lit.",
+    "mirror-garden.rules5": "Colour-blind: the pips' places name the colours, left to right red, green, blue."
+  }
+}

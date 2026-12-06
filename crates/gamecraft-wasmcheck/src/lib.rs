@@ -150,6 +150,18 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::skyllop,
     },
     Scenario {
+        name: "mirror-garden-playthrough",
+        run: scenarios::mirror_garden,
+    },
+    Scenario {
+        name: "mirror-garden-24-levels",
+        run: scenarios::mirror_garden_long,
+    },
+    Scenario {
+        name: "mirror-garden-undo",
+        run: scenarios::mirror_garden_undo,
+    },
+    Scenario {
         name: "query-aim",
         run: scenarios::aim,
     },
