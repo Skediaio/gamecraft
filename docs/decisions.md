@@ -285,7 +285,10 @@ Roadmap M4 step 8, part 2 (`design/physics.md`, *Seats*; `design/ai.md`, *Drivin
   the speed held by the throttle's error and the brakes before the point, over within 2 m at a
   walking pace, given up after 30 s without progress. Chosen over a spline or a behaviour-graph
   state: one closed form, no road network, the same bits in wasm. No nav mesh for vehicles in
-  this step (open).
+  this step (open). Amended 2026-12-04 with the tyres of vehicle dynamics step 2: a car past
+  its point and within the 2 m of the arrival stops there (the stop's curve reads no way
+  left) instead of speeding up again for the way back, which left a car that had rolled a
+  little past circling its point at a metre a second or more.
 - **A seat's camera block follows the vehicle when it names no target**, the one case of the
   camera format where `target` may be left out; the other modes are as for a character on foot.
   Without a block the player's usual camera stands at the seat (a seated pose is open).
@@ -508,6 +511,55 @@ Decisions:
   the key, and the running world raises `door_locked_refused` anyway: a trigger waits for the
   try, not for the command's success (`Edit::raise_even_when_failed`).
 
+
+### 2026-12-04: A tyre's force comes from its slip by the Magic Formula over a stored slip, and the library's grip is retired
+
+Roadmap M4, vehicle dynamics step 2 (`design/vehicle-dynamics.md`, *Step 2* and *As built*;
+`design/physics.md`, *Vehicles*): the lengthways and sideways forces from the slip ratio and
+the slip angle, the load from the tyre's deflection. Decisions:
+
+- **The Magic Formula, six numbers a direction, from the load.** Over a brush model: it is the
+  literature's curve with published road-car coefficients, smooth and closed form, and with the
+  peak and the slope as data times the load a tyre's grip scales with its size. Chosen over the
+  library's grip (a cap of `friction_slip` on the contact's impulse), which made a tyre a spring
+  along the axle and stopped a car at full lock within a second. The library's controller being
+  retired already, the last of it went: the grip, the side friction stiffness, the roll
+  influence, the halved forward impulse. `friction_slip` stays as data, unread, so that a world
+  written before opens.
+- **A stored slip, a spring over the relaxation length.** The slip ratio read from the rim's
+  speed is `-1` for any braked wheel that stands still: a force read from it jumps in a tick,
+  and a parked car never holds still to the bit. Each wheel keeps a slip that the slip velocity
+  winds into a spring over the relaxation length (0.2 m sideways, 0.05 m lengthways) and the
+  rolling relaxes, exact in closed form in the substep, damped by the slip velocity (10 kN·s/m,
+  fading over the first metre a second), never wound past the adhesion limit. The oracles: a
+  parked car bit-identical with its brakes on or off, on a hill within a micrometre in five
+  seconds, a steady turn within 5 % of `m v` times its turning rate, a locked stop within 5 %
+  of `v^2 m / (2 F)`.
+- **A contact that moves under a tenth of a micrometre a second is still** (1e-7 m/s): at a
+  standstill nothing relaxes the stored slip, and the round-off of a tick wound the tyres up
+  until the state hash never settled.
+- **Every wheel has grip, also one without tyre fields.** Its load is its spring's. An old
+  world's car thus brakes by its tyres and gains its wheels' spin: 112 kg for four 35 kg wheels,
+  a twentieth of the default car's mass. Four scenes with a car moved and were re-pinned natively
+  and in wasm with that reason; every other hash stayed.
+- **The defaults are a road tyre; the default brakes are too strong for their rear.** Full brake
+  (10 kN) locks the rear wheels of the default car under the nose dive (about 1.6 kN on a rear
+  tyre, 4.4 kN on a front one) and stops it a third longer than the closed form. The brakes are
+  left as they are until the drivetrain (step 3) sizes a brake with an engine; see *Open*.
+- **An order that drives stops once it is past its point, within reach of it.** The controller
+  of `ai.drive` read the stop's curve from the distance alone, so a car that had rolled 0.9 m
+  past its point was asked for 1.2 m/s again and drove off to turn round: the order's test of
+  the engine (`seats.rs`) arrived by a hair on the library's grip and no more on tyres, whose
+  wheels' spin makes a car a twentieth slower to speed up and to stop. Within the 2 m of the
+  arrival a standstill is the arrival, so the curve reads no way left there; further back the
+  car still turns round. A unit test of the controller says both (`drive.rs`). The window's
+  test of the seat's view held the body's facing equal over a frame to a billionth of a
+  degree, which a car that never turned by a hair made true; it now holds the body to the
+  car's own turning over that frame, to a millionth.
+- **Open after step 2:** grip per surface and wet surfaces (the surface table of the design),
+  the self-aligning moment (a steering that is itself a state), the limit circle and the
+  handbrake turn as oracles (ice, for the second), and why the hold at rest catches a car on a
+  slope on most ticks but not all.
 
 ### 2026-12-04: The wheels are our own model stepped inside the tick, and the library's vehicle controller is retired
 
@@ -5969,6 +6021,16 @@ and its alertness*; `design/ballistics.md`, *Cover in vegetation*):
   that would have spotted it in the open has not; it stops unless both hold.
 
 ## Open
+
+### Brakes and tyres: the default brake locks the rear wheels
+
+Since vehicle dynamics step 2 (2026-12-04) the default `brake_force_n` of 10 kN over four wheels
+is more than the rear tyres' peak under braking's nose dive: full brake locks the rear and the
+car stops a third longer than `v^2 m / (2 F)`. The engine's and the brake's defaults were sized
+for the library's grip. **Proposed:** size and proportion the brake with the engine when the
+drivetrain of step 3 gives a brake a torque and a balance (`design/vehicle-dynamics.md`), until
+then the oracles say what the defaults do. The developer decides whether the default car is
+meant to lock its rear under full brake.
 
 ### Physics: own or an existing library (blocks M4)
 

@@ -653,12 +653,17 @@ A vehicle is a component on an entity with a `body`, document data like the join
 `{"type": "vehicle", "wheels": [...]}`; the entity's shape or model is its chassis. A wheel is
 data: its `position` in the entity's own frame, `radius_m`, `suspension_m` (the spring's rest
 length), `stiffness` (newtons per kilogram of body per metre of compression), `damping` (per
-metre per second), `friction_slip`, `drive` and `steer` and, since step 1 of
+metre per second), `friction_slip` (unread since step 2), `drive` and `steer` and, since step 1 of
 `design/vehicle-dynamics.md`, the strut's own numbers (`spring_n_per_m`, `bump_n_s_per_m`,
 `rebound_n_s_per_m`, `travel_m`, `bump_stop_m`) and the tyre (`wheel_mass_kg`, `tyre_pressure_kpa`,
 `tyre_width_m`, `tyre_sidewall_m`, `tyre_damping_n_s_per_m`), each left out as today's. The
 vehicle has `max_steer_deg`, `engine_force_n`, `brake_force_n`, `rolling_resistance`, `drag`,
-`wheel_substeps` (1 to 32, 8) and `anti_roll` (bars, each two wheels and `n_per_m`).
+`wheel_substeps` (1 to 32, 8) and `anti_roll` (bars, each two wheels and `n_per_m`); since
+step 2 the tyre's grip (`peak_friction`, `load_sensitivity`, `reference_load_n`,
+`cornering_stiffness_n_per_rad`, `slip_stiffness`, `relaxation_length_m`, `lateral_shape`,
+`lateral_curvature`, `longitudinal_shape`, `longitudinal_curvature`), any wheel's, with a
+tyre or without. `friction_slip` is no longer read (the tyre's peak friction is
+`peak_friction`, times its load): it is kept so that a world written before still opens.
 `vehicle.add`, `vehicle.set` and `vehicle.remove` edit the document (and the running world, from
 the next tick); `vehicle.inspect` reads what the last step left; `sim.state` lists the
 `vehicles`. Driving is input: `sim.input {entity, throttle, steer, brake}` names the vehicle
@@ -689,12 +694,21 @@ itself.
   they part (bounded: 1 cm and 0.01 rad) the difference is lent to the body as an impulse for
   that one step and taken off after it, so a landing ends where the wheels say and nothing else
   sees it.
-- **The tyre forces of today, carried.** No slip curve until step 2: each driven wheel gets
-  `throttle x engine_force_n / driven`; each wheel's brake is a cap of `brake x brake_force_n /
-  wheels x dt` on the impulse it may give (the document's brake is a force); the side friction
-  stiffness is 1. They are sized at the contact point, applied 90 per cent towards the centre
-  of mass with a roll influence of 0.1, and read through the new wheel, so that step 2 replaces
-  one function (`vehicle-dynamics.md`, *Step 1*, *Known*).
+- **The tyre forces, from slip (2026-12-04, step 2 of `vehicle-dynamics.md`).** Each wheel
+  keeps its spin (rad/s), stepped in the substeps from the engine's torque, the brake's and
+  the tyre's force on its moment arm, and a stored slip, lengthways and sideways: the slip
+  velocity wound into a spring over the tyre's relaxation length and relaxed as the tyre rolls,
+  so the force builds up over the first part of a metre and a standing car holds. From them
+  the slip ratio (the rim's speed over the contact's) and the slip angle; the lengthways and
+  the sideways force are the Magic Formula of the literature at the stored slip, each a curve
+  of the load (peak `peak_friction x load`, less `load_sensitivity` for each unit the load is
+  over `reference_load_n`; slope `slip_stiffness x load` and `cornering_stiffness_n_per_rad`,
+  greatest at the reference load), blended towards the curve at the slip of the moment when
+  the contact slides, scaled onto the friction ellipse when both ask more than the peak, damped
+  with the slip velocity while they adhere, and applied at the contact point. The load is the
+  tyre's force, the tyre's deflection under it (step 1). The library's grip, the side friction
+  stiffness, the roll influence and the halved forward impulse are retired; `friction_slip` is
+  kept as data so that old worlds open, and is no longer read.
 - **Rolling resistance and drag.** `rolling_resistance x m g` along the facing while a wheel is
   on the ground, and `drag x speed^2` against the motion, as one impulse each tick at the centre
   of mass, never more than what stops that motion. The steady speed is `sqrt((F - c m g) / drag)`:
@@ -706,19 +720,27 @@ itself.
   never held still. A vehicle that stands on all its wheels and is still before the step, after
   it and after what the step gave it (under a micrometre a second, 1e-5 rad/s) is put back where
   the step found it, to the bit: the physics' state of a settled car is bit-identical 600 ticks
-  on. A push, a touch, the engine and the brakes are thousands of times over those bounds.
+  on, on the flat with its brakes on or off. A push, a touch, the engine and the brakes are
+  thousands of times over those bounds. The slip of a contact that moves under a tenth of a
+  micrometre a second is taken as none (`SLIP_VELOCITY_STILL_MPS`): at a standstill the stored
+  slip has nothing to relax it, and the round-off of a tick would wind the tyres up otherwise.
+  On a slope the hold catches the car on most ticks, not all, and it creeps by some hundredths
+  of a micrometre a second (a micrometre in five seconds: the oracle says so); why not on
+  every tick is not yet found.
 - **A change while playing.** Any edit while playing makes the body again at rest where it
   stands. How far each wheel's spring has compressed, how fast, its rim strikes and how far it
-  rolled wait for the vehicle made on the new body when it has as many wheels, so a tyre's
-  `tyre_pressure_kpa` changes while the car is driven without a jolt. A spring, a damper or a
+  rolled, its spin and its stored slip wait for the vehicle made on the new body when it has as
+  many wheels, so a tyre's `tyre_pressure_kpa` changes while the car is driven without a jolt. A spring, a damper or a
   wheel mass too strong for what it acts on at the vehicle's `wheel_substeps` is refused by
   name with the way out, the least mass or the least substeps; while playing that is a problem
   sentence in `problems`, and the body goes on without wheels until the vehicle is set right.
 - **The hash.** A vehicle is text of the document and moves through its body's pose; its input is
   hashed under a mark of its own, only while a vehicle has one, and what its wheels keep (the
-  substeps, each spring's compression and rate, the rim strikes) under the body's, so a world
-  without vehicles hashes as before: every pinned hash stayed when the vehicles came, and when
-  step 1 came only the two vehicle scenes moved, re-pinned in the same change (`decisions.md`).
+  substeps, each spring's compression and rate, the rim strikes, each wheel's spin and stored
+  slip since step 2) under the body's, so a world without vehicles hashes as before: every
+  pinned hash stayed when the vehicles came; when step 1 came the two vehicle scenes moved, and
+  when step 2 came the four with a car (`vehicles-straight-turn-stop`, `vehicle-seats`,
+  `vehicle-suspension-drop`, `vehicle-slope`), re-pinned in the same change (`decisions.md`).
   The scenes `vehicles-straight-turn-stop` and `vehicle-suspension-drop` of `gamecraft-wasmcheck`
   (a car settling, driving straight, turning at half lock, its lock narrowed with `vehicle.set`
   while it plays, braking to a standstill, its vehicle taken off; and a car on tyres landing,
@@ -732,33 +754,51 @@ itself.
   `suspension_m` (the rest length less the compression), `compression_m`, `rate_mps`,
   `steer_deg`, `force_n` with the spring's, the stop's, the bar's and the damper's share of it,
   `slip_mps` (sideways along the axle), `spin_deg`, `skid` (the share of its grip it kept), the
-  impulses of the last step along the rolling direction and along the axle, and for a tyre its
+  impulses of the last step along the rolling direction and along the axle, and since step 2
+  `spin_rad_s`, `slip_ratio` (0 rolling, negative under the brakes, positive in a wheelspin),
+  `slip_angle_deg` (negative in a turn to the left), `longitudinal_force_n` and
+  `lateral_force_n` (the tyre's forces of the last step, positive forward and to the left; a
+  wheel without tyre fields has a grip all the same, on its spring's load); and for a tyre its
   `tyre_deflection_m`, `tyre_pressure_kpa`, `tyre_stiffness_n_per_m`, `rim_strikes` and `on_rim`.
-- **Closed forms, as tests.** The sag; the speed after a second (`v_inf tanh(drag v_inf t / m)`,
-  within 10 %) and the steady speed (within 5 %); `a = F / m` without resistance; the bicycle
-  radius `L / tan(steer)` at 5 m/s and 20 degrees (within 12 %); the braking distance `m v^2 /
-  (2 F)` within a tick's travel; a change while playing equal to the whole take-over, to the bit;
+- **Closed forms, as tests.** The sag; the speed after a second (`v_inf tanh(drag v_inf t / (m +
+  112 kg))`, the spin of four 35 kg wheels included, within 10 %) and the steady speed (within
+  5 %); `a = F / (m + the wheels' spin)` without resistance; the bicycle radius `L / tan(steer)`
+  at 5 m/s and 20 degrees (within 12 %); the braking distance `m v^2 / (2 F)` within a tick's
+  travel (with the wheels' spin when they roll); and the oracles of step 2 (`gamecraft-sim`'s
+  `tyre_grip` tests and the module's `grip_tests`): the curve by hand and its slope, the ellipse
+  scaled, a steady turn whose sideways forces are `m v (turning rate)` within 5 % and whose slip
+  angles give the steering angle as the bicycle model says, a locked stop at `v^2 m / (2 F)`
+  within 5 % at 0.63 of the peak, a car that holds to the bit at rest and within a micrometre
+  on a hill until let go, wheelspin read as a slip ratio, two runs equal; a change while playing equal to the whole take-over, to the bit;
   two runs equal; and the oracles of `vehicle-dynamics.md`, *Step 1*: the quarter car's two
   frequencies, its decay, the pressure model, a drop bounded and at rest in two seconds, the
   rim at a quarter of the pressure, a bump softer on soft tyres, a state at rest that holds
   still.
-- **What today's tyre forces do to a car.** Its tyre is a spring along the axle, not a slip
-  curve: at full lock and speed the wheels' rolling direction is so far from the body's motion
-  that the side impulses stop the car within a second (a real car would turn over first: at
-  10 m/s a half-track of 0.8 m and a centre of mass 0.57 m up give way above about 10 m/s^2),
-  and a vehicle without damping rolls up under them. A car held on its brakes creeps a few
-  centimetres while the nose dive of the stop recovers: the braked wheels pin their contact
-  points, and the body pitching about its centre of mass drags them. Give a lock and a speed
-  that go together, as the scenario does (half of 45 degrees at 7 m/s). Step 2 replaces them.
+- **What a tyre's grip does to a car.** It holds up to about `peak_friction g` sideways, the
+  friction ellipse sharing it with a brake or an engine that asks at the same time, and slides
+  past that at 0.63 of its peak (the curve at a slip of 1). The default brakes, 10 kN over four
+  wheels, are more than the rear tyres' peak under braking's nose dive: full brake locks the
+  rear, and the car stops a third longer than `v^2 m / (2 F)` (the oracle in `gamecraft-sim`'s
+  `tyre_grip` tests); a brake of 40 kN locks all four within a quarter of a second. Brakes
+  sized and proportioned for the tyre are a decision still open (`decisions.md`).
 - **Validation.** The entity needs a `body`; 1 to 32 wheels; `radius_m` and `suspension_m` 0.01
-  to 50; `stiffness` above 0 to 10000; `damping` 0 to 500; `friction_slip` above 0.1 to 100;
+  to 50; `stiffness` above 0 to 10000; `damping` 0 to 500; `friction_slip` above 0.1 to 100
+  (kept, unread); `peak_friction` 0.01 to 5 (1), `load_sensitivity` 0 to 1 (0.1),
+  `reference_load_n` 100 to 1e6 N (4000), `cornering_stiffness_n_per_rad` 100 to 1e7 (46000),
+  `slip_stiffness` 0.1 to 500 (20), `relaxation_length_m` 0.01 to 5 m (0.2), `lateral_shape`
+  and `longitudinal_shape` 1 to 2 (1.3 and 1.65), `lateral_curvature` and
+  `longitudinal_curvature` -5 to 0.9 (0);
   `max_steer_deg` 0 to 90; the forces 0 to 1e8 N; `rolling_resistance` 0 to 1; `drag` 0 to 1e4;
   `wheel_substeps` 1 to 32; a spring above 0 and at most 1e8 N/m, the dampers 0 to 1e6 N·s/m,
   the travel above 0 and at most 50 m, the bump stop above 0 and within the travel, a wheel 1 to 2000 kg, a tyre 0 to 1500 kPa, 0.05 to 2 m wide, a sidewall of 0.02 to
   1 m below the radius, 0 to 5000 N·s/m; a bar joins two different wheels that are on no other
   bar, 0 to 1e8 N/m. Each refused by name (a wheel's as `vehicle.wheels[i].field`, a bar's as
   `vehicle.anti_roll[i].field`) with the nearest valid value; the adapter checks the same at its
-  fence. The stiffness and the damping were capped at 2000 and 100, where the impulse scheme
+  fence, and the fence the grip's springs too: a stored slip too stiff for the wheel's spin or
+  for a corner at the vehicle's `wheel_substeps` is refused naming `slip_stiffness` or
+  `cornering_stiffness_n_per_rad` with the most it takes, or the substeps; the least wheel mass
+  a strut needs counts the tyre's stored slip on the wheel's spin (a share of 0.8 of its mass
+  over the radius squared is the spin's inertia). The stiffness and the damping were capped at 2000 and 100, where the impulse scheme
   rang: the substep of the wheel model is what holds now. A body lost takes its vehicle and its
   input along; an entity that goes takes its vehicle along.
 - **Decision: the input by the vehicle's id.** `sim.input` names the vehicle itself. It is the
@@ -768,30 +808,30 @@ itself.
   its own fields, and the vehicle's own input stays as it was.
 - **A slope (2026-12-05).** The closed form of what the oracle car climbs, from a standing
   start at full throttle on a ramp of `theta`. Along the ramp the engine's force `F` pushes,
-  cut to what the tyres of the driven wheels hold: the grip the wheel model keeps from the
-  library's controller weighs half of a wheel's forward impulse (`FORWARD_SHARE`) before it
-  compares it with the friction circle of `mu` (`friction_slip`) times the wheel's load over
-  the tick, and applies the whole, so a driven wheel holds `2 mu N`, `N` its load, now the
-  wheel model's mean normal force of the tick (`force_n`: the static load at a standing
-  start, where the controller took its suspension force); on the ramp the rear axle carries
+  cut to what the tyres of the driven wheels hold: since step 2 a driven tyre holds its peak,
+  `mu N`, `mu` its peak friction at the load (about 1.03 under a rear wheel of the default car,
+  a little less under more) and `N` its load (`force_n`: the static load at a standing start);
+  until step 2 the grip kept from the library's controller held `2 mu N` with `mu` 10.5, the
+  halved forward impulse of `FORWARD_SHARE` made whole again; on the ramp the rear axle carries
   `m g (cos theta / 2 + sin theta h / L)`, the centre of mass `h` over the contact points
   and `L` the axle base. What holds the car is the share of its weight along the ramp,
   `m g sin theta`, and the rolling resistance `c m g` (the weight, in this model, not the
   load on the slope); the drag is nothing at a standing start. So it climbs while
 
   ```text
-      min(F, 2 mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
+      min(F, mu m g (cos theta / 2 + sin theta h / L))  >  m g (sin theta + c)
   ```
 
   Two roots come out and the limit is the smaller: the engine's force gives `sin theta = F /
   (m g) - c`, the grip gives `acos(c / r) + phi` with `r = sqrt(mu^2 + (2 mu h / L - 1)^2)`
-  and `phi = atan2(2 mu h / L - 1, mu)`, which with the default grip of 10.5 lies past the
-  vertical (115 degrees: the tyres hold over 100 kN against the engine's 4 kN). The limit of
-  the oracle car is 18.95 degrees (`sin theta` = 4000 / (1200 x 9.81) - 0.015 = 0.32479);
-  a probe of the scene on the wheel model of step 1 agrees to the half degree (it moves
-  4.6 m up an 18.5-degree ramp in twelve seconds and stands on one of 19.0), as the
-  controller's did: the halved forward impulse is kept, and would not move the limit if it
-  were not. The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on a
+  and `phi = atan2(2 mu h / L - 1, mu)`, which with the default tyre's peak of about 1.03 is
+  61 degrees (the tyres hold 6 kN against the engine's 4 kN at a standing start), and until
+  step 2, with the grip of 10.5, lay past the vertical (115 degrees). The limit of the oracle
+  car is the engine's root either way, 18.95 degrees (`sin theta` = 4000 / (1200 x 9.81) -
+  0.015 = 0.32479); a probe of the scene on the wheel model of step 1 agreed to the half
+  degree (it moved 4.6 m up an 18.5-degree ramp in twelve seconds and stood on one of 19.0),
+  as the controller's did; the probe was not run again on the tyres of step 2, whose grip is
+  no tighter at a standing start. The scenario `vehicle-slope` of `gamecraft-wasmcheck` plays the car twice on a
   terrain ramp cut on a 2 m grid, facing up it, held on its brakes for a second (under the
   brakes it creeps a few centimetres while the springs settle) and then at full throttle for
   twelve: on 12 degrees it reaches the plateau at the top (its base 4 m past the edge at

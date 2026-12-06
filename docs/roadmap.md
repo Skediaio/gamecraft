@@ -45,7 +45,7 @@ What is left, per milestone (the details are in each section):
 | M1 Walk | almost done | a real native window tried by a person |
 | M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
-| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the later steps of `design/physics.md` |
+| M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), and step 2, tyre forces from slip (2026-12-04); a character picks up, charges and throws a body (2026-12-05) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 3: the drivetrain, soft ground with ruts, and of step 2 grip per surface and the self-aligning moment; the later steps of `design/physics.md` |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05) built | emissive textures and a file's tangents (a VisionCraft piece first) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
@@ -116,7 +116,15 @@ found these gaps, now part of the milestones named:
   mass, tyres as springs of air that squash by their pressure and strike the rim when soft, a
   body that holds still at rest to the bit, the library's ray-cast controller retired, and the
   oracles of `design/vehicle-dynamics.md` (*As built*) in tests, in the engine's commands and in
-  the `vehicle-suspension-drop` scene, equal natively and in wasm. Steps 2 to 5 are open.
+  the `vehicle-suspension-drop` scene, equal natively and in wasm.
+  **Step 2, tyre forces from slip, is done (2026-12-04)**: each wheel's spin and stored slip
+  as state, the lengthways and sideways force from the Magic Formula of the literature at the
+  tyre's load (six numbers a direction, any wheel's, refused by name), combined slip on the
+  friction ellipse, a relaxation length and damping so that a parked car is bit-identical and
+  holds on a hill, the library's grip retired, the slip and the forces read by `vehicle.inspect`
+  and `sim.state`, and the oracles in tests (`design/vehicle-dynamics.md`, *Step 2*, *As
+  built*), the four scenes with a car re-pinned natively and in wasm. Open of it: grip per
+  surface, wet surfaces, the self-aligning moment. Steps 3 to 5 are open.
 - **Many players** (M9): the design weighs lockstep and rollback, which the engine's
   determinism makes cheap, against replicating state.
 
@@ -871,7 +879,8 @@ vehicle sags by exactly `g / (wheels x stiffness)`. Driving is input by the vehi
 `sim.input {entity, throttle, steer, brake}`, held until replaced (seats are left for later).
 `vehicle.add`, `vehicle.set` and `vehicle.remove` edit the document and the running world takes
 the change over; `vehicle.inspect` and `sim.state` read the speed, the yaw rate, the input and
-each wheel's contact, suspension, steering, force, slip and impulses. The oracles on flat
+each wheel's contact, suspension, steering, force, spin, its tyre's slip and forces, and the
+impulses. The oracles on flat
 ground are tests: a straight line at the closed-form speed (the engine's force against the
 drag and the rolling resistance), a turn of the bicycle radius, a stop within the braking
 distance, the sag, a change while playing equal to the whole take-over. The
