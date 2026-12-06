@@ -1142,6 +1142,16 @@ through draws its own body without its head and neck, back faces culled, posed b
 the held view drew, both hands on it at the hip and aimed; a helmet, skinned or rigid, draws
 nothing in its own view. The third person's pictures are byte-identical to the commit before.
 
+**Checked 2026-12-06: a rigid item worn on a bone socket follows its joint** (a report of a
+helmet floating over a head that aims low). Its frame is the joint's row of the palette over
+the socket's rest frame, the one a vertex of the head bound to the joint gets, in the frame
+that drew the picture and in the picture itself: `gamecraft-render`'s `gear_worn` asks it of
+a soldier bare, the weapon at the hip, aimed and crouched, looked 45 degrees down, level and
+up, and of a squad of four sharing one item; the CLI's `gpu` tests ask it through the protocol
+(`sim.input`, `sim.step`, `attachment.posed`, `view.render`). The reported picture did not
+come out of this code on the integration branch; what was ruled out is in the report of that
+day.
+
 **Done 2026-12-04: the cheek weld** (the sandbox game's request 60; `design/characters.md`,
 *The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40
 degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is

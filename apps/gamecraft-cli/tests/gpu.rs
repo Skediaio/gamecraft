@@ -9,6 +9,7 @@
 
 mod common;
 use common::*;
+use gamecraft_math::Portable;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -1255,6 +1256,449 @@ fn attachment_posed_says_where_the_hand_is_low_ready_aimed_and_turned() {
         assert_eq!(socket["posed"], socket["rest"], "{name}");
     }
     assert!(s.finish());
+}
+
+/// A rigid helmet as a glTF file: one dark box 26 cm wide, 22 cm high and 25 cm deep, whose
+/// origin is the crown of the head, where the mannequin's `socket_head` is: the box ends 6 cm
+/// under the crown and stands 16 cm over it, so that it covers the top of the skull.
+fn helmet_glb() -> Vec<u8> {
+    let (min, max) = ([-0.13, -0.06, -0.17], [0.13, 0.16, 0.08]);
+    // The six faces, each four corners counter-clockwise seen from outside, and their normals.
+    let (x0, y0, z0) = (min[0], min[1], min[2]);
+    let (x1, y1, z1) = (max[0], max[1], max[2]);
+    let faces: [([[f64; 3]; 4], [f64; 3]); 6] = [
+        (
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            [0.0, -1.0, 0.0],
+        ),
+    ];
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    for (corners, normal) in faces {
+        let base = (positions.len() / 3) as u16;
+        for c in corners {
+            positions.extend_from_slice(&c.map(|v| v as f32));
+        }
+        for _ in 0..4 {
+            normals.extend_from_slice(&normal.map(|v| v as f32));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let mut bin = Vec::new();
+    fn view(bin: &mut Vec<u8>, bytes: &[u8]) -> Value {
+        let at = bin.len();
+        bin.extend_from_slice(bytes);
+        json!({"buffer": 0, "byteOffset": at, "byteLength": bytes.len()})
+    }
+    let f32s = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>();
+    let u16s = |v: &[u16]| v.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<_>>();
+    let buffer_views = [
+        view(&mut bin, &f32s(&positions)),
+        view(&mut bin, &f32s(&normals)),
+        view(&mut bin, &u16s(&indices)),
+    ];
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "helmet", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2,
+                                    "material": 0}]}],
+        "materials": [{"name": "helmet", "pbrMetallicRoughness": {
+            "baseColorFactor": [0.1, 0.1, 0.1, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.9}}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": buffer_views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": positions.len() / 3, "type": "VEC3",
+             "min": min, "max": max},
+            {"bufferView": 1, "componentType": 5126, "count": normals.len() / 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": indices.len(), "type": "SCALAR"},
+        ],
+    });
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// A look the soldier is given through its input: aiming, where it aims (`pitch_deg`) and
+/// where its head looks (`head_pitch_deg`), the same degrees up or down, in a stance (`None`
+/// stands).
+struct Look {
+    name: &'static str,
+    stance: Option<&'static str>,
+    pitch_deg: f64,
+}
+
+const LOOKS: [Look; 4] = [
+    Look {
+        name: "aimed--45",
+        stance: None,
+        pitch_deg: -45.0,
+    },
+    Look {
+        name: "aimed-0",
+        stance: None,
+        pitch_deg: 0.0,
+    },
+    Look {
+        name: "aimed-45",
+        stance: None,
+        pitch_deg: 45.0,
+    },
+    Look {
+        name: "crouched-aimed--45",
+        stance: Some("crouch"),
+        pitch_deg: -45.0,
+    },
+];
+
+/// Views of the head: from its right side, and from its front right (the soldier faces -Z).
+const VIEWS: [(&str, [f64; 3]); 2] = [("side", [2.2, 0.1, 0.0]), ("front34", [1.6, 0.25, -1.6])];
+
+/// The width and height of the evidence pictures.
+const SHOT: (usize, usize) = (1280, 720);
+
+/// The project of the helmet's tests in `dir`, open in `s`: a flat terrain 64 m across and the
+/// mannequin at the origin with the example weapon in its right hand, dressed in `wears`
+/// (`model.wears`). The mannequin and the weapon are the repository's examples; the helmet is
+/// made here.
+fn dressed(dir: &Temp, s: &mut Server, wears: Value) {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    s.ok("file.new", json!({"name": "Range"}));
+    s.ok(
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    std::fs::create_dir_all(dir.path("downloads")).unwrap();
+    for (file, from) in [
+        ("mannequin.glb", repo.join("examples/characters")),
+        ("example-weapon.glb", repo.join("examples/models")),
+    ] {
+        std::fs::copy(from.join(file), dir.path("downloads").join(file)).unwrap();
+        s.ok(
+            "asset.import",
+            json!({"file": format!("downloads/{file}"), "to": file, "license": "CC0-1.0",
+                   "author": "GameCraft", "source_url": "https://example.org/", "title": file}),
+        );
+    }
+    std::fs::write(dir.path("downloads/helmet.glb"), helmet_glb()).unwrap();
+    s.ok(
+        "asset.import",
+        json!({"file": "downloads/helmet.glb", "to": "helmet.glb", "license": "CC0-1.0",
+               "author": "GameCraft", "source_url": "https://example.org/", "title": "helmet.glb"}),
+    );
+    let mut model = json!({"type": "model", "asset": "mannequin.glb"});
+    if !wears.as_array().unwrap().is_empty() {
+        model["wears"] = wears;
+    }
+    s.ok(
+        "entity.add",
+        json!({"name": "Gunner", "at": [0, 0], "components": [
+            {"type": "character"},
+            model,
+            {"type": "weapons", "slots": [{"name": "rifle", "launcher": {}, "model": "example-weapon.glb",
+                                           "held_socket": "hand_r", "stowed_socket": "back"}]}
+        ]}),
+    );
+}
+
+/// A server on the dressed soldier, with the automation roots in `dir`; `None` without a GPU
+/// adapter here (the server is finished then).
+fn dressed_server(tag: &str, wears: Value) -> Option<(Temp, Server)> {
+    let dir = Temp::new(tag);
+    let root = dir.0.display().to_string();
+    let mut s = Server::start(
+        "serve",
+        &[
+            "--automation-read-root",
+            &root,
+            "--automation-write-root",
+            &root,
+        ],
+        &dir.0,
+    );
+    dressed(&dir, &mut s, wears);
+    // The first picture says whether this machine draws.
+    let warm = s.reply(
+        "view.render",
+        json!({"width": 64, "height": 64, "path": "warm.png"}),
+    );
+    if warm["ok"] != true && !has_gpu(warm["error"].as_str().unwrap_or("")) {
+        assert!(s.finish());
+        return None;
+    }
+    assert_eq!(warm["ok"], true, "{warm}");
+    Some((dir, s))
+}
+
+/// Where `p` lands in a picture of `camera` (its position and its target): (x, y) in pixels
+/// of the [`SHOT`] size, and its distance to the eye. The field of view is the vertical one.
+fn pixel(camera: &Value, p: [f64; 3]) -> (f64, f64, f64) {
+    let at = |k: &str| {
+        let v = &camera[k];
+        [
+            v[0].as_f64().unwrap(),
+            v[1].as_f64().unwrap(),
+            v[2].as_f64().unwrap(),
+        ]
+    };
+    let (eye, target) = (at("position"), at("target"));
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let forward = sub(target, eye);
+    let forward = forward.map(|v| v / dot(forward, forward).sqrt());
+    let right = cross(forward, [0.0, 1.0, 0.0]);
+    let right = right.map(|v| v / dot(right, right).sqrt());
+    let up = cross(right, forward);
+    let d = sub(p, eye);
+    let (x, y, z) = (dot(d, right), dot(d, up), dot(d, forward));
+    let f =
+        (SHOT.1 as f64) / 2.0 / (camera["fov_y_deg"].as_f64().unwrap().to_radians() / 2.0).ptan();
+    (
+        SHOT.0 as f64 / 2.0 + f * x / z,
+        SHOT.1 as f64 / 2.0 - f * y / z,
+        z,
+    )
+}
+
+/// How many pixels of `a` differ from `b` by more than a little inside the square of
+/// half-width `half` round (`cx`, `cy`), and how many the square has.
+fn changed(
+    a: &(u32, u32, Vec<u8>),
+    b: &(u32, u32, Vec<u8>),
+    cx: f64,
+    cy: f64,
+    half: f64,
+) -> (usize, usize) {
+    let (w, h) = (a.0 as i64, a.1 as i64);
+    let side = half.round() as i64;
+    let (cx, cy) = (cx as i64, cy as i64);
+    let (mut found, mut window) = (0, 0);
+    for y in (cy - side).max(0)..=(cy + side).min(h - 1) {
+        for x in (cx - side).max(0)..=(cx + side).min(w - 1) {
+            let i = ((y * w + x) * 4) as usize;
+            window += 1;
+            if a.2[i..i + 4]
+                .iter()
+                .zip(&b.2[i..i + 4])
+                .any(|(p, q)| p.abs_diff(*q) > 8)
+            {
+                found += 1;
+            }
+        }
+    }
+    (found, window)
+}
+
+/// A picture of a look with the camera it was taken by.
+type Shot = (Value, (u32, u32, Vec<u8>));
+
+/// One look as the soldier was put through it: where `attachment.posed` says its `head` socket
+/// is (posed, and at rest), the pitch of its head as the simulation reports it, the names of
+/// its two pictures and the pictures.
+type Looked = ([f64; 3], [f64; 3], f64, Vec<String>, Vec<Shot>);
+
+/// The soldier through its input for each look ([`Looked`]): a step with pictures until its
+/// body is where the input asks (a stance and a raise are met over time, as the window's
+/// frames pass), then where `attachment.posed` says its `head` socket is, and two pictures
+/// round it from [`VIEWS`], written as `<prefix>-<look>-<view>.png`; per look, in
+/// [`LOOKS`]' order.
+fn looked(s: &mut Server, dir: &Temp, prefix: &str) -> Vec<Looked> {
+    s.ok("sim.start", json!({}));
+    let mut out = Vec::new();
+    for look in LOOKS {
+        let mut files = Vec::new();
+        let mut input = json!({"entity": "Gunner", "aiming": true, "pitch_deg": look.pitch_deg,
+                               "head_pitch_deg": look.pitch_deg});
+        if let Some(stance) = look.stance {
+            input["stance"] = json!(stance);
+        }
+        s.ok("sim.input", input);
+        // The body goes to its stance and its weapon comes up over time as pictures are
+        // drawn: a second of play with a small picture every sixth, as the window draws
+        // frames, before the ones kept.
+        for _ in 0..6 {
+            s.ok("sim.step", json!({"ticks": 10}));
+            s.ok(
+                "view.render",
+                json!({"width": 64, "height": 64, "path": "settle.png"}),
+            );
+        }
+        let step = s.ok("sim.step", json!({"ticks": 40}));
+        let state = s.ok("sim.state", json!({"for": "Gunner"}));
+        let character = &state["characters"][0];
+        println!(
+            "after the step: stance {}, height {}, eye {:?}, head pitch {}; the step said {}",
+            character["stance"],
+            character["stance_height"],
+            character["eye"],
+            character["head_pitch_deg"],
+            step["characters"][0]["stance"]
+        );
+        let pitch = character["head_pitch_deg"].as_f64().unwrap_or(f64::NAN);
+        assert!(
+            (pitch - look.pitch_deg).abs() < 1.0,
+            "the head does not look {} degrees: {pitch}",
+            look.pitch_deg
+        );
+        let height = character["stance_height"].as_f64().unwrap_or(f64::NAN);
+        let want_height = look.stance.map_or(1.0, |_| 0.5);
+        assert!(
+            (height - want_height).abs() < 0.01,
+            "the stance is not {:?}: {height}",
+            look.stance
+        );
+        let posed = s.ok(
+            "attachment.posed",
+            json!({"entity": "Gunner", "sockets": ["head"]}),
+        );
+        let socket = &posed["sockets"]["head"];
+        let place = |which: &str| {
+            let v = &socket[which]["position"];
+            [
+                v[0].as_f64().unwrap(),
+                v[1].as_f64().unwrap(),
+                v[2].as_f64().unwrap(),
+            ]
+        };
+        let (now, rest) = (place("posed"), place("rest"));
+        let mut shots = Vec::new();
+        files.clear();
+        for (view, offset) in VIEWS {
+            let target = [now[0], now[1] - 0.08, now[2] - 0.014];
+            let camera = json!({
+                "position": [now[0] + offset[0], now[1] - 0.08 + offset[1], now[2] - 0.014 + offset[2]],
+                "target": target,
+                "fov_y_deg": 38.0,
+            });
+            let name = format!("{prefix}-{}-{view}.png", look.name);
+            let picture = s.ok(
+                "view.render",
+                json!({"width": SHOT.0, "height": SHOT.1, "path": name.clone(),
+                       "camera": camera.clone()}),
+            );
+            assert_eq!(picture["width"].as_u64(), Some(SHOT.0 as u64), "{picture}");
+            let rgba = decode_rgba(&std::fs::read(dir.path(&name)).unwrap());
+            shots.push((camera, rgba));
+            files.push(name);
+        }
+        println!(
+            "{}: head_pitch_deg {pitch:.1}, socket_head posed at {now:?} (rest {rest:?})",
+            look.name
+        );
+        out.push((now, rest, pitch, files, shots));
+    }
+    out
+}
+
+/// The window's half-width in pixels for `metres` at the distance `z` in the pictures of
+/// [`VIEWS`] (a vertical field of view of 38 degrees).
+fn half_px(metres: f64, z: f64) -> f64 {
+    metres / (z * (19.0f64).to_radians().ptan()) * SHOT.1 as f64 / 2.0
+}
+
+/// A helmet worn through `model.wears` stays on the head through the simulation: aimed with
+/// the look 45 degrees down, level and 45 degrees up, and crouched aiming 45 degrees down,
+/// what the picture changes round `socket_head` as `attachment.posed` gives it is the helmet,
+/// and nothing of it is drawn where the head at rest has the socket. The pictures are kept as
+/// `out/helmet-evidence/cli-helmet-*.png` at the workspace root.
+#[test]
+fn a_worn_helmet_stays_on_the_head_through_an_aim_and_a_look() {
+    let Some((dir, mut with)) = dressed_server(
+        "worn-helmet",
+        json!([{"mesh": "helmet.glb", "id": "helmet", "slot": "helmet", "mount": "socket_head"}]),
+    ) else {
+        return;
+    };
+    let worn = looked(&mut with, &dir, "cli-helmet");
+    assert!(with.finish());
+    let Some((bare_dir, mut without)) = dressed_server("worn-bare", json!([])) else {
+        return;
+    };
+    let bare = looked(&mut without, &bare_dir, "cli-helmet-bare");
+    assert!(without.finish());
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/helmet-evidence");
+    std::fs::create_dir_all(&out).unwrap();
+    for (k, ((now, rest, pitch, files, shots), (bare_now, _, _, bare_files, bare_shots))) in
+        worn.into_iter().zip(bare).enumerate()
+    {
+        assert!(
+            (now[0] - bare_now[0]).abs() < 0.01
+                && (now[1] - bare_now[1]).abs() < 0.01
+                && (now[2] - bare_now[2]).abs() < 0.01,
+            "the helmet moves the pose: {now:?} against {bare_now:?}"
+        );
+        for (i, ((camera, still), (_, plain))) in shots.iter().zip(bare_shots).enumerate() {
+            let (view, _) = VIEWS[i];
+            let file = &files[i];
+            let bare_file = &bare_files[i];
+            let _ = std::fs::copy(dir.path(file), out.join(file));
+            let _ = std::fs::copy(bare_dir.path(bare_file), out.join(bare_file));
+            let (cx, cy, z) = pixel(camera, now);
+            let (found, window) = changed(still, &plain, cx, cy, half_px(0.32, z));
+            let (rx, ry, rz) = pixel(camera, rest);
+            let away = (rest[0] - now[0])
+                .phypot(rest[1] - now[1])
+                .phypot(rest[2] - now[2]);
+            let (mut stray, mut stray_window) = (0, 1);
+            if away > 0.4 {
+                (stray, stray_window) = changed(still, &plain, rx, ry, half_px(0.2, rz));
+            }
+            println!(
+                "{} {view}: the helmet changes {found} of {window} pixels round the socket on \
+                 the posed head and {stray} of {stray_window} round its rest place ({} m away; \
+                 the head pitched {pitch:.0} degrees)",
+                LOOKS[k].name, away
+            );
+            assert!(
+                found * 20 > window,
+                "{} {view}: only {found} of {window} pixels round socket_head on the posed head \
+                 ({cx:.0}, {cy:.0}) changed with the helmet, the head pitched {pitch:.0} degrees",
+                LOOKS[k].name
+            );
+            assert!(
+                stray_window == 0 || stray * 50 < stray_window,
+                "{} {view}: something of the helmet is drawn where the head at rest has the \
+                 socket ({rx:.0}, {ry:.0}): {stray} of {stray_window} pixels",
+                LOOKS[k].name
+            );
+        }
+    }
 }
 
 /// Copies a folder tree.
