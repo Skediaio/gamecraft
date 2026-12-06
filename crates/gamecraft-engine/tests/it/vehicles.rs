@@ -1248,3 +1248,78 @@ fn a_driven_car_s_tyres_read_their_slip_and_their_forces() {
         "{stopped}"
     );
 }
+
+#[test]
+fn a_tyre_reads_the_surface_under_it_and_the_rain() {
+    // A world whose ground is ice, a material it defines, and that gives gravel a share of
+    // its own: `world.inspect` lists the world's surfaces. While the car plays, every wheel
+    // reads the material under it and the share of its grip that surface leaves, 0.1 on ice;
+    // under full rain 0.7 of that. A world that names no material reads none and keeps the
+    // whole of its grip.
+    let mut plain = Session::new(world_with_car("Car"));
+    let shown = plain.run("world.inspect", &json!({})).unwrap();
+    assert!(shown.get("surfaces").is_none(), "{shown}");
+    let mut world = world_with_car_at("Car", 0.65, |vehicle| {
+        for wheel in &mut vehicle.wheels {
+            wheel.tyre_pressure_kpa = Some(220.0);
+        }
+    });
+    if let Some(terrain) = world.terrain.as_mut() {
+        terrain.material = Some("ice".into());
+    }
+    world.materials.insert(
+        "ice".into(),
+        gamecraft_world::Material {
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: None,
+        },
+    );
+    world
+        .surfaces
+        .insert("gravel".into(), gamecraft_world::Surface::grip(0.55));
+    let mut s = Session::new(world);
+    let shown = s.run("world.inspect", &json!({})).unwrap();
+    assert_eq!(
+        shown["surfaces"],
+        json!({"gravel": {"friction": 0.55}}),
+        "{shown}"
+    );
+    assert_eq!(shown["terrain"]["material"], "ice", "{shown}");
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let resting = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    for wheel in resting["wheels"].as_array().unwrap() {
+        assert_eq!(wheel["surface"], "ice", "{wheel}");
+        assert!(
+            (wheel["grip"].as_f64().unwrap() - 0.1).abs() < 1e-12,
+            "{wheel}"
+        );
+    }
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert!(same(&state["vehicles"][0]["wheels"], &resting["wheels"]));
+    // Full throttle on ice: the driven wheels spin, reading a slip ratio near one, and the
+    // car has moved a few tenths of a metre in a second.
+    s.run("sim.input", &json!({"entity": "Car", "throttle": 1}))
+        .unwrap();
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let driving = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    assert!(
+        driving["speed_mps"].as_f64().unwrap() < 0.5,
+        "{} on ice",
+        driving["speed_mps"]
+    );
+    // The rain wets the ice further: a tenth of the grip less 30 percent of it.
+    s.run("environment.set", &json!({"rain": 1.0})).unwrap();
+    s.run("sim.step", &json!({"ticks": 2})).unwrap();
+    let wet = s.run("vehicle.inspect", &json!({"entity": "Car"})).unwrap();
+    for wheel in wet["wheels"].as_array().unwrap() {
+        assert!(
+            (wheel["grip"].as_f64().unwrap() - 0.07).abs() < 1e-12,
+            "{wheel}"
+        );
+    }
+}

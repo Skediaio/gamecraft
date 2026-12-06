@@ -42,7 +42,10 @@ fn inspect_spec() -> CommandSpec {
          deflect_mrad_per_m, density_kg_m3, wear?: {radius_m, loss_m_per_j, fails_after_j?}}} (the \
          world's table, when it has one, every field, the wear only for a material that \
          declares it; \
-         design/ballistics.md), environment, sun: \
+         design/ballistics.md), surfaces?: {name: {friction, rolling_resistance?}} (the world's \
+         own, when it defines any: what a tyre finds on a surface of that material; the \
+         engine's named ones, asphalt to ice, are not listed; design/vehicle-dynamics.md), \
+         environment, sun: \
          {azimuth_deg, elevation_deg, direction, above_horizon}, moon: {azimuth_deg, \
          elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
          sidereal_deg, view: {start, third_person, \
@@ -157,6 +160,23 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             materials.insert(name.clone(), material_json(m));
         }
         out.insert("materials".into(), Value::Object(materials));
+    }
+    // The world's own surfaces, every field; the engine's named ones are not listed.
+    if !world.surfaces.is_empty() {
+        let surfaces: Map<String, Value> = world
+            .surfaces
+            .iter()
+            .map(|(name, surface)| {
+                let mut json = json!({ "friction": surface.friction });
+                if let (Value::Object(fields), Some(rolling)) =
+                    (&mut json, surface.rolling_resistance)
+                {
+                    fields.insert("rolling_resistance".into(), json!(rolling));
+                }
+                (name.clone(), json)
+            })
+            .collect();
+        out.insert("surfaces".into(), Value::Object(surfaces));
     }
     if list {
         let skip = usize::try_from(offset).unwrap_or(usize::MAX);

@@ -712,7 +712,12 @@ fn inspect_spec() -> CommandSpec {
          positive drives the vehicle) and along its axle, to the left (`lateral_force_n`: in a \
          turn it points to its centre), as forces and as impulses \
          (`forward_impulse_ns`, `side_impulse_ns`); and `skid`, the share of its grip the tyre \
-         kept (1: it held). A wheel with a tyre is cast as a cylinder (`cast`): how \
+         kept (1: it held). What it stands on (`surface`: the name of the material under it, \
+         of the entity it stands on or the ground's, null where none is named) and how much \
+         of its grip that surface leaves it, the rain included (`grip`: 1 on dry asphalt, 0.6 \
+         on gravel, 0.7 on asphalt under full rain, 0.1 on ice; \
+         `design/vehicle-dynamics.md`, *Grip per surface*). A wheel with a tyre is cast as a \
+         cylinder (`cast`): how \
          far the tyre is squashed (`tyre_deflection_m`), its `tyre_pressure_kpa` and \
          `tyre_stiffness_n_per_m`, how often its rim has met the ground (`rim_strikes`) and \
          whether it is on it now (`on_rim`). The vehicle's `substeps`, and `problem`: null, \
@@ -724,7 +729,8 @@ fn inspect_spec() -> CommandSpec {
          position, cast, contact, on, point, normal, suspension_m, compression_m, rate_mps, \
          steer_deg, force_n, spring_force_n, stop_force_n, bar_force_n, damper_force_n, \
          spin_rad_s, slip_ratio, slip_angle_deg, slip_mps, spin_deg, longitudinal_force_n, \
-         lateral_force_n, forward_impulse_ns, side_impulse_ns, skid, tyre_deflection_m, \
+         lateral_force_n, surface, grip, forward_impulse_ns, side_impulse_ns, skid, \
+         tyre_deflection_m, \
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim}], seats: [{id, role, \
          occupant}], enter_reach_m, enter_prompt}",
         json!({"entity": "Crate"}),
@@ -781,6 +787,8 @@ fn state_json(sim: &gamecraft_sim::Sim, id: EntityId) -> Result<Value, CommandEr
                 "spin_deg": wheel.spin_deg,
                 "longitudinal_force_n": wheel.longitudinal_force_n,
                 "lateral_force_n": wheel.lateral_force_n,
+                "surface": wheel.surface.clone().map(Value::String).unwrap_or(Value::Null),
+                "grip": wheel.grip,
                 "forward_impulse_ns": wheel.forward_impulse_ns,
                 "side_impulse_ns": wheel.side_impulse_ns,
                 "skid": wheel.skid,
