@@ -6274,7 +6274,12 @@ car stops a third longer than `v^2 m / (2 F)`. The engine's and the brake's defa
 for the library's grip. **Proposed:** size and proportion the brake with the engine when the
 drivetrain of step 3 gives a brake a torque and a balance (`design/vehicle-dynamics.md`), until
 then the oracles say what the defaults do. The developer decides whether the default car is
-meant to lock its rear under full brake.
+meant to lock its rear under full brake. **Decided 2026-12-06 by the orchestrator: not meant
+to.** A vehicle takes a `brakes` block since that date, a torque per wheel with the front's
+share: 900 N·m and 0.65 by default, and the car with it brakes with every wheel rolling, in
+gear or out. The force model's 10 kN is left as it is for the worlds that have it, so that
+they keep their hash; a pack moves its cars to the block (*The drivetrain is two blocks*,
+below).
 
 ### Physics: own or an existing library (blocks M4)
 
@@ -6608,3 +6613,60 @@ the season and `query.raycast` reporting the leaves along its way. The model is 
   0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
   autumn share), or pick the month with the nearest share (which tints and blooms), or wait
   for flora to grow a plant at a share. No flora code is copied here.
+
+### 2026-12-06: The drivetrain is two blocks of the vehicle and its own model; a world without the blocks keeps its hashes
+
+Vehicle dynamics step 3 (`design/vehicle-dynamics.md`), built in `gamecraft-world`'s
+`drivetrain` module (the data), `gamecraft-sim`'s (the model) and the engine's commands.
+
+- **Data first, the model after.** A `drivetrain` block (an engine with its torque curve, its
+  idle and its limiter, the flywheel, a clutch, a gearbox and the differentials of the axles
+  and between them) and a `brakes` block (a torque per wheel, the front's share, the handbrake)
+  are the vehicle's, validated where they are by member path, every number with a named
+  default so that `{}` is a small car's. Chosen over fields on the wheel (an engine is the
+  vehicle's and a differential an axle's) and over the force on the contact as before.
+- **A world without the blocks keeps the force model and every hash.** `engine_force_n` split
+  over the wheels with `drive` true, `brake_force_n` split evenly, the handbrake on the wheels
+  furthest back: a world written before opens and drives as it did. What a drivetrain keeps
+  from tick to tick is hashed under a mark of its own, and only while the vehicle has the
+  block, so no scene without it moved.
+- **The brake counts in the clutch's lock.** Whether the clutch holds is decided against what
+  holds the wheels back, the tyre and the brake together. The first version left the brake out
+  of it and braked on a locked rear in the sim's own oracle. So a stop in gear is 5 percent
+  longer than one with the clutch down (the flywheel is mass) and a handbrake in gear meets the
+  flywheel's resistance: the handbrake-turn oracle is with the clutch down, and the flywheel
+  has an oracle of its own.
+- **A closed throttle never stalls.** Under its idle the engine's torque comes back over a
+  quarter of the way down, whatever the throttle. Chosen over a stall: there is no starter
+  button, and a car that dies at a junction is a dead end for an agent driving it. A stall can
+  come with an ignition as a command.
+- **Shifts are rev-matched, and the shift points move together.** A shift cuts the throttle and
+  brings the engine to the new gear's input speed over its second half, so the clutch meets
+  the wheels in step instead of at its capacity, which made a car lurch at every shift. The
+  down-shift point is a share of the way between the idle and the up-shift point, and the
+  up-shift point lies further along the more the throttle is open: with the two fixed, a car
+  cruising just under its up-shift point shifted up and, the engine under the down-shift point
+  in the new gear, straight down again, a gear a second; with the pair moving together the
+  gear it has just shifted down into is never past its up-shift point.
+- **The defaults: 900 N·m, 0.65 to the front, a handbrake of twice the torque.** At 1500 N·m
+  the fronts exceeded the ground under any load; at 0.5 the rear locked under the nose dive.
+  The rear's 485 N·m keeps an 11 percent margin on the unloading it gets in a stop. Twice the
+  torque on the handbrake locks both rear tyres on dry ground however the turn loads them. The
+  front wheels are those the block names or those that steer, and the handbrake holds the
+  wheels it names or the wheels furthest back: the block left to its defaults is the default
+  car's brakes, complete.
+- **Off pedals are nothing; a press between two ticks counts.** `handbrake`, `clutch`,
+  `gear_up`, `gear_down` and `diff_lock` are refused, by name, only where one is on and there is
+  nothing to act on (no drivetrain, a gearbox that shifts by itself, no axle marked lockable):
+  a window sends zeros for them with every record of a seated driver, whatever the car. The
+  three buttons are levels that act once each time they turn true, as a window holds a key; a
+  button let go and pressed again between two ticks is noted when the input is replaced and
+  reaches the next tick once, so an agent needs no tick of its own for a press.
+- **The driving layer's keys.** H the handbrake (the pad's right stick pressed), X the clutch,
+  the arrow keys and the pad's cross the gears, G the differential lock: the letters and the
+  arrows are free in the defaults and in the game master's layer. The clutch and the lock get
+  no pad button by default; a pack or a player binds them where its cars need them.
+- **Open after step 3:** soft ground (step 4); the self-aligning moment of step 2; a stall with
+  an ignition; a torque converter for the automatic (it is a clutch that slips on a launch
+  here); what the window shows of it (a tachometer, the gear in hand) is not built.
+
