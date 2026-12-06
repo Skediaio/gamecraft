@@ -45,6 +45,7 @@
 pub mod ammo;
 pub mod assets;
 pub mod bake;
+pub mod bvh;
 pub mod canonical;
 pub mod cells;
 mod error;
