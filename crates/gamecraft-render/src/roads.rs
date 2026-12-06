@@ -1,10 +1,12 @@
 //! Road surfaces as meshes for the renderer, GPU-free: every `road` of a world draped on its
 //! terrain ([`gamecraft_world::Road::drape`]) and merged into one mesh per terrain chunk of
-//! [`mesh::TERRAIN_CHUNK_CELLS`] cells and look ([`RoadLook`]: a flat colour, or a material),
-//! so a city of thousands of roads is a few dozen draws that the renderer culls chunk by
-//! chunk. A road with a `material` or `wear` gets texture coordinates in tiles of its image
+//! [`mesh::TERRAIN_CHUNK_CELLS`] cells, look ([`RoadLook`]: a flat colour, or a material) and,
+//! for a road with `ruts`, band (the sunk wheel tracks, darkened: [`RutLook`]), so a city of
+//! thousands of roads is a few dozen draws that the renderer culls chunk by chunk. A road with
+//! a `material` or `wear` gets texture coordinates in tiles of its image
 //! ([`gamecraft_world::Road::drape_textured`]); the images themselves are uploaded by
-//! [`crate::road_surface`].
+//! [`crate::road_surface`]. A road without a `material`, `wear` and `ruts` is the mesh it
+//! always was.
 
 use crate::mesh::{self, MeshData};
 use gamecraft_world::{HeightField, Road, World};
@@ -115,6 +117,30 @@ impl RoadSurface {
     }
 }
 
+/// The ruts of a road as their bands are drawn and told apart: the linear factor its look is
+/// darkened by, as the bits of an `f32` ([`gamecraft_world::RoadRuts::shade`]). `None` for
+/// the rest of the road.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RutLook(u32);
+
+impl RutLook {
+    /// The ruts of a road, by how they darken it; `None` without ruts.
+    pub fn of(road: &Road) -> Option<RutLook> {
+        road.ruts
+            .as_ref()
+            .map(|r| RutLook((r.shade() as f32).to_bits()))
+    }
+
+    /// The linear factor the ruts darken the surface with.
+    pub fn shade(&self) -> f32 {
+        f32::from_bits(self.0)
+    }
+}
+
+/// Where a polygon of a road's surface goes: its terrain chunk (row, column), its look and
+/// the ruts it lies in.
+type Place = ((usize, usize), RoadLook, Option<RutLook>);
+
 /// The surfaces of one look in one terrain chunk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoadChunk {
@@ -122,6 +148,9 @@ pub struct RoadChunk {
     pub chunk: [usize; 2],
     /// What it looks like: a colour, or a material.
     pub look: RoadLook,
+    /// The ruts the polygons lie in, when they do: the look darkened. `None` for the rest of
+    /// the road and for a road without ruts.
+    pub ruts: Option<RutLook>,
     /// The polygons as fans, world positions; texture coordinates for a material.
     pub mesh: MeshData,
 }
@@ -167,29 +196,33 @@ pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
     // one's too, and is asked for its key before the map is. The same polygons go to the same
     // meshes in the same order as when every one looked its mesh up.
     let mut meshes: Vec<MeshData> = Vec::new();
-    let mut places: BTreeMap<(usize, usize, RoadLook), usize> = BTreeMap::new();
-    let mut last: Option<((usize, usize), RoadLook, usize)> = None;
+    // The mesh of each (chunk, look, ruts).
+    let mut places: BTreeMap<Place, usize> = BTreeMap::new();
+    let mut last: Option<(Place, usize)> = None;
     for (e, road) in roads {
         let look = RoadLook::of(road);
+        // The ruts' look for a polygon in one of the tracks, none for the rest of the road.
+        let ruts = RutLook::of(road);
         let mut emit = &mut |p: &gamecraft_world::DrapedPolygon<'_>| {
+            let ruts = ruts.filter(|_| p.rut.is_some());
             let chunk = (
                 p.row / mesh::TERRAIN_CHUNK_CELLS,
                 p.col / mesh::TERRAIN_CHUNK_CELLS,
             );
             let kept = last
                 .as_ref()
-                .filter(|(at, of, _)| *at == chunk && *of == look)
-                .map(|(_, _, place)| *place);
+                .filter(|((at, of, in_ruts), _)| *at == chunk && *of == look && *in_ruts == ruts)
+                .map(|(_, place)| *place);
             let place = match kept {
                 Some(place) => place,
                 None => {
                     let place = *places
-                        .entry((chunk.0, chunk.1, look.clone()))
+                        .entry((chunk, look.clone(), ruts))
                         .or_insert_with(|| {
                             meshes.push(MeshData::default());
                             meshes.len() - 1
                         });
-                    last = Some((chunk, look.clone(), place));
+                    last = Some(((chunk, look.clone(), ruts), place));
                     place
                 }
             };
@@ -233,7 +266,7 @@ pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
             )),
         }
     }
-    for ((row, col, look), place) in places {
+    for (((row, col), look, ruts), place) in places {
         // A mesh without triangles (pieces of less than three points) is no chunk.
         let Some(mesh) = meshes.get_mut(place).map(std::mem::take) else {
             continue;
@@ -242,6 +275,7 @@ pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
             out.chunks.push(RoadChunk {
                 chunk: [col, row],
                 look,
+                ruts,
                 mesh,
             });
         }
