@@ -6139,7 +6139,7 @@ impl Sim {
             merged = self.merged_vehicle_inputs(&drivers);
             &merged
         };
-        self.physics.step_vehicles(inputs);
+        self.physics.step_vehicles(inputs, &self.world);
         // The bodies in the hands go back in front of their holders, where they are written.
         self.place_holdings();
         self.settle_rigids();

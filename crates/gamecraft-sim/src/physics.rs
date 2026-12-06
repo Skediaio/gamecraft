@@ -76,6 +76,8 @@ use std::fmt;
 use gamecraft_math::{Portable, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
+use gamecraft_world::Surface;
+use gamecraft_world::World;
 use gamecraft_world::limits::{
     BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, JOINT_AXIS_UNIT_ERROR, MAX_COORDINATE_M, VEHICLE_DRAG_MAX,
     VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_WHEELS_MAX, WHEEL_DAMPING_MAX,
@@ -822,7 +824,7 @@ pub enum Cast {
 }
 
 /// A wheel of a vehicle as the last step left it ([`Physics::vehicle`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WheelState {
     /// How it found the ground.
     pub cast: Cast,
@@ -859,6 +861,12 @@ pub struct WheelState {
     /// The impulse it gave the body along its axle in the last step, newton-seconds, to the
     /// wheel's left: what keeps it on its path, and what it could not give when it slides.
     pub side_impulse_ns: f64,
+    /// What the wheel stands on, as a surface: the name of the material of the entity or the
+    /// ground under it when it names one; `None` in the air or over a surface that names none.
+    pub surface: Option<String>,
+    /// The share of its grip the surface under the wheel leaves the tyre, the rain included:
+    /// 1 on dry asphalt, 0.6 on gravel, 0.1 on ice; 1 in the air.
+    pub grip: f64,
     /// How fast the wheel spins about its axle, radians per second: its rim's speed over the
     /// ground, over its radius, for a wheel that rolls; less when it slides under the
     /// brakes, more when it spins under the engine. What it keeps from step to step.
@@ -949,6 +957,10 @@ struct Vehicle {
     steer: Vec<f64>,
     /// What each wheel asks of its tyre this step.
     asked: Vec<TyreAsk>,
+    /// What each wheel's cast met last step, as a surface: the name of the material, `None`
+    /// where it names none, and the share of the tyre's grip it leaves (rain included);
+    /// `None` for a wheel in the air.
+    surfaces: Vec<Option<(Option<String>, f64)>>,
     /// How far each wheel has rolled, radians, and how far it rolled in the last step.
     spin: Vec<f64>,
     spin_step: Vec<f64>,
@@ -1045,12 +1057,20 @@ fn model_refused(id: EntityId, error: ModelError) -> SimError {
 
 /// What holds a vehicle back that the wheels' model does not: the drag of the air against its
 /// motion, over the speed squared, and the rolling resistance of its wheels on the ground, a
-/// share of its weight against the way it rolls (the entity's facing). Each as one impulse at
-/// the centre of mass, never more than what stops that motion in this step (so it cannot
+/// share of its weight against the way it rolls (the entity's facing): the vehicle's own
+/// `rolling_resistance`, or the mean of what the surfaces under its wheels name. Each as one
+/// impulse at the centre of mass, never more than what stops that motion in this step (so it cannot
 /// push the vehicle backwards). `moved` is the velocity the body moved with on average over
 /// the step, from where its centre of mass was to where it is: at rest that is nothing, so
 /// nothing holds a resting vehicle but its springs.
-fn resist(body: &mut RigidBody, spec: &VehicleSpec, on_ground: bool, moved: Vector, dt: f64) {
+fn resist(
+    body: &mut RigidBody,
+    spec: &VehicleSpec,
+    rolling_resistance: f64,
+    on_ground: bool,
+    moved: Vector,
+    dt: f64,
+) {
     let mass = body.mass();
     if !(mass.is_finite() && mass > 0.0) {
         return;
@@ -1064,7 +1084,7 @@ fn resist(body: &mut RigidBody, spec: &VehicleSpec, on_ground: bool, moved: Vect
             body.apply_impulse(moved * (-impulse / speed), false);
         }
     }
-    if !on_ground || !(spec.rolling_resistance.is_finite() && spec.rolling_resistance > 0.0) {
+    if !on_ground || !(rolling_resistance.is_finite() && rolling_resistance > 0.0) {
         return;
     }
     // The way the wheels roll: the entity's -z, its facing, turned into the world.
@@ -1073,7 +1093,7 @@ fn resist(body: &mut RigidBody, spec: &VehicleSpec, on_ground: bool, moved: Vect
     if !(along.is_finite() && along != 0.0) {
         return;
     }
-    let force = spec.rolling_resistance * mass * GRAVITY_MPS2;
+    let force = rolling_resistance * mass * GRAVITY_MPS2;
     let impulse = (force * dt).min(mass * along.abs());
     body.apply_impulse(forward * (-impulse * along.signum()), false);
 }
@@ -2038,7 +2058,7 @@ impl Physics {
     /// it would not be stepped until something touched it; one at rest on all its wheels
     /// ([`REST_SPEED_MPS`]) is put back where the step found it, to the bit, so that the
     /// state holds still. Nothing in a world without a vehicle.
-    pub fn step_vehicles(&mut self, inputs: &BTreeMap<EntityId, VehicleInput>) {
+    pub fn step_vehicles(&mut self, inputs: &BTreeMap<EntityId, VehicleInput>, world: &World) {
         if self.vehicles.is_empty() {
             return;
         }
@@ -2112,13 +2132,47 @@ impl Physics {
                 .iter()
                 .map(|found| found.map(|(plane, _)| plane))
                 .collect();
+            // What a tyre finds under each wheel: the material of the entity it stands on
+            // (its `material` component), else the ground's, as the world's `surfaces` and
+            // the rain give it.
+            let rain = world.environment.rain;
+            let surfaces: Vec<Option<(Option<String>, Surface)>> = planes
+                .iter()
+                .map(|found| {
+                    found.and_then(|(_, collider)| {
+                        let material = self
+                            .entity_of_collider(collider)
+                            .and_then(|id| world.entity(id))
+                            .and_then(|entity| entity.made_of())
+                            .map(|made_of| made_of.material.as_str())
+                            .or_else(|| world.ground_material_name());
+                        Some((
+                            material.map(str::to_owned),
+                            world.surface(material).wet(rain),
+                        ))
+                    })
+                })
+                .collect();
             let Some(vehicle) = self.vehicles.get_mut(&id) else {
                 continue;
             };
             let count = vehicle.model.wheels.len();
-            // The grip is relative to a body a wheel stands on, when it moves.
-            for (asked, on) in vehicle.asked.iter_mut().zip(grounds.iter()) {
+            // The grip is relative to a body a wheel stands on, when it moves, and it is
+            // what the surface under the wheel leaves of it.
+            for (i, ((asked, on), surface)) in vehicle
+                .asked
+                .iter_mut()
+                .zip(grounds.iter())
+                .zip(surfaces.iter())
+                .enumerate()
+            {
                 asked.on = *on;
+                asked.grip_friction = surface.as_ref().map_or(1.0, |(_, under)| under.friction);
+                if let Some(read) = vehicle.surfaces.get_mut(i) {
+                    *read = surface
+                        .as_ref()
+                        .map(|(name, under)| (name.clone(), under.friction));
+                }
             }
             let tick = match vehicle.model.step(
                 &mut vehicle.state,
@@ -2155,6 +2209,29 @@ impl Physics {
             }
             vehicle.landing = landing(&stood, &tick, gravity_xyz, SUBSTEPS as u32, dt);
             let on_ground = tick.wheels.iter().any(|wheel| wheel.contact);
+            // The rolling resistance: what the surfaces under the wheels on the ground
+            // name, the mean of it with the vehicle's own for a wheel whose surface names
+            // none; the vehicle's own, exactly, where no surface names one.
+            let own = vehicle.spec.rolling_resistance;
+            let down: Vec<Option<&Surface>> = tick
+                .wheels
+                .iter()
+                .zip(surfaces.iter())
+                .filter(|(wheel, _)| wheel.contact)
+                .map(|(_, surface)| surface.as_ref().map(|(_, surface)| surface))
+                .collect();
+            let named: Vec<f64> = down
+                .iter()
+                .filter_map(|surface| surface.and_then(|surface| surface.rolling_resistance))
+                .collect();
+            let mut rolling = own;
+            if !named.is_empty() {
+                let count = down.len() as f64;
+                let mean = (named.iter().sum::<f64>() + own * (count - named.len() as f64)) / count;
+                if mean.is_finite() {
+                    rolling = mean;
+                }
+            }
             if let Some(body) = self.world.bodies.get_mut(chassis) {
                 body.add_force(vector(tick.force), false);
                 body.add_torque(vector(tick.torque), false);
@@ -2167,7 +2244,7 @@ impl Physics {
                     })
                     .filter(|moved: &Vector| moved.is_finite())
                     .unwrap_or(Vector::ZERO);
-                resist(body, &vehicle.spec, on_ground, moved, dt);
+                resist(body, &vehicle.spec, rolling, on_ground, moved, dt);
                 if on_ground {
                     body.wake_up(true);
                 }
@@ -3190,6 +3267,7 @@ impl Physics {
                 ends: vec![[0.0; 3]; count],
                 steer: vec![0.0; count],
                 asked: vec![TyreAsk::FREE; count],
+                surfaces: vec![None; count],
                 spin: vec![0.0; count],
                 spin_step: vec![0.0; count],
                 landing: Landing::NONE,
@@ -3317,6 +3395,16 @@ impl Physics {
                     ),
                     forward_impulse_ns: tick.longitudinal_force_n * DT,
                     side_impulse_ns: tick.lateral_force_n * DT,
+                    surface: vehicle
+                        .surfaces
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .and_then(|(name, _)| name.clone()),
+                    grip: vehicle
+                        .surfaces
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .map_or(1.0, |(_, grip)| *grip),
                     spin_rad_s: tick.spin_rad_s,
                     slip_ratio: tick.slip_ratio,
                     slip_angle: tick.slip_angle,

@@ -3,7 +3,9 @@
 //! steady turn balances its cornering force with its slip angles, as the bicycle model
 //! gives; locked brakes slide to a stop in the distance the curve's friction predicts, and
 //! the default brakes stop short of locking; an engine that overruns its tyres reads as
-//! wheelspin; and two runs of it agree, to the bit.
+//! wheelspin; and two runs of it agree, to the bit. The grip per surface: on ice the same
+//! locked stop is about eight times longer and a spun wheel reads a slip ratio near one, and
+//! rain takes a share of the road's grip.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -17,6 +19,7 @@
 use crate::common;
 use gamecraft_math::{Portable, StateHasher};
 use gamecraft_sim::{Sim, VehicleInput};
+use gamecraft_world::Material;
 use gamecraft_world::limits::{VEHICLE_MAX_STEER_DEFAULT_DEG, WHEEL_MASS_DEFAULT_KG};
 use gamecraft_world::{Body, Component, EntityDraft, EntityId, Shape, ShapeKind, Vehicle, Wheel};
 
@@ -472,4 +475,175 @@ fn an_engine_that_overruns_its_tyres_reads_as_wheelspin_and_two_runs_agree() {
     assert!(speed > 3.0 && speed < 4.0, "{speed}");
     let again = run();
     assert_eq!(again, (hash, speed, least, most));
+}
+
+/// A flat world whose ground is made of `material`, which it defines.
+fn world_of(material: &str) -> gamecraft_world::World {
+    let mut world = common::flat_world(0.0);
+    if let Some(terrain) = world.terrain.as_mut() {
+        terrain.material = Some(material.to_owned());
+    }
+    world.materials.insert(
+        material.to_owned(),
+        Material {
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: None,
+        },
+    );
+    world
+}
+
+/// The car on a flat world of `material`, launched to `speed_mps` with its wheels rolling,
+/// then stopped on brakes of 40 kN, locked: how far it slid, and its wheels' readings while
+/// they slid.
+fn locked_stop(material: &str, rain: f64, speed_mps: f64) -> (f64, Option<String>, f64, f64) {
+    let mut world = world_of(material);
+    world.environment.rain = rain;
+    let car = car(&mut world, [0.0, REST_M + RADIUS_M, 100.0], 0.0, 40_000.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    launch(&mut sim, car, speed_mps);
+    sim.step(90);
+    let start = common::pos(&sim, car);
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            brake: 1.0,
+            ..VehicleInput::ZERO
+        },
+    )
+    .unwrap();
+    let (mut skid, mut read) = (0.0, 0);
+    let mut ticks = 0;
+    while sim.vehicle(car).unwrap().speed_mps > 0.3 && ticks < 6000 {
+        sim.step(1);
+        ticks += 1;
+        let state = sim.vehicle(car).unwrap();
+        if ticks > 12 && state.speed_mps > 1.0 {
+            for wheel in &state.wheels {
+                skid += wheel.skid;
+                read += 1;
+                assert_eq!(wheel.surface.as_deref(), Some(material));
+                assert!(
+                    wheel.slip_ratio < -0.9,
+                    "t {ticks} kappa {}",
+                    wheel.slip_ratio
+                );
+            }
+        }
+    }
+    let stop = common::pos(&sim, car);
+    let distance = (start[2] - stop[2]).abs();
+    assert!(read > 8, "the wheels slid for {read} readings only");
+    let grip = sim.vehicle(car).unwrap().wheels[0].grip;
+    (
+        distance,
+        sim.vehicle(car).unwrap().wheels[0].surface.clone(),
+        skid / read.max(1) as f64,
+        grip,
+    )
+}
+
+#[test]
+fn on_ice_the_same_locked_stop_is_about_eight_times_longer_and_the_tyres_read_the_ice() {
+    // Brakes of 40 kN lock the wheels on any surface, and a locked tyre slides at 0.63 of
+    // its peak. Ice leaves a tyre a tenth of its grip, so at 5 m/s, where the air's drag is
+    // a small part of what stops the car, the same stop is about eight times longer: the
+    // research's table (Gillespie 1992; Wong 2008). Every wheel reads the ice and the share
+    // of its grip it leaves, and slides as on asphalt, at 0.63 of the smaller peak.
+    let (dry, dry_surface, dry_skid, dry_grip) = locked_stop("asphalt", 0.0, 5.0);
+    let (ice, ice_surface, ice_skid, ice_grip) = locked_stop("ice", 0.0, 5.0);
+    assert_eq!(dry_surface.as_deref(), Some("asphalt"));
+    assert_eq!(ice_surface.as_deref(), Some("ice"));
+    assert!((dry_grip - 1.0).abs() < 1e-12, "{dry_grip}");
+    assert!((ice_grip - 0.1).abs() < 1e-12, "{ice_grip}");
+    assert!(
+        (dry_skid - 0.63).abs() < 0.02 && (ice_skid - 0.63).abs() < 0.02,
+        "{dry_skid} {ice_skid}"
+    );
+    let times = ice / dry;
+    assert!(
+        (6.0..=10.0).contains(&times),
+        "ice {ice} m against asphalt {dry} m: {times} times"
+    );
+}
+
+#[test]
+fn rain_takes_a_share_of_the_road_s_grip() {
+    // Under full rain a surface keeps 0.7 of its grip, so the same locked stop is a seventh
+    // longer again: 1 over 0.7 is 1.43.
+    let (dry, _, _, dry_grip) = locked_stop("asphalt", 0.0, 5.0);
+    let (wet, _, _, wet_grip) = locked_stop("asphalt", 1.0, 5.0);
+    assert!((wet_grip - 0.7).abs() < 1e-12, "{wet_grip}");
+    assert!((dry_grip - 1.0).abs() < 1e-12, "{dry_grip}");
+    let times = wet / dry;
+    assert!(
+        (1.3..=1.6).contains(&times),
+        "wet {wet} m against dry {dry} m: {times} times"
+    );
+    // A world's own entry replaces the engine's surface: this ice is grippier than asphalt.
+    let mut world = world_of("ice");
+    world
+        .surfaces
+        .insert("ice".into(), gamecraft_world::Surface::grip(1.2));
+    let car = car(
+        &mut world,
+        [0.0, REST_M + RADIUS_M, 100.0],
+        0.0,
+        DEFAULT_BRAKE_N,
+    );
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    let wheel = &sim.vehicle(car).unwrap().wheels[0];
+    assert_eq!(wheel.surface.as_deref(), Some("ice"));
+    assert!((wheel.grip - 1.2).abs() < 1e-12, "{}", wheel.grip);
+}
+
+#[test]
+fn a_wheel_spun_on_ice_reports_a_slip_ratio_near_one_and_the_car_hardly_moves() {
+    // Full throttle on ice: the engine's 4000 N is far over what the rear tyres' tenth of
+    // their grip holds (about 600 N a tyre), so they spin, their rims running away from
+    // the contact: a slip ratio near one, the 0.63 of the small peak given back. That is
+    // 380 N for the car against 129 N of rolling resistance: in a second it has reached a
+    // fifth of a metre per second, where on asphalt it does 3.6.
+    let mut world = world_of("ice");
+    let car = car(
+        &mut world,
+        [0.0, REST_M + RADIUS_M, 100.0],
+        0.0,
+        DEFAULT_BRAKE_N,
+    );
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    sim.set_vehicle_input(
+        car,
+        VehicleInput {
+            throttle: 1.0,
+            ..VehicleInput::ZERO
+        },
+    )
+    .unwrap();
+    let mut least = f64::MAX;
+    for tick in 1..=60 {
+        sim.step(1);
+        let state = sim.vehicle(car).unwrap();
+        if tick > 15 {
+            for wheel in &state.wheels[2..] {
+                least = least.min(wheel.slip_ratio);
+                assert!(wheel.skid < 0.7, "t {tick} skid {}", wheel.skid);
+            }
+        }
+    }
+    let state = sim.vehicle(car).unwrap();
+    assert!(least > 0.9, "the least slip ratio of a spun wheel {least}");
+    assert!(
+        state.speed_mps > 0.1 && state.speed_mps < 0.4,
+        "{} m/s after a second on ice",
+        state.speed_mps
+    );
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }

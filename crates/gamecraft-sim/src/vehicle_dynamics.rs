@@ -760,6 +760,24 @@ impl TyreForce {
 }
 
 impl GripModel {
+    /// The same tyre on a surface that leaves it `share` of its grip (1: as it is): its peak
+    /// and its slopes, lengthways and sideways, times the share, so the slip at which it
+    /// slides is the same and everything it gives scales. A share that is not a positive
+    /// number is taken as 1.
+    pub fn on_surface(self, share: f64) -> GripModel {
+        let share = if share.is_finite() && share > 0.0 {
+            share
+        } else {
+            1.0
+        };
+        GripModel {
+            peak_friction: self.peak_friction * share,
+            slip_stiffness: self.slip_stiffness * share,
+            cornering_stiffness_n_per_rad: self.cornering_stiffness_n_per_rad * share,
+            ..self
+        }
+    }
+
     /// The tyre's peak friction at a load: its peak at the reference load, less
     /// `load_sensitivity` for each unit the load is over it (more under it), the departure
     /// clamped at [`LOAD_SENSITIVITY_CLAMP`].
@@ -992,15 +1010,20 @@ pub struct TyreAsk {
     pub brake_force_n: f64,
     /// The body the wheel stands on, when it moves: the grip is relative to it.
     pub on: Option<Chassis>,
+    /// The share of its grip the surface under the wheel leaves the tyre, rain included: 1
+    /// on dry asphalt, 0.6 on gravel, 0.1 on ice. Set by the adapter from the world's
+    /// `surfaces` each tick ([`GripModel::on_surface`]).
+    pub grip_friction: f64,
 }
 
 impl TyreAsk {
-    /// Nothing asked, straight.
+    /// Nothing asked, straight, on a dry road.
     pub const FREE: TyreAsk = TyreAsk {
         steer: 0.0,
         drive_force_n: 0.0,
         brake_force_n: 0.0,
         on: None,
+        grip_friction: 1.0,
     };
 }
 
@@ -1997,7 +2020,10 @@ impl VehicleModel {
                 ) else {
                     return Err(DynamicsError::Mismatch);
                 };
-                let grip = &wheel.grip;
+                // The tyre's curve on the surface it stands on: the whole of it, times the
+                // share the surface and the rain leave of its grip.
+                let on_surface = wheel.grip.on_surface(ask.grip_friction);
+                let grip = &on_surface;
                 // Where the wheel touches, with what load and on what moment arm: a tyre's
                 // is its radius less its squash, down to the contact under its centre; a
                 // tyre-less wheel's is its radius, to the end of the strut's ray.
