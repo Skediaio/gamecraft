@@ -753,7 +753,7 @@ def project_files():
                     {"all": [playing, {"bind": "var.season", "op": "==", "value": number}]})
 
     def job(number, key):
-        return text("bottom_left", [0.155, -0.05], 0.03, "var.sel_job", {"key": key},
+        return text("bottom_left", [0.125, -0.05], 0.03, "var.sel_job", {"key": key},
                     {"all": [playing, {"bind": "var.sel_job", "op": "==", "value": number}]})
 
     files[f"hud/{ID}.json"] = {
@@ -774,9 +774,10 @@ def project_files():
                  {"key": "burrow.hud_selected"}, playing, hud_colour),
             job(1, "burrow.job1"), job(2, "burrow.job2"), job(3, "burrow.job3"),
             job(4, "burrow.job4"),
-            text("bottom_left", [0.26, -0.05], 0.034, "var.sel_tired",
+            text("bottom_left", [0.31, -0.05], 0.034, "var.sel_tired",
                  {"key": "burrow.hud_tired"}, playing, soft),
-            text("bottom", [0.0, -0.05], 0.027, "var.day", {"key": "burrow.hud_hint"}, playing),
+            # The hint has a line of its own, under the row of the selected worker.
+            text("bottom", [0.0, -0.1], 0.027, "var.day", {"key": "burrow.hud_hint"}, playing),
             {"kind": "notices", "anchor": "top", "offset": [0.0, 0.2], "size": 0.03,
              "lines": 3, "fade_s": 0.5, "backing": [0.08, 0.1, 0.16, 0.55]},
         ],

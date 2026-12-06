@@ -236,7 +236,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.155,
+        0.125,
         -0.05
       ],
       "size": 0.03,
@@ -269,7 +269,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.155,
+        0.125,
         -0.05
       ],
       "size": 0.03,
@@ -302,7 +302,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.155,
+        0.125,
         -0.05
       ],
       "size": 0.03,
@@ -335,7 +335,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.155,
+        0.125,
         -0.05
       ],
       "size": 0.03,
@@ -368,7 +368,7 @@
       "kind": "text",
       "anchor": "bottom_left",
       "offset": [
-        0.26,
+        0.31,
         -0.05
       ],
       "size": 0.034,
@@ -393,7 +393,7 @@
       "anchor": "bottom",
       "offset": [
         0.0,
-        -0.05
+        -0.1
       ],
       "size": 0.027,
       "bind": "var.day",
