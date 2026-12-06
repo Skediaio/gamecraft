@@ -318,7 +318,8 @@ fn set_component_adds_or_replaces() {
         Some(&Plant {
             species: "quercus-robur".into(),
             seed: 0,
-            growth: 1.0
+            growth: 1.0,
+            leaf_density_per_m: None,
         })
     );
     assert_eq!(e.components.len(), 2);

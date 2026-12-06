@@ -718,6 +718,7 @@ mod tests {
                     species: "palm".into(),
                     seed: 0,
                     growth: 0.5,
+                    leaf_density_per_m: None,
                 })],
                 ..EntityDraft::default()
             })
@@ -755,6 +756,7 @@ mod tests {
                     species: "unknown".into(),
                     seed: 0,
                     growth: 1.0,
+                    leaf_density_per_m: None,
                 })],
                 ..EntityDraft::default()
             })

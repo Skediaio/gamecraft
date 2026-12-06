@@ -105,6 +105,7 @@ fn plant(world: &mut World, name: &str, position: [f64; 3], species: &str) -> En
             species: species.into(),
             seed: 0,
             growth: 1.0,
+            leaf_density_per_m: None,
         })],
     )
 }

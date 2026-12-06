@@ -455,6 +455,7 @@ fn components_are_set_replaced_and_removed() {
         species: "fagus-sylvatica".into(),
         seed: 3,
         growth: 0.5,
+        leaf_density_per_m: None,
     }));
     assert_eq!(e.components.len(), 1);
     assert_eq!(e.plant().unwrap().species, "fagus-sylvatica");

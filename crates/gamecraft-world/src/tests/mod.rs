@@ -22,6 +22,7 @@ mod instance;
 mod joint;
 mod jump;
 mod layer;
+mod leaves;
 mod materials;
 mod mixer;
 mod model;
@@ -190,6 +191,7 @@ pub(crate) fn example_world() -> World {
                 species: "quercus-robur".into(),
                 seed: 11,
                 growth: 1.0,
+                leaf_density_per_m: None,
             })],
             ..EntityDraft::default()
         })

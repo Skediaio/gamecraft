@@ -206,6 +206,7 @@ fn a_body_is_no_character_no_child_and_needs_a_shape_or_a_model() {
             species: "quercus-robur".into(),
             seed: 0,
             growth: 1.0,
+            leaf_density_per_m: None,
         }),
         Component::Body(Body::default()),
     ]);

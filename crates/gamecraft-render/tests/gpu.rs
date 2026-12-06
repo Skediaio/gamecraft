@@ -116,6 +116,7 @@ fn plant(species: &str, seed: u64) -> Component {
         species: species.to_string(),
         seed,
         growth: 1.0,
+        leaf_density_per_m: None,
     })
 }
 
