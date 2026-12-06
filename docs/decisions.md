@@ -8,6 +8,51 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: Motion capture is retargeted onto a skeleton by the joints' names and kept as a recipe beside a model; the default clips stay
+
+Roadmap M6 asked for retargeted mocap for the clips and `anim.*`. Decisions
+(`design/mocap.md`):
+
+- **The mechanism is the engine's and a pack's captures are its own.** Retargeting is a
+  capability (rule 16), so it lives in the engine, pure and deterministic in
+  `gamecraft-project::retarget`; a game brings the captures it may use (rule 15: CC0 or CC-BY
+  with licence, author and source recorded). The engine ships no capture (next to last bullet).
+- **The bones are mapped by name**, through a naming scheme (`canonical`, `cmu`, `mixamo`,
+  `vrm`, `biped`: the one that maps the most joints when none is given) and a map as data in
+  the form of the `<model>.joints.json` a rig is checked by. Chosen over a retargeting script
+  or an automatic matching by position: names are what every capture has, the canonical names
+  are the engine's contract (`skeleton.md`), and a rig that had to be mapped by hand is mapped
+  the same way a second time. A capture that moves none of the joints a locomotion clip needs
+  is refused by name.
+- **The poses are the capture's, taken from its rest pose to the skeleton's**, joint for
+  joint: how far a joint is turned from its rest in the world turns the skeleton's joint on
+  an aligned rest pose. The clip is scaled by the legs, the root's travel becomes the clip's
+  speed and is taken out, the lowest foot is put on the ground, and the feet that are low and
+  still for 0.1 s or more are the contacts. Measured on a walk of known numbers: a planted
+  foot stays on the ground to a micrometre at every frame and slides 7 cm/s (the rig's hips
+  sit elsewhere than the skeleton's and the pelvis twists). Pinning a planted foot with the
+  two-bone solver is left for later.
+- **A capture in place takes its speed; nothing guesses it from the step length.** A wrong
+  speed shows at once: `anim.check` says a low foot slides in the world, or a planted one
+  slides, naming the clip's speed.
+- **A clip is never baked: a recipe rebuilds it.** `<model>.clips.json` beside a model, as
+  `<model>.joints.json` (rule 2): the source file, the scheme or the map, the numbers that
+  were given. The renderer builds the list when it reads the model and puts its clips in
+  front of the file's own (the first of a name is played, as it always was), so a capture
+  replaces a clip by its name and nothing inside the model changes. A recipe that does not
+  build is a sentence and the file's own clip plays: a list never refuses a model. A path is
+  relative to the model's folder, `..` included as a stored `.gltf` refers to `../textures/`.
+- **Four host commands, native only** (`anim.import`, `anim.list`, `anim.get`,
+  `anim.check`), over the read root, as the file commands are; `anim.import {to: true}` writes
+  the recipe into the open project's pack and the renderer is handed the list from then on.
+  `asset.import` takes a `.bvh` or a `.clip.json` as it takes an image, under its own record.
+  The commands that play a clip by name (`anim.play` and the rest, stage 10) are not these.
+- **The default character keeps its procedural clips.** No capture under a licence the engine
+  may ship fits: the CMU database is free for research, education and personal use only, and
+  Cesium Man (CC-BY-4.0) is the only walk under such a licence that was found, in place, on a
+  rig of 19 joints. Replacing the `walk` the tests pin is the developer's decision
+  (*Retargeted mocap: which capture replaces the default walk and run*, open).
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse
@@ -6534,3 +6579,19 @@ the season and `query.raycast` reporting the leaves along its way. The model is 
   0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
   autumn share), or pick the month with the nearest share (which tints and blooms), or wait
   for flora to grow a plant at a share. No flora code is copied here.
+
+### Retargeted mocap: which capture replaces the default walk and run (open since 2026-12-06)
+
+The retargeting is built (`design/mocap.md`) and proved on a synthetic walk; the default
+character still plays the procedural clips its Blender script makes, because none of the
+captures found may be shipped under rule 15. The developer chooses:
+
+1. **Keep the procedural clips** until a capture exists that may be shipped: nothing to do.
+2. **An own recording**, released as CC0 by its makers and cut to the canonical skeleton's
+   joints: `asset.import` it, `anim.import {to: true}` beside a copy of the mannequin, and the
+   test that pins the procedural `walk` pins the new one. Recommended when there is one: a
+   real walk has what the gait lacks (arm twist, a run without sliding feet).
+3. **Cesium Man as an example**, not as the default: CC-BY-4.0 (© 2017 Cesium, attributed in
+   `asset.credits`), a walk in place of 2 s whose speed nobody knows (so `speed_mps` is a
+   guess), on 19 joints (no twist joints, simple fingers: they follow their parents). It shows
+   the mechanism on a file from outside; it does not make a better default.

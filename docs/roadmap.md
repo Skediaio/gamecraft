@@ -47,7 +47,7 @@ What is left, per milestone (the details are in each section):
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 2: tyre forces from slip, the drivetrain, soft ground with ruts; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
-| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) built | retargeted mocap for the clips and `anim.*`; the weapon frame that follows the stance (the opens named in its items) |
+| M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data), the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) and retargeted mocap as a recipe beside a model, with `anim.import`, `anim.list`, `anim.get` and `anim.check` (2026-12-06) built | a capture under a licence the engine may ship for the default character's clips (open in `decisions.md`), a planted foot pinned by the leg, the commands that play a clip by name; the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
@@ -1114,7 +1114,9 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
-feet on uneven ground, retargeted mocap for the clips, and `anim.*`.
+feet on uneven ground, retargeted mocap for the clips, and `anim.*`. The retargeting and
+its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play a clip are
+still open.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
@@ -1143,6 +1145,24 @@ nothing in its own view. The third person's pictures are byte-identical to the c
 degrees towards the stock and tucks its chin, the sight over the right eye, and the relief is
 the one that puts the stock's butt in the shoulder pocket: within 5 cm standing, measured
 on the mannequin for three stocks; crouched and prone are stated looser.
+
+**Done 2026-12-06: retargeted mocap and `anim.import`, `anim.list`, `anim.get`,
+`anim.check`** (`design/mocap.md`; `decisions.md` of that date; `feat/mocap-retarget`): a BVH
+motion or a glTF animation is put on the canonical skeleton, or on a model's own, by the
+joints' names (five naming schemes and a map as data), with rest-pose alignment, the scale by
+the legs, the root's travel as the clip's speed, the facing found from the travel or the
+format, the lowest foot on the ground and the feet low and still as the contacts. Nothing is
+baked: a recipe in `<model>.clips.json` beside a model rebuilds the clip wherever the model is
+read, in front of the file's own clips (a clip of their name in their place), and `model.check`
+reports the list. The four host commands import, list, get and check, over the read root;
+`asset.import` takes a `.bvh` or a `.clip.json` under a licence record. Proved on a synthetic
+walk of known numbers (31 frames, 1.2 m/s, a planted foot still to a micrometre) as a BVH file
+and as the same walk in a GLB on another rig, and drawn: the stills `mocap-walk-*.png` under
+`out/mocap-evidence/`. **The default character keeps its procedural clips:** no capture found
+may be shipped under rule 15 (CMU is not CC0 or CC-BY; Cesium Man, CC-BY, is in place on 19
+joints); which capture replaces them is open in `decisions.md`. Left: a planted foot pinned by
+the leg (directions copied joint for joint slide 7 cm/s on another rig's proportions), the
+commands that play a clip by name (stage 10).
 
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that

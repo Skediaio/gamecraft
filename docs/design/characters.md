@@ -8,8 +8,10 @@ measured in its bind pose and `asset.list` says what a character's file holds) *
 built 2026-12-01**: skinned meshes are drawn skinned, and a character's model is posed by its
 stance clips and its locomotion clips from what the simulation has of its body, in the window
 and in `view.render`, and gear skinned on the skeleton takes its wearer's palette (*Drawing*).
-Gear slots and layers, the first-person body, levels of detail of skinned meshes and the
-`anim.*` commands are not built yet (*What is not here yet*). The split between the engine and
+Gear slots and layers, the first-person body, levels of detail of skinned meshes and
+retargeted mocap with its `anim.import`, `anim.list`, `anim.get` and `anim.check`
+(`mocap.md`, 2026-12-06) are built; the commands that play a clip by name are not yet
+(*What is not here yet*). The split between the engine and
 the renderer is a proposal the owner has not decided (`decisions.md`, *A game's own assets*
 names the content question; *Skinned meshes are drawn by skinned items, posed per instance*
 says how they are drawn).
@@ -379,14 +381,18 @@ Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`)
 - **Gear from the inventory**: the container slot with `worn: true` will fill the worn list
   (*Gear on the wearer*); nothing links them yet. A gear file's rig is checked at import and by
   `model.check` (*A rig checked at import* in `skeleton.md`).
-- **Foot IK**, a rigid far level or impostor of a skinned body (its levels of detail are
-  built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`, `anim.state`,
-  `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`). The
-  first-person body is built (`held-weapon.md`, *The body in the first person*, 2026-12-04).
+- A rigid far level or impostor of a skinned body (its levels of detail are built: *Levels
+  of detail of skinned meshes*), and the commands that play a clip by name (`anim.clips`,
+  `anim.state`, `anim.play`, `anim.stop`, `anim.pose`; the mocap commands that import, list,
+  get and check a clip are built, `mocap.md`, 2026-12-06). Each is a stage of M6
+  (`roadmap.md`). The foot IK is built (*Feet on uneven ground* in `animation.md`,
+  2026-12-04), as is the first-person body (`held-weapon.md`, *The body in the first person*,
+  2026-12-04).
 - **Prone locomotion** of the body (`prone_idle`, `crawl`) is authored since 2026-12-04
   (*Animation*, `decisions.md` of that date). Directional variants (`walk_left`, ...), turns
   in place, jumps and landings are not authored, and the procedural gait is a placeholder
-  for retargeted mocap (`tools/characters/README.md` says what it lacks).
+  for retargeted mocap (`tools/characters/README.md` says what it lacks; the retargeting is
+  built, `mocap.md`, and waits for a capture the engine may ship).
 - **Content.** The engine's own character is a mannequin a script makes in Blender (rule 15,
   rule 16; `decisions.md`, 2026-12-03): `examples/characters/mannequin.glb`, made by
   `tools/characters/mannequin.py` on the canonical skeleton (`design/skeleton.md`) on the
