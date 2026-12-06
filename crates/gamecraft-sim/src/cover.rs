@@ -1,5 +1,6 @@
-//! Cover: where a character can stand so that the threats it knows of cannot see its chest,
-//! and from where it can step out to fire (`query.cover`; a behaviour with `cover_search_m`,
+//! Cover: where a character can stand so that the threats it knows of cannot see it, neither
+//! its eyes nor its chest, and from where it can step out to fire (`query.cover`; a behaviour
+//! with `cover_search_m`,
 //! `docs/design/ai.md`); and **concealment** (2026-12-04): where the leaves of the plants
 //! along the threats' lines of sight take that sight away, for a character that finds no
 //! cover.
@@ -16,9 +17,13 @@
 //!    rings of [`RING_SAMPLES`] points at half and all of the search radius (they find the
 //!    relief of the terrain). Only points within the search radius whose circle overlaps no
 //!    solid count. A point stands on the terrain (or at the character's height without one).
-//! 2. **Protection**: the share of the threats (at most [`MAX_COVER_THREATS`]) whose line of
-//!    sight to the point's chest is blocked, by the terrain or any shape or model
-//!    ([`ray::line_of_sight_in`], through the spatial index).
+//! 2. **Protection**: the share of the threats (at most [`MAX_COVER_THREATS`]) that cannot
+//!    see the point, as a character is seen ([`crate::perception`]): the lines of sight from
+//!    the threat to the point's eyes *and* to its chest are both blocked, by the terrain or
+//!    any shape or model ([`ray::line_of_sight_in`], through the spatial index: the same rays
+//!    as the simulation's sight and its rounds). A place that hides only the chest (a post, a
+//!    wall to the neck, the gap of a lattice at eye height) is no cover: the threat sees the
+//!    character there and fires (2026-12-06).
 //! 3. **Concealment**, 0 to 1: over the same threats, the mean of what the plants leave of
 //!    the threat's sight of the point: `1 - visibility`, the visibility of
 //!    [`vegetation::visibility`] on the best of the lines from the threat's point to the
@@ -115,7 +120,8 @@ pub enum CoverSource {
 /// it is, which does not block its own view.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Threat {
-    /// The point, world metres (a character's chest).
+    /// The point, world metres: where a character sees from (its eyes, as `query.cover` takes
+    /// an entity), else where it is known to be.
     pub point: [f64; 3],
     /// The entity, `None` for a bare point.
     pub entity: Option<EntityId>,
@@ -154,7 +160,7 @@ pub struct CoverPoint {
     pub point: [f64; 3],
     /// Where it comes from.
     pub source: CoverSource,
-    /// The share of the threats that cannot see its chest there, 0 to 1.
+    /// The share of the threats that cannot see it there, neither its eyes nor its chest, 0 to 1.
     pub protection: f64,
     /// What the plants along the threats' lines of sight take away, 0 to 1 (the mean over
     /// the threats of `1 - visibility`); 0 with no leaf in the way.
@@ -415,14 +421,23 @@ impl Picker<'_> {
     }
 
     /// A candidate with its protection, crowding and first score; `None` where it cannot
-    /// stand.
+    /// stand. Two lines are cast per threat (eyes and chest), twice the rays of the chest
+    /// alone: a query stays well within its budget ([`MAX_COVER_CANDIDATES`] candidates,
+    /// [`MAX_COVER_THREATS`] threats).
     fn weigh(&self, xz: [f64; 2], source: CoverSource) -> Option<CoverPoint> {
         let feet = self.stand(xz);
         if !feet.iter().all(|v| v.is_finite()) || self.blocked(feet) {
             return None;
         }
         let chest = [feet[0], feet[1] + self.ask.chest_m, feet[2]];
-        let hidden = self.threats.iter().filter(|t| !self.sees(t, chest)).count();
+        let eyes = [feet[0], feet[1] + self.ask.eye_m, feet[2]];
+        // Seen as the simulation sees a character: by its eyes or by its chest. What hides
+        // one only is no cover.
+        let hidden = self
+            .threats
+            .iter()
+            .filter(|t| !self.sees(t, chest) && !self.sees(t, eyes))
+            .count();
         let protection = hidden as f64 / self.threats.len().max(1) as f64;
         let concealment = self.concealment(chest);
         let crowding: f64 = self

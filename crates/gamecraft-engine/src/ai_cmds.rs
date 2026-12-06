@@ -14,7 +14,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
 use gamecraft_sim::Sim;
 use gamecraft_sim::ai::{self, REACT_KNOWLEDGE};
-use gamecraft_sim::aim::{aim_point, aim_point_at};
+use gamecraft_sim::aim::aim_point;
 use gamecraft_sim::behaviour::team_of;
 use gamecraft_sim::cover::{
     self, CoverAsk, DEFAULT_CONCEALMENT_WEIGHT, DEFAULT_COVER_SEARCH_M, MAX_COVER_CANDIDATES,
@@ -641,9 +641,11 @@ fn cover_spec() -> CommandSpec {
              threats, with the simulation's own cover query, scored best first: candidates \
              where it stands, around every solid shape and model within `radius_m`, and on \
              two rings at half and all of it; `protection` is the share of the threats (at \
-             most {MAX_COVER_THREATS}) that cannot see its chest there (terrain, shapes and \
-             models block) and `concealment` what the plants along their lines of sight take \
-             away of it, 0 to 1 (the mean over the threats of 1 - visibility, as a \
+             most {MAX_COVER_THREATS}) that cannot see it there, neither its eyes nor its chest \
+             (as a character's sight judges, design/ballistics.md, Perception: the same rays \
+             as the simulation's sight and rounds; terrain, shapes and models block; what hides \
+             the chest only is no cover) and `concealment` what the plants along their lines of \
+             sight take away of it, 0 to 1 (the mean over the threats of 1 - visibility, as a \
              character's sight counts the leaves; 0 with none); a behaviour takes a candidate \
              with any protection before one that only conceals (at least \
              {MIN_CONCEALMENT}), and scores `2 * (protection + concealment_weight * \
@@ -652,9 +654,9 @@ fn cover_spec() -> CommandSpec {
              can walk there (straight or round one or two corners of the solid in the way, \
              `via`; null when not checked, the 8 best only), `peek` where it steps to fire at \
              the first threat (the 8 best reachable only), `crowding` how near friends are. \
-             `threat` is a point [x, y, z] or an entity (a character's chest); left out, the \
-             threats the character's behaviour knows of while playing (knowledge from \
-             {REACT_KNOWLEDGE}). A read (`design/ai.md`)."
+             `threat` is a point [x, y, z] or an entity (a character's eyes: where it sees \
+             from); left out, the threats the character's behaviour knows of while playing \
+             (knowledge from {REACT_KNOWLEDGE}). A read (`design/ai.md`)."
         ),
         vec![
             param(
@@ -691,11 +693,18 @@ fn cover_spec() -> CommandSpec {
     .query()
 }
 
-/// The chest of the entity `e`: where its posture puts it in the running world `sim`, else
-/// where a standing one has it.
-fn chest_of(e: &Entity, sim: Option<&gamecraft_sim::Sim>) -> [f64; 3] {
-    match sim.and_then(|s| s.posture(e.id)) {
-        Some(posture) => aim_point_at(e, posture),
+/// Where the entity `e` sees from: a character's eyes, where its posture puts them in the
+/// running world `sim`, else where a standing one has them (the simulation's sight starts
+/// there, `design/ballistics.md`, *Perception*; until 2026-12-06 a threat was its chest, half
+/// a metre lower, and a wall to the neck counted as cover from a character that saw over it);
+/// the chest of anything else.
+fn eye_of(e: &Entity, sim: Option<&gamecraft_sim::Sim>) -> [f64; 3] {
+    match e.character() {
+        Some(character) => sim
+            .and_then(|s| s.posture(e.id))
+            .copied()
+            .unwrap_or_default()
+            .eye(e.position, e.rotation_y_deg, character),
         None => aim_point(e),
     }
 }
@@ -738,7 +747,7 @@ fn threat_param(
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id}")))?;
     Ok(Some(Threat {
-        point: chest_of(e, sim),
+        point: eye_of(e, sim),
         entity: Some(id),
     }))
 }
@@ -818,7 +827,7 @@ fn cover(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         None => {
             let known = me_id
                 .and_then(|id| session.live().and_then(|s| s.ai(id)))
-                .map(|a| a.threats())
+                .map(|a| a.threats(|id| world.entity(id).map_or(0.0, ai::eye_rise)))
                 .unwrap_or_default();
             if known.is_empty() {
                 return Err(bad(

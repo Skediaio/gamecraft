@@ -16,7 +16,9 @@
 use crate::common;
 
 use common::add_shape;
-use gamecraft_sim::ai::{self, COVER_EVAL_TICKS, COVER_MOVE_MAX_S, HIDE_S, PEEK_S, SUPPRESSED_AT};
+use gamecraft_sim::ai::{
+    self, COVER_EVAL_TICKS, COVER_MOVE_MAX_S, HIDE_S, PEEK_FIRE_S, SUPPRESSED_AT,
+};
 use gamecraft_sim::cover::{
     self, CoverAsk, CoverPoint, CoverSource, DEFAULT_CONCEALMENT_WEIGHT, DEFAULT_COVER_SEARCH_M,
     MAX_COVER_CANDIDATES, MAX_COVER_THREATS, Threat,
@@ -402,6 +404,112 @@ fn a_behaviour_with_cover_search_runs_to_cover_hides_peeks_and_fires() {
     assert!(back >= 60 * 15, "it searched first: {back}");
 }
 
+/// A soldier in cover fires from its **first** peek, by the engine's own numbers
+/// (2026-12-06). A spot time of 2 s, a reaction of 0.6 s and a skill of 0.5 (every time half
+/// again as long) against an exposed enemy 150 m away, in plain view at half the range: 3 s
+/// of sight to spot it and 0.9 s to react. The fixed peek of 2.5 s it had before gave about
+/// two seconds of sight once it had stepped out, so it ducked back before it could shoot and
+/// came up against a peek that ended too early every time; now the peek is as long as the
+/// step out, the spotting, the reaction and the fire (`ai::peek_s`), and the first shot
+/// falls within the first peek, within 14 s of the first sight, at the same tick every run.
+#[test]
+fn a_soldier_in_cover_fires_from_its_first_peek_within_the_stated_time() {
+    const RANGE_M: f64 = 150.0;
+    const WITHIN_S: f64 = 14.0;
+    let run = || {
+        let (mut w, guard, blue, _) = fight(|b| Behaviour {
+            spot_time_s: 2.0,
+            reaction_s: 0.6,
+            skill: 0.5,
+            ..b
+        });
+        w.entity_mut(blue).unwrap().position = [0.0, 0.0, -RANGE_M];
+        let mut sim = Sim::new(w).unwrap();
+        let first_sight = sim.tick();
+        let mut peeking_since = None;
+        let mut ducked = false;
+        let mut fired_at = None;
+        let mut phases = Vec::new();
+        for _ in 0..(60.0 * WITHIN_S) as u64 {
+            sim.step(1);
+            let phase = cover(&sim, guard).map(|c| c.phase);
+            let name = match phase {
+                Some(CoverPhase::Move { .. }) => "move",
+                Some(CoverPhase::Hide { .. }) => "hide",
+                Some(CoverPhase::Peek { .. }) => "peek",
+                None => "none",
+            };
+            if phases.last() != Some(&name) {
+                phases.push(name);
+            }
+            match phase {
+                Some(CoverPhase::Peek { .. }) if peeking_since.is_none() => {
+                    peeking_since = Some(sim.tick());
+                }
+                Some(CoverPhase::Hide { .. }) | None if peeking_since.is_some() => {
+                    ducked = true;
+                }
+                _ => {}
+            }
+            if fired(&mut sim, guard) {
+                fired_at = Some(sim.tick());
+                break;
+            }
+        }
+        (
+            sim.state_hash(),
+            first_sight,
+            peeking_since,
+            ducked,
+            fired_at,
+            phases,
+        )
+    };
+    let (hash_a, _, peek_a, ducked_a, fired_a, phases) = run();
+    let (hash_b, _, peek_b, _ducked_b, fired_b, _) = run();
+    assert_eq!(hash_a, hash_b, "the same run gives the same hash");
+    assert_eq!((peek_a, fired_a), (peek_b, fired_b), "at the same tick");
+    assert!(phases.contains(&"peek"), "it peeks: {phases:?}");
+    let peek_at = peek_a.expect("it peeks");
+    let fired_at = fired_a.expect("it fires from a peek");
+    assert!(
+        !ducked_a,
+        "it fires before it ducks back: peek at {peek_at}, fired at {fired_at}, {phases:?}"
+    );
+    assert!(fired_at >= peek_at);
+    assert!(
+        fired_at <= (WITHIN_S * 60.0) as u64,
+        "within {WITHIN_S} s of the first sight: {fired_at}"
+    );
+    // What the numbers say: known a quarter of the way in 0.75 s, and the peek lasts the
+    // step out, 3 s of sight, 0.9 s of reaction and 2 s of fire.
+    let peek_s = ai::peek_s(
+        &behaviour_of_skill(),
+        0.0,
+        300.0,
+        RANGE_M,
+        2.5,
+        1.6,
+        true,
+        1.5,
+    );
+    assert!(peek_s > 2.5 + 3.0 + 0.9, "{peek_s}");
+    assert!(
+        (peek_s - (2.5 / 1.6 + 3.0 + 0.9 + PEEK_FIRE_S)).abs() < 1e-9,
+        "{peek_s}"
+    );
+}
+
+/// The behaviour of the soldier above: every time half again as long as at skill 1.
+fn behaviour_of_skill() -> Behaviour {
+    Behaviour {
+        spot_time_s: 2.0,
+        reaction_s: 0.6,
+        skill: 0.5,
+        ..Behaviour::default()
+    }
+}
+
 #[test]
 fn the_same_fight_from_cover_gives_the_same_hash_and_the_same_cover() {
     let run = || {
@@ -443,9 +551,10 @@ fn under_suppression_it_stays_down_until_it_recovers() {
             next_shot = sim.tick() + 6;
         }
         sim.step(1);
-        if t == 400 {
+        if t == 540 {
             // The rounds pass far from its peek point, so the stress builds once it is back
-            // down: whatever it fired from the peek before is not under suppression.
+            // down: whatever it fired from the peek before is not under suppression (a peek
+            // lasts the step out, the spotting, the reaction and the fire: under 4 s here).
             let _ = fired(&mut sim, guard);
             assert!(
                 sim.ai(guard).unwrap().stress >= SUPPRESSED_AT,
@@ -531,16 +640,16 @@ fn the_move_phase_counts_down_from_the_move_time() {
         (left_s - (COVER_MOVE_MAX_S - 2.0 * DT)).abs() < 1e-9,
         "{left_s}"
     );
-    let _ = (COVER_EVAL_TICKS, HIDE_S, PEEK_S, SUPPRESSED_AT);
+    let _ = (COVER_EVAL_TICKS, HIDE_S, PEEK_FIRE_S, SUPPRESSED_AT);
 }
 
 #[test]
 fn what_a_behaviour_knows_are_its_threats_best_known_first() {
     let (w, guard, blue, _) = fight(|b| b);
     let mut sim = Sim::new(w).unwrap();
-    assert!(sim.ai(guard).unwrap().threats().is_empty());
+    assert!(sim.ai(guard).unwrap().threats(|_| 0.0).is_empty());
     sim.step(4);
-    let threats = sim.ai(guard).unwrap().threats();
+    let threats = sim.ai(guard).unwrap().threats(|_| 0.0);
     assert_eq!(threats.len(), 1);
     assert_eq!(threats[0].entity, Some(blue));
     assert!((threats[0].point[2] + 40.0).abs() < 1e-9, "{threats:?}");
@@ -662,7 +771,7 @@ fn a_cover_is_kept_while_it_still_knows_the_enemy_however_little() {
         horizontal(c.at.point, first.at.point) <= ai::COVER_ARRIVE_M,
         "{c:?}"
     );
-    let threats = sim.ai(guard).unwrap().threats();
+    let threats = sim.ai(guard).unwrap().threats(|_| 0.0);
     assert!(
         threats.iter().any(|t| t.entity == Some(blue)),
         "{threats:?}"
@@ -857,8 +966,25 @@ fn a_cover_a_new_threat_sees_into_is_changed_for_one_neither_sees() {
         }
     }
     let (tick, c) = changed.expect("it changes cover within eight seconds");
+    // The peek it may be in when the shooter fires: the step out at a walking pace, the
+    // spotting at 40 m in plain view, the reaction and the fire.
+    let peek_s = ai::peek_s(
+        &sim.world()
+            .entity(guard)
+            .unwrap()
+            .behaviour()
+            .unwrap()
+            .clone(),
+        0.0,
+        300.0,
+        40.0,
+        2.5,
+        1.6,
+        true,
+        1.0,
+    );
     assert!(
-        tick <= fired_at_tick + 3 + u64::from(COVER_EVAL_TICKS) + (PEEK_S * 60.0) as u64 + 60,
+        tick <= fired_at_tick + 3 + u64::from(COVER_EVAL_TICKS) + (peek_s * 60.0) as u64 + 60,
         "at its next look: {tick}"
     );
     assert_eq!(c.at.protection, 1.0, "{c:?}");
@@ -868,7 +994,7 @@ fn a_cover_a_new_threat_sees_into_is_changed_for_one_neither_sees() {
     );
     // Against both threats, weighed as the behaviour weighs them, the new point protects
     // from both and the one it left from one in two.
-    let threats = sim.ai(guard).unwrap().threats();
+    let threats = sim.ai(guard).unwrap().threats(|_| 0.0);
     assert_eq!(threats.len(), 2, "{threats:?}");
     let ask = CoverAsk {
         me: None,

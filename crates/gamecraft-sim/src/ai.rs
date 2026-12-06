@@ -48,14 +48,15 @@
 //! - **Cover**: in combat, with `cover_search_m` above 0 and a threat known, a behaviour
 //!   fights from cover ([`crate::cover`], asked every [`COVER_EVAL_TICKS`] ticks at skill 1):
 //!   it runs there (round the corners of the solid in the way), stays down [`HIDE_S`], steps
-//!   to its peek point and fires for [`PEEK_S`], and goes back down; from a stress of
+//!   to its peek point and fires there for as long as it takes to spot its enemy, to react and
+//!   to fire ([`peek_s`]: at least [`PEEK_FIRE_S`]), and goes back down; from a stress of
 //!   [`SUPPRESSED_AT`] it stays down.
 
 use std::collections::BTreeMap;
 
 use gamecraft_math::StateHasher;
 use gamecraft_world::limits::AIM_ERROR_MAX_MRAD;
-use gamecraft_world::{Alertness, Behaviour, EntityId};
+use gamecraft_world::{Alertness, Behaviour, Entity, EntityId};
 use serde::Serialize;
 
 use crate::behaviour::BrainState;
@@ -91,8 +92,16 @@ pub const MAX_KNOWN: usize = 32;
 pub const COVER_EVAL_TICKS: u32 = 30;
 /// Seconds it stays down in cover before it peeks, at skill 1.
 pub const HIDE_S: f64 = 2.0;
-/// Seconds it peeks and fires before it goes back down.
-pub const PEEK_S: f64 = 2.5;
+/// Seconds it fires from the peek once it has spotted its enemy, before it goes back down:
+/// the aim and the burst of [`peek_s`] (2026-12-06).
+pub const PEEK_FIRE_S: f64 = 2.0;
+/// The pace a peek's step out is counted at for a character without a walking speed, metres
+/// per second.
+pub const PEEK_STEP_SPEED_MPS: f64 = 1.0;
+/// The most a peek spends on sighting: the time to spot the enemy and the reaction time
+/// together. Beyond it the enemy is one the light or the weather hides, and the soldier
+/// ducks back as from one it cannot see (2026-12-06).
+pub const PEEK_SIGHT_MAX_S: f64 = 6.0;
 /// From this stress it stays down in cover and does not peek.
 pub const SUPPRESSED_AT: f64 = 0.6;
 /// Within this horizontal distance of a cover or peek point it is there, metres.
@@ -159,6 +168,72 @@ pub fn spot_gain(
     by_distance
         * if moving { MOVING_SPOT_GAIN } else { 1.0 }
         * if firing { FIRING_SPOT_GAIN } else { 1.0 }
+}
+
+/// How long a peek lasts, seconds ([`crate::behaviour`], `docs/design/ai.md`, *The cycle*):
+/// long enough to spot the enemy it goes out for and to react, by the engine's own numbers,
+/// and then to fire. The step out to the peek point (`step_m`) at its walking speed
+/// (`walk_mps`, else [`PEEK_STEP_SPEED_MPS`]); the time to know the enemy fully from what is
+/// known of it (`knowledge`, 0 to 1) at `distance_m` in plain view within `range_m` (the
+/// effective range: as the light, the mist and the rain leave it), that is
+/// `(1 - knowledge) * spot_time_s * time_factor / gain` with the gain of a still enemy that
+/// does not fire ([`spot_gain`]; 0 with a spot time of 0); the reaction time
+/// (`reaction_s * time_factor`; 0 for one that has already waited it, `reacting` false); and
+/// [`PEEK_FIRE_S`] of fire. The spotting and the reaction together are at most
+/// [`PEEK_SIGHT_MAX_S`]: an enemy it cannot spot in that time (at the edge of what the light
+/// leaves) it ducks back from, as from one it cannot see at all. An enemy beyond `range_m`
+/// from the peek point is one it cannot see: nothing to spot and nothing to fire at, so the
+/// peek is the step out and its reaction. A number that is not finite counts as 0; the result
+/// is at least [`PEEK_FIRE_S`].
+#[allow(clippy::too_many_arguments)]
+pub fn peek_s(
+    b: &Behaviour,
+    knowledge: f64,
+    range_m: f64,
+    distance_m: f64,
+    step_m: f64,
+    walk_mps: f64,
+    reacting: bool,
+    time_factor: f64,
+) -> f64 {
+    let step = if step_m.is_finite() {
+        let pace = if walk_mps.is_finite() && walk_mps > 0.0 {
+            walk_mps
+        } else {
+            PEEK_STEP_SPEED_MPS
+        };
+        step_m.max(0.0) / pace
+    } else {
+        0.0
+    };
+    let gain = spot_gain(range_m, 1.0, distance_m, false, false);
+    let spot = if b.spot_time_s.is_finite()
+        && b.spot_time_s > 0.0
+        && gain > 0.0
+        && time_factor.is_finite()
+    {
+        (SPOTTED - best(knowledge)).max(0.0) * b.spot_time_s * time_factor / gain
+    } else {
+        0.0
+    };
+    let reaction =
+        if reacting && b.reaction_s.is_finite() && b.reaction_s > 0.0 && time_factor.is_finite() {
+            b.reaction_s * time_factor
+        } else {
+            0.0
+        };
+    let sight = (spot + reaction).min(PEEK_SIGHT_MAX_S);
+    let in_range = distance_m.is_finite() && range_m.is_finite() && distance_m <= range_m;
+    let total = if in_range {
+        step + sight + PEEK_FIRE_S
+    } else {
+        step + reaction
+    };
+    if total.is_finite() {
+        total.max(PEEK_FIRE_S)
+    } else {
+        PEEK_FIRE_S
+    }
 }
 
 /// The aim error, milliradians, of `b` that has kept `settled_s` seconds on its target under
@@ -461,7 +536,9 @@ pub enum CoverPhase {
         /// Seconds left.
         left_s: f64,
     },
-    /// Stands at its peek point and fires for `left_s` more seconds.
+    /// Stands at its peek point and fires for `left_s` more seconds: as long as [`peek_s`]
+    /// made the peek when it began, and at least [`PEEK_FIRE_S`] from the tick it first
+    /// engages its enemy there.
     Peek {
         /// Seconds left.
         left_s: f64,
@@ -477,6 +554,27 @@ impl CoverPhase {
             | CoverPhase::Peek { left_s } => *left_s,
         }
     }
+
+    /// The same phase with `left_s` seconds left.
+    pub(crate) fn with_left(&self, left_s: f64) -> Self {
+        match self {
+            CoverPhase::Move { .. } => CoverPhase::Move { left_s },
+            CoverPhase::Hide { .. } => CoverPhase::Hide { left_s },
+            CoverPhase::Peek { .. } => CoverPhase::Peek { left_s },
+        }
+    }
+}
+
+/// How far above the chest of a standing character `e` its eyes are: what a behaviour adds
+/// to where it last knew an enemy (its chest) to judge its cover from where the enemy sees
+/// ([`Ai::threats`]). The enemy seen crouched, its eyes are lower than this; judged as
+/// standing, since a behaviour does not remember a posture. 0 for anything but a character.
+pub fn eye_rise(e: &Entity) -> f64 {
+    let Some(c) = e.character() else {
+        return 0.0;
+    };
+    let standing = crate::Posture::default();
+    standing.eye_height(c) - standing.chest([0.0; 3], 0.0, c)[1]
 }
 
 /// The cover a behaviour chose ([`crate::cover`]).
@@ -558,8 +656,10 @@ impl Ai {
     /// The enemies it knows at all (however little: a cover is kept while it remembers an
     /// enemy, and what it knows fades over `calm_s`), best known first (the lowest id on a
     /// tie), at most [`crate::cover::MAX_COVER_THREATS`], as the threats a cover is weighed
-    /// against ([`crate::cover::Threat`]): where it last knew each to be.
-    pub fn threats(&self) -> Vec<crate::cover::Threat> {
+    /// against ([`crate::cover::Threat`]): where it last knew each to be (its chest),
+    /// `rise` higher: how far above that place the enemy's eyes are, where it sees from
+    /// ([`eye_rise`]).
+    pub fn threats(&self, rise: impl Fn(EntityId) -> f64) -> Vec<crate::cover::Threat> {
         let mut known: Vec<(EntityId, f64, [f64; 3])> = self
             .knowledge
             .iter()
@@ -570,8 +670,8 @@ impl Ai {
         known
             .into_iter()
             .take(crate::cover::MAX_COVER_THREATS)
-            .map(|(id, _, point)| crate::cover::Threat {
-                point,
+            .map(|(id, _, [x, y, z])| crate::cover::Threat {
+                point: [x, y + rise(id), z],
                 entity: Some(id),
             })
             .collect()
@@ -667,6 +767,95 @@ mod tests {
         assert_eq!(spot_gain(300.0, f64::NAN, 10.0, false, false), 1.0);
         assert_eq!(spot_gain(300.0, 1.0, f64::NAN, false, false), 1.0);
         assert!(spot_gain(300.0, 1.0, 10.0, false, false).is_finite());
+    }
+
+    #[test]
+    fn a_peek_is_the_step_the_spotting_the_reaction_and_the_fire() {
+        let b = Behaviour {
+            reaction_s: 0.6,
+            spot_time_s: 2.0,
+            ..Behaviour::default()
+        };
+        // In plain view at half the range (gain 1), from knowing nothing: 2 s to spot, 0.6 s
+        // to react, 2 s of fire, and a step of 2.5 m at 1.6 m/s.
+        let step = 2.5 / 1.6;
+        let expected = step + 2.0 + 0.6 + PEEK_FIRE_S;
+        let got = peek_s(&b, 0.0, 300.0, 150.0, 2.5, 1.6, true, 1.0);
+        assert!((got - expected).abs() < 1e-9, "{got} against {expected}");
+        assert!(got > 2.5, "longer than the fixed peek it replaces");
+        // At the edge of sight the gain is a half: twice as long to spot.
+        let far = peek_s(&b, 0.0, 300.0, 300.0, 2.5, 1.6, true, 1.0);
+        assert!(
+            (far - (step + 4.0 + 0.6 + PEEK_FIRE_S)).abs() < 1e-9,
+            "{far}"
+        );
+        // Known half way: half the spotting time.
+        let half = peek_s(&b, 0.5, 300.0, 150.0, 2.5, 1.6, true, 1.0);
+        assert!(
+            (half - (step + 1.0 + 0.6 + PEEK_FIRE_S)).abs() < 1e-9,
+            "{half}"
+        );
+        // Already engaged: no reaction time to wait. No step: no step time.
+        let engaged = peek_s(&b, 1.0, 300.0, 150.0, 0.0, 1.6, false, 1.0);
+        assert!((engaged - PEEK_FIRE_S).abs() < 1e-9, "{engaged}");
+        // A lower skill scales the spotting and the reaction, not the fire.
+        let slow = peek_s(&b, 0.0, 300.0, 150.0, 0.0, 1.6, true, 1.5);
+        assert!((slow - (3.0 + 0.9 + PEEK_FIRE_S)).abs() < 1e-9, "{slow}");
+        // A spot time of 0 knows at first sight: reaction and fire.
+        let plain = peek_s(
+            &Behaviour::default(),
+            0.0,
+            300.0,
+            300.0,
+            0.0,
+            1.6,
+            true,
+            1.0,
+        );
+        assert!((plain - (0.6 + PEEK_FIRE_S)).abs() < 1e-9, "{plain}");
+        // Beyond the range there is nothing to spot and nothing to fire at: the step and
+        // the reaction.
+        let beyond = peek_s(&b, 0.0, 300.0, 300.5, 2.5, 1.6, true, 1.0);
+        assert!((beyond - (step + 0.6)).abs() < 1e-9, "{beyond}");
+        let beyond = peek_s(&b, 0.0, 300.0, 300.5, 0.0, 1.6, false, 1.0);
+        assert!((beyond - PEEK_FIRE_S).abs() < 1e-9, "{beyond}");
+        // Without a walking speed the step counts at the named pace; a number that is not
+        // one counts as nothing; never less than the fire time.
+        let slow_step = peek_s(&b, 0.0, 300.0, 150.0, 2.5, 0.0, true, 1.0);
+        assert!((slow_step - (2.5 / PEEK_STEP_SPEED_MPS + 2.6 + PEEK_FIRE_S)).abs() < 1e-9);
+        assert!(
+            (peek_s(
+                &b,
+                f64::NAN,
+                f64::NAN,
+                f64::NAN,
+                f64::NAN,
+                f64::NAN,
+                true,
+                f64::NAN
+            ) - PEEK_FIRE_S)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(
+            peek_s(&b, 7.0, 300.0, 150.0, -3.0, 1.6, true, 1.0),
+            0.6 + PEEK_FIRE_S,
+            "known fully: the reaction and the fire only; a negative step is no step"
+        );
+        // An enemy at the edge of sight that takes 12 s to spot (a gain of a half, 6 s of
+        // spot time) is not peered at all that time: the sight is capped, and the peek is the
+        // cap and the fire.
+        let slow_eyes = Behaviour {
+            spot_time_s: 6.0,
+            reaction_s: 0.6,
+            ..Behaviour::default()
+        };
+        let edge = peek_s(&slow_eyes, 0.0, 300.0, 300.0, 0.0, 1.6, true, 1.0);
+        assert!(
+            (edge - (PEEK_SIGHT_MAX_S + PEEK_FIRE_S)).abs() < 1e-9,
+            "{edge}"
+        );
+        assert!((peek_s(&slow_eyes, 0.0, 300.0, 300.0, 0.0, 1.6, true, 1.0) - edge).abs() < 1e-9);
     }
 
     #[test]

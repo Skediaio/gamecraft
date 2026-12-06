@@ -20,12 +20,12 @@
 //!   member that decides reacts to an enemy (alert, engaging or searching for one it lost) or
 //!   knows one well enough to react to it, seen or told.
 //!   On contact the team first **takes cover** ([`Overwatch::TakeCover`]: every member with
-//!   `cover_search_m` goes to a cover, the half that will hold to one it can fire from), until
-//!   all are down behind one (a member still reacting has not) or [`TAKE_COVER_MAX_S`]
-//!   passed; then it **bounds**
+//!   `cover_search_m` goes to a cover), until all are down behind one (a member still
+//!   reacting has not) or [`TAKE_COVER_MAX_S`] passed; then it **bounds**
 //!   ([`Overwatch::Bound`]): the members by id alternate between two halves, and each step of
-//!   `bound_s` one half moves from cover to cover towards the threat while the other holds
-//!   and engages. The behaviours make the inputs (`behaviour.rs`, *Teams*).
+//!   `bound_s` one half moves from cover to cover towards the threat, hiding and peeking at
+//!   each, while the other holds its cover and fires from its peeks. The behaviours make the
+//!   inputs (`behaviour.rs`, *Teams*).
 //!
 //! All of it is simulation state, in the hash under [`HASH_MARK_TEAMS`] only while a team has
 //! a member that acts: a world without teams hashes as it did.
@@ -365,8 +365,8 @@ pub(crate) fn overwatch(
 }
 
 /// Whether a member that decides has the cover it will hold, or needs none: no `cover_search_m`
-/// or no threat known (it holds where it is), or at a cover and down behind it, or it asked
-/// and nothing protects.
+/// or no threat known (it holds where it is), or at a cover and down behind it or at its
+/// peek, or it asked and nothing protects.
 fn settled_member(world: &World, brains: &BTreeMap<EntityId, Brain>, m: &EntityId) -> bool {
     let Some(brain) = brains.get(m) else {
         return true;
@@ -378,7 +378,7 @@ fn settled_member(world: &World, brains: &BTreeMap<EntityId, Brain>, m: &EntityI
         .entity(*m)
         .and_then(Entity::behaviour)
         .map_or(0.0, |b| b.cover_search_m);
-    if cover_search_m <= 0.0 || ai.threats().is_empty() {
+    if cover_search_m <= 0.0 || ai.threats(|_| 0.0).is_empty() {
         return true;
     }
     // Still reacting to what it saw: it takes cover once it engages.
@@ -386,7 +386,7 @@ fn settled_member(world: &World, brains: &BTreeMap<EntityId, Brain>, m: &EntityI
         return false;
     }
     match ai.cover {
-        Some(c) => matches!(c.phase, CoverPhase::Hide { .. }),
+        Some(c) => matches!(c.phase, CoverPhase::Hide { .. } | CoverPhase::Peek { .. }),
         None => ai.cover_eval_in > 0,
     }
 }

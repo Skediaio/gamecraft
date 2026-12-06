@@ -54,8 +54,10 @@
 //! A behaviour with `cover_search_m` above 0 and a threat known fights from **cover**
 //! ([`crate::cover`], `docs/design/ai.md`): it asks for the best cover every
 //! [`ai::COVER_EVAL_TICKS`] ticks (more at a lower skill), runs there round the corners of
-//! the solid in the way, stays down [`ai::HIDE_S`], steps to its peek point and fires for
-//! [`ai::PEEK_S`], and goes back down; from a stress of [`ai::SUPPRESSED_AT`] it stays down.
+//! the solid in the way, stays down [`ai::HIDE_S`], steps to its peek point and fires there
+//! for as long as it takes to spot its enemy, to react and to fire ([`ai::peek_s`]: a peek
+//! was a fixed 2.5 s until 2026-12-06, too short to spot and react, so a soldier in cover
+//! never fired), and goes back down; from a stress of [`ai::SUPPRESSED_AT`] it stays down.
 //! It fights from where it stands whenever it sees its enemy from the cover or the peek
 //! point, and gives a cover up that it cannot reach in [`ai::COVER_MOVE_MAX_S`]. Hidden in
 //! vegetation (concealment, no cover) it does not step out to peek, holds its fire until the
@@ -67,7 +69,9 @@
 //! *Teams*), is one of a squad before it is on its own. Out of contact a follower keeps its
 //! place in the file behind the leader: `rank * spacing_m` behind it, the way the leader
 //! faces, walked straight or over the mesh as its behaviour asks, giving way as it walks; the
-//! leader acts on its own behaviour. In contact (the team's overwatch, [`crate::teams::Overwatch`])
+//! leader acts on its own behaviour. A follower that is a **guard** keeps its post instead:
+//! where it was set to watch from ([`follows_the_file`], 2026-12-06). In contact (the team's
+//! overwatch, [`crate::teams::Overwatch`])
 //! it does what its half does: while the team takes cover every member with the cover numbers
 //! goes to a cover, the half that will hold to one it can fire from; then one half bounds from
 //! cover to cover towards the threat, hiding [`ai::HIDE_S`] at each, while the other holds
@@ -1037,7 +1041,9 @@ impl Mind<'_> {
     /// input of its phase and whether it steers on the mesh; `None` when it has no threat to
     /// hide from, and then it has no cover. Its enemy, when it sees one, is fought from where
     /// it stands at the cover or at the peek point; hidden in vegetation, it holds its fire
-    /// until the enemy is close or engages it.
+    /// until the enemy is close or engages it. `engaged_now`: the brain engaged its enemy on
+    /// this tick, so a peek it is on gives it [`ai::PEEK_FIRE_S`] of fire before it ducks.
+    #[allow(clippy::too_many_arguments)]
     fn take_cover(
         &self,
         brain: &mut Brain,
@@ -1046,10 +1052,11 @@ impl Mind<'_> {
         time_factor: f64,
         steer: Option<&mut Steer>,
         wanted: &mut Option<[f64; 3]>,
+        engaged_now: bool,
     ) -> Option<(Input, bool)> {
         let b = self.behaviour;
         let ai = brain.ai.as_mut()?;
-        let threats = ai.threats();
+        let threats = ai.threats(|id| self.eye_rise(id));
         let Some(first) = threats.first().copied() else {
             ai.cover = None;
             ai.cover_eval_in = 0;
@@ -1138,8 +1145,12 @@ impl Mind<'_> {
                 let phase = if left > 0.0 {
                     CoverPhase::Hide { left_s: left }
                 } else if stress < ai::SUPPRESSED_AT && c.at.peek.is_some() && !concealed {
-                    // Concealed, it does not step out of the leaves to peek: it waits.
-                    CoverPhase::Peek { left_s: ai::PEEK_S }
+                    // Concealed, it does not step out of the leaves to peek: it waits. The
+                    // peek lasts what it takes to spot the first threat from where it steps
+                    // out, to react and to fire.
+                    CoverPhase::Peek {
+                        left_s: self.peek_s(ai, &c, &first, !engaging, time_factor),
+                    }
                 } else {
                     CoverPhase::Hide { left_s: hide_s }
                 };
@@ -1151,6 +1162,13 @@ impl Mind<'_> {
                 let (input, steering) = match enemy {
                     Some(t) if at(peek, ai::COVER_ARRIVE_M) => (fight(t), false),
                     _ => stepping(peek),
+                };
+                // It has spotted its enemy at the peek: it fires from there for the fire time
+                // of a peek before it ducks, whatever is left of the peek.
+                let left_s = if engaged_now && at(peek, ai::COVER_ARRIVE_M) {
+                    left_s.max(ai::PEEK_FIRE_S)
+                } else {
+                    left_s
                 };
                 let left = left_s - DT;
                 let phase = if left > 0.0 && stress < ai::SUPPRESSED_AT {
@@ -1164,6 +1182,33 @@ impl Mind<'_> {
         c.phase = phase;
         ai.cover = Some(c);
         Some((input, steering))
+    }
+
+    /// How long the peek it begins now lasts ([`ai::peek_s`]): the step from where it stands
+    /// to its peek point, counted at its walking speed; the time to spot the first threat
+    /// from what it knows of it, where the peek point looks at it, within the range the light,
+    /// the mist and the rain leave; its reaction time (`reacting`: one that engages already
+    /// has waited it); then the fire after.
+    fn peek_s(
+        &self,
+        ai: &Ai,
+        c: &InCover,
+        first: &Threat,
+        reacting: bool,
+        time_factor: f64,
+    ) -> f64 {
+        let peek = c.at.peek.unwrap_or(c.at.point);
+        let knowledge = first.entity.map_or(0.0, |id| ai.knows(id));
+        ai::peek_s(
+            self.behaviour,
+            knowledge,
+            effective_range_m(&self.world.environment, self.behaviour.view_range_m),
+            horizontal(peek, first.point),
+            horizontal(self.me.position, peek),
+            self.me.character().map_or(0.0, |c| c.walk_speed_mps),
+            reacting,
+            time_factor,
+        )
     }
 
     /// Asks for cover against `threats` ([`crate::cover`]) and keeps, changes or drops the
@@ -1208,14 +1253,16 @@ impl Mind<'_> {
         )
     }
 
-    /// Asks for cover for a member of a team in contact and keeps, changes or drops its
-    /// cover as its part needs ([`crate::teams`]). Not `towards`: a **firing position**, the
-    /// best reachable cover it can fire from without stepping out (its peek is the point
-    /// itself), else the cover the cycle would choose. `towards`: the next cover of a
-    /// **bound**, the reachable cover with the most progress towards the first threat among
-    /// those that protect from at least half of them, a metre from where it stands at the
-    /// least; without one, the best reachable cover that protects and is not where it stands;
-    /// without one, what it has.
+    /// Asks for cover for a member of a team in contact, for its part ([`crate::teams`]).
+    /// Not `towards`: the cover the cycle would choose, kept or changed as
+    /// [`ai::keep_or_switch`] says (what a member does while the team takes cover). `towards`:
+    /// the next cover of a **bound**, the reachable cover with the most progress towards the
+    /// first threat among those that protect from at least half of them, a metre from where it
+    /// stands at the least; without one, the best reachable cover that protects and is not
+    /// where it stands; without one, what it has. A member fires from a peek of its cover, as
+    /// out of a team ([`Mind::take_cover`]): a cover is a place no threat sees, so none can be
+    /// fired from without stepping out (until 2026-12-06 only the chest had to be hidden, and
+    /// a member behind a low wall was "in cover" with its eyes over the top).
     fn choose_team_cover(&self, ai: &mut Ai, threats: &[Threat], towards: bool) {
         let found = self.cover_candidates(threats, ai.cover);
         let moving_to = |at: cover::CoverPoint| InCover {
@@ -1225,19 +1272,11 @@ impl Mind<'_> {
                 left_s: ai::COVER_MOVE_MAX_S,
             },
         };
-        let reachable = |c: &&cover::CoverPoint| c.reachable == Some(true) && c.protection > 0.0;
         if !towards {
-            if let Some(c) = found.iter().find(|c| {
-                reachable(c)
-                    && c.peek
-                        .is_some_and(|p| horizontal(p, c.point) <= ai::COVER_ARRIVE_M)
-            }) {
-                ai.cover = Some(moving_to(*c));
-            } else {
-                ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
-            }
+            ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
             return;
         }
+        let reachable = |c: &&cover::CoverPoint| c.reachable == Some(true) && c.protection > 0.0;
         let here = self.me.position;
         let threat = threats.first().map_or(here, |t| t.point);
         let to_threat = |p: [f64; 3]| horizontal(p, threat);
@@ -1275,13 +1314,17 @@ impl Mind<'_> {
     }
 
     /// In contact, a member of a team with the cover numbers does what its half does
-    /// (`docs/design/ai.md`, *Teams*): a moving one (its half this step, or either while the
-    /// whole team takes cover) bounds from cover to cover towards the first threat it knows,
-    /// hiding [`ai::HIDE_S`] at each and firing from there when it sees its enemy; a holding
-    /// one goes to a firing position only while the team takes cover, then holds where it is,
-    /// firing at an enemy it sees in range and keeping its cover for when it moves again.
-    /// Without the cover numbers, or without a threat known, it holds where it is. The second
-    /// of the pair is whether it steers on the mesh.
+    /// (`docs/design/ai.md`, *Teams*): while the team takes cover, and a holding one, goes to
+    /// the cover the cycle would choose; a moving one (its half this step) bounds from cover
+    /// to cover towards the first threat it knows. Down behind a cover it hides
+    /// [`ai::HIDE_S`], then peeks as out of a team ([`Mind::take_cover`]: steps out, spots,
+    /// fires for the fire time of a peek, ducks), and when the peek is over a moving one goes
+    /// on to the next cover; a holding one peeks again. A holder keeps the cover it has and
+    /// does not walk on to one; without the cover numbers, or without a threat known, it
+    /// holds where it is. `engaged_now`: the brain engaged its enemy on this tick, so a peek
+    /// it is on gives it [`ai::PEEK_FIRE_S`] of fire before it ducks. The second of the pair
+    /// is whether it steers on the mesh.
+    #[allow(clippy::too_many_arguments)]
     fn overwatch(
         &self,
         brain: &mut Brain,
@@ -1290,6 +1333,7 @@ impl Mind<'_> {
         time_factor: f64,
         steer: Option<&mut Steer>,
         wanted: &mut Option<[f64; 3]>,
+        engaged_now: bool,
     ) -> (Input, bool) {
         let b = self.behaviour;
         let (moving, taking) = self.team().map_or((false, false), |t| {
@@ -1310,13 +1354,17 @@ impl Mind<'_> {
                 && self.fires_from(t, concealed, stress);
             self.aim(t, fire, error_mrad)
         };
+        let threats = brain
+            .ai
+            .as_ref()
+            .map(|ai| ai.threats(|id| self.eye_rise(id)))
+            .unwrap_or_default();
+        let first = threats.first().map(|t| t.point);
         let face = |threat: Option<[f64; 3]>| {
             threat.map_or(self.me.rotation_y_deg, |p| {
                 yaw_towards(self.me.position, p).unwrap_or(self.me.rotation_y_deg)
             })
         };
-        let threats = brain.ai.as_ref().map(|ai| ai.threats()).unwrap_or_default();
-        let first = threats.first().map(|t| t.point);
         let hold =
             |enemy: Option<&Entity>| (enemy.map_or_else(|| self.stand(face(first)), fight), false);
         let Some(ai) = brain.ai.as_mut() else {
@@ -1335,22 +1383,36 @@ impl Mind<'_> {
             let steering = mesh && (input.forward != 0.0 || input.right != 0.0) && link.is_none();
             (input, steering)
         };
-        let holding = !moving && !taking;
-        // As the cycle does, it asks for cover in turn; a holding member keeps what it has.
-        if ai.cover_eval_in == 0 && !holding {
+        // Stepping out of cover and back: sideways, facing the threat.
+        let stepping = |to: [f64; 3]| (self.sidestep(to, face(first), true), mesh);
+        let holding = !moving;
+        let down = ai
+            .cover
+            .is_some_and(|c| !matches!(c.phase, CoverPhase::Move { .. }));
+        // As the cycle does, it asks for cover in turn. A holder keeps what it has, and so
+        // does a member down behind its cover until its peek is over; one on its way keeps
+        // it while it still protects (a new threat may see it); then, when it is its half's
+        // turn, the next cover towards the threat.
+        if ai.cover_eval_in == 0 && !(holding || down) {
             let ticks = f64::from(ai::COVER_EVAL_TICKS) * time_factor;
             ai.cover_eval_in = if ticks.is_finite() && ticks >= 1.0 {
                 (ticks.round().min(f64::from(u32::MAX)) as u32).max(1)
             } else {
                 ai::COVER_EVAL_TICKS
             };
-            self.choose_team_cover(ai, &threats, moving || taking);
+            if ai.cover.is_some() {
+                let found = self.cover_candidates(&threats, ai.cover);
+                ai.cover = ai::keep_or_switch(ai.cover, &found, self.behaviour.concealment_weight);
+            } else {
+                self.choose_team_cover(ai, &threats, moving && !taking);
+            }
         } else {
             ai.cover_eval_in = ai.cover_eval_in.saturating_sub(1);
         }
         let Some(mut c) = ai.cover else {
             return hold(enemy);
         };
+        let peeking = matches!(c.phase, CoverPhase::Peek { .. });
         let (input, steering, phase) = match c.phase {
             // A holder does not walk on to a cover now: the way is kept for when it moves.
             CoverPhase::Move { .. } if holding => return hold(enemy),
@@ -1384,23 +1446,61 @@ impl Mind<'_> {
             }
             phase => {
                 let left_s = phase.left_s();
-                if holding {
-                    (hold(enemy).0, false, CoverPhase::Hide { left_s: hide_s })
+                // Down behind its cover, or at the peek: it fires when it sees its enemy;
+                // drifted off it, back to it; at the peek, out to it.
+                let (input, steering) = match phase {
+                    CoverPhase::Peek { .. } => {
+                        let peek = c.at.peek.unwrap_or(c.at.point);
+                        match enemy {
+                            Some(t) if at(peek, ai::COVER_ARRIVE_M) => (fight(t), false),
+                            _ => stepping(peek),
+                        }
+                    }
+                    _ if at(c.at.point, 2.0 * ai::COVER_ARRIVE_M) => hold(enemy),
+                    _ if peeking || at(c.at.point, ai::COVER_SIDESTEP_M) => stepping(c.at.point),
+                    _ => walking(c.at.point, steer, wanted),
+                };
+                // It has spotted its enemy at the peek: it fires from there for the fire
+                // time of a peek before it ducks, as the cycle does.
+                let left_s = if peeking
+                    && engaged_now
+                    && at(c.at.peek.unwrap_or(c.at.point), ai::COVER_ARRIVE_M)
+                {
+                    left_s.max(ai::PEEK_FIRE_S)
                 } else {
-                    // Down behind its cover, firing from there when it sees its enemy; drifted
-                    // off it, back to it.
-                    let (input, steering) = if at(c.at.point, 2.0 * ai::COVER_ARRIVE_M) {
-                        hold(enemy)
-                    } else {
-                        walking(c.at.point, steer, wanted)
-                    };
-                    let left = left_s - DT;
-                    if left > 0.0 {
-                        (input, steering, CoverPhase::Hide { left_s: left })
-                    } else {
-                        // The pause is over: on to the next cover towards the threat.
-                        self.choose_team_cover(ai, &threats, true);
-                        return hold(enemy);
+                    left_s
+                };
+                let left = left_s - DT;
+                if left > 0.0 && stress < ai::SUPPRESSED_AT {
+                    (input, steering, phase.with_left(left))
+                } else {
+                    match phase {
+                        // The pause is over: it peeks before it goes on. Concealed, it does
+                        // not step out of the leaves: it waits.
+                        CoverPhase::Hide { .. }
+                            if c.at.peek.is_some() && stress < ai::SUPPRESSED_AT && !concealed =>
+                        {
+                            let first = threats.first().copied();
+                            let left_s = first.map_or(left_s, |first| {
+                                self.peek_s(ai, &c, &first, !engaging, time_factor)
+                            });
+                            (input, steering, CoverPhase::Peek { left_s })
+                        }
+                        // The peek is over: a holder ducks back and peeks again.
+                        CoverPhase::Peek { .. } if holding => {
+                            (input, steering, CoverPhase::Hide { left_s: hide_s })
+                        }
+                        // Stressed, or nothing to peek from: down for another pause.
+                        CoverPhase::Hide { .. } => {
+                            (input, steering, CoverPhase::Hide { left_s: hide_s })
+                        }
+                        // A moving one whose peek is over: on to the next cover towards the
+                        // threat.
+                        _ => {
+                            ai.cover = None;
+                            ai.cover_eval_in = 0;
+                            return hold(enemy);
+                        }
                     }
                 }
             }
@@ -1408,6 +1508,20 @@ impl Mind<'_> {
         c.phase = phase;
         ai.cover = Some(c);
         (input, steering)
+    }
+
+    /// How far above where it last knew the enemy `id` (its chest) the enemy's eyes are, a
+    /// standing character's: what a behaviour adds to that place to judge its cover from
+    /// where the enemy sees ([`cover::Threat`]). The enemy seen crouched, its eyes are lower
+    /// than this; judged as standing, since a behaviour does not remember a posture.
+    fn eye_rise(&self, id: EntityId) -> f64 {
+        self.world
+            .entity(id)
+            .and_then(Entity::character)
+            .map_or(0.0, |c| {
+                let standing = Posture::default();
+                standing.eye_height(c) - standing.chest([0.0; 3], 0.0, c)[1]
+            })
     }
 
     /// Whether a patrol on its route stands this tick to look, and which way (`Some(None)`
@@ -1859,9 +1973,7 @@ impl Mind<'_> {
         let team = self.team();
         let contact = team.as_ref().is_some_and(|t| t.mind.overwatch.in_contact());
         let follows = team.as_ref().is_some_and(|t| {
-            !contact
-                && t.rank > 0
-                && enemy.is_none()
+            follows_the_file(t.rank, b, enemy.is_none(), contact)
                 && !matches!(before, BrainState::Alert { .. } | BrainState::Engage { .. })
         });
         let overwatch = contact && team.is_some();
@@ -1993,12 +2105,11 @@ impl Mind<'_> {
                 ai.patrol.tick(mode == patrol::PatrolMode::Calm);
             }
         }
-        // Out of contact, a follower (not reacting to an enemy) keeps its place in the file.
+        // Out of contact, a follower (not reacting to an enemy) keeps its place in the file,
+        // unless it has a post it was set to watch from: a guard keeps it (2026-12-06).
         let follow = match &team {
             Some(t)
-                if !contact
-                    && t.rank > 0
-                    && enemy.is_none()
+                if follows_the_file(t.rank, b, enemy.is_none(), contact)
                     && !matches!(
                         brain.state,
                         BrainState::Alert { .. } | BrainState::Engage { .. }
@@ -2020,6 +2131,9 @@ impl Mind<'_> {
         // half does). Otherwise the input of the state.
         let from_cover =
             if brain.ai.is_some() && b.cover_search_m > 0.0 && fighting(brain.state) && !contact {
+                // It engaged its enemy on this tick: a peek it is on gives it its fire time.
+                let engaged_now = matches!(brain.state, BrainState::Engage { .. })
+                    && !matches!(before, BrainState::Engage { .. });
                 self.take_cover(
                     brain,
                     enemy,
@@ -2027,6 +2141,7 @@ impl Mind<'_> {
                     time_factor,
                     steer.as_deref_mut(),
                     &mut wanted,
+                    engaged_now,
                 )
             } else {
                 if let Some(ai) = brain.ai.as_mut()
@@ -2048,8 +2163,17 @@ impl Mind<'_> {
                 (self.stand(self.me.rotation_y_deg), false, None, None)
             }
         } else if overwatch {
-            let (input, steering) =
-                self.overwatch(brain, enemy, error_mrad, time_factor, steer, &mut wanted);
+            let engaged_now = matches!(brain.state, BrainState::Engage { .. })
+                && !matches!(before, BrainState::Engage { .. });
+            let (input, steering) = self.overwatch(
+                brain,
+                enemy,
+                error_mrad,
+                time_factor,
+                steer,
+                &mut wanted,
+                engaged_now,
+            );
             (input, steering, None, None)
         } else if arrived {
             (self.stand(self.me.rotation_y_deg), false, None, None)
@@ -2318,6 +2442,15 @@ impl Clips for Doings<'_> {
     fn rate(&self, _state: usize, _params: &statemachine::Params) -> f64 {
         1.0
     }
+}
+
+/// Whether a follower of a team out of contact falls in behind its leader (`rank` its place
+/// in the file, 0 for the leader): it does unless it notices an enemy, the team is in
+/// `contact`, or it has a **post**: a guard (`mode: "guard"`) was set to watch from where it
+/// stands, and keeps it when the team forms up (2026-12-06). A leader who wants it along
+/// changes its mode (`ai.set {mode}`), as it changes any other order.
+fn follows_the_file(rank: usize, b: &Behaviour, quiet: bool, contact: bool) -> bool {
+    rank > 0 && quiet && !contact && b.mode != BehaviourMode::Guard
 }
 
 /// Whether a state is part of a fight, as far as cover goes: alert on an enemy, engaging it,
