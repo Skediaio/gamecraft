@@ -53,6 +53,7 @@ binary_id(=gamecraft-render::gear_worn) |
 binary_id(=gamecraft-render::reticle) |
 binary_id(=gamecraft-render::rig_check) |
 binary_id(=gamecraft-render::shadow_in_the_air) |
+binary_id(=gamecraft-render::ssao) |
 binary_id(=gamecraft-render::skinned_poses) |
 binary_id(=gamecraft-render::skinned_gear) |
 binary_id(=gamecraft-render::skinned_clips) |
