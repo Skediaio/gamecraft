@@ -459,5 +459,8 @@ fn a_moving_emitter_leaves_its_smoke_over_the_road() {
         wide[2] - wide[0] > 2 * (narrow[2] - narrow[0]),
         "the moving smoke ({wide:?}) is far wider than the still ({narrow:?})"
     );
-    assert!(wide_px > count(&smoky, &plain, 12));
+    // Young smoke, left over the last second and a half: it ends well under the top of the
+    // picture, where the column of a fire that has burnt for hours goes out of it.
+    assert!(wide[1] > 100, "{wide:?}");
+    assert!(wide_px >= 2000, "{wide_px} px");
 }
