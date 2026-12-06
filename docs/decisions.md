@@ -8,6 +8,67 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: Sheets are a table of the world, a sprite and a tile map are components, and a flip-book runs on the clock of the picture
+
+The roadmap's *Versatile engine* wants 2D sprites and tile maps, drawn by VisionCraft (rule 13),
+for the example games (Lamplighter Drift's side view). VisionCraft v0.2.7's successor on its
+`main` draws them (`feat/sprites-tiles`: a sprite pass and a tile pass, depth-tested against
+the scene); GameCraft pins that commit and builds the data and the commands around it. The
+names follow the engine's: a **sheet** is an image cut into frames, a **sprite** one frame on a
+quad, a **tile map** a grid of cells.
+
+- **A sheet is a table of the world, by name, as `materials` and `surfaces` are.** `sheet.add`,
+  `sheet.set`, `sheet.get`, `sheet.list`, `sheet.remove`; a sprite or a tile map names its sheet.
+  Chosen over an image path per component: one place says how an image is cut, many entities
+  share it, a recut (`sheet.set`) changes them all, and `sheet.remove` can be refused while
+  something shows it. A sheet whose frames grew or stayed makes the world check no entity again;
+  one that shrank or went makes it check them all (`World::validate_change`).
+- **A sheet's image is an asset of a pack with its licence record, never of `textures/`.** The
+  licence gate and the renderer's hand-over treat it as a decal's image (`assets.rs`): listed,
+  credited, copied by an export, and a line of `view.render` when no pack has it.
+- **A sprite is a component** (there is no `sprite.add`): `entity.add`, `entity.set_component`
+  and `entity.remove_component` drive it, `component.list` documents it, `entity.find` finds
+  it. Chosen as for a `decal` and a `glow` (2026-11-27, 2026-12-04): it is decoration at an
+  entity's pose.
+- **The type in a file and in a command is `tilemap`**, one word as the commands are named
+  (`tilemap.add`), not the variant's `tile_map`.
+- **A flip-book runs on the clock of the picture, never on the simulation's.** The frame shown
+  is `frame + floor(clock * fps)` around the sheet, with the clock of `view.render` or of the
+  window's frame. Chosen as the particles' placement is (2026-12-06, *Particles*): a frame is
+  no state, a replay does not depend on it, and the state hash never holds one.
+- **A tile map is a component whose entity is its frame.** The entity's position is the corner
+  of cell (0, 0), its turn and scale the map's; there is no offset field. Chosen over a world
+  table of maps: a map follows its entity, is found, moved and layered as one, and a prefab can
+  carry one. A world holds at most 64. Its own commands (`tilemap.add`, `tilemap.update`,
+  `tilemap.set_cells`, `tilemap.get`, `tilemap.remove`) change the cells while the world plays
+  (rule 6): `set_cells` sets many at once, checked once, one undo step. `query.tile` says which
+  cell a world point is on; what is drawn is what it answers for (a cell's centre is
+  `TileMap::cell_centre`, turned and scaled the same way).
+- **An empty cell is -1** in the world (VisionCraft's is `u32::MAX`): a whole number a person
+  writes, read as "shows nothing". A cell is a frame of the sheet, by number.
+- **Both are read from the frame's front.** A `ground` map is read from above with the north up
+  the picture (columns to +x, rows to +z), as a plan; a `wall` map and a `world` sprite stand
+  upright with columns to +x and rows down, read from the entity's +z side, which is behind an
+  entity that faces north. So a side view puts its camera south of the level and every sprite
+  and wall is the right way round; a sprite lies flat through its entity's `pitch_deg: -90`.
+  Chosen over facing the entity's front: the three then disagree (a ground map has no front),
+  and a level's entities all face the same way as it is.
+- **A changed cell costs its chunk alone, never a rebuild.** The scene's key holds a map without
+  the content of its tiles (`sheets::head`); every sync that rebuilt nothing brings the tiles up
+  to date cell by cell (`refresh_tiles`), and the renderer uploads the 64 x 64 chunks touched,
+  one write each. A sprite follows its entity at every sync without a rebuild (`move_sprites`).
+- **Both are decoration.** No ray, line of sight or projectile hits them, nothing stands on
+  them, the simulation never reads one; the state hash moves only through the world's text, as
+  a decal's does (`tests/it/sprites.rs`, *takes no part in the simulation*).
+- **The VisionCraft pin moves from tag v0.2.7 to the commit of its `main` that has sprites and
+  tile maps** (`fe256f7`, the merge of `feat/sprites-tiles` over v0.2.7), as `development.md`
+  allows between releases. Every picture test of before stays green.
+
+Measured on the Intel Iris Xe (`gamecraft-render/tests/sprites2d.rs`): a 4 x 3 ground map seen
+from above and a 4 x 3 wall seen from the side show every cell in its frame's colour; three
+cells changed in three chunks cost three queue writes and no rebuild; 65536 sprites are
+handed over and the 65537th is left out and said.
+
 ### 2026-12-06: Ambient occlusion follows the quality, a world may switch it off, and its radius and strength stay the renderer's
 
 The showcase block's open items said (2026-11-24) that facade recesses, lane corners and the

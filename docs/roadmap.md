@@ -1882,8 +1882,10 @@ Later examples, each for what the first five do not test (the order follows the 
 10. **Burrow Keeper**, a small colony sim: dig tunnels, give workers their jobs, last the
     seasons. Tests many agents at once, long sessions, and saving and resuming.
 
-Cameras as data (orthographic, top-down and side) are done (2026-12-04). What the examples
-still need beyond the milestones: 2D sprites and tile maps (drawn by VisionCraft),
-interface from scripts, and audio playback (with M8). The examples that exist,
+Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
+maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and
+`tilemap` components, `tilemap.*` and `query.tile`, drawn through VisionCraft's sprite and tile
+pass; `design/sprites.md`). What the examples still need beyond the milestones: interface from
+scripts, and audio playback (with M8). The examples that exist,
 `examples/lantern` and `examples/skirmish` (*Prototypes*, above), stay and keep their hashes.
 An editor and the game-master mode as an extension are under *Extensions*.
