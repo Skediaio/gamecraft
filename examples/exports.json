@@ -66,6 +66,12 @@
       "project": "examples/burrow-keeper/project",
       "world": "hill",
       "targets": ["web", "linux", "windows"]
+    },
+    {
+      "id": "mirror-garden",
+      "project": "examples/mirror-garden/project",
+      "world": "garden",
+      "targets": ["web", "linux", "windows"]
     }
   ]
 }

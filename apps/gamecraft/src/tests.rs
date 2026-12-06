@@ -3589,6 +3589,7 @@ fn strict() -> View {
         hud_profiles: Vec::new(),
         camera: None,
         fov_y_deg: VIEW_FOV_DEFAULT_DEG,
+        turn_based: false,
     }
 }
 

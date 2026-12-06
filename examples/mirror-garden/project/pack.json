@@ -1,0 +1,16 @@
+{
+  "gamecraft_pack": 1,
+  "id": "mirror-garden",
+  "name": "Mirror Garden",
+  "version": "0.1.0",
+  "worlds": [
+    "garden"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/mirror-garden.json"
+    ],
+    "default": "mirror-garden"
+  }
+}

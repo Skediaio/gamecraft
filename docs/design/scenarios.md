@@ -165,7 +165,9 @@ the state hash.
 
 After the simulation advances and delivers its other events, it emits a single `tick` event
 when at least one tick script is due. A tick script is due at each positive multiple of its
-`period_ticks`. Scripts can also subscribe to the event patterns available to triggers.
+`period_ticks`. In a world played in turns (`turns.md`) a tick comes only for a move, so a
+`tick` script is the rules of a move; a rule that must answer something that is not a move (a
+menu's choice, a `var.set`) waits on that event instead, because no tick follows it. Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
 Call `emit(command, params)` to queue world commands, `message.show`, `timer.start` or
 `timer.stop`. The script reads the world before its queued commands execute. After the script

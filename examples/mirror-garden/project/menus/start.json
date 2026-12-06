@@ -1,0 +1,111 @@
+{
+  "gamecraft_menu": 1,
+  "id": "start",
+  "pause": true,
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 0
+  },
+  "screens": [
+    {
+      "id": "start",
+      "title": {
+        "key": "mirror-garden.title"
+      },
+      "columns": [
+        {
+          "width": 0.8,
+          "items": [
+            {
+              "kind": "text",
+              "id": "rules0",
+              "text": {
+                "key": "mirror-garden.rules1"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules1",
+              "text": {
+                "key": "mirror-garden.rules2"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules2",
+              "text": {
+                "key": "mirror-garden.rules3"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules3",
+              "text": {
+                "key": "mirror-garden.rules4"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "rules4",
+              "text": {
+                "key": "mirror-garden.rules5"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys1",
+              "text": {
+                "key": "mirror-garden.keys_select"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys2",
+              "text": {
+                "key": "mirror-garden.keys_turn"
+              }
+            },
+            {
+              "kind": "text",
+              "id": "keys3",
+              "text": {
+                "key": "mirror-garden.keys_pause"
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "play",
+            "text": {
+              "key": "menu.play"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "phase",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

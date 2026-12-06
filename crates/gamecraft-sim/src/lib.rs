@@ -751,6 +751,58 @@ impl Input {
     }
 }
 
+impl Input {
+    /// Whether no control of the record is on: nothing pressed, held or moved. Where the
+    /// character looks is not a control (`yaw_deg`, `pitch_deg`, `head_yaw_deg`,
+    /// `head_pitch_deg`), nor are the levels it keeps (`stance`, `stance_height`, `pace`).
+    /// An idle record is not a move for a turn-based world: a button let go gives no tick
+    /// (`docs/design/turns.md`). A command that leaves such a record is none either.
+    ///
+    /// Whether two records have the same controls on: where they look and the levels they keep
+    /// ([`Input::is_idle`]'s exceptions) are left out of the comparison, so a look that
+    /// changes while a button is held is no new move.
+    pub fn same_controls(&self, other: &Input) -> bool {
+        let mut a = self.clone();
+        let mut b = other.clone();
+        for record in [&mut a, &mut b] {
+            record.yaw_deg = 0.0;
+            record.pitch_deg = 0.0;
+            record.head_yaw_deg = 0.0;
+            record.head_pitch_deg = 0.0;
+        }
+        a == b
+    }
+    pub fn is_idle(&self) -> bool {
+        self.forward == 0.0
+            && self.right == 0.0
+            && !self.run
+            && !self.jump
+            && !self.interact
+            && !self.fire
+            && !self.aiming
+            && self.face.is_none()
+            && self.stance_adjust == 0
+            && self.lean == 0.0
+            && self.lean_adjust == 0
+            && !self.vault
+            && self.pace_adjust == 0
+            && !self.fire_mode
+            && self.zero_adjust == 0
+            && !self.hold_breath
+            && !self.flashlight
+            && self.actions.values().all(|on| *on == 0.0)
+            && self.weapon.is_none()
+            && self.weapon_slot.is_none()
+            && !self.weapon_switch
+            && !self.weapon_previous
+            && !self.reload
+            && !self.raise_held
+            && self.throttle == 0.0
+            && self.steer == 0.0
+            && self.brake == 0.0
+    }
+}
+
 /// Whether a number is 0: only another is written.
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -1123,6 +1175,9 @@ pub struct Sim {
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
+    /// Whether an input record stored since the last tick has a control on
+    /// ([`Sim::move_pending`]): what a turn-based world steps on. Cleared as each tick begins.
+    move_pending: bool,
     /// The solid shapes of `world`, derived by [`Sim::replace_world`], and the index of
     /// what a ray or a character can meet ([`Sim::index`]).
     solids: solid::Solids,
@@ -1601,6 +1656,7 @@ impl Sim {
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            move_pending: false,
             solids: solid::Solids::default(),
             index,
             plants,
@@ -2142,6 +2198,23 @@ impl Sim {
         self.tick
     }
 
+    /// Whether a move is pending: an input record stored since the last tick changed into one
+    /// that is not [`Input::is_idle`] (a button pressed, an axis moved), or a host said so
+    /// with [`Sim::note_move`]. A turn-based world steps a tick for it and for nothing else
+    /// (`docs/design/turns.md`). An idle record (a button let go, a look alone) is not a move.
+    /// The flag is not part of the state hash.
+    pub fn move_pending(&self) -> bool {
+        self.move_pending
+    }
+
+    /// Says that the record just stored for a character is a move, though it is the one
+    /// already stored: a host that sends a held button again asks for a new move (the engine
+    /// does it for a `sim.input` that names a control and leaves a record that is not
+    /// [`Input::is_idle`]).
+    pub fn note_move(&mut self) {
+        self.move_pending = true;
+    }
+
     /// Simulated seconds since the start: `tick * DT`.
     pub fn time_s(&self) -> f64 {
         self.tick as f64 * DT
@@ -2246,44 +2319,50 @@ impl Sim {
         self.drives.remove(&id);
         let before = self.inputs.get(&id).map(Input::buttons);
         let (forward, right) = clamp_to_disc(input.forward, input.right);
-        self.inputs.insert(
-            id,
-            Input {
-                forward,
-                right,
-                yaw_deg: wrap_deg(input.yaw_deg),
-                pitch_deg: input.pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
-                stance_height: if input.stance_height.is_finite() {
-                    input.stance_height.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                },
-                lean: if input.lean.is_finite() {
-                    input.lean.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                },
-                head_yaw_deg: if input.head_yaw_deg.is_finite() {
-                    input
-                        .head_yaw_deg
-                        .clamp(-stance::HEAD_YAW_LIMIT_DEG, stance::HEAD_YAW_LIMIT_DEG)
-                } else {
-                    0.0
-                },
-                head_pitch_deg: if input.head_pitch_deg.is_finite() {
-                    input.head_pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG)
-                } else {
-                    0.0
-                },
-                pace: if input.pace.is_finite() {
-                    pace::clamp(input.pace)
-                } else {
-                    pace::DEFAULT
-                },
-                actions,
-                ..input
+        let record = Input {
+            forward,
+            right,
+            yaw_deg: wrap_deg(input.yaw_deg),
+            pitch_deg: input.pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
+            stance_height: if input.stance_height.is_finite() {
+                input.stance_height.clamp(0.0, 1.0)
+            } else {
+                1.0
             },
-        );
+            lean: if input.lean.is_finite() {
+                input.lean.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            head_yaw_deg: if input.head_yaw_deg.is_finite() {
+                input
+                    .head_yaw_deg
+                    .clamp(-stance::HEAD_YAW_LIMIT_DEG, stance::HEAD_YAW_LIMIT_DEG)
+            } else {
+                0.0
+            },
+            head_pitch_deg: if input.head_pitch_deg.is_finite() {
+                input.head_pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG)
+            } else {
+                0.0
+            },
+            pace: if input.pace.is_finite() {
+                pace::clamp(input.pace)
+            } else {
+                pace::DEFAULT
+            },
+            actions,
+            ..input
+        };
+        // A move for a turn-based world: the record's controls changed into ones that are
+        // not all off. A host that sends a held button again for a new move says so with
+        // [`Sim::note_move`].
+        self.move_pending |= self
+            .inputs
+            .get(&id)
+            .is_none_or(|old| !old.same_controls(&record))
+            && !record.is_idle();
+        self.inputs.insert(id, record);
         if behaves {
             self.taken_over.insert(id);
         }
@@ -4529,6 +4608,9 @@ impl Sim {
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
+            // This tick is the one a record with a control on asked for, if any did: from here
+            // on a change belongs to the next tick.
+            self.move_pending = false;
             // The transfers that land in this tick land first, before anyone fires or moves.
             let transfers = self.finish_transfers(stepping);
             // What cannot hold a body any longer lets go of it first.
@@ -6269,6 +6351,10 @@ impl Sim {
         }
         let input = physics::check_vehicle_input(id, input)?;
         let before = self.vehicle_inputs.get(&id).map(VehicleInput::buttons);
+        // A move for a turn-based world, as for a character: the input changed into one with
+        // a share that is not 0.
+        self.move_pending |=
+            self.vehicle_inputs.get(&id) != Some(&input) && input != physics::VehicleInput::ZERO;
         self.vehicle_inputs.insert(id, input);
         let after = self.vehicle_inputs.get(&id).map(VehicleInput::buttons);
         self.note_presses(id, before, after);

@@ -1,0 +1,4 @@
+.tmp-project/
+.tmp-*
+shots/
+__pycache__/

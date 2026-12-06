@@ -37,6 +37,7 @@ fn strict() -> View {
         hud_profiles: Vec::new(),
         camera: None,
         fov_y_deg: gamecraft_world::VIEW_FOV_DEFAULT_DEG,
+        turn_based: false,
     }
 }
 
@@ -222,6 +223,7 @@ fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
             hud_profiles: Vec::new(),
             camera: None,
             fov_y_deg: gamecraft_world::VIEW_FOV_DEFAULT_DEG,
+            turn_based: false,
         }
     );
     assert_eq!(s.document().view, View::default(), "the document waits");

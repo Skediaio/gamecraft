@@ -1,0 +1,975 @@
+{
+  "gamecraft_world": 1,
+  "name": "Mirror Garden",
+  "seed": 11,
+  "default_layer": "main",
+  "terrain": {
+    "cell_m": 2.0,
+    "size_m": 64.0,
+    "source": {
+      "height_m": 0.0,
+      "kind": "flat"
+    }
+  },
+  "environment": {
+    "cloud_cover": 0.25,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "mist": 0.0,
+    "rain": 0.0,
+    "time_of_day_h": 15.5,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 1.0
+  },
+  "view": {
+    "camera": {
+      "height_m": 15.4,
+      "look_at": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mode": "fixed",
+      "position": [
+        0.0,
+        24.0,
+        9.0
+      ],
+      "projection": "orthographic"
+    },
+    "turn_based": true
+  },
+  "vars": {
+    "again": 0.0,
+    "br0": 0.0,
+    "br1": 0.0,
+    "building": 0.0,
+    "c0": -1.0,
+    "c1": -1.0,
+    "c10": -1.0,
+    "c100": 0.0,
+    "c101": 0.0,
+    "c102": 0.0,
+    "c103": 0.0,
+    "c104": 0.0,
+    "c105": -1.0,
+    "c106": -1.0,
+    "c107": -1.0,
+    "c108": -1.0,
+    "c109": -1.0,
+    "c11": -1.0,
+    "c110": -1.0,
+    "c111": -1.0,
+    "c112": -1.0,
+    "c113": -1.0,
+    "c114": -1.0,
+    "c115": -1.0,
+    "c116": -1.0,
+    "c117": -1.0,
+    "c118": -1.0,
+    "c119": -1.0,
+    "c12": -1.0,
+    "c120": -1.0,
+    "c13": -1.0,
+    "c14": -1.0,
+    "c15": -1.0,
+    "c16": 0.0,
+    "c17": 0.0,
+    "c18": 0.0,
+    "c19": 0.0,
+    "c2": -1.0,
+    "c20": 0.0,
+    "c21": -1.0,
+    "c22": -1.0,
+    "c23": -1.0,
+    "c24": -1.0,
+    "c25": -1.0,
+    "c26": 0.0,
+    "c27": 0.0,
+    "c28": 0.0,
+    "c29": 0.0,
+    "c3": -1.0,
+    "c30": 0.0,
+    "c31": 0.0,
+    "c32": -1.0,
+    "c33": -1.0,
+    "c34": -1.0,
+    "c35": -1.0,
+    "c36": 0.0,
+    "c37": 0.0,
+    "c38": 0.0,
+    "c39": 0.0,
+    "c4": -1.0,
+    "c40": 0.0,
+    "c41": 0.0,
+    "c42": 0.0,
+    "c43": -1.0,
+    "c44": -1.0,
+    "c45": -1.0,
+    "c46": 0.0,
+    "c47": 0.0,
+    "c48": 0.0,
+    "c49": 0.0,
+    "c5": -1.0,
+    "c50": 0.0,
+    "c51": 0.0,
+    "c52": 0.0,
+    "c53": 0.0,
+    "c54": -1.0,
+    "c55": -1.0,
+    "c56": 0.0,
+    "c57": 0.0,
+    "c58": 0.0,
+    "c59": 0.0,
+    "c6": -1.0,
+    "c60": 0.0,
+    "c61": 0.0,
+    "c62": 0.0,
+    "c63": 0.0,
+    "c64": 0.0,
+    "c65": -1.0,
+    "c66": -1.0,
+    "c67": 0.0,
+    "c68": 0.0,
+    "c69": 0.0,
+    "c7": -1.0,
+    "c70": 0.0,
+    "c71": 0.0,
+    "c72": 0.0,
+    "c73": 0.0,
+    "c74": 0.0,
+    "c75": -1.0,
+    "c76": -1.0,
+    "c77": -1.0,
+    "c78": 0.0,
+    "c79": 0.0,
+    "c8": -1.0,
+    "c80": 0.0,
+    "c81": 0.0,
+    "c82": 0.0,
+    "c83": 0.0,
+    "c84": 0.0,
+    "c85": -1.0,
+    "c86": -1.0,
+    "c87": -1.0,
+    "c88": -1.0,
+    "c89": 0.0,
+    "c9": -1.0,
+    "c90": 0.0,
+    "c91": 0.0,
+    "c92": 0.0,
+    "c93": 0.0,
+    "c94": 0.0,
+    "c95": -1.0,
+    "c96": -1.0,
+    "c97": -1.0,
+    "c98": -1.0,
+    "c99": -1.0,
+    "ck": 0.0,
+    "cps": 0.0,
+    "cr1": 0.0,
+    "cr2": 0.0,
+    "cr3": 0.0,
+    "cr4": 0.0,
+    "cr5": 0.0,
+    "ct": 0.0,
+    "cut": 0.0,
+    "do_gen": 0.0,
+    "dr": 0.0,
+    "ec0": 0.0,
+    "ec1": 0.0,
+    "ec2": 0.0,
+    "ed0": 0.0,
+    "ed1": 0.0,
+    "ed2": 0.0,
+    "ek0": 0.0,
+    "ek1": 0.0,
+    "ek2": 0.0,
+    "em0": 0.0,
+    "em1": 0.0,
+    "em2": 0.0,
+    "es0": 0.0,
+    "es1": 0.0,
+    "es2": 0.0,
+    "fin": 0.0,
+    "g0": 0.0,
+    "g1": 0.0,
+    "g2": 0.0,
+    "g3": 0.0,
+    "gc": 0.0,
+    "gd": 0.0,
+    "gen": 0.0,
+    "gh0": 0.0,
+    "gh1": 0.0,
+    "gh2": 0.0,
+    "gp": 0.0,
+    "gs": 0.0,
+    "l100": 0.0,
+    "l101": 0.0,
+    "l102": 0.0,
+    "l103": 0.0,
+    "l104": 0.0,
+    "l16": 0.0,
+    "l17": 0.0,
+    "l18": 0.0,
+    "l19": 0.0,
+    "l20": 0.0,
+    "l26": 0.0,
+    "l27": 0.0,
+    "l28": 0.0,
+    "l29": 0.0,
+    "l30": 0.0,
+    "l31": 0.0,
+    "l36": 0.0,
+    "l37": 0.0,
+    "l38": 0.0,
+    "l39": 0.0,
+    "l40": 0.0,
+    "l41": 0.0,
+    "l42": 0.0,
+    "l46": 0.0,
+    "l47": 0.0,
+    "l48": 0.0,
+    "l49": 0.0,
+    "l50": 0.0,
+    "l51": 0.0,
+    "l52": 0.0,
+    "l53": 0.0,
+    "l56": 0.0,
+    "l57": 0.0,
+    "l58": 0.0,
+    "l59": 0.0,
+    "l60": 0.0,
+    "l61": 0.0,
+    "l62": 0.0,
+    "l63": 0.0,
+    "l64": 0.0,
+    "l67": 0.0,
+    "l68": 0.0,
+    "l69": 0.0,
+    "l70": 0.0,
+    "l71": 0.0,
+    "l72": 0.0,
+    "l73": 0.0,
+    "l74": 0.0,
+    "l78": 0.0,
+    "l79": 0.0,
+    "l80": 0.0,
+    "l81": 0.0,
+    "l82": 0.0,
+    "l83": 0.0,
+    "l84": 0.0,
+    "l89": 0.0,
+    "l90": 0.0,
+    "l91": 0.0,
+    "l92": 0.0,
+    "l93": 0.0,
+    "l94": 0.0,
+    "level": 1.0,
+    "lit": 0.0,
+    "moves": 0.0,
+    "msk0": 0.0,
+    "msk1": 0.0,
+    "msk2": 0.0,
+    "next": 0.0,
+    "pend": 0.0,
+    "phase": 0.0,
+    "pv00": 0.0,
+    "pv01": 0.0,
+    "pv02": 0.0,
+    "pv03": 0.0,
+    "pv04": 0.0,
+    "pv05": 0.0,
+    "pv06": 0.0,
+    "pv07": 0.0,
+    "pv08": 0.0,
+    "pv09": 0.0,
+    "pv10": 0.0,
+    "pv11": 0.0,
+    "pv12": 0.0,
+    "re": 0.0,
+    "regen": 0.0,
+    "rg": 0.0,
+    "rng": 0.0,
+    "s100": 0.0,
+    "s101": 0.0,
+    "s102": 0.0,
+    "s103": 0.0,
+    "s104": 0.0,
+    "s16": 0.0,
+    "s17": 0.0,
+    "s18": 0.0,
+    "s19": 0.0,
+    "s20": 0.0,
+    "s26": 0.0,
+    "s27": 0.0,
+    "s28": 0.0,
+    "s29": 0.0,
+    "s30": 0.0,
+    "s31": 0.0,
+    "s36": 0.0,
+    "s37": 0.0,
+    "s38": 0.0,
+    "s39": 0.0,
+    "s40": 0.0,
+    "s41": 0.0,
+    "s42": 0.0,
+    "s46": 0.0,
+    "s47": 0.0,
+    "s48": 0.0,
+    "s49": 0.0,
+    "s50": 0.0,
+    "s51": 0.0,
+    "s52": 0.0,
+    "s53": 0.0,
+    "s56": 0.0,
+    "s57": 0.0,
+    "s58": 0.0,
+    "s59": 0.0,
+    "s60": 0.0,
+    "s61": 0.0,
+    "s62": 0.0,
+    "s63": 0.0,
+    "s64": 0.0,
+    "s67": 0.0,
+    "s68": 0.0,
+    "s69": 0.0,
+    "s70": 0.0,
+    "s71": 0.0,
+    "s72": 0.0,
+    "s73": 0.0,
+    "s74": 0.0,
+    "s78": 0.0,
+    "s79": 0.0,
+    "s80": 0.0,
+    "s81": 0.0,
+    "s82": 0.0,
+    "s83": 0.0,
+    "s84": 0.0,
+    "s89": 0.0,
+    "s90": 0.0,
+    "s91": 0.0,
+    "s92": 0.0,
+    "s93": 0.0,
+    "s94": 0.0,
+    "seed": 11.0,
+    "sel": 0.0,
+    "solved": 0.0,
+    "t0": 0.0,
+    "t1": 0.0,
+    "t10": 0.0,
+    "t11": 0.0,
+    "t2": 0.0,
+    "t3": 0.0,
+    "t4": 0.0,
+    "t5": 0.0,
+    "t6": 0.0,
+    "t7": 0.0,
+    "t8": 0.0,
+    "t9": 0.0,
+    "tc": 0.0,
+    "tn": 0.0,
+    "tr0": 0.0,
+    "tr1": 0.0,
+    "tr2": 0.0,
+    "tries": 0.0,
+    "wp": 0.0,
+    "y108": 0.0,
+    "y109": 0.0,
+    "y110": 0.0,
+    "y111": 0.0,
+    "y112": 0.0,
+    "y113": 0.0,
+    "y114": 0.0,
+    "y115": 0.0,
+    "y116": 0.0,
+    "y117": 0.0,
+    "y118": 0.0,
+    "y119": 0.0,
+    "y120": 0.0,
+    "y121": 0.0,
+    "y122": 0.0,
+    "y123": 0.0,
+    "y124": 0.0,
+    "y125": 0.0,
+    "y126": 0.0,
+    "y138": 0.0,
+    "y139": 0.0,
+    "y140": 0.0,
+    "y141": 0.0,
+    "y142": 0.0,
+    "y143": 0.0,
+    "y144": 0.0,
+    "y145": 0.0,
+    "y146": 0.0,
+    "y147": 0.0,
+    "y148": 0.0,
+    "y149": 0.0,
+    "y150": 0.0,
+    "y151": 0.0,
+    "y152": 0.0,
+    "y153": 0.0,
+    "y154": 0.0,
+    "y155": 0.0,
+    "y156": 0.0,
+    "y157": 0.0,
+    "y158": 0.0,
+    "y159": 0.0,
+    "y168": 0.0,
+    "y169": 0.0,
+    "y170": 0.0,
+    "y171": 0.0,
+    "y172": 0.0,
+    "y173": 0.0,
+    "y174": 0.0,
+    "y175": 0.0,
+    "y176": 0.0,
+    "y177": 0.0,
+    "y178": 0.0,
+    "y179": 0.0,
+    "y180": 0.0,
+    "y181": 0.0,
+    "y182": 0.0,
+    "y183": 0.0,
+    "y184": 0.0,
+    "y185": 0.0,
+    "y186": 0.0,
+    "y187": 0.0,
+    "y188": 0.0,
+    "y189": 0.0,
+    "y190": 0.0,
+    "y191": 0.0,
+    "y201": 0.0,
+    "y202": 0.0,
+    "y203": 0.0,
+    "y204": 0.0,
+    "y205": 0.0,
+    "y206": 0.0,
+    "y207": 0.0,
+    "y208": 0.0,
+    "y209": 0.0,
+    "y210": 0.0,
+    "y211": 0.0,
+    "y212": 0.0,
+    "y213": 0.0,
+    "y214": 0.0,
+    "y215": 0.0,
+    "y216": 0.0,
+    "y217": 0.0,
+    "y218": 0.0,
+    "y219": 0.0,
+    "y220": 0.0,
+    "y221": 0.0,
+    "y224": 0.0,
+    "y234": 0.0,
+    "y235": 0.0,
+    "y236": 0.0,
+    "y237": 0.0,
+    "y238": 0.0,
+    "y239": 0.0,
+    "y240": 0.0,
+    "y241": 0.0,
+    "y242": 0.0,
+    "y243": 0.0,
+    "y244": 0.0,
+    "y245": 0.0,
+    "y246": 0.0,
+    "y247": 0.0,
+    "y248": 0.0,
+    "y249": 0.0,
+    "y250": 0.0,
+    "y251": 0.0,
+    "y254": 0.0,
+    "y267": 0.0,
+    "y268": 0.0,
+    "y269": 0.0,
+    "y270": 0.0,
+    "y271": 0.0,
+    "y272": 0.0,
+    "y273": 0.0,
+    "y274": 0.0,
+    "y275": 0.0,
+    "y276": 0.0,
+    "y277": 0.0,
+    "y278": 0.0,
+    "y279": 0.0,
+    "y280": 0.0,
+    "y281": 0.0,
+    "y284": 0.0,
+    "y301": 0.0,
+    "y302": 0.0,
+    "y304": 0.0,
+    "y305": 0.0,
+    "y307": 0.0,
+    "y308": 0.0,
+    "y310": 0.0,
+    "y311": 0.0,
+    "y314": 0.0,
+    "y48": 0.0,
+    "y49": 0.0,
+    "y51": 0.0,
+    "y52": 0.0,
+    "y54": 0.0,
+    "y55": 0.0,
+    "y57": 0.0,
+    "y58": 0.0,
+    "y60": 0.0,
+    "y78": 0.0,
+    "y79": 0.0,
+    "y80": 0.0,
+    "y81": 0.0,
+    "y82": 0.0,
+    "y83": 0.0,
+    "y84": 0.0,
+    "y85": 0.0,
+    "y86": 0.0,
+    "y87": 0.0,
+    "y88": 0.0,
+    "y89": 0.0,
+    "y90": 0.0,
+    "y91": 0.0,
+    "y92": 0.0,
+    "y93": 0.0,
+    "z100": 0.0,
+    "z101": 0.0,
+    "z102": 0.0,
+    "z103": 0.0,
+    "z104": 0.0,
+    "z16": 0.0,
+    "z17": 0.0,
+    "z18": 0.0,
+    "z19": 0.0,
+    "z20": 0.0,
+    "z26": 0.0,
+    "z27": 0.0,
+    "z28": 0.0,
+    "z29": 0.0,
+    "z30": 0.0,
+    "z31": 0.0,
+    "z36": 0.0,
+    "z37": 0.0,
+    "z38": 0.0,
+    "z39": 0.0,
+    "z40": 0.0,
+    "z41": 0.0,
+    "z42": 0.0,
+    "z46": 0.0,
+    "z47": 0.0,
+    "z48": 0.0,
+    "z49": 0.0,
+    "z50": 0.0,
+    "z51": 0.0,
+    "z52": 0.0,
+    "z53": 0.0,
+    "z56": 0.0,
+    "z57": 0.0,
+    "z58": 0.0,
+    "z59": 0.0,
+    "z60": 0.0,
+    "z61": 0.0,
+    "z62": 0.0,
+    "z63": 0.0,
+    "z64": 0.0,
+    "z67": 0.0,
+    "z68": 0.0,
+    "z69": 0.0,
+    "z70": 0.0,
+    "z71": 0.0,
+    "z72": 0.0,
+    "z73": 0.0,
+    "z74": 0.0,
+    "z78": 0.0,
+    "z79": 0.0,
+    "z80": 0.0,
+    "z81": 0.0,
+    "z82": 0.0,
+    "z83": 0.0,
+    "z84": 0.0,
+    "z89": 0.0,
+    "z90": 0.0,
+    "z91": 0.0,
+    "z92": 0.0,
+    "z93": 0.0,
+    "z94": 0.0
+  },
+  "objectives": [
+    {
+      "hidden": false,
+      "id": "light",
+      "status": "open",
+      "title": "Light every crystal with the colour it asks"
+    }
+  ],
+  "triggers": [
+    {
+      "do": [
+        {
+          "command": "var.set",
+          "params": {
+            "name": "do_gen",
+            "value": 1
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "start",
+      "once": true,
+      "when": {
+        "event": "start"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "light",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "won-solved",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "solved"
+          },
+          {
+            "op": "==",
+            "value": 0.0,
+            "var": "building"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "solved"
+      }
+    },
+    {
+      "do": [
+        {
+          "command": "objective.set",
+          "params": {
+            "id": "light",
+            "status": "done"
+          }
+        },
+        {
+          "command": "var.set",
+          "params": {
+            "name": "phase",
+            "value": 3
+          }
+        }
+      ],
+      "enabled": true,
+      "id": "won-building",
+      "if": {
+        "all": [
+          {
+            "op": "==",
+            "value": 1.0,
+            "var": "solved"
+          },
+          {
+            "op": "==",
+            "value": 0.0,
+            "var": "building"
+          }
+        ]
+      },
+      "once": false,
+      "when": {
+        "event": "var",
+        "name": "building"
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "id": "a-light",
+      "source": "if variable(\"rg\") == 1 {\n  emit(\"var.set\", #{name: \"rg\", value: 0});\n  emit(\"var.set\", #{name: \"do_gen\", value: 1});\n} else if variable(\"re\") == 1 {\n  emit(\"var.set\", #{name: \"re\", value: 0});\n  emit(\"var.set\", #{name: \"tr0\", value: 1});\n} else if variable(\"building\") == 1 {\n  if whole(variable(\"lit\")) == 1 {\n    emit(\"var.set\", #{name: \"lit\", value: 0});\n    emit(\"var.set\", #{name: \"gs\", value: 1});\n  } else if whole(variable(\"pend\")) == 1 {\n    emit(\"var.set\", #{name: \"tr0\", value: 1});\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "again",
+      "source": "if variable(\"again\") == 1 {\n  emit(\"var.set\", #{name: \"again\", value: 0});\n  emit(\"var.set\", #{name: \"phase\", value: 1});\n  emit(\"var.set\", #{name: \"regen\", value: 0});\n  emit(\"var.set\", #{name: \"do_gen\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "again"
+      }
+    },
+    {
+      "id": "check",
+      "source": "if variable(\"ck\") == 1 {\n  emit(\"var.set\", #{name: \"ck\", value: 0});\n  let t = whole(variable(\"tc\"));\n  let all = 1;\n  for i in [16,17,18,19,20,26,27,28,29,30,31,36,37,38,39,40,41,42,46,47,48,49,50,51,52,53,56,57,58,59,60,61,62,63,64,67,68,69,70,71,72,73,74,78,79,80,81,82,83,84,89,90,91,92,93,94,100,101,102,103,104] {\n    let c = whole(variable(\"c\" + text(i)));\n    if (c % 100) / 10 == 3 {\n      let y = whole(variable(\"l\" + text(i)));\n      let lit = 0;\n      if y / 8 == t { lit = y % 8; }\n      if lit != c % 10 { all = 0; }\n      if whole(variable(\"z\" + text(i))) != lit {\n        let id = \"k\" + text(c / 100 - 1);\n        emit(\"entity.set\", #{id: id + \"lr\", visible: lit % 2 == 1});\n        emit(\"entity.set\", #{id: id + \"lg\", visible: (lit / 2) % 2 == 1});\n        emit(\"entity.set\", #{id: id + \"lb\", visible: lit / 4 == 1});\n        emit(\"entity.set_component\", #{id: id, component: #{type: \"shape\", kind: \"prism\", outline: [[0.2598,0.15],[0.0,0.3],[-0.2598,0.15],[-0.2598,-0.15],[-0.0,-0.3],[0.2598,-0.15]], height_m: 0.3, color: [0.12 + 0.88 * (lit % 2), 0.12 + 0.88 * ((lit / 2) % 2), 0.12 + 0.88 * (lit / 4)], solid: false}});\n        emit(\"var.set\", #{name: \"z\" + text(i), value: lit});\n      }\n    }\n  }\n  if all == 1 {\n    if variable(\"solved\") != 1 { emit(\"var.set\", #{name: \"solved\", value: 1}); }\n  } else if variable(\"solved\") != 0 { emit(\"var.set\", #{name: \"solved\", value: 0}); }\n  emit(\"var.set\", #{name: \"dr\", value: variable(\"dr\") + 1});\n  emit(\"var.set\", #{name: \"fin\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "ck"
+      }
+    },
+    {
+      "id": "draw00",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[16,27,17,-1,17,28,18,-1,18,29,19,-1,19,30,20,-1,20,31,-1,-1];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 0)& 31;let p=whole(variable(\"pv00\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv00\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv00\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw01",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[26,37,27,16,27,38,28,17,28,39,29,18,29,40,30,19,30,41,31,20];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 5)& 31;let p=whole(variable(\"pv01\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv01\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv01\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw02",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[31,42,-1,-1,36,47,37,26,37,48,38,27,38,49,39,28,39,50,40,29];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 10)& 31;let p=whole(variable(\"pv02\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv02\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv02\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw03",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[40,51,41,30,41,52,42,31,42,53,-1,-1,46,57,47,36,47,58,48,37];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 15)& 31;let p=whole(variable(\"pv03\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv03\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv03\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw04",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[48,59,49,38,49,60,50,39,50,61,51,40,51,62,52,41,52,63,53,42];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 20)& 31;let p=whole(variable(\"pv04\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv04\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv04\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw05",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[53,64,-1,-1,56,67,57,46,57,68,58,47,58,69,59,48,59,70,60,49];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 25)& 31;let p=whole(variable(\"pv05\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv05\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv05\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw06",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[60,71,61,50,61,72,62,51,62,73,63,52,63,74,64,53,64,-1,-1,-1];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 30)& 31;let p=whole(variable(\"pv06\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv06\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv06\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw07",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[67,78,68,57,68,79,69,58,69,80,70,59,70,81,71,60,71,82,72,61];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 35)& 31;let p=whole(variable(\"pv07\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv07\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv07\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw08",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[72,83,73,62,73,84,74,63,74,-1,-1,64,78,89,79,68,79,90,80,69];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 40)& 31;let p=whole(variable(\"pv08\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv08\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv08\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw09",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[80,91,81,70,81,92,82,71,82,93,83,72,83,94,84,73,84,-1,-1,74];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 45)& 31;let p=whole(variable(\"pv09\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv09\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv09\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw10",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[89,100,90,79,90,101,91,80,91,102,92,81,92,103,93,82,93,104,94,83];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 50)& 31;let p=whole(variable(\"pv10\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv10\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv10\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw11",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[94,-1,-1,84,100,-1,101,90,101,-1,102,91,102,-1,103,92,103,-1,104,93];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 55)& 31;let p=whole(variable(\"pv11\"));if whole(variable(\"wp\"))==1{for k in 0..5{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"pv11\",value: 0});}else{let g=n | p;for k in 0..5{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv11\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "draw12",
+      "source": "let t=whole(variable(\"tc\"));let Q=[1,8,64,512,4096,32768];let L=[104,-1,-1,94];let n=((whole(variable(\"msk0\"))| whole(variable(\"msk1\"))| whole(variable(\"msk2\")))>> 60)& 1;let p=whole(variable(\"pv12\"));if whole(variable(\"wp\"))==1{for k in 0..1{if((p >> k)& 1)==1{for s in 0..3{let e=L[k * 4] * 3 + s;if L[k * 4 + s + 1] >=0{let o=whole(variable(\"y\" + text(e)));if o !=0{let b=\"b\" + text(L[k * 4])+ \"_\" + text(s);if o % 2==1{emit(\"entity.set\",#{id: b + \"r\",visible: false});}if(o / 2)% 2==1{emit(\"entity.set\",#{id: b + \"g\",visible: false});}if o / 4==1{emit(\"entity.set\",#{id: b + \"b\",visible: false});}emit(\"var.set\",#{name: \"y\" + text(e),value: 0});}}}}}emit(\"var.set\",#{name: \"wp\",value: 0});emit(\"var.set\",#{name: \"pv12\",value: 0});}else{let g=n | p;for k in 0..1{if((g >> k)& 1)==1{let c=L[k * 4];let v=whole(variable(\"s\" + text(c)));if v / 262144 !=t{v=0;}for s in 0..3{let m=L[k * 4 + s + 1];if m >=0{let u=whole(variable(\"s\" + text(m)));let a=(v / Q[s])% 8;if u / 262144==t{a=a |((u / Q[s + 3])% 8);}let e=c * 3 + s;let o=whole(variable(\"y\" + text(e)));if a !=o{let b=\"b\" + text(c)+ \"_\" + text(s);if a % 2 !=o % 2{emit(\"entity.set\",#{id: b + \"r\",visible: a % 2==1});}if(a / 2)% 2 !=(o / 2)% 2{emit(\"entity.set\",#{id: b + \"g\",visible:(a / 2)% 2==1});}if a / 4 !=o / 4{emit(\"entity.set\",#{id: b + \"b\",visible: a / 4==1});}emit(\"var.set\",#{name: \"y\" + text(e),value: a});}}}}}emit(\"var.set\",#{name: \"pv12\",value: n});}",
+      "when": {
+        "event": "var",
+        "name": "dr"
+      }
+    },
+    {
+      "id": "fin",
+      "source": "if variable(\"fin\") == 1 {\n  emit(\"var.set\", #{name: \"fin\", value: 0});\n  if variable(\"building\") == 1 {\n    if (variable(\"cut\") == 1 || (variable(\"solved\") == 1 && whole(variable(\"tries\")) >= 2)) && whole(variable(\"regen\")) < 3 {\n      emit(\"var.set\", #{name: \"regen\", value: variable(\"regen\") + 1});\n      emit(\"var.set\", #{name: \"rg\", value: 1});\n    } else if variable(\"solved\") == 1 && whole(variable(\"tries\")) < 2 {\n      let MY = [-120.0,-180.0,120.0,60.0,0.0,-60.0]; let PY = [-0.0,-60.0,-120.0,-180.0,120.0,60.0];\n      for n in 0..whole(variable(\"tn\")) {\n        let i = whole(variable(\"t\" + text(n)));\n        let c = whole(variable(\"c\" + text(i)));\n        let o = (c % 10 + 1) % 6;\n        emit(\"var.set\", #{name: \"c\" + text(i), value: c - c % 10 + o});\n        if (c % 100) / 10 == 2 { emit(\"entity.set\", #{id: \"p\" + text(c / 100 - 8), rotation_y_deg: PY[o]}); }\n        else { emit(\"entity.set\", #{id: \"m\" + text(c / 100 - 1), rotation_y_deg: MY[o]}); }\n      }\n      emit(\"var.set\", #{name: \"tries\", value: variable(\"tries\") + 1});\n      emit(\"var.set\", #{name: \"solved\", value: 0});\n      emit(\"var.set\", #{name: \"re\", value: 1});\n    } else {\n      emit(\"var.set\", #{name: \"building\", value: 0});\n    }\n  }\n  emit(\"var.set\", #{name: \"pend\", value: 0});\n}",
+      "when": {
+        "event": "var",
+        "name": "fin"
+      }
+    },
+    {
+      "id": "g0",
+      "source": "let v=whole(variable(\"ct\"));let z=whole(variable(\"cps\"));let w=whole(variable(\"rng\"));let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let F=1 << 48;let M=v % 16;let P=(v / 16)% 16;let K=v / 256;let A=z % 16;let B=(z / 16)% 16;let T=z / 256;let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let BR=[0,0,0];let st=whole(variable(\"es0\"));let n=40;while st > 0 && n > 0{n -=1;let f=st % 65536;st=st / 65536;let L=f / 8192 + 1;let C=(f / 1024)% 8;let d=(f / 128)% 8;let c=f % 128;let j=(c / 11 + DQ[d])* 11 + c % 11 + DR[d];let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let x=V[y];if x==0{x=whole(variable(\"c\" + text(j)));}if x < 0{continue;}let s=(d + 3)% 6;let k=(x % 100)/ 10;let o=x % 10;if k==4{continue;}if k==3{if(o | C)!=o{x=x - o +(o | C);V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});}continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 65536 +(j + 128 *((o + 2)% 6 + 8 *(C + 8 * L)));}d=(o + 4)% 6;}else{d=o;}}if x==0{w=w * 48271 % 2147483647;let a=w % 10;let X=whole(variable(\"c\" + text(j + 11 * DQ[d] + DR[d])))< 0 || L >=T || a < 2 && L >=2;if X{K +=1;x=100 * K + 30 + C;}else if a > 1 &&(M==0 ||(a < 5 && M < A)){let t=(w / 10)% 2;M +=1;d=(s + 1 + 4 * t)% 6;x=100 * M + 10 +(s + 5 * t)% 6;}else if a==5 && P < B{P +=1;x=100 *(P + 8)+ 20 + s;BR[P - 1]=j + 128 *((s + 4)% 6 + 8 *(C + 8 * L));emit(\"var.set\",#{name: \"br\" + text(P - 1),value: BR[P - 1]});d=(s + 2)% 6;}else{x=5;}V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});if(x % 100)/ 10==3{continue;}}if st < F{st=st * 65536 +(j + 128 *(d + 8 *(C + 8 * L)));}}emit(\"var.set\",#{name: \"ct\",value: M + 16 * P + 256 * K});emit(\"var.set\",#{name: \"rng\",value: w});emit(\"var.set\",#{name: \"g1\",value: whole(variable(\"gen\"))});",
+      "when": {
+        "event": "var",
+        "name": "g0"
+      }
+    },
+    {
+      "id": "g1",
+      "source": "let v=whole(variable(\"ct\"));let z=whole(variable(\"cps\"));let w=whole(variable(\"rng\"));let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let F=1 << 48;let M=v % 16;let P=(v / 16)% 16;let K=v / 256;let A=z % 16;let B=(z / 16)% 16;let T=z / 256;let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let BR=[0,0,0];let st=whole(variable(\"es1\"));let n=40;while st > 0 && n > 0{n -=1;let f=st % 65536;st=st / 65536;let L=f / 8192 + 1;let C=(f / 1024)% 8;let d=(f / 128)% 8;let c=f % 128;let j=(c / 11 + DQ[d])* 11 + c % 11 + DR[d];let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let x=V[y];if x==0{x=whole(variable(\"c\" + text(j)));}if x < 0{continue;}let s=(d + 3)% 6;let k=(x % 100)/ 10;let o=x % 10;if k==4{continue;}if k==3{if(o | C)!=o{x=x - o +(o | C);V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});}continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 65536 +(j + 128 *((o + 2)% 6 + 8 *(C + 8 * L)));}d=(o + 4)% 6;}else{d=o;}}if x==0{w=w * 48271 % 2147483647;let a=w % 10;let X=whole(variable(\"c\" + text(j + 11 * DQ[d] + DR[d])))< 0 || L >=T || a < 2 && L >=2;if X{K +=1;x=100 * K + 30 + C;}else if a > 1 &&(M==0 ||(a < 5 && M < A)){let t=(w / 10)% 2;M +=1;d=(s + 1 + 4 * t)% 6;x=100 * M + 10 +(s + 5 * t)% 6;}else if a==5 && P < B{P +=1;x=100 *(P + 8)+ 20 + s;BR[P - 1]=j + 128 *((s + 4)% 6 + 8 *(C + 8 * L));emit(\"var.set\",#{name: \"br\" + text(P - 1),value: BR[P - 1]});d=(s + 2)% 6;}else{x=5;}V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});if(x % 100)/ 10==3{continue;}}if st < F{st=st * 65536 +(j + 128 *(d + 8 *(C + 8 * L)));}}emit(\"var.set\",#{name: \"ct\",value: M + 16 * P + 256 * K});emit(\"var.set\",#{name: \"rng\",value: w});emit(\"var.set\",#{name: \"g2\",value: whole(variable(\"gen\"))});",
+      "when": {
+        "event": "var",
+        "name": "g1"
+      }
+    },
+    {
+      "id": "g2",
+      "source": "let v=whole(variable(\"ct\"));let z=whole(variable(\"cps\"));let w=whole(variable(\"rng\"));let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let F=1 << 48;let M=v % 16;let P=(v / 16)% 16;let K=v / 256;let A=z % 16;let B=(z / 16)% 16;let T=z / 256;let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let BR=[0,0,0];let st=whole(variable(\"es2\"));let n=40;while st > 0 && n > 0{n -=1;let f=st % 65536;st=st / 65536;let L=f / 8192 + 1;let C=(f / 1024)% 8;let d=(f / 128)% 8;let c=f % 128;let j=(c / 11 + DQ[d])* 11 + c % 11 + DR[d];let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let x=V[y];if x==0{x=whole(variable(\"c\" + text(j)));}if x < 0{continue;}let s=(d + 3)% 6;let k=(x % 100)/ 10;let o=x % 10;if k==4{continue;}if k==3{if(o | C)!=o{x=x - o +(o | C);V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});}continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 65536 +(j + 128 *((o + 2)% 6 + 8 *(C + 8 * L)));}d=(o + 4)% 6;}else{d=o;}}if x==0{w=w * 48271 % 2147483647;let a=w % 10;let X=whole(variable(\"c\" + text(j + 11 * DQ[d] + DR[d])))< 0 || L >=T || a < 2 && L >=2;if X{K +=1;x=100 * K + 30 + C;}else if a > 1 &&(M==0 ||(a < 5 && M < A)){let t=(w / 10)% 2;M +=1;d=(s + 1 + 4 * t)% 6;x=100 * M + 10 +(s + 5 * t)% 6;}else if a==5 && P < B{P +=1;x=100 *(P + 8)+ 20 + s;BR[P - 1]=j + 128 *((s + 4)% 6 + 8 *(C + 8 * L));emit(\"var.set\",#{name: \"br\" + text(P - 1),value: BR[P - 1]});d=(s + 2)% 6;}else{x=5;}V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});if(x % 100)/ 10==3{continue;}}if st < F{st=st * 65536 +(j + 128 *(d + 8 *(C + 8 * L)));}}emit(\"var.set\",#{name: \"ct\",value: M + 16 * P + 256 * K});emit(\"var.set\",#{name: \"rng\",value: w});emit(\"var.set\",#{name: \"g3\",value: whole(variable(\"gen\"))});",
+      "when": {
+        "event": "var",
+        "name": "g2"
+      }
+    },
+    {
+      "id": "g3",
+      "source": "let v=whole(variable(\"ct\"));let z=whole(variable(\"cps\"));let w=whole(variable(\"rng\"));let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let F=1 << 48;let M=v % 16;let P=(v / 16)% 16;let K=v / 256;let A=z % 16;let B=(z / 16)% 16;let T=z / 256;let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let BR=[whole(variable(\"br0\")),whole(variable(\"br1\")),0];for e in 0..3{let b=BR[e];if b > 0{let st=b;let n=40;while st > 0 && n > 0{n -=1;let f=st % 65536;st=st / 65536;let L=f / 8192 + 1;let C=(f / 1024)% 8;let d=(f / 128)% 8;let c=f % 128;let j=(c / 11 + DQ[d])* 11 + c % 11 + DR[d];let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let x=V[y];if x==0{x=whole(variable(\"c\" + text(j)));}if x < 0{continue;}let s=(d + 3)% 6;let k=(x % 100)/ 10;let o=x % 10;if k==4{continue;}if k==3{if(o | C)!=o{x=x - o +(o | C);V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});}continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 65536 +(j + 128 *((o + 2)% 6 + 8 *(C + 8 * L)));}d=(o + 4)% 6;}else{d=o;}}if x==0{w=w * 48271 % 2147483647;let a=w % 10;let X=whole(variable(\"c\" + text(j + 11 * DQ[d] + DR[d])))< 0 || L >=T || a < 2 && L >=2;if X{K +=1;x=100 * K + 30 + C;}else if a > 1 &&(M==0 ||(a < 5 && M < A)){let t=(w / 10)% 2;M +=1;d=(s + 1 + 4 * t)% 6;x=100 * M + 10 +(s + 5 * t)% 6;}else if a==5 && P < B{P +=1;x=100 *(P + 8)+ 20 + s;BR[P - 1]=j + 128 *((s + 4)% 6 + 8 *(C + 8 * L));emit(\"var.set\",#{name: \"br\" + text(P - 1),value: BR[P - 1]});d=(s + 2)% 6;}else{x=5;}V[y]=x;emit(\"var.set\",#{name: \"c\" + text(j),value: x});if(x % 100)/ 10==3{continue;}}if st < F{st=st * 65536 +(j + 128 *(d + 8 *(C + 8 * L)));}}}}emit(\"var.set\",#{name: \"ct\",value: M + 16 * P + 256 * K});emit(\"var.set\",#{name: \"rng\",value: w});emit(\"var.set\",#{name: \"lit\",value: 1});emit(\"var.set\",#{name: \"dr\",value: variable(\"dr\")+ 1});",
+      "when": {
+        "event": "var",
+        "name": "g3"
+      }
+    },
+    {
+      "id": "gc",
+      "source": "if variable(\"gc\") == 1 {\n  emit(\"var.set\", #{name: \"gc\", value: 0});\n  for i in [16,17,18,19,20,26,27,28,29,30,31,36,37,38,39,40,41,42,46,47,48,49,50,51,52,53,56,57,58,59,60,61,62,63,64,67,68,69,70,71,72,73,74,78,79,80,81,82,83,84,89,90,91,92,93,94,100,101,102,103,104] { emit(\"var.set\", #{name: \"c\" + text(i), value: 0}); }\n  emit(\"var.set\", #{name: \"gh0\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "gc"
+      }
+    },
+    {
+      "id": "gd",
+      "source": "if variable(\"gd\") == 1 {\n  emit(\"var.set\", #{name: \"gd\", value: 0});\n  let S = [\"wr\", \"wg\", \"wb\", \"lr\", \"lg\", \"lb\"];\n  let P = [[-0.2, 0.5], [0, 0.5], [0.2, 0.5], [-0.2, -0.5], [0, -0.5], [0.2, -0.5]];\n  for q in 1..(whole(variable(\"ct\")) / 256 + 1) {\n    let i = whole(variable(\"cr\" + text(q)));\n    let c = whole(variable(\"c\" + text(i)));\n    if (c % 100) / 10 == 3 {\n      let w = c % 10;\n      let id = \"k\" + text(c / 100 - 1);\n      let p = [1.7320508 * (i / 11 - 5 + (i % 11 - 5) * 0.5), 0.2, 1.5 * (i % 11 - 5)];\n      emit(\"entity.set\", #{id: id, position: p, visible: true});\n      emit(\"entity.set_component\", #{id: id, component: #{type: \"shape\", kind: \"prism\", outline: [[0.2598,0.15],[0.0,0.3],[-0.2598,0.15],[-0.2598,-0.15],[-0.0,-0.3],[0.2598,-0.15]], height_m: 0.3, color: [0.12, 0.12, 0.12], solid: false}});\n      for n in 0..6 { emit(\"entity.set\", #{id: id + S[n], position: [p[0] + P[n][0], 0.225, p[2] + P[n][1]]}); }\n      emit(\"entity.set\", #{id: id + \"wr\", visible: w % 2 == 1});\n      emit(\"entity.set\", #{id: id + \"wg\", visible: (w / 2) % 2 == 1});\n      emit(\"entity.set\", #{id: id + \"wb\", visible: w / 4 == 1});\n      emit(\"var.set\", #{name: \"z\" + text(i), value: 0});\n    }\n  }\n  emit(\"var.set\", #{name: \"pend\", value: 1});\n  emit(\"var.set\", #{name: \"tr0\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "gd"
+      }
+    },
+    {
+      "id": "gen0",
+      "source": "if variable(\"do_gen\") == 1 {\n  emit(\"var.set\", #{name: \"do_gen\", value: 0});\n  emit(\"var.set\", #{name: \"gen\", value: variable(\"gen\") + 1});\n  if whole(variable(\"regen\")) == 0 {\n    emit(\"var.set\", #{name: \"rng\", value: (whole(variable(\"seed\")) + whole(variable(\"level\"))) * 48271 % 2147483647});\n  }\n  emit(\"var.set\", #{name: \"es0\", value: 0});\n  emit(\"var.set\", #{name: \"es1\", value: 0});\n  emit(\"var.set\", #{name: \"es2\", value: 0});\n  let lv = whole(variable(\"level\"));\n  emit(\"var.set\", #{name: \"cps\", value: min(2 + 2 * lv, 8) + 16 * min(lv - 1, 2) + 256 * min(4 + lv, 7)});\n  emit(\"var.set\", #{name: \"ct\", value: 0});\n  emit(\"var.set\", #{name: \"tries\", value: 0});\n  emit(\"var.set\", #{name: \"building\", value: 1});\n  emit(\"var.set\", #{name: \"solved\", value: 0});\n  emit(\"var.set\", #{name: \"moves\", value: 0});\n  emit(\"objective.set\", #{id: \"light\", status: \"open\"});\n  emit(\"var.set\", #{name: \"br0\", value: 0});\n  emit(\"var.set\", #{name: \"br1\", value: 0});\n  // The light of the level before is hidden once the level is grown (`wp`), in proportion to\n  // what was lit; the level's own light is drawn on the tick that places its pieces.\n  emit(\"var.set\", #{name: \"wp\", value: 1});\n  emit(\"var.set\", #{name: \"gc\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "do_gen"
+      }
+    },
+    {
+      "id": "gh0",
+      "source": "if variable(\"gh0\") == 1 {\n  emit(\"var.set\", #{name: \"gh0\", value: 0});\n  for e in [\"m0\",\"m3\",\"m6\",\"p1\",\"k0wr\",\"k0lr\",\"k1\",\"k1wb\",\"k1lb\",\"k2wg\",\"k2lg\",\"k3wr\",\"k3lr\",\"k4\",\"k4wb\",\"k4lb\",\"e2\"] { emit(\"entity.set\", #{id: e, visible: false}); }\n  emit(\"var.set\", #{name: \"gh1\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "gh0"
+      }
+    },
+    {
+      "id": "gh1",
+      "source": "if variable(\"gh1\") == 1 {\n  emit(\"var.set\", #{name: \"gh1\", value: 0});\n  for e in [\"m1\",\"m4\",\"m7\",\"p2\",\"k0wg\",\"k0lg\",\"k1wr\",\"k1lr\",\"k2\",\"k2wb\",\"k2lb\",\"k3wg\",\"k3lg\",\"k4wr\",\"k4lr\",\"e0\",\"cursor\"] { emit(\"entity.set\", #{id: e, visible: false}); }\n  emit(\"var.set\", #{name: \"gh2\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "gh1"
+      }
+    },
+    {
+      "id": "gh2",
+      "source": "if variable(\"gh2\") == 1 {\n  emit(\"var.set\", #{name: \"gh2\", value: 0});\n  for e in [\"m2\",\"m5\",\"p0\",\"k0\",\"k0wb\",\"k0lb\",\"k1wg\",\"k1lg\",\"k2wr\",\"k2lr\",\"k3\",\"k3wb\",\"k3lb\",\"k4wg\",\"k4lg\",\"e1\"] { emit(\"entity.set\", #{id: e, visible: false}); }\n  emit(\"var.set\", #{name: \"gp\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "gh2"
+      }
+    },
+    {
+      "id": "gp",
+      "source": "if variable(\"gp\")==1{emit(\"var.set\",#{name: \"gp\",value: 0});let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let RIM=[16,17,18,19,20,26,31,36,42,46,53,56,64,67,74,78,84,89,94,100,101,102,103,104];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let COLS=[[0.95,0.12,0.08],[0.1,0.9,0.15],[0.15,0.35,1.0]];let YAW=[90.0,30.0,-30.0,-90.0,-150.0,150.0];let ne=3;if whole(variable(\"level\"))==1{ne=2;}let used=[-1,-1,-1];let w=whole(variable(\"rng\"));for j in 0..ne{let a=w * 48271 % 2147483647;w=a * 48271 % 2147483647;let ix=a % 24;let busy=1;while busy==1{busy=0;for k in 0..ne{if used[k]==RIM[ix]{busy=1;}}if busy==1{ix=(ix + 1)% 24;}}let i=RIM[ix];used[j]=i;let q=i / 11 - 5;let r=i % 11 - 5;let tot=0;for e in 0..6{let a=q + DQ[e];let b=r + DR[e];if a >=-3 && a <=3 && b >=-3 && b <=3 && a + b >=-3 && a + b <=3{tot +=1;}}let m=w % tot;let d=0;for e in 0..6{let a=q + DQ[e];let b=r + DR[e];if a >=-3 && a <=3 && b >=-3 && b <=3 && a + b >=-3 && a + b <=3{if m==0{d=e;}m -=1;}}let bit=1;for t in 0..j{bit *=2;}emit(\"var.set\",#{name: \"ec\" + text(j),value: i});emit(\"var.set\",#{name: \"ed\" + text(j),value: d});emit(\"var.set\",#{name: \"ek\" + text(j),value: bit});emit(\"var.set\",#{name: \"es\" + text(j),value: i + 128 *(d + 8 * bit)});emit(\"var.set\",#{name: \"em\" + text(j),value: 1 <<(SR[i / 11 - 1] + i % 11 - 1 - SO[i / 11 - 1])});emit(\"var.set\",#{name: \"c\" + text(i),value: 40 + d});emit(\"entity.set\",#{id: \"e\" + text(j),position: [1.7320508 *(q +(r)* 0.5),0.37,1.5 *(r)],rotation_y_deg: YAW[d],visible: true});emit(\"entity.set_component\",#{id: \"e\" + text(j),component: #{type: \"shape\",kind: \"box\",size: [0.5,0.34,0.7],color: COLS[j]}});}if ne < 3{emit(\"entity.set\",#{id: \"e2\",visible: false});}emit(\"var.set\",#{name: \"rng\",value: w});emit(\"var.set\",#{name: \"g0\",value: variable(\"gen\")});}",
+      "when": {
+        "event": "var",
+        "name": "gp"
+      }
+    },
+    {
+      "id": "gs",
+      "source": "if variable(\"gs\") == 1 {\n  emit(\"var.set\", #{name: \"gs\", value: 0});\n  let MY = [-120.0,-180.0,120.0,60.0,0.0,-60.0]; let PY = [-0.0,-60.0,-120.0,-180.0,120.0,60.0];\n  let tn = 0;\n  let f = 0;\n  let w = whole(variable(\"rng\"));\n  for i in [16,17,18,19,20,26,27,28,29,30,31,36,37,38,39,40,41,42,46,47,48,49,50,51,52,53,56,57,58,59,60,61,62,63,64,67,68,69,70,71,72,73,74,78,79,80,81,82,83,84,89,90,91,92,93,94,100,101,102,103,104] {\n    let c = whole(variable(\"c\" + text(i)));\n    let k = (c % 100) / 10;\n    if k == 1 || k == 2 {\n      w = w * 48271 % 2147483647;\n      let o = ((c % 10) + (w % 5) + 1) % 6;\n      emit(\"var.set\", #{name: \"c\" + text(i), value: c - c % 10 + o});\n      let p = c / 100;\n      if k == 2 { emit(\"entity.set\", #{id: \"p\" + text(p - 8), position: [1.7320508 * (i / 11 - 5 + (i % 11 - 5) * 0.5), 0.2, 1.5 * (i % 11 - 5)], rotation_y_deg: PY[o], visible: true}); }\n      else { emit(\"entity.set\", #{id: \"m\" + text(p - 1), position: [1.7320508 * (i / 11 - 5 + (i % 11 - 5) * 0.5), 0.2, 1.5 * (i % 11 - 5)], rotation_y_deg: MY[o], visible: true}); }\n      if tn == 0 { f = i; }\n      emit(\"var.set\", #{name: \"t\" + text(tn), value: i});\n      tn += 1;\n    } else if k == 3 {\n      emit(\"var.set\", #{name: \"cr\" + text(c / 100), value: i});\n    }\n  }\n  emit(\"var.set\", #{name: \"tn\", value: tn});\n  emit(\"var.set\", #{name: \"rng\", value: w});\n  emit(\"var.set\", #{name: \"sel\", value: 0});\n  if tn > 0 {\n    let i = f;\n    emit(\"entity.set\", #{id: \"cursor\", position: [1.7320508 * (i / 11 - 5 + (i % 11 - 5) * 0.5), 0.36, 1.5 * (i % 11 - 5)], visible: true});\n  }\n  emit(\"var.set\", #{name: \"gd\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "gs"
+      }
+    },
+    {
+      "id": "keys",
+      "source": "if variable(\"phase\") == 1 && variable(\"building\") == 0 {\n  let tn = whole(variable(\"tn\"));\n  if tn > 0 {\n    let sel = whole(variable(\"sel\"));\n    if action(\"Player\", \"select_next\") == 1 { sel = (sel + 1) % tn; }\n    if action(\"Player\", \"select_prev\") == 1 { sel = (sel + tn - 1) % tn; }\n    if sel != whole(variable(\"sel\")) {\n      emit(\"var.set\", #{name: \"sel\", value: sel});\n      let i = whole(variable(\"t\" + text(sel)));\n      emit(\"entity.set\", #{id: \"cursor\", position: [1.7320508 * (i / 11 - 5 + (i % 11 - 5) * 0.5), 0.36, 1.5 * (i % 11 - 5)], visible: true});\n    }\n    let d = 0;\n    if action(\"Player\", \"turn_cw\") == 1 { d = 1; }\n    if action(\"Player\", \"turn_ccw\") == 1 { d = 5; }\n    if d > 0 {\n      let i = whole(variable(\"t\" + text(sel)));\n      let c = whole(variable(\"c\" + text(i)));\n      let o = (c % 10 + d) % 6;\n      emit(\"var.set\", #{name: \"c\" + text(i), value: c - c % 10 + o});\n      let MY = [-120.0,-180.0,120.0,60.0,0.0,-60.0]; let PY = [-0.0,-60.0,-120.0,-180.0,120.0,60.0];\n      if (c % 100) / 10 == 2 { emit(\"entity.set\", #{id: \"p\" + text(c / 100 - 8), rotation_y_deg: PY[o]}); }\n      else { emit(\"entity.set\", #{id: \"m\" + text(c / 100 - 1), rotation_y_deg: MY[o]}); }\n      emit(\"var.set\", #{name: \"moves\", value: variable(\"moves\") + 1});\n      emit(\"var.set\", #{name: \"tr0\", value: 1});\n    }\n  }\n}",
+      "when": {
+        "event": "tick",
+        "period_ticks": 1
+      }
+    },
+    {
+      "id": "next",
+      "source": "if variable(\"next\") == 1 {\n  emit(\"var.set\", #{name: \"next\", value: 0});\n  emit(\"var.set\", #{name: \"level\", value: variable(\"level\") + 1});\n  emit(\"var.set\", #{name: \"phase\", value: 1});\n  emit(\"var.set\", #{name: \"regen\", value: 0});\n  emit(\"var.set\", #{name: \"do_gen\", value: 1});\n}",
+      "when": {
+        "event": "var",
+        "name": "next"
+      }
+    },
+    {
+      "id": "trace0",
+      "source": "if variable(\"tr0\")==1{emit(\"var.set\",#{name: \"tr0\",value: 0});emit(\"var.set\",#{name: \"cut\",value: 0});let t=whole(variable(\"tc\"))+ 1;emit(\"var.set\",#{name: \"tc\",value: t});let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let Q=[1,8,64,512,4096,32768];let F=1 << 52;let L=[0,0,0,0,0,0,0,0];let mk=whole(variable(\"em0\"));let st=whole(variable(\"es0\"));let n=54;while st > 0 && n > 0{n -=1;let f=st % 8192;st=st / 8192;let col=f / 1024;let d=(f / 128)% 8;let c0=f % 128;let j=(c0 / 11 + DQ[d])* 11 + c0 % 11 + DR[d];let x=whole(variable(\"c\" + text(j)));if x < 0{continue;}let s=(d + 3)% 6;let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let v=V[y];if v==0{v=whole(variable(\"s\" + text(j)));}let b=Q[s];if v / 262144 !=t{v=0;}let cur=(v / b)% 8;if(cur | col)==cur{continue;}v=t * 262144 + v % 262144 - cur * b +(cur | col)* b;V[y]=v;mk=mk |(1 << y);emit(\"var.set\",#{name: \"s\" + text(j),value: v});let k=(x % 100)/ 10;let o=x % 10;if k==3{let b=(x / 100)% 10 - 1;let y=whole(variable(\"l\" + text(j)));if y / 8 !=t{y=0;}let ll=L[b] | y % 8;if(ll | col)!=ll{L[b]=ll | col;emit(\"var.set\",#{name: \"l\" + text(j),value: t * 8 +(ll | col)});}continue;}if k==4{continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 8192 +(j + 128 *((o + 2)% 6 + 8 * col));}d=(o + 4)% 6;}else{d=o;}}if st < F{st=st * 8192 +(j + 128 *(d + 8 * col));}}if n==0{emit(\"var.set\",#{name: \"cut\",value: 1});}emit(\"var.set\",#{name: \"msk0\",value: mk});emit(\"var.set\",#{name: \"tr1\",value: 1});}",
+      "when": {
+        "event": "var",
+        "name": "tr0"
+      }
+    },
+    {
+      "id": "trace1",
+      "source": "if variable(\"tr1\")==1{emit(\"var.set\",#{name: \"tr1\",value: 0});let t=whole(variable(\"tc\"));let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let Q=[1,8,64,512,4096,32768];let F=1 << 52;let L=[0,0,0,0,0,0,0,0];let mk=whole(variable(\"em1\"));let st=whole(variable(\"es1\"));let n=54;while st > 0 && n > 0{n -=1;let f=st % 8192;st=st / 8192;let col=f / 1024;let d=(f / 128)% 8;let c0=f % 128;let j=(c0 / 11 + DQ[d])* 11 + c0 % 11 + DR[d];let x=whole(variable(\"c\" + text(j)));if x < 0{continue;}let s=(d + 3)% 6;let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let v=V[y];if v==0{v=whole(variable(\"s\" + text(j)));}let b=Q[s];if v / 262144 !=t{v=0;}let cur=(v / b)% 8;if(cur | col)==cur{continue;}v=t * 262144 + v % 262144 - cur * b +(cur | col)* b;V[y]=v;mk=mk |(1 << y);emit(\"var.set\",#{name: \"s\" + text(j),value: v});let k=(x % 100)/ 10;let o=x % 10;if k==3{let b=(x / 100)% 10 - 1;let y=whole(variable(\"l\" + text(j)));if y / 8 !=t{y=0;}let ll=L[b] | y % 8;if(ll | col)!=ll{L[b]=ll | col;emit(\"var.set\",#{name: \"l\" + text(j),value: t * 8 +(ll | col)});}continue;}if k==4{continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 8192 +(j + 128 *((o + 2)% 6 + 8 * col));}d=(o + 4)% 6;}else{d=o;}}if st < F{st=st * 8192 +(j + 128 *(d + 8 * col));}}if n==0{emit(\"var.set\",#{name: \"cut\",value: 1});}emit(\"var.set\",#{name: \"msk1\",value: mk});emit(\"var.set\",#{name: \"tr2\",value: 1});}",
+      "when": {
+        "event": "var",
+        "name": "tr1"
+      }
+    },
+    {
+      "id": "trace2",
+      "source": "if variable(\"tr2\")==1{emit(\"var.set\",#{name: \"tr2\",value: 0});let t=whole(variable(\"tc\"));let DQ=[1,0,-1,-1,0,1];let DR=[0,1,1,0,-1,-1];let V=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];let SR=[0,5,11,18,26,35,43,50,56];let SO=[4,3,2,1,0,0,0,0,0];let Q=[1,8,64,512,4096,32768];let F=1 << 52;let L=[0,0,0,0,0,0,0,0];let mk=whole(variable(\"em2\"));let st=whole(variable(\"es2\"));let n=54;while st > 0 && n > 0{n -=1;let f=st % 8192;st=st / 8192;let col=f / 1024;let d=(f / 128)% 8;let c0=f % 128;let j=(c0 / 11 + DQ[d])* 11 + c0 % 11 + DR[d];let x=whole(variable(\"c\" + text(j)));if x < 0{continue;}let s=(d + 3)% 6;let y=SR[j / 11 - 1] + j % 11 - 1 - SO[j / 11 - 1];let v=V[y];if v==0{v=whole(variable(\"s\" + text(j)));}let b=Q[s];if v / 262144 !=t{v=0;}let cur=(v / b)% 8;if(cur | col)==cur{continue;}v=t * 262144 + v % 262144 - cur * b +(cur | col)* b;V[y]=v;mk=mk |(1 << y);emit(\"var.set\",#{name: \"s\" + text(j),value: v});let k=(x % 100)/ 10;let o=x % 10;if k==3{let b=(x / 100)% 10 - 1;let y=whole(variable(\"l\" + text(j)));if y / 8 !=t{y=0;}let ll=L[b] | y % 8;if(ll | col)!=ll{L[b]=ll | col;emit(\"var.set\",#{name: \"l\" + text(j),value: t * 8 +(ll | col)});}continue;}if k==4{continue;}if k==1{if s==o{d=(o + 1)% 6;}else if s==(o + 1)% 6{d=o;}}else if k==2{if s==o{if st < F{st=st * 8192 +(j + 128 *((o + 2)% 6 + 8 * col));}d=(o + 4)% 6;}else{d=o;}}if st < F{st=st * 8192 +(j + 128 *(d + 8 * col));}}if n==0{emit(\"var.set\",#{name: \"cut\",value: 1});}emit(\"var.set\",#{name: \"msk2\",value: mk});emit(\"var.set\",#{name: \"ck\",value: 1});}",
+      "when": {
+        "event": "var",
+        "name": "tr2"
+      }
+    }
+  ],
+  "timers": []
+}

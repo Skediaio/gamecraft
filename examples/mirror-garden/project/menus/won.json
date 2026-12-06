@@ -1,0 +1,81 @@
+{
+  "gamecraft_menu": 1,
+  "id": "won",
+  "pause": true,
+  "opens": {
+    "var": "phase",
+    "op": "==",
+    "value": 3
+  },
+  "screens": [
+    {
+      "id": "won",
+      "title": {
+        "key": "mirror-garden.won"
+      },
+      "columns": [
+        {
+          "items": [
+            {
+              "kind": "text",
+              "id": "moves",
+              "text": {
+                "key": "mirror-garden.won_moves",
+                "args": {
+                  "moves": {
+                    "bind": "var.moves"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "foot": {
+        "refusal": true,
+        "items": [
+          {
+            "kind": "button",
+            "id": "next",
+            "text": {
+              "key": "mirror-garden.next"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "next",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "again",
+            "text": {
+              "key": "mirror-garden.again"
+            },
+            "act": {
+              "op": "command",
+              "command": "var.set",
+              "params": {
+                "name": "again",
+                "value": 1
+              }
+            }
+          },
+          {
+            "kind": "button",
+            "id": "quit",
+            "text": {
+              "key": "menu.quit"
+            },
+            "act": {
+              "op": "quit"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

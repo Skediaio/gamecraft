@@ -1,5 +1,9 @@
-//! Playing: `sim.start`, `sim.stop`, `sim.step`, `sim.input`, `sim.listen`, `sim.state`. A
-//! treatment is an input too (`sim.input` `treat`: `docs/design/ballistics.md`, *Bleeding*).
+//! Playing: `sim.start`, `sim.stop`, `sim.step`, `sim.undo`, `sim.input`, `sim.listen`,
+//! `sim.state`. A treatment is an input too (`sim.input` `treat`:
+//! `docs/design/ballistics.md`, *Bleeding*). A world that steps on its input
+//! (`view.turn_based`, `docs/design/turns.md`) steps a tick for an input record with a control
+//! on only,
+//! and its turns are kept for `sim.undo`.
 
 use crate::body_cmds::{BODY_DOC, bodies_json, put_problems};
 use crate::combat_cmds::{
@@ -33,6 +37,10 @@ pub(crate) const SPECS: &[Registration] = &[
     Registration {
         spec: step_spec,
         handler: Handler::Play(step),
+    },
+    Registration {
+        spec: undo_spec,
+        handler: Handler::Play(undo),
     },
     Registration {
         spec: input_spec,
@@ -613,6 +621,13 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     // The standing emitters of the world start at tick 0.
     crate::effects::tick(session, 0);
     session.mark_journal_start();
+    // A world played in turns keeps where it started: the oldest state sim.undo gives back.
+    if session
+        .live()
+        .is_some_and(|sim| sim.world().view.turn_based)
+    {
+        session.keep_turn_start();
+    }
     let sim = running(session)?;
     let mut result = Map::new();
     result.insert("tick".into(), json!(sim.tick()));
@@ -665,7 +680,12 @@ fn step_spec() -> CommandSpec {
         "sim.step",
         "Step",
         "Advances the simulation by whole ticks of 1/60 s: `ticks`, or `seconds` rounded to \
-         whole ticks (not both); at most 36000 ticks (600 s) per call. After each tick the \
+         whole ticks (not both); at most 36000 ticks (600 s) per call. In a world that steps \
+         on its input (`view.turn_based`, design/turns.md) a step is one tick at the most, and \
+         only when an input record stored since the last tick has a control on (a move; a \
+         button let go or a look alone is not one): 0 ticks otherwise, \
+         whatever `ticks` or `seconds` asks above one; send sim.input, then sim.step for each \
+         move. After each tick the \
          scenario's triggers and scripts run for the events of that tick, including due `tick` \
          scripts. Variables changed by commands since the last step fire their rules first. \
          The answer lists the events and the rules that fired (at most 1000 of each; \
@@ -763,15 +783,41 @@ pub(crate) fn step_ticks(p: Params<'_>) -> Result<u32, CommandError> {
     Ok(u32::try_from(ticks).unwrap_or(MAX_STEP_TICKS))
 }
 
+/// What a step of more than one tick is told in a world that steps on its input.
+fn turns_only(what: &str, given: impl std::fmt::Display) -> CommandError {
+    bad(format!(
+        "`{what}` is {given}; this world steps on its input (`view.turn_based`), so a step is \
+         one tick at the most, and only for an input record with a control on: send \
+         sim.input, then sim.step for each move (docs/design/turns.md)"
+    ))
+}
+
 fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let ticks = step_ticks(p)?;
     let sim = running(session)?;
     needs_ground(sim.world(), "the simulation can step")?;
+    let turn_based = sim.world().view.turn_based;
+    if turn_based && ticks > 1 {
+        return match (p.u64("ticks")?, p.f64("seconds")?) {
+            (Some(given), _) => Err(turns_only("ticks", given)),
+            (_, Some(given)) => Err(turns_only("seconds", given)),
+            _ => Err(turns_only("ticks", ticks)),
+        };
+    }
     let start = sim.tick();
     triggers::begin_report(session);
     triggers::run_pending(session, start);
     let mut shots = Vec::new();
     for _ in 0..ticks {
+        // A world that steps on its input ticks for a record sent with a control on and for
+        // nothing else (`docs/design/turns.md`); the rules of what changed since the last
+        // step have run above, as for any step.
+        if turn_based && !session.live().is_some_and(Sim::move_pending) {
+            break;
+        }
+        if turn_based {
+            session.keep_turn_start();
+        }
         let sim = running(session)?;
         // The diameters of the rounds in flight, for the marks they leave: a round that hits is
         // gone from the list by the time its event is out.
@@ -801,6 +847,12 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         // The ways towards what moves, asked for by this tick's decisions, are planned over
         // the mesh for the next one.
         crate::steer::sync(session);
+        // A world that steps on its input keeps the tick that just ended as a turn: the
+        // simulation as it stands now is what sim.undo gives back for it. The first one
+        // keeps where it started too.
+        if turn_based && let Some(end) = session.live().cloned() {
+            session.keep_turn(end);
+        }
     }
     let report = triggers::take_report(session);
     let sim = running(session)?;
@@ -817,6 +869,91 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if ticks > 0 {
         session.bump_view();
     }
+    Ok(Value::Object(result))
+}
+
+fn undo_spec() -> CommandSpec {
+    spec(
+        "sim.undo",
+        "Undo turns",
+        "Takes the running simulation back by `turns` turns (default 1): the state, the tick \
+         and the state hash are those the earlier turn ended with, exactly, as if the moves \
+         after it had not been made; a move made again from there gives the same hash again. \
+         Only in a world that steps on its input (`view.turn_based`, docs/design/turns.md), \
+         where each tick is a move (a record sent with a control on): the session keeps the \
+         simulation as it stood at the end of each of its last turns, and where the run \
+         started (at most 256; `sim.state` says how many under `turns`); what was changed \
+         since that turn goes with the turns after it. The journal \
+         keeps every entry, this one included: a replay runs the undo as it ran. Refused \
+         without a simulation, in a world that steps by the clock, and for more turns than \
+         are kept.",
+        vec![
+            param(
+                "turns",
+                T::Integer,
+                "Turns to take back, 0 to the number kept (default 1); 0 changes nothing.",
+            )
+            .default(json!(1)),
+        ],
+        "{tick, hash, turns}",
+        json!({"turns": 1}),
+    )
+    .play()
+}
+
+fn undo(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = running(session)?;
+    if !sim.world().view.turn_based {
+        return Err(failed(
+            "this world steps by the clock, so it has no turns: sim.undo takes back the moves \
+             of a world that steps on its input (view.set {turn_based: true}, \
+             docs/design/turns.md)",
+        ));
+    }
+    let turns = p.u64("turns")?;
+    if let Some(given) = turns.filter(|given| i64::try_from(*given).is_ok_and(|n| n < 0)) {
+        return Err(bad(format!(
+            "`turns` is negative ({given}); it must be 0 or more"
+        )));
+    }
+    if turns.unwrap_or(1) == 0 {
+        // Nothing changes, and the answer says where the run stands.
+        return Ok(json!({"tick": sim.tick(), "hash": hash(sim), "turns": 0}));
+    }
+    let kept = session.turns_kept();
+    let given = turns.unwrap_or(1);
+    if given > kept as u64 {
+        let how_many = match kept {
+            0 => "no turn is kept".to_string(),
+            1 => "at most 1 turn is kept".to_string(),
+            n => format!("at most {n} turns are kept"),
+        };
+        return Err(bad(format!(
+            "`turns` is {given}; {how_many} for sim.undo: the simulation has stepped {kept} \
+             tick{} since it started (sim.start) or was loaded (sim.load)",
+            if kept == 1 { "" } else { "s" }
+        )));
+    }
+    let back = session
+        .take_turns(usize::try_from(given).unwrap_or(usize::MAX))
+        .ok_or_else(|| failed("the turn to go back to is not kept"))?;
+    let Some(sim) = session.restore_turn(back) else {
+        return Err(failed(
+            "the simulation did not come back from its earlier turn",
+        ));
+    };
+    let tick = sim.tick();
+    let hash = hash(sim);
+    // What changed since the last tick waited for a step; it came after the turn that is
+    // undone, and goes with it. A tick stepped again has a script budget of its own. The
+    // journal's end is the restored state's, as `record` writes it after this command.
+    session.play_mut().pending_vars.clear();
+    session.play_mut().script_operations = None;
+    let mut result = Map::new();
+    result.insert("tick".into(), json!(tick));
+    result.insert("hash".into(), json!(hash));
+    result.insert("turns".into(), json!(given));
+    session.bump_view();
     Ok(Value::Object(result))
 }
 
@@ -1345,6 +1482,27 @@ fn treat_param(p: &Params<'_>, sim: &Sim) -> Result<Option<Treat>, CommandError>
     }))
 }
 
+/// The parameters of `sim.input` that are not a control: the character, where it looks, and
+/// the levels it keeps. A command that names any other parameter names a control.
+const NOT_A_CONTROL: [&str; 8] = [
+    "entity",
+    "yaw_deg",
+    "pitch_deg",
+    "head_yaw_deg",
+    "head_pitch_deg",
+    "stance",
+    "stance_height",
+    "pace",
+];
+
+/// Whether an input command names a control ([`NOT_A_CONTROL`]).
+fn names_a_control(p: &Params<'_>) -> bool {
+    p.map_of().is_some_and(|map| {
+        map.keys()
+            .any(|name| !NOT_A_CONTROL.contains(&name.as_str()))
+    })
+}
+
 fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let sim = running(session)?;
     let id = p.required_entity("entity", sim.world())?;
@@ -1594,6 +1752,12 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         sim.check_treat_with(id, treat, &record).map_err(failed)?;
     }
     sim.set_input(id, record.clone()).map_err(failed)?;
+    // A move for a turn-based world: the command names a control and the record it leaves is
+    // not idle (`docs/design/turns.md`). A command that names none keeps a held record as it
+    // was, and one that leaves an idle record (a button let go, a look alone) is no move.
+    if names_a_control(&p) && !record.is_idle() {
+        sim.note_move();
+    }
     if let Some(treat) = treat {
         sim.treat(id, treat).map_err(failed)?;
     }
@@ -1739,6 +1903,9 @@ fn vehicle_input(sim: &mut Sim, id: EntityId, p: &Params<'_>) -> Result<Value, C
         }
     }
     sim.set_vehicle_input(id, record).map_err(failed)?;
+    if names_a_control(p) && record != gamecraft_sim::physics::VehicleInput::ZERO {
+        sim.note_move();
+    }
     Ok(vehicle_input_json(id.0, &record))
 }
 
@@ -1911,7 +2078,8 @@ fn state_spec() -> CommandSpec {
          the contact pairs and those touching, the joints and the wheel casts: counts, the \
          same on every target, where a clock cannot be read) and \
          the clock: the date, the time of day and the rate it runs at while the world plays \
-         (`clock.set`, design/clock.md). With `for`, the messages are those that character \
+         (`clock.set`, design/clock.md), and in a world that steps on its input how many turns \
+         sim.undo can take back (`turns`). With `for`, the messages are those that character \
          sees: the ones for everyone, for it, or for a tag it has.",
         vec![
             param(
@@ -1933,7 +2101,7 @@ fn state_spec() -> CommandSpec {
              script_budget: {{limit, used, remaining}}, work: {{solid_tests, character_tests, \
              physics: {{awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints, \
              wheel_casts}}}}, clock: {{date, time_of_day_h, \
-             time_scale}}}}"
+             time_scale}}, turns?}}"
         ),
         json!({}),
     )
@@ -1983,6 +2151,13 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;
         put_problems(map, sim);
+        // Only where a world asks for it: a world that steps by the clock keeps the answer it
+        // always had.
+        if sim.world().view.turn_based
+            && let Some(map) = answer.as_object_mut()
+        {
+            map.insert("turns".into(), json!(session.turns_kept()));
+        }
     }
     Ok(answer)
 }

@@ -1,0 +1,23 @@
+{
+  "gamecraft_lang": 1,
+  "lang": "nl-BE",
+  "messages": {
+    "mirror-garden.title": "Spiegeltuin",
+    "mirror-garden.goal": "Laat elke kristal oplichten in de kleur die hij vraagt",
+    "mirror-garden.hud_level": "Level {value}",
+    "mirror-garden.hud_moves": "Zetten {value}",
+    "mirror-garden.won": "De tuin is verlicht",
+    "mirror-garden.won_moves": "Opgelost in {moves} zetten",
+    "mirror-garden.undo": "Neem een zet terug",
+    "mirror-garden.next": "Volgend level",
+    "mirror-garden.again": "Speel dit level opnieuw",
+    "mirror-garden.keys_select": "Links en rechts: kies een stuk",
+    "mirror-garden.keys_turn": "Op en neer: draai het",
+    "mirror-garden.keys_pause": "Esc: pauze",
+    "mirror-garden.rules1": "Drie lampen schijnen rood, groen en blauw licht over een tuin van zeshoeken.",
+    "mirror-garden.rules2": "Spiegels buigen een bundel zestig graden; prisma's splitsen ze in twee.",
+    "mirror-garden.rules3": "Een kristal licht op wanneer het licht dat hij ontvangt overeenkomt met de stippen aan zijn voet.",
+    "mirror-garden.rules4": "Draai de spiegels en prisma's tot elke kristal verlicht is.",
+    "mirror-garden.rules5": "Kleurenblind: de plaats van de stippen noemt de kleuren, van links naar rechts rood, groen, blauw."
+  }
+}

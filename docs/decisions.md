@@ -288,6 +288,51 @@ a key (F5) and a host file, which a menu of a pack could not reach. Decided:
 - A block too tall for a column at 200 % (a text of many lines) is cut with its count, never
   shrunk: the text size is the player's.
 
+### 2026-12-06: A world played in turns steps on its input, and the session keeps its turns for `sim.undo`
+
+Example game 7 (a puzzle on a board) needs two things no command offered: nothing passes until
+a player acts, and the last moves are taken back one at a time. Both are capabilities, not
+things of a game (AGENTS.md rule 16: to play in turns, to take a move back), so they are built
+in their general form in the engine, and what a move does to the world stays in the pack's
+rules (`design/turns.md`).
+
+- **The rule is a key of the view, `turn_based`** (default false, written only when true). A
+  world that says nothing about it keeps its text, its answers and its hashes. Chosen over a
+  key of the document itself: the view already says how a world is played (through whose eyes,
+  with a crosshair or not, with the game master or not), a project's `world.json` patches it as
+  its other keys, and the change touches two files instead of the document, the format
+  readers and the project's field lists.
+- **A move is a `sim.input` that names a control and leaves a record that is not idle**
+  (`Input::is_idle`: a button pressed, an axis moved, an action of the pack on; a look alone is
+  none). `sim.step` gives such a world one tick at the most, and one only when a move is
+  pending; the window asks for a step once a frame instead of by the clock. A first draft
+  ticked for any change of the stored record. In the window that made a second tick when the
+  player let go (two turns a move), and after an undo the earlier turn's record was stored
+  again, so the same press was "no change". What a host sends is what counts: a host sends a
+  held button once (the window does), and sends it again for a new move. A command that names
+  no control keeps the held record (`sim.input` is a patch) and is no move.
+- **A turn is one tick.** The simulation's own motions that take ticks (a walk, a stance, a
+  reload) do not finish in one: a turn-based pack does such things in its rules, in the tick of
+  the move. A turn of several ticks, until the world is at rest, is open.
+- **The session keeps the simulation as it stood at the end of each turn, and where the run
+  started** (at most 256 ends, the oldest out; the start stays, so the whole limit leads back
+  to it). `sim.undo {turns}` makes one of them the running simulation: the state, the tick
+  and the state hash are those the earlier turn ended with, exactly. A first draft kept the
+  state *before* each tick: its hash was not the hash the earlier turn ended with, because the
+  state hash mixes every character's input record and the next move's record was stored
+  already. The end of a turn is what a player saw. One copy of a simulation a move: small for
+  a board, bounded by the limit.
+- **Exact by construction, not by running the simulation backwards**: it has no inverse
+  (friction, settling, a round's flight). And by the engine, not by a pack's script: the tick
+  is in the state hash, so no command that changes the world can give the earlier hash back.
+- **The journal records `sim.undo` as any play command**, so a replay and a save made after an
+  undo are exact, and a loaded run keeps the turns its replay rebuilt. A replay stopped at a
+  tick is not (the tick was reached twice): written in `design/turns.md`.
+- **What was changed since that turn without a step goes with the turns after it** (a menu's
+  `var.set` that waited for its rules): the state kept is the turn's.
+- **Not built:** an undo for commands sent to a clock-stepped world (as before), and a key of
+  the window's own for undo (a pack's menu sends `sim.undo`).
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse

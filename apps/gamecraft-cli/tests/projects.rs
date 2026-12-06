@@ -309,6 +309,45 @@ fn the_stackfall_project_is_the_committed_world_and_plays_the_same() {
     assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
 }
 
+/// Mirror Garden as a project: its pack's HUD, menus and keys aside, it is the committed world,
+/// its camera and its rule of turns included, and it plays the same, turn by turn.
+#[test]
+fn the_mirror_garden_project_is_the_committed_world_and_plays_the_same() {
+    let temp = Temp::new("mirror-garden-project");
+    let dir = examples().join("mirror-garden");
+    let project = exported(&dir.join("project"), &temp);
+    assert_eq!(
+        project.view.camera.clone().unwrap().projection,
+        gamecraft_world::CameraProjection::Orthographic,
+        "the project keeps the orthographic camera"
+    );
+    assert!(
+        project.view.turn_based,
+        "the project keeps the rule of turns"
+    );
+    let committed =
+        World::from_json(&std::fs::read_to_string(dir.join("world.gamecraft")).unwrap()).unwrap();
+    assert_eq!(without_layers(project.clone()), without_layers(committed));
+    let played = json_of(&[
+        "play",
+        &text(&dir.join("project")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--ticks",
+        "0",
+    ]);
+    let lone = json_of(&[
+        "play",
+        &text(&dir.join("world.gamecraft")),
+        "--script",
+        &text(&dir.join("playthrough.json")),
+        "--ticks",
+        "0",
+    ]);
+    assert_eq!(played["hash"], lone["hash"], "{played}");
+    assert_eq!(played["objectives"][0]["status"], json!("done"), "{played}");
+}
+
 /// Every example's `controls.json` is used, and binds the keys its start screen names. A
 /// controls file with one wrong entry is refused as a whole, with a warning, and the engine's
 /// defaults play instead: Stackfall's and Skyllop's files named an engine action (`move_right`,
@@ -374,6 +413,16 @@ fn every_example_controls_file_is_used_and_binds_the_keys_its_screen_names() {
                 ("rotate", "ArrowUp", 1.0),
                 ("soft_drop", "ArrowDown", 1.0),
                 ("hard_drop", "Space", 1.0),
+            ],
+            vec!["jump", "fire", "map"],
+        ),
+        (
+            "mirror-garden",
+            vec![
+                ("select_next", "ArrowRight", 1.0),
+                ("select_prev", "ArrowLeft", 1.0),
+                ("turn_cw", "ArrowUp", 1.0),
+                ("turn_ccw", "ArrowDown", 1.0),
             ],
             vec!["jump", "fire", "map"],
         ),
