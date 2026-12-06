@@ -186,8 +186,14 @@ The simulation delivers its events in order (by tick, then time events by `at_s`
 by id, then by the acting entity's id, then by the zone's or target's id). The session runs them after the
 tick, before the next one: each matching, enabled trigger whose condition holds runs its
 commands in order on the running world, as one all-or-nothing transaction; a trigger with
-`once` is disabled when it has fired. A failing command stops that trigger, leaves the world as
-it was before it, and is reported in `sim.state`'s `trigger_errors` and in the step's answer.
+`once` is disabled when it has fired. That it has run is state of the run, not of the
+document (2026-12-06): the document is untouched while the run lasts, a new `sim.start`
+from the document arms the trigger again (a host's restart, Play again), and `sim.stop` with
+`keep` enables again in the document it makes every `once` trigger the run disabled, as it
+keeps nothing of the timers' running state. A save resumed (`sim.save`, `sim.load`) is the
+same run going on: there the trigger stays disabled. A failing command stops that trigger,
+leaves the world as it was before it, and is reported in `sim.state`'s `trigger_errors` and
+in the step's answer.
 Triggers fired by commands of triggers are run in the same pass, at most 32 deep; deeper is an
 error that names the chain. Everything is deterministic: same world, same inputs, same events,
 same hash.

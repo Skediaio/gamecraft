@@ -69,6 +69,71 @@ fn a_start_trigger_fires_on_sim_start() {
     assert!(s.document().trigger("hello").unwrap().enabled);
 }
 
+/// A `once` trigger that has fired is re-armed by a new start from the document (2026-12-06,
+/// a host's restart or Play again): two starts in a row, and it fires at both; and a world
+/// kept by `sim.stop` with `keep` is a document to start again from, so there it is enabled
+/// again too. A save and its resume are the same run going on: there it stays spent, as it
+/// does while the run lasts. A trigger the document had disabled from the start stays so.
+#[test]
+fn a_once_trigger_is_re_armed_by_a_second_start_and_stays_spent_over_a_resume() {
+    let mut s = gate_world();
+    s.run(
+        "trigger.add",
+        &json!({"id": "hello", "once": true, "when": {"event": "start"},
+                "do": [{"command": "var.set", "params": {"name": "passed", "add": 1}}]}),
+    )
+    .unwrap();
+    let fired = json!([{"trigger": "hello", "tick": 0, "event": "start", "ok": true}]);
+    let r = s.run("sim.start", &json!({})).unwrap();
+    assert_eq!(r["fired"], fired);
+    assert!(!s.current_world().trigger("hello").unwrap().enabled);
+    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    assert_eq!(var(&s, "passed"), VarValue::Number(1.0));
+    // A checkpoint of the run: resuming it later is the same run, and the trigger stays spent.
+    let save = s.run("sim.save", &json!({})).unwrap();
+    // A second start of the same document: the trigger is enabled again and fires again.
+    s.run("sim.stop", &json!({})).unwrap();
+    let r = s.run("sim.start", &json!({})).unwrap();
+    assert_eq!(r["fired"], fired, "re-armed by the new start");
+    assert_eq!(
+        var(&s, "passed"),
+        VarValue::Number(1.0),
+        "the run starts over"
+    );
+    // Stopping with `keep` makes the run the document, but not what the run changed of the
+    // triggers: the trigger is enabled again in it, and fires at the next start.
+    s.run("sim.stop", &json!({"keep": true})).unwrap();
+    assert!(s.document().trigger("hello").unwrap().enabled);
+    let r = s.run("sim.start", &json!({})).unwrap();
+    assert_eq!(r["fired"], fired, "a new run from the kept document");
+    s.run("sim.stop", &json!({})).unwrap();
+    // A trigger the document had disabled from the start is not armed by a stop with `keep`.
+    s.run(
+        "trigger.add",
+        &json!({"id": "off", "once": true, "enabled": false, "when": {"event": "start"},
+                "do": [{"command": "var.set", "params": {"name": "passed", "add": 1}}]}),
+    )
+    .unwrap();
+    let r = s.run("sim.start", &json!({})).unwrap();
+    let ran: Vec<&str> = r["fired"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["trigger"].as_str().unwrap())
+        .collect();
+    assert_eq!(ran, ["hello"], "`off` does not run: as authored, off");
+    s.run("sim.stop", &json!({"keep": true})).unwrap();
+    assert!(!s.document().trigger("off").unwrap().enabled, "as authored");
+    assert!(s.document().trigger("hello").unwrap().enabled);
+    s.run("trigger.remove", &json!({"id": "off"})).unwrap();
+    // The checkpoint resumed: the run goes on from where it was saved, trigger spent.
+    s.run("sim.load", &json!({"save": save})).unwrap();
+    assert!(!s.current_world().trigger("hello").unwrap().enabled);
+    let r = s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    assert_eq!(r["fired"], json!([]));
+    assert_eq!(var(&s, "passed"), VarValue::Number(1.0));
+}
+
 #[test]
 fn enter_and_leave_run_their_triggers_with_who_and_target() {
     let mut s = gate_world();

@@ -959,6 +959,30 @@ impl Session {
         }
     }
 
+    /// `world`, the running world a `sim.stop` with `keep` makes the document, with every
+    /// `once` trigger the run disabled enabled again (2026-12-06): a trigger's having run
+    /// belongs to the run, as the rest of what the run changed, and a world that starts again
+    /// from the document is a new run (a host's restart, Play again). A save resumed is the
+    /// same run going on, and there the trigger stays spent. A trigger the document the run
+    /// started from already had disabled is left as it is.
+    pub(crate) fn rearm_once_triggers(&self, mut world: World) -> World {
+        let Some(journal) = &self.journal else {
+            return world;
+        };
+        for trigger in world.triggers.iter_mut() {
+            if trigger.once
+                && !trigger.enabled
+                && journal
+                    .world
+                    .trigger(&trigger.id)
+                    .is_some_and(|before| before.enabled)
+            {
+                trigger.enabled = true;
+            }
+        }
+        world
+    }
+
     /// Stops playing and hands back the simulation; the play log is cleared.
     pub(crate) fn take_live(&mut self) -> Option<Sim> {
         let end = self.journal_end();
