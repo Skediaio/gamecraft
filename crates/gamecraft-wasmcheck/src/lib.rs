@@ -67,6 +67,11 @@
 //!
 //! The treatments (`treat-wounds`) dress, splint, heal, tie and untie through the commands.
 //!
+//! The leaves and the season (`leaves-and-season`): a bush of its species' density, one with a
+//! density of its own and an evergreen yew, asked of `query.line_of_sight` and `query.raycast
+//! {leaves: true}` in leaf, bare and at half; then the leaves fall on a running world and a
+//! guard engages the character it could not see through the bush.
+//!
 //! Down, revive and die (`revive-downed`): two soldiers with the `incapacitation` block of
 //! their `health` on are shot down and alive on a clock; a medic stabilises one with a
 //! tourniquet, unstabilises it, heals it and revives it through the commands, while the other
@@ -301,6 +306,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ai-vegetation",
         run: scenarios::ai_vegetation,
+    },
+    Scenario {
+        name: "leaves-and-season",
+        run: scenarios::leaves_and_season,
     },
     Scenario {
         name: "revive-downed",
