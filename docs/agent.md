@@ -415,6 +415,44 @@ tier, length_m}`:
 - A road needs a terrain: without one, or beyond its edge, nothing is drawn or hit. One road
   covers at most 16.7 million terrain triangles; split a longer one.
 
+## Sprites and tile maps
+
+A 2D picture in the world is data (`design/sprites.md`): a **sheet** is an image of the pack cut
+into frames, a **sprite** one frame on a quad at an entity's position, a **tile map** a grid of
+cells each showing a frame. None of it is gameplay: nothing collides with a sprite or a tile map,
+no ray hits it, nothing stands on it. The ground a character walks on is the terrain's and a
+wall is a `shape`; the pictures go over them.
+
+```json
+{"command": "sheet.add", "params": {"name": "town", "image": "sprites/town.png", "grid": [8, 4]}}
+{"command": "entity.add", "params": {"name": "Lamp", "position": [8, 0, 3], "components": [{"type": "sprite", "sheet": "town", "frame": 12, "size_m": [1, 2], "pivot": [0.5, 1], "facing": "cylindrical", "alpha": "cutout"}]}}
+{"command": "tilemap.add", "params": {"name": "Ground", "position": [0, 0.02, 0], "sheet": "town", "cells": [32, 24], "cell_m": [1, 1]}}
+{"command": "tilemap.set_cells", "params": {"entity": "Ground", "cells": [[0, 0, 3], [1, 0, 3], [2, 0, 3]]}}
+```
+
+- The image is an asset of the pack (`asset.import` writes it with its licence record); a
+  `grid` of `[columns, rows]` cuts it into frames, numbered in rows from the top-left.
+  `sheet.set` cuts it again while things show it (fewer frames than a sprite's `frame` or a
+  tile needs is refused, naming the entity), `sheet.remove` is refused while anything shows it.
+- A sprite's `pivot` is the image's point at the entity's position (`[0.5, 1]`: its bottom,
+  feet on the ground); `size_m` is in metres before the entity's scale. `facing` is `world`
+  (a quad in the entity's own plane, turned with it), `cylindrical` (upright, turned to the
+  eye: a tree card) or `camera` (flat on the screen). A flip-book is `fps` with its `frame`
+  where it starts; it loops on the clock of the picture, so it is no state and changes no
+  hash. `tint`, `opacity`, `alpha: "cutout"` (a hard edge, for pixel art), `filter: "nearest"`
+  (crisp pixels) and `flip_x`, `flip_y` finish it.
+- A tile map's entity is its frame: the position is the corner of cell (0, 0), the turn and
+  scale the map's. `plane` is `ground` (flat, read from above with the north up, columns to
+  +x and rows to +z) or `wall` (upright, rows down). Every cell is empty (-1) until
+  `tilemap.set_cells` fills it: `[[column, row, tile], ...]`, many at once, one undo step.
+  `tilemap.update` changes the sheet, the grid or the look; `tilemap.get` reads everything.
+- `query.tile {entity, point}` says which cell a world point is on and the tile it shows:
+  the way to ask "is this point on water, on a road, on a roof?" when a script needs it.
+  `within_m` is how far off the map's plane the point may be.
+- All of it works on a running world: a game master changes the tiles under the players, and
+  a changed cell costs its chunk of 64 x 64 cells one write. In a picture a sprite follows its
+  entity (a character's too, without a rebuild).
+
 ## Navigation
 
 Where a character can walk is worked out from the world: `nav.path {from, to}` answers with the

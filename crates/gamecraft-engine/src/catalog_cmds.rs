@@ -2379,6 +2379,36 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "worker"}),
         example: || json!({"type": "worker", "jobs": ["dig", "haul"], "reach_m": 2.5}),
     },
+    Kind {
+        kind: "sprite",
+        summary: "A picture in the world: one frame of a sheet on a quad at the entity's \
+                  position, or a flip-book of frames (a character's walk cycle, a flickering \
+                  flame). size_m [w, h] before the entity's scale, its pivot at the position, in \
+                  the entity's own plane or turned to the eye or the camera. Drawn unlit in its \
+                  own colours, sorted back to front and depth-tested. It collides with nothing: \
+                  no ray, line of sight or projectile hits it, and nothing stands on it. The sheet \
+                  is one of the world's `sheets` (sheet.add). For the ground or the walls of a \
+                  level, a `tilemap`.",
+        fields: SPRITE_FIELDS,
+        minimal: || json!({"type": "sprite", "sheet": "town", "size_m": [1, 1]}),
+        example: || json!({"type": "sprite", "sheet": "hero", "frame": 2, "fps": 8.0, "size_m": [0.8, 1.7], "pivot": [0.5, 1.0], "facing": "cylindrical", "tint": [1.0, 0.75, 0.5], "opacity": 0.9, "alpha": "cutout", "filter": "nearest", "flip_x": true, "flip_y": true}),
+    },
+    Kind {
+        kind: "tilemap",
+        summary: "A grid of cells, each showing a frame of a sheet: the ground of a level seen \
+                  from above, the walls and roofs of a side view, a layer of parallax. The \
+                  entity's position is the corner of cell (0, 0); plane `ground` lays the grid \
+                  flat (columns to +x, rows to +z) and `wall` stands it upright (rows down), \
+                  turned as the entity is and scaled with it. Drawn unlit in its own colours, \
+                  one draw item per sheet; a changed cell costs its chunk of cells alone. It \
+                  collides with nothing: no ray, line of sight or projectile hits it, and nothing \
+                  stands on it (the ground a character walks on is the terrain's; a wall is a \
+                  `shape`). tilemap.add, tilemap.update, tilemap.set_cells, tilemap.get and \
+                  tilemap.remove drive it; query.tile says which cell a point is on.",
+        fields: TILEMAP_FIELDS,
+        minimal: || json!({"type": "tilemap", "sheet": "town", "cells": [2, 1], "cell_m": [1, 1], "tiles": [-1, -1]}),
+        example: || json!({"type": "tilemap", "sheet": "town", "plane": "wall", "cells": [4, 2], "cell_m": [1.0, 0.5], "tiles": [0, 1, 2, 3, 4, 5, 6, 7], "tint": [0.75, 0.75, 1.0], "opacity": 0.95, "alpha": "cutout", "filter": "nearest"}),
+    },
 ];
 
 /// An example of a component, as the catalog lists it.
@@ -2741,6 +2771,164 @@ const PLATES_FIELDS: &[Field] = &[field(
      share a zone (a helmet and a visor below it, from 0.2 to 0.6) \
      (design/ballistics.md, Bodies).",
 )];
+
+const SPRITE_FIELDS: &[Field] = &[
+    field(
+        "sheet",
+        "string",
+        None,
+        "Required. The sheet the frame comes from: a name of the world's `sheets` (sheet.add, \
+         sheet.list), 1 to 64 ASCII letters, digits, `-` and `_`, such as \"town\".",
+    ),
+    field(
+        "size_m",
+        "[w, h]",
+        Some("m"),
+        "Required. The quad's width and height in metres, 0.01 to 1000 each, before the \
+         entity's scale (its x scale stretches the width, its y scale the height).",
+    ),
+    field(
+        "frame",
+        "integer",
+        None,
+        "The frame shown, 0 to one below the sheet's frame count (a sheet cut into `grid` \
+         [columns, rows] holds columns x rows frames, in rows from the top-left); with `fps`, \
+         the first of the flip-book. Default 0.",
+    ),
+    field(
+        "fps",
+        "number",
+        Some("Hz"),
+        "A flip-book: frames a second, above 0 and at most 120, from `frame`, looping over \
+         the sheet's frames, on the clock of the picture (a window and an offscreen picture at \
+         the same time show the same frame; the simulation does not step it). Default 0, a \
+         still picture.",
+    ),
+    field(
+        "pivot",
+        "[u, v]",
+        None,
+        "The frame's point that stands at the entity's position, 0 to 1 from the frame's \
+         top-left: [0.5, 0.5] its centre, [0.5, 1] its bottom (feet on the ground), [0, 0] its \
+         top-left. Default [0.5, 0.5].",
+    ),
+    field(
+        "facing",
+        "\"world\" | \"cylindrical\" | \"camera\"",
+        None,
+        "How it stands: world, fixed in the entity's own x-y plane and turned as the entity is \
+         (yaw, pitch and roll; its front to the entity's front, -Z); cylindrical, upright and \
+         turned about world up to face the eye (a tree card: the entity's yaw, pitch and roll \
+         are not taken, its position and scale are); camera, in the plane of the screen, \
+         whatever the camera's roll. Default world.",
+    ),
+    field(
+        "tint",
+        "[r, g, b]",
+        None,
+        "Linear RGB the frame is multiplied with, each channel 0 to 1. Default [1, 1, 1].",
+    ),
+    field(
+        "opacity",
+        "number",
+        None,
+        "How opaque the sprite is, 0 to 1, on top of the frame's own alpha. Default 1.",
+    ),
+    field(
+        "alpha",
+        "\"blend\" | \"cutout\"",
+        None,
+        "blend: blended over what is behind it, soft edges, drawn back to front; cutout: cut \
+         below half alpha and drawn whole above it, a hard edge (pixel art, a leaf). Default \
+         blend.",
+    ),
+    field(
+        "filter",
+        "\"linear\" | \"nearest\"",
+        None,
+        "How the sheet is sampled: linear, smooth with the image's own mip chain; nearest, the \
+         nearest texel, crisp pixel art when it is magnified. Default linear.",
+    ),
+    field(
+        "flip_x",
+        "boolean",
+        None,
+        "The frame mirrored left to right about its pivot. Default false.",
+    ),
+    field(
+        "flip_y",
+        "boolean",
+        None,
+        "The frame mirrored top to bottom about its pivot. Default false.",
+    ),
+];
+
+const TILEMAP_FIELDS: &[Field] = &[
+    field(
+        "sheet",
+        "string",
+        None,
+        "Required. The sheet whose frames are the tiles: a name of the world's `sheets` \
+         (sheet.add, sheet.list), its frames by number in rows from the top-left.",
+    ),
+    field(
+        "plane",
+        "\"ground\" | \"wall\"",
+        None,
+        "How the grid lies in the entity's own frame: ground, flat with the columns to +x and \
+         the rows to +z (a plan read from above, north up the screen), at the entity's height; \
+         wall, upright with the columns to +x and the rows down, facing +z (whoever the entity \
+         faces sees it mirrored). Both are turned as the entity is. Default ground.",
+    ),
+    field(
+        "cells",
+        "[columns, rows]",
+        None,
+        "Required. The grid's columns and rows, 1 to 1024 each and at most 262144 cells \
+         together. The entity's position is the corner of cell (0, 0).",
+    ),
+    field(
+        "cell_m",
+        "[w, h]",
+        Some("m"),
+        "Required. A cell's width along the columns and height along the rows in metres, 0.01 \
+         to 1000 each, before the entity's scale.",
+    ),
+    field(
+        "tiles",
+        "[tile, ...]",
+        None,
+        "Required. The tile of every cell, row-major from cell (0, 0): a frame of the sheet, or \
+         -1 for a cell that shows nothing; exactly columns x rows of them. tilemap.set_cells \
+         changes them one region at a time.",
+    ),
+    field(
+        "tint",
+        "[r, g, b]",
+        None,
+        "Linear RGB every tile is multiplied with, each channel 0 to 1. Default [1, 1, 1].",
+    ),
+    field(
+        "opacity",
+        "number",
+        None,
+        "How opaque the map is, 0 to 1, on top of the frames' own alpha. Default 1.",
+    ),
+    field(
+        "alpha",
+        "\"blend\" | \"cutout\"",
+        None,
+        "blend: blended over what is behind it, soft edges, drawn back to front; cutout: cut \
+         below half alpha and drawn whole above it, a hard edge (pixel art). Default blend.",
+    ),
+    field(
+        "filter",
+        "\"linear\" | \"nearest\"",
+        None,
+        "How the sheet is sampled: linear, smooth with the image's own mip chain; nearest, the \
+         nearest texel, crisp pixel art when it is magnified. Default linear.",
+    ),
+];
 
 /// The component with every optional field at its default, as JSON.
 fn defaults(kind: &Kind) -> Result<Value, CommandError> {

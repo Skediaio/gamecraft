@@ -417,7 +417,8 @@ fn count(out: &mut BTreeMap<String, Vec<EntityId>>, asset: &str, id: EntityId) {
 /// The assets `world` refers to, each with the entities that use it, in id order: the models
 /// (what the entities show, their models' own and every attachment's; an entity counts once for
 /// an asset, whether its model or an attachment on it shows it), and the images the roads'
-/// materials and the decals name.
+/// materials, the decals and the sheets name (a sheet's image is used by every sprite and tile
+/// map that shows the sheet: the sheet table is the world's, an entity's use is what shows).
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
@@ -446,8 +447,26 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
         if let Some(d) = e.decal() {
             count(&mut out, &d.image, e.id);
         }
+        for name in e.sprite().map(|s| &s.sheet).into_iter().chain(sheet_of(e)) {
+            if let Some(sheet) = world.sheet(name) {
+                count(&mut out, &sheet.image, e.id);
+            }
+        }
     }
     out
+}
+
+/// The names of the sheets `e`'s sprite and tile map show.
+fn sheet_of(e: &Entity) -> impl Iterator<Item = &String> {
+    e.sprite()
+        .map(|s| &s.sheet)
+        .into_iter()
+        .chain(e.tile_map().map(|m| &m.sheet))
+}
+
+/// The images of those sheets, when the world defines them.
+fn sheet_images<'a>(world: &'a World, e: &'a Entity) -> impl Iterator<Item = &'a str> {
+    sheet_of(e).filter_map(|name| world.sheet(name).map(|sheet| sheet.image.as_str()))
 }
 
 /// The specs of this module.
@@ -578,8 +597,9 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               duration and the channels of each, and how many joints it moves), or the problem
               that kept it from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
-             entity's use too, and so are the roads whose material and the decals that name an \
-             image). An image (a road material's, a decal's) is an asset of its own: `kind` \
+             entity's use too, and so are the roads whose material, the decals and the sprites \
+             and tile maps that name an \
+             image). An image (a road material's, a decal's, a sheet's) is an asset of its own: `kind` \
              `image`. A font file of the interface (`.ttf`, `.otf`; `design/ui.md`, *Fonts*) is \
              `kind` `font`, with what `font` reads of it (its glyph count, the characters its \
              character map covers, its units per em and where its outlines come from) or, for \
@@ -587,8 +607,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              refused when the project opened). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
              models that refer to it and the roads that name it (`used_by_roads`). And the \
-             assets the world refers to (its models, its roads' images and its decal images) \
-             that no pack has.",
+             assets the world refers to (its models, its roads' images and its decal and sheet \
+             images) that no pack has.",
             vec![],
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, font: {glyphs, characters, units_per_em, outlines: \"truetype\" | \
@@ -825,8 +845,8 @@ impl Host {
 
     /// For `view.render` when no pack provides what the world's models or decals show, why,
     /// and what to do: one sentence for the models (drawn as small magenta boxes) and one for
-    /// the decal images (their decals are not drawn). Empty when every model and every decal
-    /// image of the world shown has its files.
+    /// the images no pack has (the decals, sprites and tile maps that show them are not
+    /// drawn). Empty when every model and every image of the world shown has its files.
     pub(crate) fn missing_pack_lines(&self) -> Vec<String> {
         let (models, images) = self.missing_assets();
         let why = match (&self.pack, &self.path) {
@@ -866,10 +886,10 @@ impl Host {
             let one = images.len() == 1;
             let (it, is) = if one { ("it", "is") } else { ("they", "are") };
             lines.push(format!(
-                "Image{} {}: no pack provides {it} ({why}), so the decals and the held views \
-                 that show {it} {is} not drawn and the roads whose material names {it} are drawn \
-                 in their flat colour; open the world with --pack DIR (file.open `pack`), a \
-                 folder with a pack.json whose assets/ holds {it}.",
+                "Image{} {}: no pack provides {it} ({why}), so the decals, the sprites and the \
+                 tile maps that show {it} {is} not drawn and the roads whose material names {it} \
+                 are drawn in their flat colour; open the world with --pack DIR (file.open \
+                 `pack`), a folder with a pack.json whose assets/ holds {it}.",
                 if one { "" } else { "s" },
                 list(&images)
             ));
@@ -896,12 +916,16 @@ impl Host {
         let world = self.session.current_world();
         // Only what changed since the last hand-over can name a model not handed over yet: a
         // frame in which one character walked looks at that character, not at every entity.
+        let sheets_changed = self
+            .handed
+            .as_ref()
+            .is_some_and(|before| before.sheets != world.sheets);
         let wanted: Vec<String> = match self
             .handed
             .as_ref()
             .and_then(|before| world.changed_entities_since(before))
         {
-            Some(changed) => {
+            Some(changed) if !sheets_changed => {
                 let mut assets = BTreeSet::new();
                 for id in changed {
                     // An item's icon, for the inventory screen.
@@ -923,10 +947,18 @@ impl Host {
                             }
                         }
                     }
+                    // The image of the sheet its sprite or tile map shows.
+                    if let Some(e) = world.entity(id) {
+                        for image in sheet_images(world, e) {
+                            assets.insert(image.to_string());
+                        }
+                    }
                 }
                 assets.into_iter().collect()
             }
-            None => used(world)
+            // Everything: the first hand-over, one that cannot list what changed, or a sheet
+            // that came or got another image (it names an image no changed entity shows).
+            _ => used(world)
                 .into_keys()
                 .chain(
                     world

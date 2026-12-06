@@ -68,6 +68,12 @@
 //! vent), an emitter as data; what a hit on a material raises is that material's `effect`. The
 //! simulation never reads a particle: decoration, drawn by the host ([`effect`]).
 //!
+//! A 2D game's pictures are data too (`docs/design/sprites.md`): the world's `sheets` table
+//! names the images of a pack cut into frames ([`Sheet`]); a `sprite` component is one frame on
+//! a quad at its entity's position ([`Sprite`]) and a `tilemap` component a grid of cells each
+//! showing a frame, on the ground or upright ([`TileMap`]). Both are decoration the simulation
+//! never reads, drawn unlit by the host with VisionCraft's sprites and tile maps.
+//!
 //! A `door` component is a panel that swings about one of its edges: the entity's solid box
 //! `shape` is the panel and its pose the closed one, and while the simulation runs the panel
 //! turns about the hinge over `open_s` seconds, open or closed, locked or not
@@ -141,6 +147,7 @@ mod scenario;
 pub mod sculpt;
 pub mod sky;
 pub mod sound;
+mod sprite;
 pub mod statemachine;
 mod store;
 mod stowage;
@@ -151,6 +158,7 @@ pub mod team;
 mod terrain;
 pub mod text;
 pub mod throw;
+mod tilemap;
 pub mod tiles;
 mod transfer;
 pub mod treatment;
@@ -203,7 +211,7 @@ pub use drivetrain::{
     TORQUE_CURVE_DEFAULT, TorquePoint,
 };
 pub use effect::{
-    Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, Sprite, preset, preset_names,
+    Blend, Effect, Emission, Emitter, EmitterShape, PRESETS, ParticleSprite, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
@@ -271,6 +279,7 @@ pub use scenario::{
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;
 pub use sound::{Footsteps, Sound};
+pub use sprite::{Sheet, Sprite, SpriteAlpha, SpriteFacing, SpriteFilter, is_sheet_name};
 pub use statemachine::{GRAPH_FORMAT, Machine};
 pub use store::{entity_diffs, entity_walks};
 pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
@@ -281,6 +290,7 @@ pub use team::Team;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use throw::Throw;
+pub use tilemap::{EMPTY_TILE, TileMap, TilePlane};
 pub use tiles::CachedBuild;
 pub use transfer::{
     Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,

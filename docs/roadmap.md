@@ -1906,8 +1906,10 @@ Later examples, each for what the first five do not test (the order follows the 
     navigation follows the digging; 240 workers step 242 ticks a second in a debug build, and
     20 000 ticks with a save and a load in between end on the same hash.
 
-Cameras as data (orthographic, top-down and side) are done (2026-12-04). What the examples
-still need beyond the milestones: 2D sprites and tile maps (drawn by VisionCraft),
-interface from scripts, and audio playback (with M8). The examples that exist,
+Cameras as data (orthographic, top-down and side) are done (2026-12-04). 2D sprites and tile
+maps are done as a capability of the engine (2026-12-06: the world's `sheets`, `sprite` and
+`tilemap` components, `tilemap.*` and `query.tile`, drawn through VisionCraft's sprite and tile
+pass; `design/sprites.md`). What the examples still need beyond the milestones: interface from
+scripts, and audio playback (with M8). The examples that exist,
 `examples/lantern` and `examples/skirmish` (*Prototypes*, above), stay and keep their hashes.
 An editor and the game-master mode as an extension are under *Extensions*.

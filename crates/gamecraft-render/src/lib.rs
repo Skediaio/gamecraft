@@ -124,6 +124,7 @@ pub mod road_surface;
 pub mod roads;
 mod scope;
 mod shadows;
+pub mod sheets;
 pub mod skinned_lod;
 mod sprites;
 pub mod theme;
@@ -169,6 +170,8 @@ pub use playback::{
 };
 pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;
+/// Most sprites a picture draws; what is over it is left out and said at the sync.
+pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;

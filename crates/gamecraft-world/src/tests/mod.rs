@@ -41,6 +41,7 @@ mod scale;
 mod scenario;
 mod sculpt;
 mod sound;
+mod sprites;
 mod store;
 mod stowage;
 mod sun;

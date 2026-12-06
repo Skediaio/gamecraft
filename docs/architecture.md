@@ -93,7 +93,12 @@ the simulation never sees), glows (`glow` components: an emissive quad at the en
 window that is no model, decoration the simulation never sees), effects (`effect` components: a
 standing emitter of particles, smoke from a fire; a material's `effect` says what a hit and wheels
 raise; the engine keeps the *runs* while the world plays, outside the document and the state hash,
-and a host steps them into particles with VisionCraft's stepper; `design/effects.md`), attachments (models mounted on a model's named sockets: a tree on the
+and a host steps them into particles with VisionCraft's stepper; `design/effects.md`), sheets (the
+world's `sheets` table: an image of a pack cut into frames), sprites (`sprite` components: one
+frame of a sheet on a quad at the entity's pose, or a flip-book on the clock of the picture) and
+tile maps (`tilemap` components: a grid of cells each showing a frame, the entity its frame;
+decoration the simulation never sees, drawn by VisionCraft's sprite and tile pass;
+`design/sprites.md`), attachments (models mounted on a model's named sockets: a tree on the
 `model` component, placed through sockets the host measures; `design/attachments.md`; what a
 character carries is held relative to the eye in the first person, `design/held-weapon.md`), a
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`;

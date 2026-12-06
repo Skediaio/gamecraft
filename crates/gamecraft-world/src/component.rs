@@ -26,8 +26,10 @@ use crate::nav_link::NavLink;
 use crate::prism;
 use crate::road::Road;
 use crate::scale::Scale;
+use crate::sprite::Sprite;
 use crate::task::{Task, Worker};
 use crate::team::Team;
+use crate::tilemap::TileMap;
 use crate::treatment::Treatment;
 use crate::vehicle::Vehicle;
 use crate::water::Water;
@@ -123,11 +125,19 @@ pub enum Component {
     /// A character that does tasks: the kinds of work it takes and how far it reaches
     /// (`task.rs`).
     Worker(Worker),
+    /// A picture in the world: one frame of a sheet on a quad at the entity's position.
+    /// Decoration only (`sprite.rs`).
+    Sprite(Sprite),
+    /// A grid of cells each showing a frame of a sheet, on the ground or upright. Decoration
+    /// only (`tilemap.rs`). Its type in a file and in a command is `tilemap`, as its commands
+    /// are named.
+    #[serde(rename = "tilemap")]
+    TileMap(TileMap),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 36] = [
+    pub const KINDS: [&'static str; 38] = [
         "shape",
         "plant",
         "character",
@@ -164,13 +174,16 @@ impl Component {
         "effect",
         "task",
         "worker",
+        "sprite",
+        "tilemap",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task` or `worker`),
+    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `task`, `worker`, `sprite` or
+    /// `tilemap`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -210,6 +223,8 @@ impl Component {
             Component::Effect(_) => "effect",
             Component::Task(_) => "task",
             Component::Worker(_) => "worker",
+            Component::Sprite(_) => "sprite",
+            Component::TileMap(_) => "tilemap",
         }
     }
 
@@ -252,6 +267,8 @@ impl Component {
             Component::Effect(e) => e.validate(ctx),
             Component::Task(t) => t.validate(ctx),
             Component::Worker(w) => w.validate(ctx),
+            Component::Sprite(s) => s.validate(ctx),
+            Component::TileMap(t) => t.validate(ctx),
         }
     }
 }
