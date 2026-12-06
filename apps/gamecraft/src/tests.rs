@@ -6711,6 +6711,18 @@ fn car_speed(game: &mut Game) -> f64 {
         .unwrap()
 }
 
+/// The car's heading as the simulation reports it, `rotation_y_deg` of its body.
+fn car_yaw(game: &mut Game) -> f64 {
+    game.session_mut().run("sim.state", &json!({})).unwrap()["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|body| body["name"] == json!("Car"))
+        .unwrap()["rotation_y_deg"]
+        .as_f64()
+        .unwrap()
+}
+
 #[test]
 fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat() {
     let mut game = Game::open(
@@ -6799,10 +6811,18 @@ fn a_seated_driver_drives_with_the_walking_keys_and_the_view_turns_with_the_seat
         c.head_yaw_deg()
     );
     assert!(close(c.view_yaw_deg(), wrap_deg(body + 12.0), 1e-9));
+    // A frame keeps the body at the seat's facing: the body turns with the frame only as far
+    // as the car itself did under its tyres. A steered start leaves the car a hair of a yaw
+    // (a hundred-millionth of a degree a frame here), and the view may read the body a tick
+    // apart from this reading: a millionth of a degree is the mouse's twelve not leaking into
+    // the body, to any eye.
+    let facing = car_yaw(&mut game);
     game.frame(DT);
+    let turned = wrap_deg(car_yaw(&mut game) - facing);
     assert!(
-        close(game.controls().yaw_deg(), body, 1e-9),
-        "a frame keeps the body at the seat's facing"
+        close(wrap_deg(game.controls().yaw_deg() - body), turned, 1e-6),
+        "a frame keeps the body at the seat's facing: the body turned {} for the car's {turned}",
+        wrap_deg(game.controls().yaw_deg() - body)
     );
     // Interact gets out: the mode goes off, the three are let go, and on foot W walks.
     game.input(Input::KeyE, true);
