@@ -6,10 +6,12 @@
 //! ([`PAGE_META`]).
 //!
 //! The marker is a document of format `gamecraft_game` 1 (`docs/design/formats.md`):
-//! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?}`. `project` is a
-//! project folder, relative to the marker, opened with the world `world` names (else its
-//! first); `file` is a `.gamecraft` world file beside the marker, with its `assets/` folder,
-//! which is what the page in a browser opens. Exactly one of the two.
+//! `{"gamecraft_game": 1, "name", "world"?, "project" | "file", "engine"?, "fonts"?}`.
+//! `project` is a project folder, relative to the marker, opened with the world `world` names
+//! (else its first); `file` is a `.gamecraft` world file beside the marker, with its
+//! `assets/` folder, which is what the page in a browser opens. Exactly one of the two.
+//! `fonts` ([`Fonts`]) names the interface's fonts beside the file (`assets/fonts/`), for a
+//! bundle whose pack gives its screens a font (`docs/design/ui.md`, *Fonts*).
 
 use gamecraft_world::format::Format;
 use serde_json::{Map, Value};
@@ -50,6 +52,35 @@ pub struct Game {
     pub file: Option<String>,
     /// The version of the engine that made the bundle, as the marker writes it.
     pub engine: Option<String>,
+    /// The fonts of the game's interface, beside a world file's `assets/` folder; `None`
+    /// when its pack gives none (the engine's fonts) or the bundle is a project.
+    pub fonts: Option<Fonts>,
+}
+
+/// The fonts of a bundled game's interface, as its marker names them: the body's and the
+/// titles', by their paths inside a pack's `assets/` folder (`fonts/round.ttf`), where the
+/// export copied them beside the world file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fonts {
+    pub body: String,
+    pub title: Option<String>,
+}
+
+impl Fonts {
+    /// The marker's `fonts`, written as xtask writes it.
+    pub fn to_value(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("body".into(), Value::from(self.body.clone()));
+        if let Some(title) = &self.title {
+            map.insert("title".into(), Value::from(title.clone()));
+        }
+        Value::Object(map)
+    }
+
+    /// The paths of the fonts as the renderer is told them ([`crate::Game::set_bundle_fonts`]).
+    pub fn paths(&self) -> (String, Option<String>) {
+        (self.body.clone(), self.title.clone())
+    }
 }
 
 impl Game {
@@ -79,11 +110,12 @@ impl Game {
             world: text_field(map, file, "world", false)?,
             file: text_field(map, file, "file", false)?,
             engine: text_field(map, file, "engine", false)?,
+            fonts: fonts_field(map, file)?,
         };
         for key in map.keys() {
             if !matches!(
                 key.as_str(),
-                "gamecraft_game" | "name" | "project" | "world" | "file" | "engine"
+                "gamecraft_game" | "name" | "project" | "world" | "file" | "engine" | "fonts"
             ) {
                 return Err(unknown(key));
             }
@@ -126,7 +158,17 @@ impl Game {
                 ));
             }
         }
+        if game.fonts.is_some() && game.file.is_none() {
+            return Err(format!(
+                "{file}: `fonts` goes with a `file`, whose assets/ folder holds them"
+            ));
+        }
         Ok(game)
+    }
+
+    /// The fonts of the game's interface, as its marker names them.
+    pub fn fonts(&self) -> Option<(String, Option<String>)> {
+        self.fonts.as_ref().map(Fonts::paths)
     }
 
     /// The marker's document, as xtask writes it: the version key first.
@@ -146,8 +188,57 @@ impl Game {
         if let Some(engine) = &self.engine {
             map.insert("engine".into(), Value::from(engine.clone()));
         }
+        if let Some(fonts) = &self.fonts {
+            map.insert("fonts".into(), fonts.to_value());
+        }
         Value::Object(map)
     }
+}
+
+/// The marker's `fonts`: absent or `null` is `None`; else an object whose `body` is a font
+/// file's path inside `assets/` (`fonts/<name>.ttf` or `.otf`) and whose `title` is one too,
+/// or left out (the body's font is the titles').
+fn fonts_field(map: &Map<String, Value>, file: &str) -> Result<Option<Fonts>, String> {
+    let Some(value) = map.get("fonts") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(format!(
+            "{file}: `fonts` is {value}; it is an object with `body` and `title`, or left out"
+        ));
+    };
+    let font = |key: &str, required: bool| -> Result<Option<String>, String> {
+        match object.get(key) {
+            None | Some(Value::Null) if !required => Ok(None),
+            None | Some(Value::Null) => Err(format!(
+                "{file}: `fonts` has no `body`; it names the font file of the body's words"
+            )),
+            Some(Value::String(path)) if gamecraft_project::is_font_path(path) => {
+                Ok(Some(path.clone()))
+            }
+            Some(Value::String(path)) => Err(format!(
+                "{file}: `fonts.{key}` {path:?} is not a font file of a pack: a .ttf or .otf \
+                 under fonts/, like \"fonts/round.ttf\""
+            )),
+            Some(other) => Err(format!(
+                "{file}: `fonts.{key}` is {other}; it is a path, or left out"
+            )),
+        }
+    };
+    let body = font("body", true)?;
+    let title = font("title", false)?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "body" | "title") {
+            return Err(format!(
+                "{file}: `fonts` has an unknown key `{key}`; it holds body and title"
+            ));
+        }
+    }
+    // `required` makes it `Some`.
+    Ok(body.map(|body| Fonts { body, title }))
 }
 
 /// The text of a key of the marker: absent or `null` is `None`; a string of at most its
@@ -315,6 +406,7 @@ mod tests {
                 world: Some("village".into()),
                 file: None,
                 engine: Some("0.1.0".into()),
+                fonts: None,
             }
         );
         let game = Game::parse(FILE, "game.gamecraft.json").unwrap();
@@ -329,6 +421,75 @@ mod tests {
         // What was read is what is written again.
         let again = Game::parse(&game.to_value().to_string(), "m").unwrap();
         assert_eq!(again, game);
+    }
+
+    #[test]
+    fn the_fonts_of_a_bundle_are_font_files_beside_its_world_file() {
+        let both = Game::parse(
+            "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": {\"body\": \
+             \"fonts/round.ttf\", \"title\": \"fonts/round-bold.otf\"}}",
+            "m",
+        )
+        .unwrap();
+        assert_eq!(
+            both.fonts(),
+            Some((
+                "fonts/round.ttf".to_string(),
+                Some("fonts/round-bold.otf".to_string())
+            ))
+        );
+        // What was read is what is written again.
+        let again = Game::parse(&both.to_value().to_string(), "m").unwrap();
+        assert_eq!(again, both);
+        let one = Game::parse(
+            "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": {\"body\": \
+             \"fonts/round.ttf\"}}",
+            "m",
+        )
+        .unwrap();
+        assert_eq!(one.fonts(), Some(("fonts/round.ttf".to_string(), None)));
+        assert!(!one.to_value().to_string().contains("title"));
+        let none = Game::parse(
+            "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": null}",
+            "m",
+        )
+        .unwrap();
+        assert_eq!(none.fonts(), None);
+        let cases: [(&str, &str); 6] = [
+            (
+                "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": {\"title\": \
+                 \"fonts/b.ttf\"}}",
+                "has no `body`",
+            ),
+            (
+                "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": {\"body\": \
+                 \"models/crate.glb\"}}",
+                "is not a font file of a pack",
+            ),
+            (
+                "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": {\"body\": 3}}",
+                "`fonts.body` is 3",
+            ),
+            (
+                "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": {\"body\": \
+                 \"fonts/round.ttf\", \"weight\": 2}}",
+                "unknown key `weight`",
+            ),
+            (
+                "{\"name\": \"A\", \"file\": \"w.gamecraft\", \"fonts\": \"round\"}",
+                "it is an object",
+            ),
+            (
+                "{\"name\": \"A\", \"project\": \"g\", \"fonts\": {\"body\": \
+                 \"fonts/round.ttf\"}}",
+                "goes with a `file`",
+            ),
+        ];
+        for (text, said) in cases {
+            let e = Game::parse(text, "m").expect_err(text);
+            assert!(e.starts_with("m"), "{text}: {e}");
+            assert!(e.contains(said), "{text}: {e}");
+        }
     }
 
     #[test]

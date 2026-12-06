@@ -6070,9 +6070,41 @@ call. `design/clips.md`, *Open*.
 
 The developer decided that the rule for assets (AGENTS.md rule 15) holds for fonts too: no
 exception for the SIL Open Font Licence in this repository. A pack may name a font of its own
-for its interface; a pack outside this repository records whatever licence its font has. The
-examples keep the engine's font until a font with a clear CC0 or CC-BY licence is found. Why: one
+for its interface; a pack outside this repository records whatever licence its font has. Why: one
 rule for every committed asset, and the licence records stay simple.
+
+### 2026-12-05: A pack names two fonts by id, the body's and the titles'; a font is checked whole before egui reads it
+
+Roadmap M10, *pack fonts* (`design/ui.md`, *Fonts*). The developer's decision above left how a
+pack names its fonts to the build. Decisions:
+
+- **`fonts: {body, title?}` in `pack.json`, by id.** An id is the name of the file under
+  `assets/fonts/` without its extension, as a menu's id is the name of its file: the same rule
+  as the rest of a pack, and a sentence can name a font (`aileron-regular`) without a path. The
+  last pack in load order that names fonts gives them all, as the inventory layout does: a mod
+  replaces the game's look whole, it does not mix two typefaces.
+- **Two places, no more: the body's font and the titles'.** The body's writes every word of the
+  body (HUD lines, menu rows and headings, the inventory's texts), the titles' writes a screen's
+  title; without a second font the body's does both. Chosen over the engine's one font for
+  everything (a title set apart by its weight is what every free family offers as two files)
+  and over a font per widget or a style sheet (the HUD profile and the menu files hold content
+  and layout, not typography; a third place comes when a screen needs one). One family in two
+  weights is what a free foundry publishes as a matter of course.
+- **A font is checked whole, purely, before the renderer sees it** (`gamecraft_project::fonts::
+  check`: the SFNT structure, the tables every font has, a Unicode character map, 4 MiB at
+  most). epaint panics on a font it cannot parse, and the engine never crashes on a file
+  (AGENTS.md, *Never crash*): so what reaches epaint was read first by a reader that refuses
+  with a sentence naming the pack and the file. The renderer tries the file on a context of its
+  own as a last guard. Chosen over letting epaint's panic be caught by the last-resort guard.
+- **The pack's font goes in front of egui's, never in place of them.** A character the pack's
+  font lacks is drawn by egui's own per glyph: a pack localised in a language its font does not
+  cover keeps working, and each lacking character is told once (a box, when no font has it, is
+  told as the box it is). Chosen over tofu for a missing glyph and over a chain of pack fonts.
+- **The Skyllop example uses Aileron** by Sora Sagano (dotcolon.net; CC0 1.0 Universal, as its
+  README and the fontain.org distribution state, and "No Rights Reserved" in the file's own
+  name table): regular for the body, bold for the titles, 38 KB each, Latin-1 and the
+  punctuation of the screens covered. The example records author, source URL and licence as
+  every asset does.
 
 ### 2026-12-05: A release is made faster without being made less strict
 

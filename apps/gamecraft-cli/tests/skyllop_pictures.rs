@@ -328,3 +328,142 @@ fn the_stills_show_the_start_screen_the_game_the_win_and_the_game_over() {
         "the course did not go on"
     );
 }
+
+/// Copies the folder `from` to `to`.
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_folder(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// Skyllop's screens are written in the fonts its pack names (`design/ui.md`, *Fonts*): its
+/// start screen and its HUD differ from the same pictures without the fonts, a character its
+/// font lacks is told of in the picture's problems, and nothing is wrong otherwise.
+#[test]
+fn the_screens_are_written_in_the_pack_s_fonts() {
+    let dir = Temp::new("skyllop-fonts");
+    let project = std::fs::canonicalize(example("skyllop").join("project")).unwrap();
+    let serve = |dir: &Temp, project: &std::path::Path| {
+        Server::start(
+            "serve",
+            &[
+                "--file",
+                project.to_str().unwrap(),
+                "--automation-write-root",
+                dir.0.to_str().unwrap(),
+            ],
+            &dir.0,
+        )
+    };
+    let start = |file: &str| json!({"width": 1280, "height": 720, "path": file, "ui": "start"});
+    let play = |file: &str| json!({"width": 1280, "height": 720, "path": file, "hud": "skyllop"});
+    // The game as it is: Aileron for the body and Aileron Bold for the titles.
+    let mut s = serve(&dir, &project);
+    let with = s.reply("view.render", start("with.png"));
+    if with["ok"] != true && !has_gpu(with["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    let fonts = s.ok("asset.list", json!({}));
+    assert!(
+        fonts["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "font")
+            .count()
+            == 2,
+        "{fonts}"
+    );
+    // In play (the playthrough's first move: `phase` 1, which the HUD's widgets wait for),
+    // 560 ticks in: waiting for the first bar, four tokens in hand, the HUD's texts shown.
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 560}));
+    let with_play = s.ok("view.render", play("with-play.png"));
+    assert_eq!(with_play["problems"], json!([]), "{with_play}");
+    let with_hud = with_play["hud"].clone();
+    assert!(with_hud["drawn"].as_u64().unwrap() >= 5, "{with_hud}");
+    assert!(s.finish());
+
+    // The same game without its fonts: the engine's.
+    std::fs::create_dir_all(dir.path("plain")).unwrap();
+    copy_folder(&project, &dir.path("plain/skyllop"));
+    let manifest = dir.path("plain/skyllop/pack.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    m.as_object_mut().unwrap().remove("fonts");
+    std::fs::write(&manifest, m.to_string()).unwrap();
+    let mut s = serve(&dir, &dir.path("plain/skyllop"));
+    let without = s.ok("view.render", start("without.png"));
+    assert_eq!(without["problems"], json!([]), "{without}");
+    s.ok("var.set", json!({"name": "phase", "value": 1}));
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 560}));
+    let without_play = s.ok("view.render", play("without-play.png"));
+    assert_eq!(without_play["problems"], json!([]), "{without_play}");
+    let without_hud = without_play["hud"].clone();
+    assert!(without_hud["drawn"].as_u64().unwrap() >= 5, "{without_hud}");
+    assert!(s.finish());
+
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (with, without, with_play, without_play) = (
+        pic("with.png"),
+        pic("without.png"),
+        pic("with-play.png"),
+        pic("without-play.png"),
+    );
+    let (start_differs, play_differs) = (
+        differing(&with, &without),
+        differing(&with_play, &without_play),
+    );
+    println!(
+        "fonts: the start screen differs from the one in the engine's font in {start_differs} \
+         pixels, the HUD in {play_differs}"
+    );
+    // The words of the start screen in another font: thousands of pixels. The HUD's few
+    // numbers too: hundreds.
+    assert!(
+        start_differs > 5000,
+        "the start screen is in the engine's font"
+    );
+    assert!(play_differs > 200, "the HUD is in the engine's font");
+
+    // A title with characters Aileron lacks: the engine's font draws the one it has, the
+    // other is a box, and the picture says so, naming the font and the characters.
+    copy_folder(&project, &dir.path("gap/skyllop"));
+    for lang in ["en.json", "nl-BE.json"] {
+        let path = dir.path("gap/skyllop/lang").join(lang);
+        let text = std::fs::read_to_string(&path).unwrap().replace(
+            "\"skyllop.title\": \"Skyllop\"",
+            "\"skyllop.title\": \"Skyllop Ж中\"",
+        );
+        std::fs::write(&path, text).unwrap();
+    }
+    let mut s = serve(&dir, &dir.path("gap/skyllop"));
+    let gap = s.ok("view.render", start("gap.png"));
+    let problems = gap["problems"].as_array().unwrap();
+    let said: Vec<&str> = problems.iter().filter_map(Value::as_str).collect();
+    assert!(
+        said.iter().any(|p| p.contains(
+            "The font `aileron-bold` has no glyph for 'Ж' (U+0416): the engine's font is used for it"
+        )),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|p| p.contains(
+            "The font `aileron-bold` has no glyph for '中' (U+4E2D): neither has the engine's \
+             font, so it is drawn as a box"
+        )),
+        "{said:?}"
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(s.finish());
+}

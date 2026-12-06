@@ -519,6 +519,17 @@ drops the earlier layer of its name).
   and the body is gone from every coarser level. `lod_warnings` names such an object and the
   levels it lacks; fix the file, or drop `_LOD0` from the name to draw the node at every level
   (`docs/design/projects.md`).
+- **Fonts.** A pack gives its interface a font with two files: a `.ttf` or `.otf` under
+  `assets/fonts/` (CC0 or CC-BY, with its `.license.json` record like any asset) and
+  `"fonts": {"body": "<id>", "title": "<id>"}` in its `pack.json`, an id being the file's name
+  without its extension. The body's font writes the HUD's lines, the menu rows and the inventory
+  screen's texts, the titles' font a menu's title (left out, the body's does both). The font is
+  checked at the open: a file that is no font, one over 4 MiB or a missing record is an error
+  naming the pack and the file. `project.info` lists the fonts with their licence and use, and
+  `asset.list` gives `kind: "font"` with what the file says of itself. A character the font
+  lacks is drawn by the engine's own font and told once among a picture's `problems` (a box,
+  when no font has it): pick a font that covers the languages of the game
+  (`docs/design/ui.md`, *Fonts*). Skyllop's Aileron is the example.
 - An optic's dot is its model's to declare: a node at the centre of the lens
   (`extras.gamecraft.reticle`) says the dot's radius in minutes of arc, its colour and brightness,
   and the lens's clear radius; `asset.list` shows a model's `reticles`, with what is broken in a
@@ -557,7 +568,9 @@ uses (the packs in load order with their assets and records, `credits.txt` from
 and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
 static folder whose page opens the world file in the browser. The game's name and version are
 its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
-`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page (which names it in
+`assets/`), and `fonts` in it the game's fonts, which the export copies with their records and
+a web export's marker names for the page (`docs/design/ui.md`, *Fonts*). The marker
+`game.gamecraft.json` beside the program, or beside the page (which names it in
 its head), is what makes the window start the game instead of the example world
 (`design/formats.md`, *A bundled game*).
 

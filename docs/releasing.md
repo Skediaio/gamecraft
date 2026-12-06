@@ -172,7 +172,8 @@ wraps it:
   from a cache), the marker, which the page names in its head (`<meta name="gamecraft-game">`,
   so the window asks for it), `credits.txt`, and the world as one file, `<world>.gamecraft`,
   with its `assets/` and its ground (`project.export {with_assets: true}`), which the page
-  opens. It is served by any static server and needs WebGPU in the browser; there is no
+  opens. The game's fonts are among the assets, and the marker names them (`fonts`), so the
+  page fetches them and the screens are written in them (`docs/design/ui.md`, *Fonts*). It is served by any static server and needs WebGPU in the browser; there is no
   server code. The wasm is built by the export (`wasm-bindgen --target web`, the CLI version
   the `wasm-bindgen` dependency pins; `wasm-opt` when it is on `PATH`).
 

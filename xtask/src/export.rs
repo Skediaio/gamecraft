@@ -1527,6 +1527,7 @@ mod tests {
             id: "skirmish".into(),
             name: "Skirmish".into(),
             version: "0.1.0".into(),
+            fonts: None,
         };
         let run = app_run(&game, "skirmish-0.1.0-x86_64.AppImage");
         assert!(run.starts_with("#!/bin/sh\n"), "{run}");
@@ -1583,6 +1584,7 @@ mod tests {
             id: "skirmish-night".into(),
             name: "Skirmish at night".into(),
             version: "0.1.0".into(),
+            fonts: None,
         };
         let run = dir.join("AppRun");
         std::fs::write(&run, app_run(&game, "skirmish-night-0.1.0-x86_64.AppImage")).unwrap();

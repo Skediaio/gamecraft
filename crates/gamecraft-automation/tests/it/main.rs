@@ -23,6 +23,13 @@ mod files;
     clippy::indexing_slicing
 )]
 mod fixtures;
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod fonts;
 mod fuzz;
 mod geodata;
 mod geotiff;

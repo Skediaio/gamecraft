@@ -11,7 +11,8 @@
 
 use crate::hud::ImageLookup;
 use crate::theme::Theme;
-use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use crate::ui::{Face, font_id, note_glyphs};
+use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use gamecraft_project::inventory_ui::{
     ItemView, Layout, Pane, PaneKind, PaneView, ScreenView, SlotTarget,
 };
@@ -470,10 +471,6 @@ pub(crate) fn color32(color: [f64; 4], scale: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(byte(color[0]), byte(color[1]), byte(color[2]), a)
 }
 
-fn clipped(text: &str) -> String {
-    clipped_to(text, MAX_CHARS)
-}
-
 fn clipped_to(text: &str, cap: usize) -> String {
     text.chars().take(cap).collect()
 }
@@ -497,11 +494,22 @@ pub(crate) fn galley_capped(
     color: Color32,
     cap: usize,
 ) -> Arc<egui::Galley> {
-    painter.layout_no_wrap(
-        clipped_to(text, cap),
-        FontId::proportional(caps * EM_OVER_CAPS),
-        color,
-    )
+    galley_in(painter, text, caps, color, cap, Face::Body)
+}
+
+/// [`galley_capped`] in the font of `face`, noting the characters the pack's font lacks
+/// ([`crate::ui::note_glyphs`]).
+fn galley_in(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    cap: usize,
+    face: Face,
+) -> Arc<egui::Galley> {
+    let shown = clipped_to(text, cap);
+    note_glyphs(painter, &shown, face);
+    painter.layout_no_wrap(shown, font_id(face, caps), color)
 }
 
 /// A line too wide for `max_w`, cut after a whole glyph so that what stays and a trailing
@@ -526,12 +534,25 @@ pub(crate) fn cut_capped(
     max_w: f32,
     cap: usize,
 ) -> Arc<egui::Galley> {
-    let ellipsis = galley_capped(painter, "\u{2026}", caps, color, cap);
+    cut_in(painter, text, caps, color, max_w, cap, Face::Body)
+}
+
+/// [`cut_capped`] in the font of `face`.
+fn cut_in(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+    cap: usize,
+    face: Face,
+) -> Arc<egui::Galley> {
+    let ellipsis = galley_in(painter, "\u{2026}", caps, color, cap, face);
     let room = max_w - ellipsis.size().x;
     if room <= 0.0 {
-        return galley_capped(painter, "", caps, color, cap);
+        return galley_in(painter, "", caps, color, cap, face);
     }
-    let whole = galley_capped(painter, text, caps, color, cap);
+    let whole = galley_in(painter, text, caps, color, cap, face);
     let mut kept = String::new();
     if let Some(row) = whole.rows.first() {
         for glyph in &row.glyphs {
@@ -542,7 +563,7 @@ pub(crate) fn cut_capped(
         }
     }
     kept.push('\u{2026}');
-    galley_capped(painter, &kept, caps, color, cap)
+    galley_in(painter, &kept, caps, color, cap, face)
 }
 
 /// A line of text at capital height `caps`, its left edge at `x`, centred on `mid_y`; at most
@@ -558,6 +579,26 @@ pub(crate) fn text_at(
     text_capped(painter, text, (x, mid_y), caps, color, max_w, MAX_CHARS)
 }
 
+/// [`text_at`] in the font of the titles ([`Face::Title`]): a screen's title.
+pub(crate) fn title_at(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> f32 {
+    text_in(
+        painter,
+        text,
+        (x, mid_y),
+        caps,
+        color,
+        max_w,
+        (MAX_CHARS, Face::Title),
+    )
+}
+
 /// A text wrapped by egui within `max_w` from `(x, top)`, its lines as [`Measure`](crate::menu::Measure) counts them: never cut between glyphs, and clipped at the right edge when one word is wider than `max_w`. The whole text is laid out (the menu's words are bounded by their lines, [`crate::menu`]); the lines past `max_h` are clipped away, as a picture's are past the foot. The height drawn.
 pub(crate) fn text_wrapped(
     painter: &egui::Painter,
@@ -568,15 +609,24 @@ pub(crate) fn text_wrapped(
     max_w: f32,
     max_h: f32,
 ) -> f32 {
+    text_wrapped_in(painter, text, (x, top), caps, color, (max_w, max_h), Face::Body)
+}
+
+/// [`text_wrapped`] in the font of `face`: the whole text laid out, the lines past `max_h` clipped away.
+pub(crate) fn text_wrapped_in(
+    painter: &egui::Painter,
+    text: &str,
+    (x, top): (f32, f32),
+    caps: f32,
+    color: Color32,
+    (max_w, max_h): (f32, f32),
+    face: Face,
+) -> f32 {
     if max_w <= 0.0 || max_h <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = painter.layout(
-        text.to_owned(),
-        FontId::proportional(caps * EM_OVER_CAPS),
-        color,
-        max_w,
-    );
+    note_glyphs(painter, text, face);
+    let galley = painter.layout(text.to_owned(), font_id(face, caps), color, max_w);
     let height = galley.size().y.min(max_h);
     let clip = Rect::from_min_size(Pos2::new(x, top), Vec2::new(max_w, height));
     painter
@@ -608,18 +658,32 @@ pub(crate) fn text_sentence(
 fn text_capped(
     painter: &egui::Painter,
     text: &str,
-    (x, mid_y): (f32, f32),
+    at: (f32, f32),
     caps: f32,
     color: Color32,
     max_w: f32,
     cap: usize,
 ) -> f32 {
+    text_in(painter, text, at, caps, color, max_w, (cap, Face::Body))
+}
+
+/// [`text_at`] in the font of a face, with its own cap on the characters.
+fn text_in(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+    cap_face: (usize, Face),
+) -> f32 {
+    let (cap, face) = cap_face;
     if max_w <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = galley_capped(painter, text, caps, color, cap);
+    let galley = galley_in(painter, text, caps, color, cap, face);
     let galley = if galley.size().x > max_w {
-        cut_capped(painter, text, caps, color, max_w, cap)
+        cut_in(painter, text, caps, color, max_w, cap, face)
     } else {
         galley
     };
@@ -646,11 +710,7 @@ pub(crate) fn text_right(
     if text.is_empty() {
         return 0.0;
     }
-    let galley = painter.layout_no_wrap(
-        clipped(text),
-        FontId::proportional(caps * EM_OVER_CAPS),
-        color,
-    );
+    let galley = galley_in(painter, text, caps, color, MAX_CHARS, Face::Body);
     let width = galley.size().x;
     painter.galley(
         Pos2::new(right - width, mid_y - galley.size().y * 0.5),
@@ -975,12 +1035,7 @@ pub fn paint(
                 // keeps only the mass.
                 let room = (right - name_x - caps) * 0.5;
                 let fits = |t: &str| {
-                    painter
-                        .layout_no_wrap(
-                            clipped(t),
-                            FontId::proportional(caps * 0.8 * EM_OVER_CAPS),
-                            dim,
-                        )
+                    galley_capped(painter, t, caps * 0.8, dim, MAX_CHARS)
                         .size()
                         .x
                         <= room
@@ -1180,7 +1235,7 @@ mod tests {
     /// Paints `frame` headless with egui on a picture of `size`: every text it drew, with the
     /// width it takes and how far its glyphs reach.
     fn painted_texts(frame: &InventoryFrame, size: [f32; 2]) -> Vec<(String, f32, f32)> {
-        let ctx = egui::Context::default();
+        let ctx = crate::ui::engine_context();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
             ..Default::default()

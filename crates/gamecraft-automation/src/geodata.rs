@@ -690,6 +690,7 @@ impl Host {
                     bytes,
                 },
                 summary: None,
+                font: None,
             },
         );
     }

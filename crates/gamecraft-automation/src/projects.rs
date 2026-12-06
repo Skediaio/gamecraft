@@ -283,7 +283,9 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              has them (open the file with --pack DIR, or keep it inside that pack, to draw \
              them), `needs` the files it needs of a pack and `missing` the models no pack has. \
              With `with_assets` those files are also copied, at the same paths, into an assets/ \
-             folder beside the file, licence records included, and the tiles of the world's \
+             folder beside the file, licence records included, with the fonts of the project's \
+             interface and their records (`design/ui.md`, *Fonts*; `fonts` names them beside \
+             the file, for the window's page), and the tiles of the world's \
              heightmap into terrain/heightmap/ beside it: opened there, the file draws its \
              models from it (render FILE, run FILE and the window need no pack then), and the \
              window's page in the browser takes its ground from the tiles. Replacing an \
@@ -312,7 +314,8 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
             "{path, bytes, entities, pack: {path, id, packs}, needs: [files inside the pack's \
              folder], missing: [assets no pack has], assets: null | {dir, files: [the paths in \
              that folder, as `needs`], written: [paths written now]}, heightmap: null | {dir, \
-             files, written}}",
+             files, written}, fonts: null | {body: assets/fonts/<file>, title: assets/fonts/<file> \
+             | null}}",
             json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
@@ -320,12 +323,14 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
             "Project Info",
             "Describes the open project: its packs in load order, its worlds, the layers of the \
              current world with their entity counts, the prefabs with the pack each came from, \
-             and what changed since it was opened or saved (the files project.save would \
-             write).",
+             the font files of its packs with their licence and which of them the interface is \
+             written in (`use`: body, title or null; `design/ui.md`, *Fonts*), and what changed \
+             since it was opened or saved (the files project.save would write).",
             vec![],
             "{path, root, world, worlds, default_layer, packs: [{id, name, version, location, \
              depends, worlds, root}], layers: [{name, entities, default}], prefabs: [{id, pack, \
-             instances}], entities, changes: {entities_added, entities_changed, \
+             instances}], fonts: [{path, pack, license, author, source_url, title, bytes, use}], \
+             entities, changes: {entities_added, entities_changed, \
              entities_removed, prefabs_changed, world_fields_changed, files, removes}, \
              warnings, index}",
             json!({}),
@@ -439,8 +444,10 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 /// `prefabs/*.json`, `worlds/*/world.json`, `worlds/*/layers/*.json`,
 /// `worlds/*/terrain/edits.json`, `ui/inventory.json`, `lang/*.json`, the HUD profiles the
 /// manifest lists and (for the licence gate) the asset records, the `.gltf` documents and
-/// the JSON chunks of the `.glb` models are read (the terrain's tile cache is read when the
-/// world is built); a file or folder that is a link leading out of the pack is refused.
+/// the JSON chunks of the `.glb` models are read, and the font files of the interface whole
+/// (`assets/fonts/*.ttf`, `docs/design/ui.md`, *Fonts*) (the terrain's tile cache is read
+/// when the world is built); a file or folder that is a link leading out of the pack is
+/// refused.
 /// Without `worlds` the prefabs and worlds are left out: a world file inside the pack needs
 /// its assets only.
 fn read_pack(
@@ -460,6 +467,7 @@ fn read_pack(
         location: dir.display().to_string(),
         files: BTreeMap::new(),
         assets: BTreeMap::new(),
+        binary: BTreeMap::new(),
     };
     read_pack_text(dir, cap, "pack.json", &mut source, budget)?;
     let manifest = Manifest::parse(
@@ -607,6 +615,15 @@ fn read_pack_rest(
         // .glb only its JSON chunk (the whole file when a renderer or the measure needs it).
         if relative.ends_with(gamecraft_project::RECORD_SUFFIX) || relative.ends_with(".gltf") {
             read_pack_text(dir, cap, &relative, source, budget)?;
+        } else if is_inside(&relative, gamecraft_project::ASSETS_DIR)
+            && gamecraft_project::is_font_path(inside_assets(&relative))
+        {
+            // A font file of the interface, whole: the project checks it (`fonts::check`). One
+            // over the engine's cap is left to the project to refuse, naming the file.
+            if size <= gamecraft_project::fonts::MAX_FONT_BYTES {
+                let bytes = read_pack_bytes(dir, cap, &relative, source, budget)?;
+                source.binary.insert(relative.clone(), bytes);
+            }
         } else if relative.ends_with(".glb") {
             let json = glb_json(&dir.join(&relative), cap.min(*budget))?;
             *budget -= json.len() as u64;
@@ -619,13 +636,30 @@ fn read_pack_rest(
 
 /// Reads the pack file `relative` of the pack in `dir` into `source`: a link out of the pack
 /// is refused, as is a file over `cap` bytes or past the `budget`.
-fn read_pack_text(
+/// Whether `relative` lies in the pack's folder `dir` (`assets/...`).
+fn is_inside(relative: &str, dir: &str) -> bool {
+    relative
+        .strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `relative` without its leading `assets/` (the path of an asset inside the folder).
+fn inside_assets(relative: &str) -> &str {
+    relative
+        .strip_prefix(gamecraft_project::ASSETS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(relative)
+}
+
+/// Reads the bytes of the pack file `relative` of the pack in `dir` into `source`: a link
+/// out of the pack is refused, as is a file over `cap` bytes or past the `budget`.
+fn read_pack_bytes(
     dir: &Path,
     cap: u64,
     relative: &str,
     source: &mut PackSource,
     budget: &mut u64,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let path = dir.join(relative);
     let shown = path.display().to_string();
     let real = fs::canonicalize(&path).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
@@ -649,13 +683,25 @@ fn read_pack_text(
         ));
     }
     *budget -= meta.len();
-    if source.files.len() >= MAX_PACK_FILES {
+    if source.files.len() + source.binary.len() >= MAX_PACK_FILES {
         return Err(format!(
             "the pack `{}` has more than {MAX_PACK_FILES} files",
             dir.display()
         ));
     }
-    let bytes = fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
+    fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))
+}
+
+/// [`read_pack_bytes`] as text: the file must be UTF-8.
+fn read_pack_text(
+    dir: &Path,
+    cap: u64,
+    relative: &str,
+    source: &mut PackSource,
+    budget: &mut u64,
+) -> Result<(), String> {
+    let shown = dir.join(relative).display().to_string();
+    let bytes = read_pack_bytes(dir, cap, relative, source, budget)?;
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("`{shown}` is not UTF-8 text, so it is no pack file"))?;
     source.files.insert(relative.to_string(), text);
@@ -964,6 +1010,7 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
         location: folder.display().to_string(),
         files: BTreeMap::new(),
         assets: BTreeMap::new(),
+        binary: BTreeMap::new(),
     };
     // The manifest the layering reads: the folder has no pack.json of its own.
     let manifest = Manifest::new(EXPORT_PACK_ID, "The assets beside a world file", Vec::new());
@@ -1878,10 +1925,23 @@ impl Host {
             .to_json()
             .map_err(|e| format!("the document cannot be written: {e}"))?;
         // What the exported world needs to draw its models: the files, inside a pack's
-        // folder, and the pack that has them now.
-        let (pack_files, missing) =
+        // folder, and the pack that has them now. And the fonts of its interface, with their
+        // records (`docs/design/ui.md`, *Fonts*): the page fetches them beside the file.
+        let (mut pack_files, missing) =
             crate::assets::needed_sources(self.session.document(), &self.assets);
+        if let Some(fonts) = open.project.fonts() {
+            pack_files.extend(crate::assets::font_sources(fonts, &self.assets));
+        }
         let needs: Vec<String> = pack_files.keys().cloned().collect();
+        // The fonts beside the file, as the page fetches them (`gamecraft::bundled`).
+        let beside = |path: &str| format!("{}/{}", gamecraft_project::ASSETS_DIR, path);
+        let fonts = match open.project.fonts() {
+            Some(f) => json!({
+                "body": beside(&f.body.path),
+                "title": f.title.as_ref().map(|t| json!(beside(&t.path))),
+            }),
+            None => Value::Null,
+        };
         // With `with_assets`, all of it is copied beside the world file, checked first, so an
         // error leaves nothing written: the models' files into `assets/`, and the tiles of
         // the heightmap into `terrain/heightmap/`, where the window's page looks for them.
@@ -1951,6 +2011,7 @@ impl Host {
             "missing": missing,
             "assets": assets,
             "heightmap": heightmap,
+            "fonts": fonts,
         }))
     }
 

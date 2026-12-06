@@ -426,6 +426,7 @@ mod tests {
             location: location.to_string(),
             files: files.clone(),
             assets: BTreeMap::new(),
+            binary: BTreeMap::new(),
         }
     }
 

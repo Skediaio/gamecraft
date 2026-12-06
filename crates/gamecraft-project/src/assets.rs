@@ -1,11 +1,11 @@
-//! Pack asset records: any licence for a game's own assets, CC0, CC-BY and OFL for this
-//! repository's.
+//! Pack asset records: any licence for a game's own assets, CC0 and CC-BY for this
+//! repository's (and OFL for a bitmap font image derived from an OFL font).
 //!
 //! An asset is a file under the pack's `assets/` folder. Each one has a record beside it,
 //! `assets/<path>.license.json`: `{"license": <an SPDX id | "LicenseRef-<id>" | "proprietary">, "author", "source_url",
 //! "title"?, "changes"?, "copyright"?}`. A game's own assets may carry any licence (a
 //! decision of 2026-12-04): the engine writes the credit line of the three it knows, `CC0-1.0`,
-//! `CC-BY-4.0` and `OFL-1.1` (bitmap font images), and keeps any other id as the record writes
+//! `CC-BY-4.0` and `OFL-1.1` (fonts: bitmap font images and, in a pack's own, font files), and keeps any other id as the record writes
 //! it. This repository itself holds only those three; a test of `gamecraft-project` enforces it
 //! over the records under its root, no longer the loader. The files a `.gltf` model refers to
 //! (its buffers and images) belong to the model and are covered by its record, except the
@@ -43,7 +43,9 @@ pub enum License {
     Cc0,
     /// Creative Commons Attribution 4.0: a game must credit the author.
     CcBy,
-    /// SIL Open Font License 1.1, for bitmap font images.
+    /// SIL Open Font License 1.1, for a font: a bitmap font image, or a TrueType or OpenType
+    /// file of a pack outside this repository (this one holds fonts under CC0 or CC-BY only,
+    /// a decision of 2026-12-05).
     Ofl,
     /// Any other licence, as the record writes it: an SPDX id the engine does not know (`MIT`,
     /// `GPL-3.0-only`), a licence of the game's own (`LicenseRef-<id>`), or `proprietary`.
@@ -330,8 +332,15 @@ impl PackAsset {
         !self.is_model() && !is_texture(&self.path) && is_image_path(&self.path)
     }
 
+    /// Whether it is a font file (`.ttf` or `.otf`) the interface is written in
+    /// ([`crate::fonts`]).
+    pub fn is_font(&self) -> bool {
+        !self.is_model() && !is_texture(&self.path) && crate::fonts::is_font_path(&self.path)
+    }
+
     /// `model`, `image` (an image asset: a decal's or a road material's), `texture` (a file of
-    /// the pack's texture store) or `file`, as listings say it.
+    /// the pack's texture store), `font` (a TrueType or OpenType file of the interface) or
+    /// `file`, as listings say it.
     pub fn kind(&self) -> &'static str {
         if self.is_model() {
             "model"
@@ -339,6 +348,8 @@ impl PackAsset {
             "texture"
         } else if self.is_image() {
             "image"
+        } else if self.is_font() {
+            "font"
         } else {
             "file"
         }
@@ -481,7 +492,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
             }
         }
         for path in ofl {
-            if !is_image_path(path) || is_texture(path) {
+            if (!is_image_path(path) && !crate::fonts::is_font_path(path)) || is_texture(path) {
                 return Err(font_only_error(path, "license"));
             }
         }
@@ -489,10 +500,12 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
     Ok(out)
 }
 
-/// The error for a reference that uses an OFL asset outside a bitmap font.
+/// The error for a reference that uses an OFL asset outside a font: an OFL asset is a bitmap
+/// font image a held view or a map sheet shows, or a font file of the interface.
 pub fn font_only_error(path: &str, field: &str) -> ProjectError {
     ProjectError::new(format!(
-        "`{field}` uses asset `{path}`: OFL-1.1 covers fonts: this asset may be a font image only"
+        "`{field}` uses asset `{path}`: OFL-1.1 covers fonts: this asset may be a bitmap font \
+         image (a held view's or a map sheet's) or a font file of the interface only"
     ))
 }
 
