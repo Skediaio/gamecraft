@@ -390,11 +390,16 @@ pub struct Drive {
     /// The differential lock button: it locks and unlocks every lockable differential, once
     /// when it turns true.
     pub diff_lock: bool,
+    /// A press each of the three buttons made between two ticks, the stored input replaced
+    /// by one with the button on after one with it off and no tick in between ([`Drive`]'s
+    /// buttons are levels): the tick acts on it once, as on a button that turns true.
+    pub pressed: [bool; 3],
 }
 
 impl Drive {
     /// Nothing asked: a coasting drivetrain.
     pub const COAST: Drive = Drive {
+        pressed: [false; 3],
         throttle: 0.0,
         clutch: 0.0,
         gear_up: false,
@@ -615,11 +620,11 @@ impl DrivetrainModel {
         road_mps: f64,
         dt: f64,
     ) -> Held {
-        let fires = |was: bool, now: bool| now && !was;
+        let fires = |was: bool, now: bool, pressed: bool| (now && !was) || pressed;
         let (up, down, lock) = (
-            fires(state.held[0], drive.gear_up),
-            fires(state.held[1], drive.gear_down),
-            fires(state.held[2], drive.diff_lock),
+            fires(state.held[0], drive.gear_up, drive.pressed[0]),
+            fires(state.held[1], drive.gear_down, drive.pressed[1]),
+            fires(state.held[2], drive.diff_lock, drive.pressed[2]),
         );
         state.held = [drive.gear_up, drive.gear_down, drive.diff_lock];
         if lock {

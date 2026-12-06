@@ -161,6 +161,7 @@ pub(crate) fn asked(input: &Input) -> VehicleInput {
         gear_up: input.gear_up,
         gear_down: input.gear_down,
         diff_lock: input.diff_lock,
+        pressed: [false; 3],
     }
 }
 
@@ -619,6 +620,7 @@ impl Sim {
                         gear_up: sum.gear_up || ask.gear_up,
                         gear_down: sum.gear_down || ask.gear_down,
                         diff_lock: sum.diff_lock || ask.diff_lock,
+                        pressed: [false; 3],
                     };
                 }
             }

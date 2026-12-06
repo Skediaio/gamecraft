@@ -1054,6 +1054,37 @@ fn a_manual_changes_gear_on_the_press_and_locks_on_the_toggle() {
 }
 
 #[test]
+fn a_press_made_and_taken_back_between_two_ticks_reaches_the_next_tick() {
+    let (mut sim, car) = sim_of(manual(powered(0.5)));
+    let gear = |sim: &Sim| gear_box(sim, car).gear;
+    let (up, off) = (
+        VehicleInput {
+            gear_up: true,
+            ..VehicleInput::ZERO
+        },
+        VehicleInput::ZERO,
+    );
+    // Let go and pressed again with no tick in between: the stored input was on at the last
+    // tick and is on now, and still the press is made once.
+    drive(&mut sim, car, up);
+    ticks(&mut sim, 20);
+    assert_eq!(gear(&sim), 2);
+    drive(&mut sim, car, off);
+    drive(&mut sim, car, up);
+    ticks(&mut sim, 20);
+    assert_eq!(gear(&sim), 3, "a press between two ticks counts");
+    // Held on from tick to tick: still one press.
+    ticks(&mut sim, 30);
+    assert_eq!(gear(&sim), 3, "held, it shifts once");
+    // A press never read is not kept: let go for a tick before the next press.
+    drive(&mut sim, car, off);
+    ticks(&mut sim, 20);
+    drive(&mut sim, car, up);
+    ticks(&mut sim, 20);
+    assert_eq!(gear(&sim), 4);
+}
+
+#[test]
 fn two_runs_agree_to_the_bit_and_what_the_driver_pressed_counts() {
     let run = |diff_lock: bool, gear_down: bool| -> u64 {
         let (mut sim, car) = sim_of(manual(powered(0.5)));

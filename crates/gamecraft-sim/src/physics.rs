@@ -856,6 +856,12 @@ pub struct VehicleInput {
     /// turns true. Default false.
     #[serde(default, skip_serializing_if = "is_off")]
     pub gear_down: bool,
+    /// Whether each of the three buttons turned on as the stored input was replaced and no
+    /// tick has read it yet: a press reaches the next tick even when the input is replaced
+    /// again, off, before a tick reads it ([`crate::Sim::set_vehicle_input`]). Not written,
+    /// not hashed: it lives from one tick to the next.
+    #[serde(skip)]
+    pub pressed: [bool; 3],
     /// The differential lock button: it locks and unlocks every differential the `drivetrain`
     /// block marks lockable, once when it turns true. Default false.
     #[serde(default, skip_serializing_if = "is_off")]
@@ -883,7 +889,13 @@ impl VehicleInput {
         gear_up: false,
         gear_down: false,
         diff_lock: false,
+        pressed: [false; 3],
     };
+
+    /// The three buttons as they stand: gear up, gear down, the differential lock.
+    pub fn buttons(&self) -> [bool; 3] {
+        [self.gear_up, self.gear_down, self.diff_lock]
+    }
 
     /// Whether anything is asked: a throttle or a brake (a steering angle alone moves
     /// nothing).
@@ -923,6 +935,7 @@ impl VehicleInput {
             gear_up: self.gear_up,
             gear_down: self.gear_down,
             diff_lock: self.diff_lock,
+            pressed: self.pressed,
         }
     }
 }
@@ -2573,6 +2586,7 @@ impl Physics {
                 gear_up: input.gear_up,
                 gear_down: input.gear_down,
                 diff_lock: input.diff_lock,
+                pressed: input.pressed,
             };
             let tick = match vehicle.model.step_driven(
                 &mut vehicle.state,
