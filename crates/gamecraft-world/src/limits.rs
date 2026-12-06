@@ -521,6 +521,23 @@ pub const LOOSE_PART_STATE_MAX_CHARS: usize = 64;
 /// so a long fight cannot fill the world.
 pub const LOOSE_PARTS_MAX: usize = 64;
 
+/// Most rigid bodies in one world: entities with a `body` component. Eight times the budget a
+/// tick is written for (1,000 awake bodies at 60 ticks a second on the build server,
+/// `docs/design/physics.md`, *Performance and limits*); a sleeping body costs a tick one look,
+/// an awake one a step. A world over it is refused, naming the count and this limit, where it
+/// would otherwise step slower and slower until nobody waited for it. The physics' own world
+/// holds fewer still with its fixed colliders (`gamecraft_sim::physics::MAX_BODIES`).
+pub const MAX_RIGID_BODIES: usize = 8_192;
+/// Most joints in one world: entities with a `joint` component. Each is a constraint the
+/// solver carries in every step while what it holds is awake; half as many as there may be
+/// bodies, since a joint needs a body of its own and chains, ragdolls and doors are far
+/// shorter than that.
+pub const MAX_PHYSICS_JOINTS: usize = 4_096;
+/// Most vehicles in one world: entities with a `vehicle` component. Each casts once for every
+/// wheel and steps its wheel model eight times in every tick, awake or not: a few hundred is
+/// every vehicle of a large battle.
+pub const MAX_VEHICLES: usize = 256;
+
 /// Least mass a rigid body has, kilograms: a gram.
 pub const BODY_MASS_MIN_KG: f64 = 0.001;
 /// Most mass a rigid body has, kilograms: a million tonnes, a loaded ship.

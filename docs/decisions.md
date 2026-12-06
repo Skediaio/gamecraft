@@ -6332,3 +6332,53 @@ Why: the build hosts have no linker for Windows, and a cross-build on mingw was 
 on the system it is for; GitHub's Windows runner has the toolchain, and the export is one
 command that runs there as on Linux. The job is complete but untested: no release has run it.
 
+
+### 2026-12-06: The work of a tick is reported by `sim.state`, the budget is a gate on counts, and a world's bodies, joints and vehicles are capped
+
+Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents of step 10.
+
+- **The counts of a tick go into `sim.state`, as `work`; there is no `sim.stats` command.**
+  `sim.state` is what an agent reads after a step to see the tick and the hash, and "what did
+  this tick do" belongs to that answer: a second command would describe a later tick, or need
+  the same snapshot kept. Rule 1 holds as ever (`sim.state` is the command; its spec names the
+  fields) and rule 4 too (nothing of it is only on a screen). `work` is `{solid_tests,
+  character_tests, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs,
+  joints, wheel_casts}}`: the two counters `Sim` kept all along, per tick, and the physics'
+  counts taken from the library's own islands and narrow phase after the step. They are
+  ordered by nothing, so they are the same on every run of the same ticks, natively and in
+  wasm, and they are in no hash: they describe the work, not the state. No pinned hash moved.
+- **The step's time is not in `sim.state`.** Nothing below L4 reads a clock, and a time would
+  be the one number of that answer that differs between two runs of the same ticks. The plan's
+  "the physics step's time next to the rest of the tick" is read where a clock is allowed: the
+  ignored release test steps the same boxes in the library alone next to the simulation (2 ms
+  against 4 to 8 ms a tick), and `cargo xtask wasm-hash --time` prints each scenario's time on
+  both sides. The profile behind the table was taken with temporary timers, which are not in
+  the tree.
+- **The budget is a gate on counts; the clock is looked at, never asserted tightly.**
+  `a_pile_of_a_thousand_boxes_is_counted_the_same_way_in_two_runs` runs in every build and
+  asserts awake and sleeping bodies and contact pairs tick by tick for a lattice of 1,000
+  boxes, the same in two runs. The wall clock is read by one ignored release test
+  (`a_thousand_awake_boxes_step_within_the_budget_in_a_release_build`), which prints the table
+  of the design document and holds itself to ten times the budget, and by `cargo xtask
+  wasm-hash --time` (new: the per-scenario time on both sides, beside the report it always
+  printed, compared by nothing). Why: a shared build server fails any tight clock assertion
+  now and then (the same pile measured 3.6 to 5.3 ms a tick over a dozen runs), and a test
+  that fails without a regression teaches everyone to rerun it.
+- **The caps are 8,192 rigid bodies, 4,096 joints and 256 vehicles** (`gamecraft_world::limits`),
+  checked by the validation of the world: whole for a document, and for a change only when an
+  entity of the change gained the component, so a world at the cap edits as any other. Why
+  these: 8,192 is eight times the budget's 1,000 awake bodies, and measured it is still a world
+  that starts in 80 ms and steps in 1.4 to 2.4 ms once asleep (31 to 45 ms with every body
+  awake); a joint needs a body of its own, and a vehicle casts a ray per wheel and stays awake.
+  The adapter's cap (65,536 in the library's world, fixed colliders included) stays behind it.
+  A change names the entity that tipped the count and the limit; a whole validation, which
+  cannot know which came last, names the count and the limit.
+- **What the profile said, and what was not changed.** A tick of the pile landed and still
+  awake (6 to 8 ms) is a quarter to a third library and the rest the engine's bookkeeping of a
+  moving body: the pose written into its entity, its moving solid and its index cells made
+  again, about 3 µs a body. Not entering a body again in the index while it stays in its cells
+  was tried, interleaved with the old code in one process: no difference (6.6 against 7.0 ms a
+  tick, inside the noise), so it was dropped. The solver's defaults were not touched (every
+  hash would move); the pile of 1,000 boxes sleeps by itself at tick 194.
+- **A second worked example in `agent.md`** (the crate yard) reads the counts; its block is
+  tagged like the first, and `gamecraft-automation`'s test runs both.

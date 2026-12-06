@@ -112,7 +112,8 @@ fn add_spec() -> CommandSpec {
     spec(
         "body.add",
         "Add Body",
-        "Makes the entity a rigid body: it gets a `body` component, so from the next tick \
+        &format!(
+            "Makes the entity a rigid body: it gets a `body` component, so from the next tick \
          the physics moves its `shape` (a box, a cylinder or a sphere) or, without one, its \
          `model`'s bounding box. It falls, tumbles, lands and sleeps, and every tick its \
          position and three angles are written back into the entity. A field left out keeps \
@@ -121,7 +122,10 @@ fn add_spec() -> CommandSpec {
          starts moving when a simulation starts. Refused for a character (one stands upright \
          and moves by its input), for a prefab's child, for an entity with children (they \
          would not follow the physics), and for an entity with neither a `shape` nor a \
-         `model`.",
+         `model`. A world holds at most {} rigid bodies: one more is refused, naming the \
+         entity and the limit.",
+            gamecraft_world::limits::MAX_RIGID_BODIES
+        ),
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param(

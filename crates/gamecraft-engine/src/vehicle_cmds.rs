@@ -432,29 +432,33 @@ fn add_spec() -> CommandSpec {
     spec(
         "vehicle.add",
         "Add Vehicle",
-        "Gives the entity a `vehicle` component: from the next tick, or from the start of the \
-         simulation, the physics carries its `body` on wheels that are data. Each wheel hangs \
-         from its `position` in the entity's own frame and looks for the ground straight down \
-         (the entity's -y). A wheel without a tyre is a ray of its rest length plus its \
-         radius: on the ground it pushes the body with its spring (`stiffness`, newtons per \
-         kilogram of body per metre of compression: a vehicle sags `g / (wheels x stiffness)`, \
-         8 cm with the default 30) and its damper. Given `wheel_mass_kg` or a `tyre_...` \
-         field, the wheel has a tyre: it is cast as a cylinder, it has a mass of its own \
-         between its spring and a pneumatic tyre (stiff from the pressure, the width and the \
-         sidewall; it squashes under its load, up to its rim at the sidewall's height, which \
-         is counted), its strut takes `spring_n_per_m`, `bump_n_s_per_m`, `rebound_n_s_per_m`, \
-         `travel_m` and `bump_stop_m`, and the wheels are stepped `wheel_substeps` times in \
-         each tick. `anti_roll` joins the two wheels of an axle. Driving is input (sim.input \
-         for the vehicle's entity: `throttle`, `steer`, `brake`), \
-         divided over the `drive` wheels as the engine's force and over all wheels as the \
-         brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`. The \
-         rolling resistance and the drag hold it back; nothing else does, so give the engine \
-         a force that can reach the speed wanted. The entity needs a `body` (body.add), and \
-         a shape or a model that is its chassis: put the wheels below it, so its collider \
-         does not touch the ground first. A vehicle rests on its springs awake: it never \
-         sleeps. Its `seats` are where characters sit (vehicle.enter, and a driver's input \
-         drives it); `enter_reach_m` and `enter_prompt` say how a player beside it gets in. \
-         Every number is checked and refused by name with the nearest valid value.",
+        &format!(
+            "Gives the entity a `vehicle` component: from the next tick, or from the start of the \
+             simulation, the physics carries its `body` on wheels that are data. Each wheel hangs \
+             from its `position` in the entity's own frame and looks for the ground straight down \
+             (the entity's -y). A wheel without a tyre is a ray of its rest length plus its \
+             radius: on the ground it pushes the body with its spring (`stiffness`, newtons per \
+             kilogram of body per metre of compression: a vehicle sags `g / (wheels x stiffness)`, \
+             8 cm with the default 30) and its damper. Given `wheel_mass_kg` or a `tyre_...` \
+             field, the wheel has a tyre: it is cast as a cylinder, it has a mass of its own \
+             between its spring and a pneumatic tyre (stiff from the pressure, the width and the \
+             sidewall; it squashes under its load, up to its rim at the sidewall's height, which \
+             is counted), its strut takes `spring_n_per_m`, `bump_n_s_per_m`, `rebound_n_s_per_m`, \
+             `travel_m` and `bump_stop_m`, and the wheels are stepped `wheel_substeps` times in \
+             each tick. `anti_roll` joins the two wheels of an axle. Driving is input (sim.input \
+             for the vehicle's entity: `throttle`, `steer`, `brake`), \
+             divided over the `drive` wheels as the engine's force and over all wheels as the \
+             brakes' force; the `steer` wheels turn by `steer` times `max_steer_deg`. The \
+             rolling resistance and the drag hold it back; nothing else does, so give the engine \
+             a force that can reach the speed wanted. The entity needs a `body` (body.add), and \
+             a shape or a model that is its chassis: put the wheels below it, so its collider \
+             does not touch the ground first. A vehicle rests on its springs awake: it never \
+             sleeps. A world holds at most {} vehicles: one more is refused, naming the entity \
+             and the limit. Its `seats` are where characters sit (vehicle.enter, and a driver's input \
+             drives it); `enter_reach_m` and `enter_prompt` say how a player beside it gets in. \
+             Every number is checked and refused by name with the nearest valid value.",
+            gamecraft_world::limits::MAX_VEHICLES
+        ),
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param("wheels", T::Array, WHEELS_PARAM_DOC).required(),

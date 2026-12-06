@@ -1047,6 +1047,33 @@ pub enum CharacterLookup {
     Walk,
 }
 
+/// The work of the last tick stepped (AGENTS.md rule 18): what the tick did, as counts a
+/// machine can check on every target, since the simulation reads no clock ([`Sim::tick_work`]).
+/// The same counts tick by tick are the oracle of a run as much as its hash: two runs that
+/// agree agree on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickWork {
+    /// How many solids the steps of the characters tested ([`Sim::solid_tests`]): the work
+    /// of character collision in the tick.
+    pub solid_tests: u64,
+    /// How many characters the substeps of projectiles tested for a hit
+    /// ([`Sim::character_tests`]): the work of the flight in the tick.
+    pub character_tests: u64,
+    /// What the physics' step of the tick did: the bodies awake and asleep, the contact pairs,
+    /// the joints and the wheel casts ([`physics::Work`]). Nothing in a tick the physics did
+    /// not step (a world without a dynamic body).
+    pub physics: physics::Work,
+}
+
+impl TickWork {
+    /// The work of no tick.
+    pub const ZERO: TickWork = TickWork {
+        solid_tests: 0,
+        character_tests: 0,
+        physics: physics::Work::ZERO,
+    };
+}
+
 /// A running world.
 #[derive(Clone, Debug)]
 pub struct Sim {
@@ -1097,6 +1124,11 @@ pub struct Sim {
     /// How many characters the substeps of projectiles have tested for a hit so far: the
     /// work of the flight ([`Sim::character_tests`]).
     character_tests: u64,
+    /// The work of the last tick stepped ([`Sim::tick_work`]).
+    tick_work: TickWork,
+    /// The work of the physics of every tick since the start, summed tick by tick
+    /// ([`Sim::physics_work`]).
+    physics_work: physics::Work,
     /// How many layers of material projectiles have gone through so far: the work
     /// ([`Sim::layers_crossed`]).
     layers_crossed: u64,
@@ -1519,6 +1551,8 @@ impl Sim {
             team_entities: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
+            tick_work: TickWork::ZERO,
+            physics_work: physics::Work::ZERO,
             layers_crossed: 0,
             takeover_reads: 0,
             collider_reads: 0,
@@ -3050,6 +3084,22 @@ impl Sim {
         self.character_tests
     }
 
+    /// The work of the last tick stepped ([`TickWork`]): the solids the characters' steps
+    /// tested and the characters the projectiles' substeps tested in that tick, and what the
+    /// physics' step of it did. All zero before the first tick. The same for two runs that
+    /// agree, as the hash is (AGENTS.md rule 18).
+    pub fn tick_work(&self) -> TickWork {
+        self.tick_work
+    }
+
+    /// The physics' work of every tick since the start, summed tick by tick
+    /// ([`physics::Work`]): the work of a run, for a test that divides by its ticks, as
+    /// [`Sim::solid_tests`] is read. The awake bodies it counts are body-steps: 1,000 awake
+    /// bodies for 60 ticks are 60,000.
+    pub fn physics_work(&self) -> physics::Work {
+        self.physics_work
+    }
+
     /// How projectiles find the characters they may hit ([`CharacterLookup`]): through the
     /// cells of the tick unless [`Sim::set_character_lookup`] said otherwise.
     pub fn character_lookup(&self) -> CharacterLookup {
@@ -4295,6 +4345,9 @@ impl Sim {
         }
         let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
+            // What this tick does is counted as it goes ([`Sim::tick_work`]): what the counters
+            // stood at when it began.
+            let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
@@ -4718,6 +4771,14 @@ impl Sim {
             {
                 self.reveals.retain(|r| r.until_tick > self.tick);
             }
+            // The tick is over: its work is the difference ([`TickWork`]), kept for
+            // `sim.state` and added to the run's.
+            self.tick_work = TickWork {
+                solid_tests: self.solid_tests.saturating_sub(solids_before),
+                character_tests: self.character_tests.saturating_sub(characters_before),
+                physics: self.physics.last_work(),
+            };
+            self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }
     }
 
@@ -6126,6 +6187,9 @@ impl Sim {
     /// into its entity ([`Sim::settle_rigids`]).
     fn step_rigids(&mut self) {
         if !self.physics.has_dynamic() {
+            // Nothing stepped: the tick's work of the physics is none, not what the last
+            // step it ever made did.
+            self.physics.stepped_nothing();
             return;
         }
         let riders = self.place_character_colliders();
