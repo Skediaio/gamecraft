@@ -107,7 +107,13 @@ Packs are loaded in dependency order; a later pack overrides an earlier one by *
   adds one (a mod adds a layer `more-enemies.json`);
 - an entity in a later layer with an `id` that already exists replaces that entity, and
   `{"id": "...", "removed": true}` removes it;
-- `world.json` fields are merged field by field (a mod changes only the weather).
+- `world.json` fields are merged field by field (a mod changes only the weather);
+- the `sounds` of the packs are layered the same way (2026-12-06, `design/sound.md`, *The
+  samples a pack gives*): an event, an ambience layer, a blast and a crack calibre by id,
+  the step and the impact by being named; every sound file is resolved through the asset
+  catalog like a model, from the pack that has it last in load order, and a file no pack of
+  the chain has refuses the open, naming the file and the packs searched. So a scenario pack
+  that depends on a map pack plays the map's ambience without copying a file.
 
 Entities in pack files carry **string ids** that are unique within their pack (`"village/house-3"`);
 the engine maps them to its numeric runtime ids when the world loads, and keeps the mapping so
@@ -164,7 +170,16 @@ command names (`entity.add {layer}`), or to the world's default layer.
   document is the same file with or without the flag. With the flag the tiles of the world's
   heightmap go beside the file too, into `terrain/heightmap/` (the paths a project has under
   `worlds/<world>/`; the bytes are the samples the document holds, which are the ones it
-  names), and the answer's `heightmap` is `{dir, files, written}`: opened as a world file
+  names), and the answer's `heightmap` is `{dir, files, written}`. The sounds of every pack
+  go beside the file too (2026-12-06): the sound files the layered `sounds` name and the
+  files of the world's music tracks, with their records, each from the pack that has it; a
+  file of a track no pack has is in `missing` with its track. When the packs name any sound
+  the layered sounds are written as `pack.json` beside the world file (the pack `export`,
+  without worlds), which `file.open` finds above the file before the marker's pack: the
+  exported file plays its sounds again, and the page of a web export reads its bank from
+  it. The answer's `sounds` is `{manifest, files, packs}` (`manifest` the path written, null
+  without the flag) or null when no pack names a sound; `assets.files` does not list the
+  manifest, which is no asset. Opened as a world file
   (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
   the file takes its ground from them through the reader of a project (`read_tiles`), so an
   exported world has the same ground everywhere. A heightmap whose
@@ -233,8 +248,9 @@ What the files are, where it differs from the method above or adds to it:
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
   "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?, "icon"?,
   "fonts"?}` (`sounds`: the samples a
-  pack gives: one sample per blast band, crack miss distance, step and impact, and its sound
-  events as layers, `design/sound.md`, *The samples a pack gives* and *Layers*, 2026-11-30;
+  pack gives: one sample per blast band, crack miss distance, step and impact, its sound
+  events as layers and its ambience layers, `design/sound.md`, *The samples a pack gives*,
+  *Layers* and *Ambience*, 2026-11-30;
   written only when there are any; `icon`: a PNG inside `assets/`, an asset with its licence
   record like any other, which `cargo xtask export` gives the game's AppImage and desktop
   entry, 2026-12-04; `fonts`: `{"body": "<id>", "title"?: "<id>"}`, the font files under

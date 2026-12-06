@@ -149,7 +149,8 @@ root of an AppImage's AppDir two up from its `usr/bin`; the nearest marker wins)
 ```
 
 A web export's marker, which opens a `file`, also names the fonts of the game's interface
-(2026-12-05, `design/ui.md`, *Fonts*):
+(2026-12-05, `design/ui.md`, *Fonts*) and, when the project's packs name any sound, the
+manifest of the world's sounds (2026-12-06, `design/sound.md`, *The samples a pack gives*):
 
 ```json
 {
@@ -160,7 +161,8 @@ A web export's marker, which opens a `file`, also names the fonts of the game's 
   "fonts": {
     "body": "fonts/aileron-regular.ttf",
     "title": "fonts/aileron-bold.ttf"
-  }
+  },
+  "sounds": "pack.json"
 }
 ```
 
@@ -177,4 +179,9 @@ only: the paths of the font files the pack names, inside the `assets/` beside th
 where the export copied them with their records; the page fetches them and the window draws
 its screens in them (the engine's fonts without the key). A path that is not a font file of a
 pack (`fonts/<name>.ttf` or `.otf`), a key other than `body` and `title`, or `fonts` beside a
-`project` is refused, naming the file.
+`project` is refused, naming the file. `sounds` goes with a `file` only: the manifest the
+export wrote beside the world file (`pack.json`: the `sounds` of every pack of the project,
+layered, with their files under `assets/`), which the page reads the world's sounds from as
+from a pack (`?sounds=` without the parameter); a native host needs no marker for it, since
+`file.open` finds that manifest above the file. A path that is not a plain relative path to
+a `.json`, or `sounds` beside a `project`, is refused, naming the file.

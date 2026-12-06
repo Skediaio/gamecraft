@@ -69,6 +69,40 @@ pub(crate) struct HostAsset {
 /// Every asset of the open project, by path inside `assets/`.
 pub(crate) type Catalog = BTreeMap<String, HostAsset>;
 
+/// The sounds of the open project, or of the pack of the open world file: the `sounds` of its
+/// packs layered by id and the pack each of their files is read from
+/// ([`gamecraft_project::SoundCatalog`]; `docs/design/projects.md`, *Layering*). A window
+/// makes its bank of them and reads the files of the music tracks through them, as before from
+/// the root pack's folder alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundFiles {
+    catalog: gamecraft_project::SoundCatalog,
+}
+
+impl SoundFiles {
+    pub(crate) fn new(catalog: gamecraft_project::SoundCatalog) -> SoundFiles {
+        SoundFiles { catalog }
+    }
+
+    /// The `sounds` of the packs, layered.
+    pub fn sounds(&self) -> &gamecraft_project::Sounds {
+        self.catalog.sounds()
+    }
+
+    /// The catalog: the layered sounds and the pack each file is read from.
+    pub fn catalog(&self) -> &gamecraft_project::SoundCatalog {
+        &self.catalog
+    }
+
+    /// The bytes of the file `path` (under a pack's `assets/`), read from the pack that has it
+    /// last in load order, as every pack's file is read (a link out of the pack is refused).
+    /// The error names the file and the packs when none has it.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let pack = self.catalog.source(path)?;
+        read_pack_file(&PathBuf::from(&pack.location), path)
+    }
+}
+
 /// The bytes of the pack-relative file `relative` of the pack in `dir`; a link out of the pack
 /// is refused.
 pub(crate) fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, String> {
@@ -667,6 +701,53 @@ pub(crate) fn needed_sources(
             None => missing.push(
                 json!({"asset": path, "entities": ids.iter().map(|id| id.0).collect::<Vec<_>>()}),
             ),
+        }
+    }
+    (files, missing)
+}
+
+/// The files of the sounds the project's packs name, with their licence records, as an export
+/// copies them beside a world file: the sounds of every layer ([`gamecraft_project::SoundCatalog`]),
+/// each file read from the pack that has it (`assets/sounds/rain.wav` to the folder of the
+/// pack). The licence gate saw each file, so each has its record.
+pub(crate) fn sound_sources(
+    catalog: &gamecraft_project::SoundCatalog,
+) -> BTreeMap<String, PathBuf> {
+    let mut files = BTreeMap::new();
+    for (inside, pack) in catalog.files() {
+        let dir = PathBuf::from(&pack.location);
+        files.insert(format!("{ASSETS_DIR}/{inside}"), dir.clone());
+        files.insert(record_path(inside), dir);
+    }
+    files
+}
+
+/// The files of the world's music tracks (`audio.music`), with their licence records, as an
+/// export copies them beside a world file, and the files no pack has (each with its track):
+/// a track's file is read from the pack that has it, as a model's are.
+pub(crate) fn music_sources(
+    world: &World,
+    catalog: &Catalog,
+) -> (BTreeMap<String, PathBuf>, Vec<Value>) {
+    let mut files = BTreeMap::new();
+    let mut missing = Vec::new();
+    let Some(audio) = world.audio.as_ref() else {
+        return (files, missing);
+    };
+    let assets = format!("{ASSETS_DIR}/");
+    for track in &audio.music {
+        for file in &track.files {
+            // A track names its files as a manifest does (`assets/music/menu.wav`); the
+            // catalog lists them under `assets/`.
+            let inside = file.strip_prefix(assets.as_str()).unwrap_or(file);
+            match catalog.get(inside) {
+                Some(asset) => {
+                    for path in files_with_records(&asset.asset) {
+                        files.entry(path).or_insert_with(|| asset.dir.clone());
+                    }
+                }
+                None => missing.push(json!({"asset": file, "music": track.id})),
+            }
         }
     }
     (files, missing)

@@ -9,6 +9,7 @@ use crate::manifest::{Manifest, dependency_order};
 use crate::pack::{Pack, PackSource, WorldDir, manifest_of, parse_pack};
 use crate::paths::{is_plain_name, is_prefab_file_id, layer_path, prefab_path, world_path};
 use crate::resolve::{Resolved, Slot, build_world, ordered, resolve};
+use crate::sound_catalog::{SoundCatalog, SoundPackSounds};
 use crate::terrain::{edits_path, edits_text};
 use crate::text::{pretty_ordered, pretty_typed};
 use crate::{AmmoCatalog, ProjectError};
@@ -175,6 +176,8 @@ pub struct Project {
     saved_fields: Map<String, Value>,
     warnings: Vec<String>,
     assets: BTreeMap<String, ProjectAsset>,
+    /// The sounds of the packs, layered, and where each of their files is read from.
+    sounds: SoundCatalog,
     /// The side of the cells the root pack's layers are saved in; `None`: one file per layer.
     cell_size: Option<f64>,
     /// The cells it was loaded with, when only some were: such a project is not saved.
@@ -203,31 +206,68 @@ pub fn manifests(
     Ok(out)
 }
 
-/// The assets of the project whose root pack is `root`, without loading any world: the packs
-/// in dependency order (a missing pack or a cycle is an error naming the chain), each through
-/// the licence gate as for a project, a later pack's asset replacing an earlier one's of the
-/// same path. What a world file inside a pack needs of it ([`Project::assets`] is the same
-/// map for an open project).
+/// The assets and the sounds of a chain of packs, both layered ([`pack_layer`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PacksLayered {
+    /// The assets by path inside `assets/`: a later pack's replaces an earlier one's.
+    pub assets: BTreeMap<String, ProjectAsset>,
+    /// The sounds of the packs, layered by id, and the pack each of their files is read from
+    /// ([`SoundCatalog`]).
+    pub sounds: SoundCatalog,
+}
+
+/// The assets of the project whose root pack is `root`, without loading any world
+/// ([`pack_layer`] without the sounds): [`PacksLayered::assets`].
 pub fn pack_assets(
     root: &str,
     packs: &BTreeMap<String, PackSource>,
 ) -> Result<BTreeMap<String, ProjectAsset>, ProjectError> {
+    pack_layer(root, packs).map(|layered| layered.assets)
+}
+
+/// The assets and the sounds of the project whose root pack is `root`, without loading any
+/// world: the packs in dependency order (a missing pack or a cycle is an error naming the
+/// chain), each through the licence gate as for a project, a later pack's asset replacing an
+/// earlier one's of the same path, and their `sounds` layered with every file found in the
+/// pack that names it or in one it depends on (else an error naming the file and the packs
+/// searched). What a world file inside a pack needs of it ([`Project::assets`] and
+/// [`Project::sound_catalog`] are the same for an open project).
+pub fn pack_layer(
+    root: &str,
+    packs: &BTreeMap<String, PackSource>,
+) -> Result<PacksLayered, ProjectError> {
     let manifests = manifests(packs)?;
     let order = dependency_order(root, &manifests)?;
-    let mut sources = Vec::with_capacity(order.len());
+    let mut checked = Vec::with_capacity(order.len());
     for id in &order {
         let source = packs
             .get(id)
             .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
-        sources.push((id.as_str(), source.location.as_str(), check_assets(source)?));
+        checked.push((id.as_str(), source.location.as_str(), check_assets(source)?));
     }
     let assets = merged_assets(
-        sources
+        checked
             .iter()
             .map(|(id, location, assets)| (*id, *location, assets.iter())),
     );
     check_map_images(order.iter().filter_map(|id| manifests.get(id)), &assets)?;
-    Ok(assets)
+    let mut sounds = Vec::with_capacity(checked.len());
+    let mut paths = Vec::with_capacity(checked.len());
+    for (id, location, assets) in &checked {
+        let manifest = manifests
+            .get(*id)
+            .ok_or_else(|| ProjectError::new(format!("the pack `{id}` has no manifest")))?;
+        sounds.push(SoundPackSounds {
+            id,
+            location,
+            sounds: &manifest.sounds,
+        });
+        paths.push(assets.iter().map(|a| a.path.clone()).collect());
+    }
+    Ok(PacksLayered {
+        assets,
+        sounds: SoundCatalog::layer(&sounds, &paths)?,
+    })
 }
 
 fn check_map_images<'a>(
@@ -379,6 +419,20 @@ impl Project {
             return Err(ProjectError::new("the project has no packs"));
         };
         let base = base_of(deps, &chosen, &default_layer)?;
+        // The sounds of every pack, layered, each file found in its pack or in a dependency.
+        let sounds_of: Vec<SoundPackSounds> = parsed
+            .iter()
+            .map(|p| SoundPackSounds {
+                id: p.manifest.id.as_str(),
+                location: p.location.as_str(),
+                sounds: &p.manifest.sounds,
+            })
+            .collect();
+        let sound_files: Vec<Vec<String>> = parsed
+            .iter()
+            .map(|p| p.assets.iter().map(|a| a.path.clone()).collect())
+            .collect();
+        let sounds = SoundCatalog::layer(&sounds_of, &sound_files)?;
         let mut project = Project {
             root: root.to_string(),
             world: chosen.clone(),
@@ -412,6 +466,7 @@ impl Project {
                     .iter()
                     .map(|p| (p.manifest.id.as_str(), p.location.as_str(), p.assets.iter())),
             ),
+            sounds,
         };
         check_map_images(parsed.iter().map(|p| &p.manifest), &project.assets)?;
         let hud = project.hud_catalog();
@@ -524,6 +579,7 @@ impl Project {
             saved_fields: Map::new(),
             warnings: Vec::new(),
             assets: BTreeMap::new(),
+            sounds: SoundCatalog::layer(&[], &[])?,
             cell_size: cell_size_m,
             partial: None,
         };
@@ -554,6 +610,14 @@ impl Project {
     /// earlier one's of the same path.
     pub fn assets(&self) -> &BTreeMap<String, ProjectAsset> {
         &self.assets
+    }
+
+    /// The sounds of every pack, layered by id (a later pack's event, ambience layer, blast,
+    /// crack, step or impact overrides an earlier one's), and the pack each of their files is
+    /// read from (`docs/design/projects.md`, *Layering*): what a host hands a window's bank
+    /// and what an export carries.
+    pub fn sound_catalog(&self) -> &SoundCatalog {
+        &self.sounds
     }
 
     /// The packs, in load order (the root pack last).
@@ -1324,6 +1388,7 @@ impl Project {
             "layers": layers,
             "prefabs": prefabs,
             "fonts": fonts,
+            "sounds": self.sounds.info(),
             "entities": world.entity_count(),
             "changes": {
                 "entities_added": added,

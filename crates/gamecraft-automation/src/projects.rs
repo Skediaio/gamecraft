@@ -19,7 +19,7 @@ use crate::files::{Direction, RAISE_CAP, mb, resolve, write_whole};
 use crate::host::{Access, Host, ProjectIndex};
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
 use gamecraft_project::{
-    Cell, MAX_PACKS, Manifest, PackSource, Project, ProjectAsset, Saving, textures::content_hash,
+    Cell, MAX_PACKS, Manifest, PackSource, Project, Saving, textures::content_hash,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -429,6 +429,26 @@ pub(crate) fn resolve_dir(
             Ok(real_parent.join(name))
         }
     }
+}
+
+/// The manifest an export with its assets writes beside the world file when the project's
+/// packs name any sound: the pack `export` ([`EXPORT_PACK_ID`]), whose `sounds` are those of
+/// every pack layered, as a `pack.json` at the folder's root (beside the world file, not
+/// under `assets/`, where every file is an asset). Opened there, the world file finds that
+/// pack above it and plays its sounds; the page of a web export reads the same file. `None`
+/// when nothing names a sound: nothing is written, and the folder stays as it was.
+fn export_manifest(
+    catalog: &gamecraft_project::SoundCatalog,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    if catalog.is_empty() {
+        return Ok(None);
+    }
+    let mut manifest = Manifest::new(EXPORT_PACK_ID, "The assets beside a world file", Vec::new());
+    manifest.sounds = catalog.sounds().clone();
+    let text = manifest
+        .to_text()
+        .map_err(|e| format!("the sounds of the packs cannot be written as a manifest: {e}"))?;
+    Ok(Some(("pack.json".to_owned(), text.into_bytes())))
 }
 
 /// Whether `dir` lies inside the write root.
@@ -931,7 +951,7 @@ pub fn common_ancestor(a: &Path, b: &Path) -> PathBuf {
 /// What opening a pack's assets gives: the host's catalog, the root pack's id, the ids of the
 /// packs in load order, the controls layer their `controls.json` files make together
 /// ([`crate::controls::of_packs`]) with a warning per file that is not used, and the root
-/// pack's ambience layers.
+/// sounds, layered ([`gamecraft_project::SoundCatalog`]).
 pub(crate) struct PackAssets {
     /// The models measured, by asset path.
     pub catalog: crate::assets::Catalog,
@@ -945,30 +965,10 @@ pub(crate) struct PackAssets {
     pub warnings: Vec<String>,
     /// The rounds of the packs' `ammo.json` files, in load order ([`ammo_of_packs`]).
     pub ammo: Vec<gamecraft_world::Ammo>,
-    /// The ambience layers of the root pack ([`ambience_of_packs`]), for the session.
-    pub ambience: Vec<gamecraft_project::AmbienceLayer>,
-}
-
-/// The ambience layers of the root pack of `packs`: `sounds.ambience` of its manifest, the
-/// file the window reads its bank's samples from, so a headless host hands the session the
-/// layers the window would (`audio.ambience.state`; `design/sound.md`, *Ambience*). None
-/// when the root names none or its manifest cannot be read (an open refuses that elsewhere).
-pub(crate) fn ambience_of_packs(
-    packs: &BTreeMap<String, PackSource>,
-    root: &str,
-) -> Vec<gamecraft_project::AmbienceLayer> {
-    let Some(source) = packs.get(root) else {
-        return Vec::new();
-    };
-    source
-        .files
-        .get("pack.json")
-        .and_then(|text| {
-            Manifest::parse(text, &format!("{}/pack.json", source.location))
-                .ok()
-                .map(|manifest| manifest.sounds.ambience)
-        })
-        .unwrap_or_default()
+    /// The `sounds` of the packs, layered by id, and the pack each of their files is read
+    /// from ([`gamecraft_project::pack_layer`]): the ambience is the session's
+    /// (`audio.ambience.state`) and the whole a window's bank (`Host::sound_files`).
+    pub sounds: gamecraft_project::SoundCatalog,
 }
 
 /// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
@@ -1003,20 +1003,18 @@ pub(crate) fn ammo_of_packs(packs: &BTreeMap<String, PackSource>) -> Vec<gamecra
 /// packs' manifests, assets and controls are read ([`PackAssets`]).
 pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets, String> {
     let (root, packs) = read_packs(access, dir, false)?;
-    let assets: BTreeMap<String, ProjectAsset> =
-        gamecraft_project::pack_assets(&root, &packs).map_err(|e| e.to_string())?;
+    let layered = gamecraft_project::pack_layer(&root, &packs).map_err(|e| e.to_string())?;
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
     let ammo = ammo_of_packs(&packs);
-    let ambience = ambience_of_packs(&packs, &root);
     Ok(PackAssets {
-        catalog: crate::assets::catalog_of(&assets),
+        catalog: crate::assets::catalog_of(&layered.assets),
         root,
         ids,
         controls,
         warnings,
         ammo,
-        ambience,
+        sounds: layered.sounds,
     })
 }
 
@@ -1049,19 +1047,19 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     source.files.insert("pack.json".into(), text);
     read_pack_rest(folder, &mut source, &mut budget, cap, false)?;
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
-    let assets =
-        gamecraft_project::pack_assets(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
+    let layered =
+        gamecraft_project::pack_layer(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
     let (controls, warnings) = crate::controls::of_packs(&packs);
     let ammo = ammo_of_packs(&packs);
     Ok(PackAssets {
-        catalog: crate::assets::catalog_of(&assets),
+        catalog: crate::assets::catalog_of(&layered.assets),
         root: EXPORT_PACK_ID.to_string(),
         ids: vec![EXPORT_PACK_ID.to_string()],
         controls,
         warnings,
         ammo,
         // The manifest of an export's folder names no sounds: nothing to hand over.
-        ambience: Vec::new(),
+        sounds: layered.sounds,
     })
 }
 
@@ -1569,13 +1567,11 @@ impl Host {
         let ammo = project.ammo_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
         self.session.set_graphs(project.graphs());
-        // The root pack's ambience layers are the session's to report from now on, as the
-        // window hands them over from its bank (`Session::set_ambience`).
-        self.session.set_ambience(
-            project
-                .manifest()
-                .map_or_else(Vec::new, |m| m.sounds.ambience.clone()),
-        );
+        // The ambience layers of every pack, layered, are the session's to report from now
+        // on, as the window hands them over from its bank (`Session::set_ambience`): a
+        // dependency's layer sounds when the root pack does not override it.
+        let sounds = project.sound_catalog().clone();
+        self.session.set_ambience(sounds.sounds().ambience.clone());
         self.session
             .set_inventory_layout(project.inventory_layout());
         self.session.set_locale_tables(&project.locale_tables());
@@ -1664,6 +1660,7 @@ impl Host {
         self.path = None;
         self.saved_revision = self.session.revision();
         self.assets = assets;
+        self.sounds = Some(sounds);
         self.provided.clear();
         self.handed = None;
         self.pack = Some(dir.clone());
@@ -1955,12 +1952,33 @@ impl Host {
         // What the exported world needs to draw its models: the files, inside a pack's
         // folder, and the pack that has them now. And the fonts of its interface, with their
         // records (`docs/design/ui.md`, *Fonts*): the page fetches them beside the file.
-        let (mut pack_files, missing) =
+        let (mut pack_files, mut missing) =
             crate::assets::needed_sources(self.session.document(), &self.assets);
         if let Some(fonts) = open.project.fonts() {
             pack_files.extend(crate::assets::font_sources(fonts, &self.assets));
         }
+        // The sounds of every layer the world uses (`docs/design/sound.md`, *The samples a
+        // pack gives*): the files the packs' `sounds` name, each from the pack that has it,
+        // and the files of the world's music tracks. With `with_assets` the layered sounds are
+        // written as a manifest beside the file too (`pack.json`, the pack `export`): the
+        // page of a web export reads its bank from it, and a native host opening the file
+        // finds it above it, as a world file inside a pack finds that pack.
+        let catalog = open.project.sound_catalog().clone();
+        pack_files.extend(crate::assets::sound_sources(&catalog));
+        let (music, music_missing) =
+            crate::assets::music_sources(self.session.document(), &self.assets);
+        pack_files.extend(music);
+        missing.extend(music_missing);
+        let manifest = if with_assets {
+            export_manifest(&catalog)?
+        } else {
+            None
+        };
         let needs: Vec<String> = pack_files.keys().cloned().collect();
+        let sound_files: Vec<String> = crate::assets::sound_sources(&catalog)
+            .keys()
+            .cloned()
+            .collect();
         // The fonts beside the file, as the page fetches them (`gamecraft::bundled`).
         let beside = |path: &str| format!("{}/{}", gamecraft_project::ASSETS_DIR, path);
         let fonts = match open.project.fonts() {
@@ -1986,6 +2004,11 @@ impl Host {
                     .flatten()
                     .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
             )
+            .chain(
+                manifest
+                    .iter()
+                    .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
+            )
             .collect();
         let copies = match with_assets {
             true => Some(check_copies(&target, overwrite, &sources)?),
@@ -2001,10 +2024,14 @@ impl Host {
             .flatten()
             .map(|(path, _)| path.as_str())
             .collect();
+        let manifest_path = manifest.as_ref().map(|(path, _)| path.as_str());
         let files = |tiles: bool| -> Vec<&String> {
             written
                 .iter()
-                .filter(|path| tile_paths.contains(path.as_str()) == tiles)
+                .filter(|path| {
+                    tile_paths.contains(path.as_str()) == tiles
+                        && Some(path.as_str()) != manifest_path
+                })
                 .collect()
         };
         let assets = copies.as_ref().map(|(folder, _)| {
@@ -2040,6 +2067,15 @@ impl Host {
             "assets": assets,
             "heightmap": heightmap,
             "fonts": fonts,
+            "sounds": if catalog.is_empty() {
+                Value::Null
+            } else {
+                json!({
+                    "manifest": manifest_path,
+                    "files": sound_files,
+                    "packs": catalog.packs().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                })
+            },
         }))
     }
 

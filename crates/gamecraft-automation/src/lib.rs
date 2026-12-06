@@ -61,6 +61,8 @@ pub mod socket;
 mod terrain_cache;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use assets::SoundFiles;
+#[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
 mod settings;
 pub use docs::{CommandDoc, ParamDoc};

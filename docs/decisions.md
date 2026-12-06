@@ -888,7 +888,9 @@ root pack and `file.open` those of the world file's pack to the session as it op
 world without a pack hands none: the pack whose `pack.json` the window reads its bank from,
 so `audio.ambience.state` answers the same headless as in the window, on the same clock. A
 dependency's layers are not read, in a window no more than here: one pack's file is the
-bank's.
+bank's. **Changed 2026-12-06:** the sounds of every pack in load order are the session's and
+the bank's (the decision of that day, *The sounds of a project are layered as its models
+are*).
 
 ### 2026-12-04: Text is by key in language files a pack layers, and the language, the text size, the colours and the motion are the player's settings
 
@@ -6311,6 +6313,54 @@ lens showed them four times as large. Built on `fix/lens-lod`.
   the view before it places anything. Before, the frame stayed on the renderer until a
   view looked through a lens again, so a third-person picture after a look through a scope
   had the scope's black disc over it, in a still and in the window alike.
+### 2026-12-06: The sounds of a project are layered as its models are, an ambience layer sounds as its place says, and an export's folder is a pack
+
+Roadmap M8 (`design/sound.md`, *The samples a pack gives*, *Ambience*; `design/projects.md`,
+*Layering*; `design/formats.md`, *A bundled game*). Decisions:
+
+- **A pack's sound files resolve through the layered asset catalog**, as its models and
+  textures do (`gamecraft_project::SoundCatalog`, `pack_layer`). The `sounds` of the packs
+  are layered in load order: a sound event, an ambience layer, a blast and a crack calibre
+  are overridden by id, whole, as a prefab is; the step and the impact by being named; a
+  file's gain by its path; what a later pack does not name stays. Every file they name is
+  read from the pack that has it last in load order. A pack's reference must resolve in its
+  own `assets/` or in a pack it depends on (earlier in load order); one that is in none is an
+  error of the open naming the file, the field that names it, the pack and the packs
+  searched. Every field that names a file that plays is covered: the blast bands, the crack
+  samples, the step, the impact, the layers of the events and the ambience.
+- **The layered whole is held to what one pack may name** (32 ambience layers, 128 events,
+  64 blasts and 64 crack calibres), with an error of the open. Why: a host's bank holds the
+  layered whole as a window's bank holds one pack's, and the manifest an export writes (below)
+  must parse again as one pack's.
+- **An ambience layer may sound as its place says**: `by_environment` maps the tag of an
+  audio zone's environment to a `volume_db` and a `lowpass_hz`, which stand in for the layer's
+  own volume and for the file as it is; the tags are those of the layer's `environment`, at
+  most 16, each name and each range checked where the manifest is. `audio.ambience.state`
+  gives each layer's `volume_db` and `lowpass_hz` as they sound now, and they move with the
+  share over the layer's `fade_s` when the listener crosses into the place: the volume
+  straight in decibels, the cutoff in octaves. The window follows them as it follows the
+  share: a music voice takes a low-pass (natively the filter is retuned keeping what it
+  holds, so a crossfade sweeps; in Web Audio a biquad node per voice). This is the smallest
+  honest form: the weather already has its share, and a place is where the listener's ears
+  are muffled. Out: more than one filter, a place per weather, a place per bus.
+- **An export's folder with sounds is a pack.** `project.export {with_assets: true}` carries
+  the sound files of every pack with their licence records and the files of the world's music
+  tracks, and when the packs name any sound it writes the layered sounds as `pack.json`
+  beside the world file (the pack `export`, without worlds). `file.open` finds that manifest
+  above the file, as a world file inside a pack finds its pack, so the exported file plays
+  its sounds again; the marker of a web export names it (`sounds`), and the page reads the
+  world's sounds from it as from a pack; `cargo xtask export` compares the sounds the
+  exported file finds with the project's. Without the flag the files are named still
+  (`needs`, and `sounds.files`) and no manifest is written (`sounds.manifest` is null). Why:
+  the page fetches by URL and a chain of packs is not there to walk, and a manifest under
+  `assets/` would be an asset through the licence gate, which it is not.
+
+Why: a scenario pack that depends on a map pack had to copy every ambience file to sound at
+all, while its models and textures already came through the catalog; whatever the engine
+knows an agent can ask for (rule 4): the place's figures are in the state, and `project.info`
+and `file.open` say what the sounds hold; the world document stays the source of truth
+(rule 2): the layered sounds are derived from the manifests and thrown away with them. No
+state hash moves: ambience was never simulation state (2026-12-04).
 
 ## Open
 

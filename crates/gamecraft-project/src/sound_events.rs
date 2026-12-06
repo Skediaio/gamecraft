@@ -5,6 +5,7 @@
 //! lists stay valid as a one-layer shorthand for a launcher that names no event.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use gamecraft_world::audio::is_environment_name;
 use gamecraft_world::is_event_name;
@@ -522,6 +523,12 @@ pub const MAX_AMBIENCE_LAYERS: usize = 32;
 pub const AMBIENCE_FADE_S: f64 = 2.0;
 /// Most a layer's crossfade lasts, seconds.
 pub const AMBIENCE_FADE_MAX_S: f64 = 60.0;
+/// The lowest cutoff the low-pass of an ambience layer names, hertz: below what an ear hears.
+pub const AMBIENCE_LOWPASS_MIN_HZ: f64 = 20.0;
+/// The highest cutoff the low-pass of an ambience layer names, hertz: the open air, where
+/// nothing is filtered. A layer's low-pass moves to it as the listener leaves every place
+/// that names one.
+pub const AMBIENCE_LOWPASS_MAX_HZ: f64 = 20_000.0;
 
 /// One layer of a pack's ambience (`sounds.ambience`; `docs/design/sound.md`, *Ambience*): a
 /// bed of files played in a loop, heard where the world's weather and the listener's audio
@@ -553,6 +560,37 @@ pub struct AmbienceLayer {
     /// components, and the world's default outside them). Left out: every environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<Vec<String>>,
+    /// How the layer sounds in one environment and another ([`AmbiencePlace`], by the tag of
+    /// the zone): quieter and muffled indoors, whole in the open. Left out: the layer's own
+    /// `volume_db` and no low-pass everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_environment: Option<BTreeMap<String, AmbiencePlace>>,
+}
+
+/// How an ambience layer sounds in one environment (`by_environment`; `docs/design/sound.md`,
+/// *Ambience*): indoors a rain bed is quieter and muffled, outdoors it is whole. Its figures
+/// stand in for the layer's own there ([`AmbienceLayer::in_environment`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmbiencePlace {
+    /// The layer's volume in this environment, decibels, -80 to 12 (the range of a layer's
+    /// `volume_db`); it stands in for the layer's own `volume_db`. Left out: the layer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_db: Option<f64>,
+    /// A second-order low-pass at this many hertz, [`AMBIENCE_LOWPASS_MIN_HZ`] to
+    /// [`AMBIENCE_LOWPASS_MAX_HZ`], as the air gives a distant sound. Left out: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowpass_hz: Option<f64>,
+}
+
+/// How an ambience layer sounds where the listener stands: its volume and the cutoff of its
+/// low-pass, with the place's figures standing in for the layer's own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmbienceSound {
+    /// The volume, decibels.
+    pub volume_db: f64,
+    /// The cutoff of the low-pass, hertz; `None`: the file as it is.
+    pub lowpass_hz: Option<f64>,
 }
 
 /// The weather an ambience layer is heard in (`docs/design/sound.md`, *Ambience*): each
@@ -601,6 +639,20 @@ impl AmbienceLayer {
             }
         });
         weather * place
+    }
+
+    /// How the layer sounds in the environment `environment` (the tag of the audio zone the
+    /// listener stands in, or the world's default outside them): the place's figures where
+    /// `by_environment` names it, else the layer's own volume and no low-pass.
+    pub fn in_environment(&self, environment: &str) -> AmbienceSound {
+        let place = self
+            .by_environment
+            .as_ref()
+            .and_then(|places| places.get(environment));
+        AmbienceSound {
+            volume_db: place.and_then(|p| p.volume_db).unwrap_or(self.volume_db),
+            lowpass_hz: place.and_then(|p| p.lowpass_hz),
+        }
     }
 
     /// Checks the layer; the errors name the field as `sounds.ambience[<i>]...`. Its name is
@@ -678,6 +730,65 @@ impl AmbienceLayer {
                         "{at}.environment[{j}] is {tag:?}; it must be an environment: 1 to 64 \
                          ASCII letters, digits, `-`, `_` and `.`"
                     ));
+                }
+            }
+        }
+        if let Some(places) = &self.by_environment {
+            let field = format!("{at}.by_environment");
+            if places.is_empty() {
+                return Err(format!(
+                    "{field} is empty: name an environment, or leave it out to sound the same \
+                     everywhere"
+                ));
+            }
+            if places.len() > MAX_LAYER_ENVIRONMENTS {
+                return Err(format!(
+                    "{field} names {} environments; a layer says how it sounds in at most \
+                     {MAX_LAYER_ENVIRONMENTS}",
+                    places.len()
+                ));
+            }
+            for (tag, place) in places {
+                if !is_environment_name(tag) {
+                    return Err(format!(
+                        "{field} has {tag:?}: an environment is a plain name, 1 to 64 ASCII \
+                         letters, digits, `-`, `_` and `.`, as an `audio_zone` component names it"
+                    ));
+                }
+                if let Some(tags) = &self.environment
+                    && !tags.iter().any(|heard| heard == tag)
+                {
+                    let heard = tags.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>();
+                    return Err(format!(
+                        "{field} names {tag:?}, but the layer is heard only in {} \
+                         (`environment`); add {tag:?} there, or remove what it says of it",
+                        heard.join(", ")
+                    ));
+                }
+                let at = format!("{field}.{tag}");
+                if place.volume_db.is_none() && place.lowpass_hz.is_none() {
+                    return Err(format!(
+                        "{at} names neither volume_db nor lowpass_hz; give one, or remove the \
+                         environment"
+                    ));
+                }
+                if let Some(volume) = place.volume_db {
+                    check_range(
+                        &format!("{at}.volume_db"),
+                        volume,
+                        gamecraft_world::mixer::VOLUME_MIN_DB,
+                        gamecraft_world::mixer::VOLUME_MAX_DB,
+                        "a number of decibels between -80 and 12",
+                    )?;
+                }
+                if let Some(hz) = place.lowpass_hz {
+                    check_range(
+                        &format!("{at}.lowpass_hz"),
+                        hz,
+                        AMBIENCE_LOWPASS_MIN_HZ,
+                        AMBIENCE_LOWPASS_MAX_HZ,
+                        "a number of hertz between 20 and 20000",
+                    )?;
                 }
             }
         }
@@ -801,6 +912,59 @@ impl super::Sounds {
         out.dedup();
         out
     }
+
+    /// Every file that plays, with the field of the manifest that names it: the blasts' bands,
+    /// the cracks' samples, the step, the impact, the files of the events' layers and of the
+    /// ambience layers (`assets/sounds/x.wav`, `sounds.ambience[0].files[1]`). Not the keys of
+    /// `file_gain_db`: a gain names no file that plays by itself. A file named twice is listed
+    /// twice, under each field.
+    pub fn references(&self) -> Vec<(&str, String)> {
+        let mut out = Vec::new();
+        for (i, blast) in self.blast.iter().enumerate() {
+            for (band, path) in [
+                ("near", &blast.near),
+                ("middle", &blast.middle),
+                ("far", &blast.far),
+            ] {
+                out.push((path.as_str(), format!("sounds.blast[{i}].{band}")));
+            }
+        }
+        for (i, crack) in self.crack.iter().enumerate() {
+            for (j, at) in crack.samples.iter().enumerate() {
+                out.push((
+                    at.file.as_str(),
+                    format!("sounds.crack[{i}].samples[{j}].file"),
+                ));
+            }
+        }
+        if let Some(step) = &self.step {
+            out.push((step.as_str(), "sounds.step".to_owned()));
+        }
+        if let Some(impact) = &self.impact {
+            out.push((impact.as_str(), "sounds.impact".to_owned()));
+        }
+        for (name, event) in &self.events {
+            for (i, layer) in event.layers.iter().enumerate() {
+                for (j, file) in layer.files.iter().enumerate() {
+                    let field = match file {
+                        LayerFile::Path(_) => {
+                            format!("sounds.events.{name}.layers[{i}].files[{j}]")
+                        }
+                        LayerFile::WithGain { .. } => {
+                            format!("sounds.events.{name}.layers[{i}].files[{j}].file")
+                        }
+                    };
+                    out.push((file.path(), field));
+                }
+            }
+        }
+        for (i, layer) in self.ambience.iter().enumerate() {
+            for (j, file) in layer.files.iter().enumerate() {
+                out.push((file.as_str(), format!("sounds.ambience[{i}].files[{j}]")));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -832,6 +996,7 @@ mod ambience_tests {
             fade_s: None,
             weather,
             environment: tags,
+            by_environment: None,
         };
         // No condition: everywhere, always.
         assert_eq!(layer(None, None).share(&wet, "open"), 1.0);
@@ -975,5 +1140,110 @@ mod ambience_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("snow"), "{err}");
+    }
+
+    #[test]
+    fn a_layer_sounds_as_its_place_says_and_the_places_are_checked_by_name_and_range() {
+        let layer: AmbienceLayer = serde_json::from_str(
+            r#"{"name": "rain", "files": ["assets/s/rain.wav"], "volume_db": -3,
+                "environment": ["open", "interior_small", "interior_large"],
+                "by_environment": {"interior_small": {"volume_db": -18, "lowpass_hz": 800},
+                                  "interior_large": {"lowpass_hz": 1500.5}}}"#,
+        )
+        .unwrap();
+        layer
+            .validate("sounds.ambience[0]", &mut Vec::new())
+            .unwrap();
+        // In the open: the layer's own volume and no filter.
+        assert_eq!(
+            layer.in_environment("open"),
+            AmbienceSound {
+                volume_db: -3.0,
+                lowpass_hz: None,
+            }
+        );
+        assert_eq!(
+            layer.in_environment("interior_small"),
+            AmbienceSound {
+                volume_db: -18.0,
+                lowpass_hz: Some(800.0),
+            },
+            "both of the place's"
+        );
+        assert_eq!(
+            layer.in_environment("interior_large"),
+            AmbienceSound {
+                volume_db: -3.0,
+                lowpass_hz: Some(1500.5),
+            },
+            "a place that says only its low-pass keeps the layer's volume"
+        );
+        // An environment the layer does not name (one it is not heard in all the same).
+        assert_eq!(layer.in_environment("cave").lowpass_hz, None);
+        // A layer without places: its own everywhere.
+        let bare: AmbienceLayer =
+            serde_json::from_str(r#"{"name": "bed", "files": ["assets/s/bed.wav"]}"#).unwrap();
+        assert_eq!(bare.in_environment("interior_small").volume_db, 0.0);
+        // Written only where set: the keys a place names.
+        let text = serde_json::to_string(&layer).unwrap();
+        assert!(text.contains("{\"lowpass_hz\":1500.5}"), "{text}");
+        assert!(!text.contains("interior_large\":{\"volume_db"), "{text}");
+        for (json, field) in [
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "by_environment": {}}"#,
+                "by_environment is empty",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "by_environment": {"not a tag": {"lowpass_hz": 900}}}"#,
+                "by_environment has \"not a tag\"",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "environment": ["open"],
+                  "by_environment": {"cave": {"lowpass_hz": 900}}}"#,
+                "names \"cave\", but the layer is heard only in \"open\"",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "environment": ["cave"],
+                  "by_environment": {"cave": {}}}"#,
+                "by_environment.cave names neither volume_db nor lowpass_hz",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "by_environment": {"open": {"volume_db": -81}}}"#,
+                "by_environment.open.volume_db is -81",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "by_environment": {"open": {"lowpass_hz": 20001}}}"#,
+                "by_environment.open.lowpass_hz is 20001",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "by_environment": {"open": {"lowpass_hz": 0}}}"#,
+                "by_environment.open.lowpass_hz is 0",
+            ),
+            (
+                r#"{"name": "rain", "files": ["assets/s/rain.wav"], "by_environment": {"open": {"gain": 1}}}"#,
+                "gain",
+            ),
+        ] {
+            let err = match serde_json::from_str::<AmbienceLayer>(json) {
+                Err(e) => e.to_string(),
+                Ok(layer) => layer
+                    .validate("sounds.ambience[0]", &mut Vec::new())
+                    .unwrap_err(),
+            };
+            assert!(err.contains(field), "{json}: {err}");
+        }
+        // A tag with a dot in it names its field with the dot, as the zone names it.
+        let dotted: AmbienceLayer = serde_json::from_str(
+            r#"{"name": "rain", "files": ["assets/s/rain.wav"],
+                "by_environment": {"room.back": {"volume_db": 200}}}"#,
+        )
+        .unwrap();
+        let err = dotted
+            .validate("sounds.ambience[0]", &mut Vec::new())
+            .unwrap_err();
+        assert!(
+            err.contains("by_environment.room.back.volume_db is 200"),
+            "{err}"
+        );
     }
 }

@@ -49,7 +49,7 @@ What is left, per milestone (the details are in each section):
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
 | M6 Characters and animation | skinning, poses, clips, weapon slots, foot IK on uneven ground (2026-12-05), state machines step 1 (the locomotion graph as data) and the glTF import guarantees (2026-12-05; an emissive texture and the file's tangents 2026-12-06) built | retargeted mocap for the clips and `anim.*`; the weapon frame that follows the stance (the opens named in its items) |
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
-| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
+| M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
 | M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done | |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
@@ -1395,6 +1395,15 @@ tracks as data (`music.add/remove`); the session plays music with an equal-power
 the browser, a native mixer behind `cpal`), decodes a track ahead and loops it as one stream,
 applies the ducks, and the pause menu has the player's own volumes (`audio.player.set`), kept
 in the player's settings with the controls.
+A pack's sounds through the layered catalog, built 2026-12-06 (`design/sound.md`, *The
+samples a pack gives*, *Ambience*; `design/projects.md`, *Layering*; `decisions.md`,
+2026-12-06): the `sounds` of a project's packs are layered by id as its models are, every
+sound file is read from the pack that has it, and a dependency's ambience plays when the
+root pack does not override it; a file no pack has refuses the open, naming the file and the
+packs searched; an ambience layer may sound as its place says (`by_environment`: a volume and
+a low-pass per environment, reported by `audio.ambience.state` and played by the window); an
+export with its assets carries the sound files of every pack and the manifest beside the
+world file, which the exported file and a web export's page read its sounds from.
 
 **Done when:** a world's sounds play in the window, natively and in the browser, with ambience that
 follows weather and place, and an agent reads what is audible where (`sound.audible`, with arrival

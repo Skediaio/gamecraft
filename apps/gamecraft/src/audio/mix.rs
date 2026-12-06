@@ -69,11 +69,21 @@ pub struct AirFilter {
 }
 
 impl AirFilter {
+    /// The coefficient of the sections at `cutoff_hz`.
+    fn coefficient(cutoff_hz: f32, rate_hz: u32) -> f32 {
+        (1.0 - (-2.0 * std::f32::consts::PI * cutoff_hz / rate_hz.max(1) as f32 * 0.6436).exp())
+            .clamp(0.0, 1.0)
+    }
+
+    /// Moves the cutoff, keeping what the sections hold: a sweep (an ambience layer's place
+    /// over a crossfade) goes on from where it is, without a click.
+    fn retune(&mut self, cutoff_hz: f32, rate_hz: u32) {
+        self.a = Self::coefficient(cutoff_hz, rate_hz);
+    }
+
     fn new(cutoff_hz: f32, rate_hz: u32) -> AirFilter {
-        let a =
-            1.0 - (-2.0 * std::f32::consts::PI * cutoff_hz / rate_hz.max(1) as f32 * 0.6436).exp();
         AirFilter {
-            a: a.clamp(0.0, 1.0),
+            a: Self::coefficient(cutoff_hz, rate_hz),
             y1: 0.0,
             y2: 0.0,
         }
@@ -278,6 +288,27 @@ impl Mixer {
             if voice.id == id && id != 0 {
                 voice.gain = gain;
             }
+        }
+    }
+
+    /// The low-pass of the music voice `id` from the next block on (`None`: the file as it
+    /// is); nothing for a voice that is over. A filter that is there keeps what it holds: a
+    /// cutoff that moves every frame sweeps instead of starting over.
+    pub fn set_lowpass(&mut self, id: u64, lowpass_hz: Option<f32>, rate_hz: u32) {
+        for voice in &mut self.voices {
+            if voice.id != id || id == 0 {
+                continue;
+            }
+            voice.air = match (voice.air, lowpass_hz) {
+                (_, None) => None,
+                (None, Some(hz)) => air_of(Some(hz), rate_hz),
+                (Some(mut air), Some(hz)) => {
+                    for filter in &mut air {
+                        filter.retune(hz, rate_hz);
+                    }
+                    Some(air)
+                }
+            };
         }
     }
 

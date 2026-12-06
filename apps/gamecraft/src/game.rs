@@ -627,33 +627,17 @@ pub struct Game {
     heard: Vec<Value>,
 }
 
-/// The samples the pack in `dir` names in its `pack.json` (`sounds`), read from its files;
-/// the window's own when it names none, has no manifest or it cannot be read.
+/// Reads the files of the music tracks through the packs the host opened
+/// ([`gamecraft_automation::SoundFiles`]), by their paths under `assets/`; without a pack
+/// every file is missing, and that is told once per track.
 #[cfg(not(target_arch = "wasm32"))]
-fn pack_sounds(dir: &std::path::Path) -> Bank {
-    let Ok(text) = std::fs::read_to_string(dir.join("pack.json")) else {
-        return Bank::own();
-    };
-    let Ok(manifest) = gamecraft_project::Manifest::parse(&text, "pack.json") else {
-        return Bank::own();
-    };
-    if manifest.sounds.is_empty() {
-        return Bank::own();
+fn pack_loader(files: Option<gamecraft_automation::SoundFiles>) -> crate::audio::Loader {
+    match files {
+        Some(files) if !files.catalog().packs().is_empty() => {
+            Box::new(move |path: &str| files.read(path))
+        }
+        _ => Box::new(|_path: &str| Err("no pack is open".to_owned())),
     }
-    Bank::with_pack(&manifest.sounds, |path| {
-        std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
-    })
-}
-
-/// Reads the files of the music tracks of the pack in `dir`, by their paths under `assets/`;
-/// without a pack every file is missing, and that is told once per track.
-#[cfg(not(target_arch = "wasm32"))]
-fn pack_loader(dir: Option<&std::path::Path>) -> crate::audio::Loader {
-    let dir = dir.map(std::path::Path::to_path_buf);
-    Box::new(move |path: &str| {
-        let dir = dir.as_deref().ok_or_else(|| "no pack is open".to_owned())?;
-        std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
-    })
 }
 
 /// The postures of the characters a running simulation keeps, for the poses shown between
@@ -742,7 +726,7 @@ impl Game {
             asked,
             start,
         );
-        game.sound_from_pack(Some(&dir));
+        game.sound_from_host();
         Ok(game)
     }
 
@@ -786,24 +770,31 @@ impl Game {
         opened.map(|opened| opened.titled(game.name.clone()))
     }
 
-    /// Gives the game its sound: the samples of the pack in `dir` (its `pack.json`, when it
-    /// names any) or the window's own, through this build's output; without one, the reason
-    /// is told and nothing is played. The pack's folder reads the music tracks too.
+    /// Gives the game its sound: the samples of the sounds the host found
+    /// ([`gamecraft_automation::Host::sound_files`]: the `sounds` of every pack of the
+    /// project, or of the chain of the world file's pack, layered by id, each file read from
+    /// the pack that has it), or the window's own when no pack names any, through this
+    /// build's output; without one, the reason is told and nothing is played. The same packs
+    /// read the files of the music tracks.
     #[cfg(not(target_arch = "wasm32"))]
-    fn sound_from_pack(&mut self, dir: Option<&std::path::Path>) {
-        let bank = dir.map_or_else(Bank::own, pack_sounds);
+    fn sound_from_host(&mut self) {
+        let files = self.host.sound_files();
+        let bank = files.as_ref().map_or_else(Bank::own, |files| {
+            Bank::with_pack(files.sounds(), |path| files.read(path))
+        });
+        let loader = pack_loader(files);
         // The console says where the sound goes; the notices are the game's.
         match crate::audio::backend::make() {
             Ok(backend) => {
                 let name = backend.name();
                 let mut audio = Audio::new(bank, backend);
-                audio.set_music_loader(pack_loader(dir));
+                audio.set_music_loader(loader);
                 self.set_audio(audio);
                 eprintln!("sound: through {name}");
             }
             Err(why) => {
                 let mut audio = Audio::silent(bank);
-                audio.set_music_loader(pack_loader(dir));
+                audio.set_music_loader(loader);
                 self.set_audio(audio);
                 eprintln!("sound: {why}");
             }
@@ -879,7 +870,7 @@ impl Game {
             asked,
             start,
         );
-        game.sound_from_pack(pack_dir.as_deref());
+        game.sound_from_host();
         // A world file whose ground could not be read beside it (a tile of its heightmap
         // missing or bad): told once, naming the tile; the simulation's own error follows.
         if let Some(error) = opened
@@ -2470,7 +2461,8 @@ impl Game {
         for problem in self.audio.take_problems() {
             self.told.push(problem);
         }
-        // The pack's ambience layers are the session's to report from now on.
+        // The ambience layers of every pack the bank holds are the session's to report from
+        // now on (the page hands over what it fetched; natively the host did already).
         let layers: Vec<gamecraft_project::AmbienceLayer> = self.audio.bank().ambience().to_vec();
         self.host.session_mut().set_ambience(layers);
         self.audio_from_world();
