@@ -2170,6 +2170,114 @@ impl Host {
         Ok(result)
     }
 
+    /// `sim.save` or `sim.load` by file (a native host): `path` inside the write or the read
+    /// root.
+    fn file_checkpoint(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
+        use crate::files::{Direction, read_save_json, resolve, write_save_json};
+
+        let path = p.required_str("path").map_err(strip_owner)?;
+        if command == "sim.load" {
+            if p.get("save").is_some() {
+                return Err("give either `path` or `save`".into());
+            }
+            let target = resolve(&self.access, path, Direction::Read, "json")?;
+            let save = read_save_json(&target, self.access.max_world_bytes())?;
+            self.saves_listed = None;
+            return self
+                .session
+                .run("sim.load", &json!({"save": save}))
+                .map_err(|e| format!("`{path}`: {}", strip_owner(e.to_string())));
+        }
+
+        let target = resolve(&self.access, path, Direction::Write, "json")?;
+        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let save = self
+            .session
+            .run("sim.save", &json!({}))
+            .map_err(|e| strip_owner(e.to_string()))?;
+        let bytes = write_save_json(&target, &save, overwrite)?;
+        self.saves_listed = None;
+        Ok(json!({
+            "path": target.display().to_string(),
+            "bytes": bytes,
+            "tick": save.get("tick"),
+            "hash": save.get("hash"),
+        }))
+    }
+
+    fn journal_save(&self, p: &Fields) -> Result<Value, String> {
+        use crate::files::{Direction, resolve, write_whole};
+        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let given = p.required_str("path").map_err(strip_owner)?;
+        let journal = self
+            .session
+            .journal()
+            .ok_or("there is no journal yet; it starts with sim.start")?;
+        let target = resolve(&self.access, given, Direction::Write, "json")?;
+        if target.exists() && !overwrite {
+            return Err(format!(
+                "`{}` exists; give overwrite: true to replace it",
+                target.display()
+            ));
+        }
+        let text = journal.to_json_with_end(self.session.journal_end().as_ref())?;
+        write_whole(&target, text.as_bytes())?;
+        Ok(json!({
+            "path": target.display().to_string(),
+            "bytes": text.len(),
+            "entries": journal.entries.len(),
+            "final": journal.end.as_ref().map(|e| json!({"tick": e.tick, "hash": e.hash})),
+        }))
+    }
+
+    fn file_save(&mut self, p: &Fields) -> Result<Value, String> {
+        use crate::files::{Direction, resolve, write_whole};
+        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let given = match p.str("path").map_err(strip_owner)? {
+            Some(path) => path.to_string(),
+            None => self
+                .path
+                .as_ref()
+                .map(|f| f.to_string_lossy().into_owned())
+                .ok_or("the world has no file yet; give `path`")?,
+        };
+        let target = resolve(&self.access, &given, Direction::Write, "gamecraft")?;
+        if target.exists() && self.path.as_ref() != Some(&target) && !overwrite {
+            return Err(format!(
+                "`{}` exists and is not the open file; give overwrite: true to replace it",
+                target.display()
+            ));
+        }
+        let text = self
+            .session
+            .document()
+            .to_json()
+            .map_err(|e| format!("the document cannot be written: {e}"))?;
+        write_whole(&target, text.as_bytes())?;
+        // The cooked cache of what was just written, so the next open is fast.
+        let cache = crate::files::write_cache(
+            &target,
+            self.session.document(),
+            gamecraft_world::cooked::source_hash(text.as_bytes()),
+        )
+        .map_or_else(|e| json!({"error": e}), |n| json!(n));
+        let result = json!({
+            "path": target.display().to_string(),
+            "bytes": text.len(),
+            "cache_bytes": cache,
+        });
+        self.path = Some(target);
+        self.saved_revision = self.session.revision();
+        Ok(result)
+    }
+}
+
+// ------------------------------------------------------------------------ saves by slot
+//
+// On every host: the page keeps a game's saves by slot too, in its local storage
+// (`apps/gamecraft/src/game/quick_save.rs`); by file is a native host's, above.
+
+impl Host {
     fn checkpoint_file(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
         let slot = p.str("slot").map_err(strip_owner)?;
         if slot.is_some() && p.get("path").is_some() {
@@ -2237,113 +2345,13 @@ impl Host {
             .run("sim.load", &json!({"save": checkpoint}))
             .map_err(|e| format!("the save in slot `{slot}`: {}", strip_owner(e.to_string())))
     }
+}
 
-    /// `sim.save` or `sim.load` by file (a native host): `path` inside the write or the read
-    /// root.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn file_checkpoint(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
-        use crate::files::{Direction, read_save_json, resolve, write_save_json};
-
-        let path = p.required_str("path").map_err(strip_owner)?;
-        if command == "sim.load" {
-            if p.get("save").is_some() {
-                return Err("give either `path` or `save`".into());
-            }
-            let target = resolve(&self.access, path, Direction::Read, "json")?;
-            let save = read_save_json(&target, self.access.max_world_bytes())?;
-            self.saves_listed = None;
-            return self
-                .session
-                .run("sim.load", &json!({"save": save}))
-                .map_err(|e| format!("`{path}`: {}", strip_owner(e.to_string())));
-        }
-
-        let target = resolve(&self.access, path, Direction::Write, "json")?;
-        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
-        let save = self
-            .session
-            .run("sim.save", &json!({}))
-            .map_err(|e| strip_owner(e.to_string()))?;
-        let bytes = write_save_json(&target, &save, overwrite)?;
-        self.saves_listed = None;
-        Ok(json!({
-            "path": target.display().to_string(),
-            "bytes": bytes,
-            "tick": save.get("tick"),
-            "hash": save.get("hash"),
-        }))
-    }
-
+#[cfg(target_arch = "wasm32")]
+impl Host {
     /// There are no files in the page: a checkpoint goes by its value or by slot.
-    #[cfg(target_arch = "wasm32")]
     fn file_checkpoint(&mut self, _command: &str, _p: &Fields) -> Result<Value, String> {
         Err("this page keeps saves by slot or by value, not by `path`".into())
-    }
-
-    fn journal_save(&self, p: &Fields) -> Result<Value, String> {
-        use crate::files::{Direction, resolve, write_whole};
-        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
-        let given = p.required_str("path").map_err(strip_owner)?;
-        let journal = self
-            .session
-            .journal()
-            .ok_or("there is no journal yet; it starts with sim.start")?;
-        let target = resolve(&self.access, given, Direction::Write, "json")?;
-        if target.exists() && !overwrite {
-            return Err(format!(
-                "`{}` exists; give overwrite: true to replace it",
-                target.display()
-            ));
-        }
-        let text = journal.to_json_with_end(self.session.journal_end().as_ref())?;
-        write_whole(&target, text.as_bytes())?;
-        Ok(json!({
-            "path": target.display().to_string(),
-            "bytes": text.len(),
-            "entries": journal.entries.len(),
-            "final": journal.end.as_ref().map(|e| json!({"tick": e.tick, "hash": e.hash})),
-        }))
-    }
-
-    fn file_save(&mut self, p: &Fields) -> Result<Value, String> {
-        use crate::files::{Direction, resolve, write_whole};
-        let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
-        let given = match p.str("path").map_err(strip_owner)? {
-            Some(path) => path.to_string(),
-            None => self
-                .path
-                .as_ref()
-                .map(|f| f.to_string_lossy().into_owned())
-                .ok_or("the world has no file yet; give `path`")?,
-        };
-        let target = resolve(&self.access, &given, Direction::Write, "gamecraft")?;
-        if target.exists() && self.path.as_ref() != Some(&target) && !overwrite {
-            return Err(format!(
-                "`{}` exists and is not the open file; give overwrite: true to replace it",
-                target.display()
-            ));
-        }
-        let text = self
-            .session
-            .document()
-            .to_json()
-            .map_err(|e| format!("the document cannot be written: {e}"))?;
-        write_whole(&target, text.as_bytes())?;
-        // The cooked cache of what was just written, so the next open is fast.
-        let cache = crate::files::write_cache(
-            &target,
-            self.session.document(),
-            gamecraft_world::cooked::source_hash(text.as_bytes()),
-        )
-        .map_or_else(|e| json!({"error": e}), |n| json!(n));
-        let result = json!({
-            "path": target.display().to_string(),
-            "bytes": text.len(),
-            "cache_bytes": cache,
-        });
-        self.path = Some(target);
-        self.saved_revision = self.session.revision();
-        Ok(result)
     }
 }
 
