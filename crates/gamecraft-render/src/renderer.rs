@@ -2203,6 +2203,10 @@ pub struct WorldRenderer {
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
     /// everything was.
     held_view_problem: Option<String>,
+    /// What the interface of the last frame or picture left out or could not draw, one
+    /// sentence each (a menu's, the HUD's, a layer that was not painted); its first is
+    /// `held_view_problem` when nothing else was.
+    ui_problems: Vec<String>,
     /// What to draw of the map screen over every live frame and picture
     /// ([`WorldRenderer::set_map`]).
     map: Option<MapFrame>,
@@ -2901,6 +2905,7 @@ impl WorldRenderer {
             theme: crate::theme::Theme::default(),
             texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
+            ui_problems: Vec::new(),
             map: None,
             map_problems: Vec::new(),
             renderer,
@@ -3165,7 +3170,14 @@ impl WorldRenderer {
     /// The problems of the last sync, the lights', the held view's and the map's included.
     fn problems(&self) -> Vec<String> {
         let mut problems = self.problems.clone();
-        problems.extend(self.held_view_problem.iter().cloned());
+        if let Some(first) = &self.held_view_problem
+            && !self.ui_problems.contains(first)
+        {
+            // A problem of the interface is among its sentences below, all of them; any
+            // other first problem (the held view's, a layer that was not painted) is this one.
+            problems.push(first.clone());
+        }
+        problems.extend(self.ui_problems.iter().cloned());
         problems.extend(self.map_problems.iter().cloned());
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
@@ -3557,13 +3569,17 @@ impl WorldRenderer {
         self.sprites
             .record(&self.device, encoder, target, format, &draws);
         let mut problems = problems;
+        self.ui_problems.clear();
         if let Some((built, ui_problems)) = self.ui_frame_on(width, height) {
-            problems.extend(ui_problems);
+            problems.extend(ui_problems.iter().cloned());
+            self.ui_problems.extend(ui_problems);
             if let Err(why) =
                 self.ui
                     .paint(&self.device, &self.queue, encoder, target, format, built)
             {
-                problems.push(format!("The HUD was not drawn: {why}."));
+                let sentence = format!("The HUD was not drawn: {why}.");
+                problems.push(sentence.clone());
+                self.ui_problems.push(sentence);
             }
         }
         self.held_view_problem = problems.into_iter().next();
@@ -3577,8 +3593,10 @@ impl WorldRenderer {
         let mut problems = problems;
         let ui = self.ui_frame_on(width, height);
         let mut built = None;
+        self.ui_problems.clear();
         if let Some((frame, ui_problems)) = ui {
-            problems.extend(ui_problems);
+            problems.extend(ui_problems.iter().cloned());
+            self.ui_problems.extend(ui_problems);
             built = Some(frame);
         }
         let problem = if quads.is_empty() && built.is_none() {

@@ -8,6 +8,49 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: A menu is a list of blocks that scroll, a button's label wraps, and save and load are a menu's data over slots
+
+Three things a menu could not do, found together. A button's label was one line, cut by egui
+at the column's edge while a text item next to it wrapped; a column with a list whose items did
+not all fit showed its top and nothing else, the wheel moving only the bindings; and saving was
+a key (F5) and a host file, which a menu of a pack could not reach. Decided:
+
+- **A button's label wraps as a text item's does** (a padding of 0.6 capitals at each side;
+  one row when it fits a line). The engine never shrinks words and never cuts a label.
+- **A column that does not fit scrolls by blocks**, with a list or without. The lists give way
+  first as they always did (a list under its `min_rows` is dropped); when even that does not
+  fit from the top, the items are blocks (a block starts at the first item and at each item
+  with a heading, which stays over what it names), and the menu's one scroll counter moves them
+  up to the first block from which all the rest fit. Chosen over a scroll bar (the window's menu
+  is driven by the wheel and by `ui.act {op: scroll}`, which an agent sends as a person scrolls)
+  and over a per-column scroll (one counter, one state: `ui.state`'s `scroll`). Chosen also over
+  making every button its own block: the settings column's four sliders under one heading are
+  one thing, and a heading that scrolls away from what it names is worse than a group that
+  needs a heading more to scroll. The first block that does not fit is drawn one by one as far
+  as the foot, so a column is never empty; what such a block leaves below the foot no scroll
+  reaches, and the picture says so, naming the items.
+- **A text cut at the foot ends with `+N more lines`** (`menu.more_lines`) and keeps its
+  sentence in the picture's `problems`. A count is said where the cut is visible, the sentence
+  where an agent reads; neither is a silent cut.
+- **A save is kept by slot**, behind `SaveSlots` in `gamecraft-automation`: in the save root,
+  the one folder of every save of the running game (*One root for a save*, below), so the open
+  project's `saves/<world>/`, else a folder of the user's data for the world; the page's local
+  storage in the browser; an embedder's host where it is told to. `sim.save {slot}`,
+  `sim.load {slot}` and `sim.saves` are commands, so a menu reaches them as data: a `command`
+  button with the slot, and a `saves` item whose rows send `sim.load`. The quick save (F5, F9)
+  is the slot `quick` of the same store, so the Load list shows what the player saved with the
+  key. Chosen over a menu operation of its own (`op: "save"`), which would be a second door to
+  the same thing and one a menu file could not change.
+- **The window's saves lie in the user's data directory, not its configuration folder**
+  (the owner, 2026-12-06, when this was merged with *One root for a save*; the first draft
+  put the slots under `<config dir>/gamecraft/saves/<world key>/`). A save is what a player
+  made, as a screenshot or a recording: data, not a setting. It belongs with the rest of the
+  game's data (`XDG_DATA_HOME`, else `~/.local/share`; `%LOCALAPPDATA%` on Windows) and goes
+  when that goes, while the settings stay. So the window's store is the host's save root, the
+  same folder an agent and the command line find.
+- A block too tall for a column at 200 % (a text of many lines) is cut with its count, never
+  shrunk: the text size is the player's.
+
 ### 2026-12-06: A camera the world places is not turned by the look; the camera's block says how much look it takes
 
 The owner (2026-12-06): in the example games with a fixed camera, turning with the mouse
@@ -6226,19 +6269,23 @@ project was open.
   `gamecraft/saves/games/<key of the game's name>/<file>/` for one that opens a world file.
   A project under development does keep its saves in the project: its folder is written anyway,
   and the developer finds a play's checkpoints beside the game.
-- **One list.** `sim.saves {}` answers `{root, saves: [{path, bytes, modified_s}]}`: the root
-  and the `.json` files below it by path, sorted; it reads none, since a menu asks for names
-  and what a save holds says `sim.load`. The walk is bounded (16 folders deep, 4096 files).
+- **One list, merged with saves by slot** (2026-12-06, *A menu is a list of blocks that
+  scroll*, above). A slot is `<slot>.json` of the save root and a relative `path` names a file
+  of the same folder: the two doors lead to the same file, and a save by path with a plain
+  name is a slot from then on. `sim.saves {}` answers `{root, saves: [{slot, tick, time_s,
+  hash, saved_at}]}`: the root and the slots that hold a save, the latest written first, as
+  a menu lists them. The refusals hold for both doors: `..`, another extension than `.json`
+  for a path, a name that is no slot's, and a link that leads out of the root.
 - **Absolute paths stay** where they were: inside the write root (`sim.save`) or the read root
   (`sim.load`), refused where there is none. A relative path needs no root: the window, which
   writes nothing of the project, saves a checkpoint of the running game as its F5 does.
   `..` anywhere in a path, another extension than `.json` and a link out of the root are
   refused, naming `path`.
-- **The window's F5 and F9 go through the same commands** natively (`sim.save {path:
-  "quick-save.json", overwrite: true}`, `sim.saves`, `sim.load {path}`): one code path writes
-  the file, and an agent finds the person's quick save. In the browser the page keeps its quick
-  save in local storage, as before: it has no files. The command line's own file arguments
-  (`--file`, `--from`, a journal's path) stay relative to the folder it runs in.
+- **The window's F5 and F9 go through the same commands** (`sim.save {slot: "quick"}`,
+  `sim.saves`, `sim.load {slot: "quick"}`, and by path `quick.json`): one code path writes the
+  file, and an agent finds the person's quick save. In the browser the page keeps its saves in
+  local storage, as before: it has no files. The command line's own file arguments (`--file`,
+  `--from`, a journal's path) stay relative to the folder it runs in.
 
 
 ## Open

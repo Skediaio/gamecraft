@@ -149,7 +149,8 @@ own. A menu on Escape, the start menu and the settings menu are the engine's fil
 or adds its own. The window, the CLI and an agent all read the same view of them (`ui.state`),
 and one layout draws them all, on the same egui layer as the inventory screen and the HUD.
 Status: the pause menu built 2026-12-04; menus as data, with the key bindings in the menu,
-built 2026-12-05.
+built 2026-12-05; a column that does not fit scrolls, a button's label wraps and save and load
+are reached from a menu's data, built 2026-12-06.
 
 ## Menus as data
 
@@ -209,11 +210,12 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 
 | Kind | Fields | What it shows, what a click sends |
 |---|---|---|
-| `button` | `text`, `act` | One row; a click sends `act` as `ui.act` |
+| `button` | `text`, `act` | One row; a label too long for one line wraps in the column and its row is as tall as its lines (2026-12-06, like a `text` item's); a click sends `act` as `ui.act` |
 | `choice` | `setting`: `hud_profile`, `language`, `text_size`, `palette` or `reduce_motion`; `heading?`, `max_rows?`, `min_rows?` | One row per choice of the setting, the one in use marked; a click sends the choice's `act` (`{op: "hud", profile}`, `{op: "text_size", ui_scale}`, ...). The profiles and the languages are lists (`hud_profile` at most 5 rows, `language` the system's and 5 others; `max_rows` and `min_rows` cap and keep rows, a list's at least 1) |
 | `slider` | `bus` (`master`, `music`, `effects`, `ui`), `text?` | The player's own volume of the bus; a press sends `{op: "volume", bus, volume}` |
 | `bindings` | `heading?`, `bound_only?` | Every action of the host's controls (`input.actions`) as a row, its label by key (`action.<id>`, else the action's own label), what is bound to it at the right; a click sends `{op: "rebind", action}`. With `bound_only: true` (2026-12-05) only the actions that have a binding are rows: a game that binds six of the engine's actions does not show the other ten as "not bound". A game's controls list names what the game uses: its `controls.json` unbinds the engine's actions the game has no use for (`examples/courier`: the weapons, the mouse look of its fixed camera, the map it has no sheet for), and its menus' `bindings` items say `bound_only` (`decisions.md`, 2026-12-05) |
 | `text` | `text` | Words, wrapped at the column's width (2026-12-05: a line that does not fit is wrapped, never cut; see *One layout*); a click does nothing |
+| `saves` | `heading?`, `text?`, `max_rows?`, `min_rows?` | The host's saved games by slot (`design/save.md`), newest first (at most 5 rows unless `max_rows`): a row a slot, a click sends `{op: "command", "command": "sim.load", "params": {"slot": ...}}`. The words are the engine's (`menu.save_row`: `1 — 2026-12-06 09:41`, else `menu.save_row_tick`: `1 — tick 120` where the host has no clock), or a pack's own by key with the arguments `slot`, `tick`, `time_s` and `when`. With nothing saved the item is one row, `menu.no_saves` ("No saved games yet"), that sends nothing (2026-12-06) |
 
 **The operations.** A row's `act` is the `ui.act` a click sends; the menu has no other door:
 
@@ -226,9 +228,17 @@ a menu is derived, so nothing of it is in the world, the state hash or the journ
 | `hud`, `language`, `text_size`, `palette`, `reduce_motion` | `profile`, `lang`, `ui_scale`, `palette`, `on` | Chooses it (`hud.set`, `ui.setting`) |
 | `rebind`, `cancel_rebind` | `action`, `key?` | Makes the menu wait for the key of `action`, or calls it off |
 | `volume` | `bus`, `volume` | `audio.player.set` |
-| `scroll` | `by` | Moves the lists by so many rows |
+| `scroll` | `by` | Moves the bindings list by so many rows, and with the same counter the blocks of a column that does not fit (since 2026-12-06; see *One layout*) |
 | `quit` | | Asks the window to close |
 | `restart` | | Asks the game to play again from the document: the window restarts the simulation at its next frame, as its own restart does; a host that no window draws (the CLI, the MCP server) stops and starts it at once, and `ui.state` reads the menu as gone when a condition brought it up (`{sent: [{command: "sim.stop", ...}, {command: "sim.start", ...}]}`) |
+
+**Save and load are data** (2026-12-06, `design/save.md`, *Slots*): a button's `act` is
+`{"op": "command", "command": "sim.save", "params": {"slot": "1"}}` or `"sim.load"` with the
+slot, and a `saves` item lists the host's saved games to pick from. Nothing of it is code of
+the menu: the host keeps the saves where the window or the embedder keeps them, hands the list
+to the session whenever a save or a load may have changed it (`Host::sync_menu_saves`), and a
+refusal (an empty slot, a broken save) is the menu's, as any `command` button's. The window's
+quick save is the slot `quick` of the same list.
 
 **Layering** is the HUD profiles': the engine's menus are under the packs'; a later pack's menu
 of the same id replaces one in its place, and a pack's own ids come after them. Every `open`
@@ -267,23 +277,40 @@ smaller to stay whole, down to three quarters of the capitals (`KEYS_SHRINK_MIN`
 still wider (most keys at 200 %) is cut between characters. The words of
 each row are the placed ones (`gamecraft_render::menu::PlacedRow::text`, a `RowText` with its
 label, its lines and its keys' lines): the picture draws them, and a window hit-tests the rows
-they make. A
+they make.
+
 **A text item wraps** (2026-12-05): its line is laid out by the same fonts at its column's
 width, at a word, and takes as many lines as it needs (a row is as tall as its lines); it is
-never cut. The layout lays out the whole line, whatever its length (a file's line is at most
-128 characters, a bound value's is not bounded), and when the wrapped lines do not fit above
-the foot the row ends at the foot and the picture says so: the picture's `problems` name the
-menu, the screen, the item, how many lines it takes and how many pixels were left at which
-text size ("shorten the line, or widen the column"), and the items after it in the column are
-not drawn. A word wider than its column (which cannot wrap) is a problem of the picture too,
-by name. Up to 150 %, in a window of 16:9 or 16:10, every menu of the three example games
-draws every item with no problem, in English and in Flemish Dutch.
-A column without a list whose items do not all fit (the settings at
-200 %) moves by **blocks**, a block starting at the first item and at each item with a
-heading: from the top while the scroll is 0, else the first block from which all the rest fit,
-so the last block is reached with one notch of the wheel. The foot's buttons are stacked at the
-bottom of the last column, the last at the bottom; the refusal is one line across the panel
-over them; nothing crosses into the foot.
+never cut. **A button's label wraps the same way** (2026-12-06), from where its words start
+(a padding of 0.6 capitals at each side): one row when it fits a line, as tall as its lines
+when it does not. The layout lays out the whole line, whatever its length (a file's literal is
+at most 128 characters; a language file's message, 2000; a bound value's is not bounded), and
+the rows under a wrapped one start below it. When the wrapped lines of a text item do not fit
+above the foot the row ends at the foot and **its last line says how many more there are**
+(`menu.more_lines`: `+6 more lines`, 2026-12-06; never a silent cut), and the picture's
+`problems` name the menu, the screen, the item, how many lines it takes and how many pixels
+were left at which text size, and what to do: scroll when the scroll reaches what is below,
+else "shorten the line, or widen the column". A text item the scroll reaches but does not
+draw (nothing was left above the foot) is said to be not drawn, the same way. Every sentence
+of a picture is reported (before 2026-12-06 the renderer kept the first). A word wider than
+its column (which cannot wrap) is a problem of the picture too, by name. Up to 150 %, in a window
+of 16:9 or 16:10, every menu of the three example games draws every item with no problem, in
+English and in Flemish Dutch; a line of 200 characters and a button's long label in a column
+keep every glyph inside it at 1280 x 720, at 100 % and at 150 % (a test counts the glyphs).
+**A column that does not fit scrolls** (2026-12-06; before, only a column without a list did,
+and its lists gave way never to come back). The column shows everything from the top when it
+fits, its lists giving way first as always. When even that does not fit, its items are
+**blocks**: a block starts at the first item and at each item with a heading (a heading stays
+over what it names, up to the next heading). From the top while the scroll is 0; else the
+scroll moves them up to the first block from which all the rest fit, so the last block is
+reached at every text size; the bindings list and the columns share the one counter, and
+`Placed::scroll_max` says how far it goes (the window's wheel stops there). The first block
+that does not fit has its items drawn one by one as far as the foot (a text item cut there as
+above), so a column is never left empty and what is below is seen. What a block too tall for
+the column even alone leaves below the foot, no scroll reaches: the picture's `problems` say
+so, naming the items ("give the items below a heading each, or shorten what is above"). The foot's buttons
+are stacked at the bottom of the last column, the last at the bottom; the refusal is one line
+across the panel over them; nothing crosses into the foot.
 
 **Commands** (`docs/control-protocol.md`): `menu.list` gives the menus of the project with
 their screens and the pack each came from; `menu.get {id}` a menu as its file writes it;
