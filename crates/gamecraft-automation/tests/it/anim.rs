@@ -382,6 +382,26 @@ fn a_clip_file_is_read_and_checked_as_it_is() {
         "{got}"
     );
     assert_eq!(got["times"], json!([0.0, 0.5, 1.0]), "{got}");
+    // `full` also gives the clip as a clip file: saved beside the others, it reads back the
+    // same clip. Without `full` the answer has no file.
+    let file = got["file"].clone();
+    assert_eq!(file["gamecraft_clip"], 1, "{file}");
+    assert_eq!(file["name"], "nod", "{file}");
+    std::fs::write(
+        dir.join("again.clip.json"),
+        serde_json::to_vec_pretty(&file).unwrap(),
+    )
+    .unwrap();
+    let again = ok(
+        &mut h,
+        "anim.get",
+        json!({"path": "again.clip.json", "full": true}),
+    );
+    assert_eq!(again["name"], "nod", "{again}");
+    assert_eq!(again["times"], got["times"], "{again}");
+    assert_eq!(again["tracks"], got["tracks"], "{again}");
+    let brief = ok(&mut h, "anim.get", json!({"path": "nod.clip.json"}));
+    assert!(brief.get("file").is_none(), "{brief}");
     let checked = ok(&mut h, "anim.check", json!({"path": "nod.clip.json"}));
     assert_eq!(checked["clip"]["name"], "nod", "{checked}");
     // The feet keep their rest pose under a pelvis 6 cm low: both planted for the whole

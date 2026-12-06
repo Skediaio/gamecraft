@@ -140,13 +140,14 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                 param(
                     "full",
                     T::Boolean,
-                    "Every key of every track, not only the summary.",
+                    "Every key of every track, not only the summary, and `file`: the clip as a clip \
+                     file (`gamecraft_clip` 1), to save as `<name>.clip.json`.",
                 )
                 .default(json!(false)),
             ]),
             "{name, skeleton, clip: {name, duration_s, frames, speed_mps, turn_rate_deg, loop, \
              tracks}, tracks: [{joint, rotation_keys?, turns_deg?, translation_keys?, \
-             travel_m?, from?, rotation?, translation?}], times?, ...the report of the \
+             travel_m?, from?, rotation?, translation?}], times?, file?, ...the report of \
              retargeting (a motion file)}",
             json!({"path": "walk.bvh"}),
         ),
@@ -802,6 +803,9 @@ impl Host {
         );
         if full {
             set(&mut out, "times", json!(clip.times));
+            // The clip as a clip file, to be saved as `<name>.clip.json` and named by a
+            // recipe's `clip`.
+            set(&mut out, "file", clip.to_json());
         }
         Ok(out)
     }

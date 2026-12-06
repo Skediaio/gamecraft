@@ -89,7 +89,7 @@ its joint map from `<model>.joints.json`:
 |---|---|
 | `name` | the clip's name, as the locomotion graph and a host name it |
 | `source` | a motion file to retarget: BVH, GLB, or `.gltf` with embedded buffers |
-| `clip` | a clip file as it is (`gamecraft_clip` 1: `times` and `tracks` of a joint's rotation or translation), made by `anim.get` with `full: true` and edited |
+| `clip` | a clip file as it is (`gamecraft_clip` 1: `times` and `tracks` of a joint's rotation or translation), what `anim.get` gives as `file` under `full: true`, edited or not, saved as `.clip.json` |
 | `animation` | which animation of a glTF `source`: its name, or its number from 0 (the first when left out) |
 | `unit_m` | the length of a BVH file's unit in metres (0.01) |
 | `fps` | the frame rate a glTF animation is sampled at, 1 to 240 (30) |
@@ -132,7 +132,7 @@ native only, over the read root:
 |---|---|
 | `anim.import` | reads a motion file onto the canonical skeleton, or onto the skeleton of `model`, and answers the report, the clip and its check; with `to: true` writes the recipe into the clip list beside `model` (a new list, or the one there with a clip of the same name replaced) |
 | `anim.list` | says what a file holds: a BVH file, a glTF file (its animations and the list beside it), a clip list or a clip file |
-| `anim.get` | gives one clip: a motion file read as `anim.import` reads it, a clip of a list (`name` picks it; its numbers come from the list), or a clip file; each track summarised, or every key under `full: true` |
+| `anim.get` | gives one clip: a motion file read as `anim.import` reads it, a clip of a list (`name` picks it; its numbers come from the list), or a clip file; each track summarised, or every key, the `times` and the clip as a file under `full: true` |
 | `anim.check` | checks one clip against a skeleton, as `anim.get` reads it, and answers the verdict |
 
 Every error names the command's parameter and the nearest valid value: `scheme` `unreal` is
