@@ -81,6 +81,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "steer-offmesh",
             "loot-and-load",
             "physics-600-ticks",
+            "physics-pile",
             "scatter-slope",
             "zeroed-shot",
             "penetration-burst",
@@ -657,6 +658,45 @@ fn the_physics_scene_hashes_are_pinned() {
     let o = outcome("physics-600-ticks");
     let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(got, PHYSICS_HASHES, "golden hash changed");
+}
+
+/// The native hashes of the pile of the budget (`physics-pile`: 1,000 rigid bodies through the
+/// simulation on flat ground, five seconds, every second a checkpoint), pinned on 2026-12-06
+/// with Rapier 0.36.1. Each label after the first carries the work of its tick, so the targets
+/// compare the counts too. They move when the Rapier version moves, or when the physics of a
+/// body changes on purpose (`docs/decisions.md`): re-pin them then, natively and in CI's
+/// `wasm-hash` job.
+const PILE_HASHES: [&str; 6] = [
+    "c4a6b87a1a561ea4",
+    "1c024f392928b890",
+    "7d7c9a833fe5c14f",
+    "c02bc80eaab6a7a2",
+    "05ce415386aade74",
+    "723980cd87ad63b3",
+];
+
+#[test]
+fn the_pile_scenario_hashes_are_pinned_and_the_pile_slept_within_five_seconds() {
+    let o = outcome("physics-pile");
+    assert_eq!(o.hashes.len(), 6, "{o:?}");
+    assert_eq!(o.hashes[0].0, "tick 0");
+    // After its first second every box is still awake: nothing sleeps before half a second
+    // under what it moved.
+    assert!(
+        o.hashes[1].0.starts_with("tick 60: 1000 awake, 0 asleep, "),
+        "{:?}",
+        o.hashes[1].0
+    );
+    // By the fifth the pile has landed, settled and gone to sleep.
+    assert!(
+        o.hashes[5]
+            .0
+            .starts_with("tick 300: 0 awake, 1000 asleep, "),
+        "{:?}",
+        o.hashes[5].0
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, PILE_HASHES, "golden hash changed: {o:?}");
 }
 
 #[test]

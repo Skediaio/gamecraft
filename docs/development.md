@@ -47,6 +47,7 @@ cargo xtask gpu-build gpu-artifacts   # build once into a new directory
 ./gpu-artifacts/xtask gpu-tests --shard 1/12 --prebuilt gpu-artifacts   # run without Cargo
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
+cargo xtask wasm-hash [--time]   # the determinism scenarios natively and as wasm in Node, every hash compared; --time also prints each one's time
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
 cargo xtask export --project examples/skirmish/project --target linux --out dist/skirmish   # a game exported
