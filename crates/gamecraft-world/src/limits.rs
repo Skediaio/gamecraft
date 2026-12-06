@@ -473,6 +473,36 @@ pub const GLOW_INTERIOR_DEPTH_DEFAULT_M: f64 = 4.0;
 /// The seed of the room behind a `glow` when its `interior` says not: every window that names
 /// no other shows the same room.
 pub const GLOW_INTERIOR_SEED_DEFAULT: u64 = 0;
+/// Most sheets a world defines in its `sheets` table (`docs/design/sprites.md`): a town, its
+/// people, its props, each an image of a pack.
+pub const MAX_SHEETS: usize = 64;
+/// Longest name of a sheet, characters (the rule of a material's name: ASCII letters, digits,
+/// `-` and `_`).
+pub const MAX_SHEET_NAME_CHARS: usize = 64;
+/// Most frames along a side of a sheet's `grid` (`[columns, rows]`): 1024 tiles of 16 px on a
+/// 16384 px image, the largest a renderer uploads.
+pub const SHEET_GRID_MAX: u32 = 1024;
+/// Most frames a sheet's `grid` holds together.
+pub const SHEET_FRAMES_MAX: u32 = 65_536;
+/// Shortest side of a `sprite` (width or height), metres, before the entity's scale: a coin,
+/// a spark.
+pub const SPRITE_SIZE_MIN_M: f64 = 0.01;
+/// Longest side of a `sprite` (width or height), metres, before the entity's scale: a
+/// mountain on the horizon of a side view.
+pub const SPRITE_SIZE_MAX_M: f64 = 1000.0;
+/// Fastest flip-book of a `sprite`, frames a second: 120, two a tick.
+pub const SPRITE_FPS_MAX: f64 = 120.0;
+/// Most cells along a side of a `tilemap` (`cells`).
+pub const TILEMAP_SIDE_MAX: u32 = 1024;
+/// Most cells one `tilemap` holds together (a 512 x 512 map): its tiles are document text,
+/// copied with the entity at every change.
+pub const TILEMAP_CELLS_MAX: u32 = 262_144;
+/// Most tile maps a world holds.
+pub const TILEMAPS_MAX: usize = 64;
+/// Shortest side of a cell of a `tilemap` (`cell_m`), metres, before the entity's scale.
+pub const TILEMAP_CELL_MIN_M: f64 = 0.01;
+/// Longest side of a cell of a `tilemap` (`cell_m`), metres, before the entity's scale.
+pub const TILEMAP_CELL_MAX_M: f64 = 1000.0;
 /// Largest radius of an emitter's `sphere` or `cone` (`effect.radius_m`), metres: a burning
 /// building, not a county.
 pub const EFFECT_RADIUS_MAX_M: f64 = 100.0;

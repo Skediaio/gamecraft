@@ -124,7 +124,7 @@ impl Blend {
 /// The sprite a particle is drawn with. The renderer generates both; there is no asset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Sprite {
+pub enum ParticleSprite {
     /// A soft round puff with a little structure: smoke and dust.
     #[default]
     Puff,
@@ -132,12 +132,12 @@ pub enum Sprite {
     Dot,
 }
 
-impl Sprite {
+impl ParticleSprite {
     /// Its name, as in JSON.
     pub fn name(self) -> &'static str {
         match self {
-            Sprite::Puff => "puff",
-            Sprite::Dot => "dot",
+            ParticleSprite::Puff => "puff",
+            ParticleSprite::Dot => "dot",
         }
     }
 }
@@ -197,7 +197,7 @@ pub struct Emitter {
     /// The most a particle turns, either way, degrees per second.
     pub spin_degps: f64,
     pub blend: Blend,
-    pub sprite: Sprite,
+    pub sprite: ParticleSprite,
     /// Lit by the sun and the sky (its colour is an albedo) or shown as it is.
     pub lit: bool,
     /// The seed of its chances: the same seed, origin and time give the same particles.
@@ -227,7 +227,7 @@ impl Default for Emitter {
             color: default_color(),
             spin_degps: 0.0,
             blend: Blend::Alpha,
-            sprite: Sprite::Puff,
+            sprite: ParticleSprite::Puff,
             lit: true,
             seed: EFFECT_SEED_DEFAULT,
         }
@@ -266,7 +266,7 @@ pub fn smoke() -> Emitter {
         ],
         spin_degps: 0.4 * RAD_TO_DEG,
         blend: Blend::Alpha,
-        sprite: Sprite::Puff,
+        sprite: ParticleSprite::Puff,
         lit: true,
         seed: 11,
         ..Default::default()
@@ -295,7 +295,7 @@ pub fn dust() -> Emitter {
         ],
         spin_degps: 0.8 * RAD_TO_DEG,
         blend: Blend::Alpha,
-        sprite: Sprite::Puff,
+        sprite: ParticleSprite::Puff,
         lit: true,
         seed: 23,
         ..Default::default()
@@ -322,7 +322,7 @@ pub fn sparks() -> Emitter {
         ],
         spin_degps: 0.0,
         blend: Blend::Additive,
-        sprite: Sprite::Dot,
+        sprite: ParticleSprite::Dot,
         lit: false,
         seed: 37,
         ..Default::default()
@@ -350,7 +350,7 @@ pub fn splash() -> Emitter {
         ],
         spin_degps: 0.0,
         blend: Blend::Alpha,
-        sprite: Sprite::Dot,
+        sprite: ParticleSprite::Dot,
         lit: true,
         seed: 41,
         ..Default::default()
@@ -463,7 +463,7 @@ pub struct Effect {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blend: Option<Blend>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sprite: Option<Sprite>,
+    pub sprite: Option<ParticleSprite>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lit: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

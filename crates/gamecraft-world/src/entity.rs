@@ -8,8 +8,8 @@ use crate::treatment::Treatment;
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Collision, Component, Decal, Effect,
     Glow, Health, HitZone, HitZones, Interactable, Joint, Launcher, Light, MadeOf, Model, NavLink,
-    Plant, Plates, Road, Scale, Shape, ShapeCollider, Team, Vehicle, Water, Weapons, WorldError,
-    Zone,
+    Plant, Plates, Road, Scale, Shape, ShapeCollider, Sprite, Team, TileMap, Vehicle, Water,
+    Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -576,6 +576,38 @@ impl Entity {
     pub fn effect_mut(&mut self) -> Option<&mut Effect> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Effect(e) => Some(e),
+            _ => None,
+        })
+    }
+
+    /// The sprite component, if any: a frame of a sheet on a quad at the entity's position.
+    pub fn sprite(&self) -> Option<&Sprite> {
+        self.components.iter().find_map(|c| match c {
+            Component::Sprite(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    /// The sprite component, if any, to change.
+    pub fn sprite_mut(&mut self) -> Option<&mut Sprite> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Sprite(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    /// The tile map component, if any: a grid of cells each showing a frame of a sheet.
+    pub fn tile_map(&self) -> Option<&TileMap> {
+        self.components.iter().find_map(|c| match c {
+            Component::TileMap(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The tile map component, if any, to change.
+    pub fn tile_map_mut(&mut self) -> Option<&mut TileMap> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::TileMap(t) => Some(t),
             _ => None,
         })
     }

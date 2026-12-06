@@ -4,7 +4,7 @@
 
 use crate::limits::{EFFECT_BURST_MAX, EFFECT_LIFETIME_MAX_S, EFFECT_RATE_MAX_PER_S};
 use crate::{
-    Blend, Component, Effect, Emitter, EmitterShape, EntityDraft, Material, Sprite, World,
+    Blend, Component, Effect, Emitter, EmitterShape, EntityDraft, Material, ParticleSprite, World,
 };
 use serde_json::json;
 
@@ -50,7 +50,7 @@ fn everything() -> Effect {
         color: Some(vec![[0.6, 0.5, 0.36, 0.55], [1.0, 1.0, 1.0, 0.0]]),
         spin_degps: Some(45.0),
         blend: Some(Blend::Additive),
-        sprite: Some(Sprite::Dot),
+        sprite: Some(ParticleSprite::Dot),
         lit: Some(false),
         seed: Some(7),
         ..Effect::default()
@@ -114,7 +114,7 @@ fn the_presets_are_within_their_ranges_and_resolve() {
     assert_eq!(e.color.len(), 2);
     assert_eq!(e.spin_degps, 45.0);
     assert_eq!(e.blend, Blend::Additive);
-    assert_eq!(e.sprite, Sprite::Dot);
+    assert_eq!(e.sprite, ParticleSprite::Dot);
     assert!(!e.lit);
     assert_eq!(e.seed, 7);
     // What a field says over the preset; what is left out stays the preset's.

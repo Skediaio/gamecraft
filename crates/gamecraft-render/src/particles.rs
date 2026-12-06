@@ -15,7 +15,7 @@
 
 use gamecraft_engine::effects::{EffectOrigin, EffectRun, ORIGINS_KEEP_S};
 use gamecraft_math::{DMat4, DQuat, DVec3, deg_to_rad};
-use gamecraft_world::{Blend, Emission, Emitter, EmitterShape, Sprite};
+use gamecraft_world::{Blend, Emission, Emitter, EmitterShape, ParticleSprite as EffectSprite};
 use visioncraft_core::keyframes::Matrix;
 use visioncraft_render::{Particle, ParticleBlend, ParticleSprite};
 
@@ -109,8 +109,8 @@ pub fn vc_emitter(e: &Emitter) -> visioncraft_core::Emitter {
             Blend::Additive => visioncraft_core::Blend::Additive,
         },
         sprite: match e.sprite {
-            Sprite::Puff => visioncraft_core::Sprite::Puff,
-            Sprite::Dot => visioncraft_core::Sprite::Dot,
+            EffectSprite::Puff => visioncraft_core::Sprite::Puff,
+            EffectSprite::Dot => visioncraft_core::Sprite::Dot,
         },
         lit: e.lit,
         seed: u32::try_from(e.seed).unwrap_or(u32::MAX),

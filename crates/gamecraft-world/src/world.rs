@@ -9,13 +9,14 @@ use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_d
 use crate::layers::{self, Layers};
 use crate::limits::{
     MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS, MAX_PREFABS,
-    MAX_RIGID_BODIES, MAX_VEHICLES,
+    MAX_RIGID_BODIES, MAX_SHEETS, MAX_VEHICLES, TILEMAPS_MAX,
 };
 use crate::material::{Material, unknown_material};
 use crate::mixer::Audio;
 use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
+use crate::sprite::{Sheet, frame_out_of_range, is_sheet_name, unknown_sheet};
 use crate::store::EntityMap;
 use crate::surface::Surface;
 use crate::{
@@ -131,6 +132,10 @@ pub struct World {
     /// resistance. Empty: the engine's surfaces by name and full grip for any other, and the
     /// file writes none.
     pub surfaces: BTreeMap<String, Surface>,
+    /// The sheets of the world, by name: the images of its packs cut into frames, which the
+    /// `sprite` and `tilemap` components show ([`crate::sprite`]). Empty: the file writes
+    /// none.
+    pub sheets: BTreeMap<String, Sheet>,
     /// Shared between copies of the world: copying a world, or changing one entity of a
     /// copy, costs O(log n), not O(n) (`store.rs`).
     pub(crate) entities: EntityMap,
@@ -238,6 +243,10 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub surfaces: BTreeMap<String, Surface>,
+    /// Absent when the world has no sheets, so it writes the text it always did
+    /// (`docs/design/sprites.md`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sheets: BTreeMap<String, Sheet>,
     /// Absent when the world hears as every world did before, so it writes the text it
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,6 +488,7 @@ impl World {
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            sheets: BTreeMap::new(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
             model_bounds: BTreeMap::new(),
@@ -627,6 +637,33 @@ impl World {
     /// The material of the world's `materials` with this name.
     pub fn material(&self, name: &str) -> Option<&Material> {
         self.materials.get(name)
+    }
+
+    /// The sheet `name` of the world's `sheets` ([`crate::sprite`]); `None` when there is none.
+    pub fn sheet(&self, name: &str) -> Option<&Sheet> {
+        self.sheets.get(name)
+    }
+
+    /// The sheet a component of the entity `ctx` names, or the error for one the world does
+    /// not have: the field, the name and the sheets there are.
+    fn sheet_of(&self, ctx: Ctx, field: &str, name: &str) -> Result<&Sheet, WorldError> {
+        self.sheets
+            .get(name)
+            .ok_or_else(|| unknown_sheet(ctx, field, name, self.sheets.keys().cloned()))
+    }
+
+    /// The entities that show the sheet `sheet` with a `sprite` or a `tilemap` component, in
+    /// id order: those a removal of the sheet leaves dangling. A sheet nobody shows gives an
+    /// empty list.
+    pub fn sheet_users(&self, sheet: &str) -> Vec<EntityId> {
+        self.entities
+            .values()
+            .filter(|e| {
+                e.sprite().is_some_and(|s| s.sheet == sheet)
+                    || e.tile_map().is_some_and(|t| t.sheet == sheet)
+            })
+            .map(|e| e.id)
+            .collect()
     }
 
     /// The sockets of the model asset `asset`, as the host measured them; `None` when the host
@@ -1502,9 +1539,11 @@ impl World {
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
         // A material that came, went or changed can leave any entity's reference dangling.
-        // The layers too: another table gives every named layer another bit.
+        // The layers too: another table gives every named layer another bit. And a sheet:
+        // another grid leaves a frame or a tile past the last.
         if self.prefabs != before.prefabs
             || self.materials != before.materials
+            || self.sheets != before.sheets
             || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
         {
@@ -1563,6 +1602,7 @@ impl World {
         }
         self.check_materials()?;
         self.check_surfaces()?;
+        self.check_sheets()?;
         self.environment.validate()?;
         self.view.validate()?;
         if let Some(sound) = &self.sound {
@@ -1728,6 +1768,35 @@ impl World {
         Ok(())
     }
 
+    /// The sheets table: at most [`MAX_SHEETS`], every name a plain name, every sheet's
+    /// fields in range. (What an entity's `sprite` or `tilemap` names is checked with the
+    /// entity.)
+    fn check_sheets(&self) -> Result<(), WorldError> {
+        let ctx = Ctx::WORLD;
+        if self.sheets.len() > MAX_SHEETS {
+            return Err(ctx.invalid(
+                "sheets",
+                format!("a table of {}", self.sheets.len()),
+                format!("a world defines at most {MAX_SHEETS} sheets"),
+            ));
+        }
+        for (name, sheet) in &self.sheets {
+            if !is_sheet_name(name) {
+                return Err(ctx.invalid(
+                    "sheets",
+                    format!("{name:?}"),
+                    format!(
+                        "a sheet's name is 1 to {} ASCII letters, digits, `-` and `_`, such as \
+                         \"town\"",
+                        crate::limits::MAX_SHEET_NAME_CHARS
+                    ),
+                ));
+            }
+            sheet.validate(ctx, &format!("sheets.{name}"))?;
+        }
+        Ok(())
+    }
+
     /// The entities still in the world whose chain of parents passes through one of `gone`
     /// (in id order): the only entities a removal can leave invalid, checked as by
     /// [`World::validate_change`]. A walk over the entities per level: the children of a
@@ -1799,6 +1868,30 @@ impl World {
                         self.materials.keys().cloned(),
                     ));
                 }
+            }
+        }
+        if let Some(sprite) = entity.sprite() {
+            let sheet = self.sheet_of(ectx, "sprite.sheet", &sprite.sheet)?;
+            if sprite.frame >= sheet.frames() {
+                return Err(frame_out_of_range(
+                    ectx,
+                    "sprite.frame",
+                    sprite.frame,
+                    &sprite.sheet,
+                    sheet,
+                ));
+            }
+        }
+        if let Some(map) = entity.tile_map() {
+            let sheet = self.sheet_of(ectx, "tilemap.sheet", &map.sheet)?;
+            if let Some((i, tile)) = map.tile_out_of_range(sheet.frames()) {
+                return Err(frame_out_of_range(
+                    ectx,
+                    || format!("tilemap.tiles[{i}]"),
+                    u32::try_from(tile).unwrap_or(0),
+                    &map.sheet,
+                    sheet,
+                ));
             }
         }
         if let Some(id) = &entity.prefab {
@@ -2114,6 +2207,7 @@ impl World {
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             surfaces: self.surfaces.clone(),
+            sheets: self.sheets.clone(),
             sound: self.sound.clone(),
             audio_environment: self.audio_environment.clone(),
             // An entry with nothing in it is not written, as one with lists left empty.
@@ -2277,6 +2371,7 @@ impl World {
             prefabs: document.prefabs,
             materials: document.materials,
             surfaces: document.surfaces,
+            sheets: document.sheets,
             sound: document.sound,
             audio_environment: document.audio_environment,
             audio: document.audio,
@@ -2318,8 +2413,8 @@ struct Counted {
     named: &'static str,
 }
 
-/// The bodies, the joints and the vehicles of a world.
-const COUNTED: [Counted; 3] = [
+/// The bodies, the joints, the vehicles and the tile maps of a world.
+const COUNTED: [Counted; 4] = [
     Counted {
         has: |entity| entity.body().is_some(),
         max: MAX_RIGID_BODIES,
@@ -2340,6 +2435,13 @@ const COUNTED: [Counted; 3] = [
         field: "vehicles",
         component: "vehicle",
         named: "vehicles",
+    },
+    Counted {
+        has: |entity| entity.tile_map().is_some(),
+        max: TILEMAPS_MAX,
+        field: "tilemaps",
+        component: "tilemap",
+        named: "tile maps",
     },
 ];
 

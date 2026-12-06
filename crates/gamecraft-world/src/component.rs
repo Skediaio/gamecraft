@@ -26,7 +26,9 @@ use crate::nav_link::NavLink;
 use crate::prism;
 use crate::road::Road;
 use crate::scale::Scale;
+use crate::sprite::Sprite;
 use crate::team::Team;
+use crate::tilemap::TileMap;
 use crate::treatment::Treatment;
 use crate::vehicle::Vehicle;
 use crate::water::Water;
@@ -116,11 +118,17 @@ pub enum Component {
     Glow(Glow),
     /// A standing emitter of particles: smoke from a fire, steam from a vent. Decoration only.
     Effect(Effect),
+    /// A picture in the world: one frame of a sheet on a quad at the entity's position.
+    /// Decoration only (`sprite.rs`).
+    Sprite(Sprite),
+    /// A grid of cells each showing a frame of a sheet, on the ground or upright. Decoration
+    /// only (`tilemap.rs`).
+    TileMap(TileMap),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 34] = [
+    pub const KINDS: [&'static str; 36] = [
         "shape",
         "plant",
         "character",
@@ -155,13 +163,15 @@ impl Component {
         "door",
         "glow",
         "effect",
+        "sprite",
+        "tilemap",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `nav_link`, `decal`, `material`, `hit_zones`, `plates`,
     /// `body`, `audio_zone`, `item`, `magazine`, `container`, `collision`, `treatment`,
-    /// `team`, `joint`, `vehicle`, `door`, `glow` or `effect`),
+    /// `team`, `joint`, `vehicle`, `door`, `glow`, `effect`, `sprite` or `tilemap`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -199,6 +209,8 @@ impl Component {
             Component::Door(_) => "door",
             Component::Glow(_) => "glow",
             Component::Effect(_) => "effect",
+            Component::Sprite(_) => "sprite",
+            Component::TileMap(_) => "tilemap",
         }
     }
 
@@ -239,6 +251,8 @@ impl Component {
             Component::Door(d) => d.validate(ctx),
             Component::Glow(g) => g.validate(ctx),
             Component::Effect(e) => e.validate(ctx),
+            Component::Sprite(s) => s.validate(ctx),
+            Component::TileMap(t) => t.validate(ctx),
         }
     }
 }
