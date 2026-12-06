@@ -2,7 +2,7 @@
 """Renders the pictures of the example over its project (so the pack's HUD, menus and
 language are used): the start screen in English and in Flemish Dutch, three games in play
 (the early dig, a busy colony in mid-summer, the winter stores) with the HUD, the won screen
-and the game-over screen. Needs a built CLI and a GPU.
+and the game-over screen the losing play opens by itself. Needs a built CLI and a GPU.
 
     python3 examples/burrow-keeper/tools/shots.py [OUT_DIR] [GAMECRAFT_CLI] [--file PROJECT]
 
@@ -84,11 +84,22 @@ def main():
         r = cli.ask("view.render", **params)
         print(name, json.dumps(r.get("result"))[:240])
 
+    def opened(expected):
+        """The menu the engine opened by itself as the rules' variables stand (`ui.state`):
+        `expected` is what the play should have opened. Another one, or none, is said."""
+        state = cli.ask("ui.state")["result"]
+        menu = state.get("menu") if state.get("open") else None
+        print("open by itself:", menu or "no menu", "(expected", expected + ")")
+        if menu != expected:
+            cli.ask("ui.open", menu=expected)
+        return expected
+
     try:
-        picture("start", "start")
+        picture("start", opened("start"))
         cli.ask("ui.setting", lang="nl-BE")
         picture("start-nl-BE", "start")
         cli.ask("ui.setting", lang="en")
+        cli.ask("ui.close")
         cli.ask("sim.start")
         play = Script(cli, os.path.join(HERE, "..", "playthrough.json"))
         for name, tick in MID_GAME_TICKS:
@@ -96,13 +107,14 @@ def main():
             picture(name)
         play.run_to(10 ** 9)
         cli.ask("sim.step", ticks=60)
-        picture("won", "won")
-        # A colony left alone: the game-over screen.
+        picture("won", opened("won"))
+        # A colony left alone: three workers are left on the fifth day, and that ends it.
+        cli.ask("ui.close")
         cli.ask("sim.stop")
         cli.ask("sim.start")
         Script(cli, os.path.join(HERE, "..", "lose.json")).run_to(10 ** 9)
         cli.ask("sim.step", ticks=60)
-        picture("gameover", "gameover")
+        picture("gameover", opened("gameover-few"))
     finally:
         cli.close()
     print("wrote", out)

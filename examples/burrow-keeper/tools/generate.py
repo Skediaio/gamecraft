@@ -754,7 +754,7 @@ def project_files():
 
     def job(number, key):
         # Offsets are shares of the frame's height: "Worker 6: " ends at 0.2 of it.
-        return text("bottom_left", [0.21, -0.05], 0.03, "var.sel_job", {"key": key},
+        return text("bottom_left", [0.23, -0.05], 0.03, "var.sel_job", {"key": key},
                     {"all": [playing, {"bind": "var.sel_job", "op": "==", "value": number}]})
 
     files[f"hud/{ID}.json"] = {
