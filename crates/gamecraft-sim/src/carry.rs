@@ -19,8 +19,8 @@ pub struct Reload {
     pub total_s: f64,
     /// Seconds until it ends.
     pub left_s: f64,
-    /// The weapon was empty when the reload began, chamber included: the pose charges it at
-    /// the end. A plain launcher reloads only empty, so this is always so for one.
+    /// The weapon was empty when the reload began, magazine and chamber: the pose charges
+    /// it at the end. A plain launcher's magazine still reads 0 throughout its reload.
     pub empty: bool,
 }
 
@@ -38,18 +38,25 @@ impl Sim {
             });
         }
         let magazine = self.magazine_of(id).filter(|m| m.reloading)?;
-        // The reload a plain launcher started as its last round went: `reload_s` where that
-        // is longer than the rate (`Magazine::count`).
+        // A plain launcher's reload: with rounds left `reload_s` (a press of `reload`,
+        // `Sim::reload_magazine`); empty, after its last round or on a press,
+        // `reload_empty_s` where it has one, else `reload_s`, never less than the rate
+        // (`Magazine::count`). Its magazine reads 0 throughout an empty reload.
+        let empty = magazine.left == 0;
         let total_s = self
             .launcher_of(id)
             .map_or(magazine.ready_in_s, |launcher| {
-                launcher.reload_s.max(launcher.rate_s)
+                if empty {
+                    crate::combat::empty_reload_s(launcher).max(launcher.rate_s)
+                } else {
+                    launcher.reload_s
+                }
             });
         Some(Reload {
             done: phase(magazine.ready_in_s, total_s),
             total_s,
             left_s: magazine.ready_in_s,
-            empty: true,
+            empty,
         })
     }
 }

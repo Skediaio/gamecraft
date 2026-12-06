@@ -281,6 +281,7 @@ pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+pub mod sway;
 pub mod tasks;
 pub mod teams;
 pub mod throw;
@@ -299,7 +300,7 @@ pub mod zones;
 pub use ai::{Ai, CoverPhase, InCover, Knowledge};
 pub use behaviour::{
     Brain, BrainState, DOINGS, Doing, GRAPH_ID as BEHAVIOUR_GRAPH_ID, GraphRun, Graphs,
-    HASH_MARK_GRAPHS,
+    HASH_MARK_GRAPHS, Rhythm,
 };
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
@@ -326,6 +327,7 @@ pub use seats::{EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use sway::{LABEL_SWAY, offset_mrad as sway_offset_mrad};
 pub use tasks::TaskMind;
 pub use teams::Overwatch;
 pub use throw::{
@@ -337,7 +339,7 @@ pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
-pub use weapon::{Breath, Settings};
+pub use weapon::{Breath, Kick, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
 pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
 pub use zones::Spot;
@@ -500,6 +502,12 @@ const HASH_MARK_SETTINGS: u64 = 0x5E77_1156_5E77_1156;
 /// Marks the breath held by characters and their recovery in the state hash (only while any
 /// is).
 const HASH_MARK_BREATH: u64 = 0xB8EA_7B8E_A7B8_EA70;
+/// Marks the kick the shots of a launcher with recoil gave its shooter's aim in the state
+/// hash (only while any is kicked).
+const HASH_MARK_KICK: u64 = 0x71C4_71C4_71C4_0001;
+/// Marks the trigger rhythm of the behaviours that select their fire mode in the state hash
+/// (only while any keeps one).
+const HASH_MARK_RHYTHM: u64 = 0x7D17_4C0C_7D17_0001;
 /// Marks the lamps the simulation switched, against the document's word, in the state hash
 /// (only while any is).
 const HASH_MARK_LAMPS: u64 = 0x1A3D_1A3D_C0FF_EE01;
@@ -1192,6 +1200,9 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
+    /// The kick the shots of a launcher with `recoil` gave a character's aim
+    /// ([`weapon::Kick`]): only the characters with any left.
+    kicks: BTreeMap<EntityId, Kick>,
     /// The speed, sway and fatigue factors the carried load makes of a character whose
     /// `load` curve gives any other than 1, in id order ([`transfer`]): derived when what the
     /// character carries changes, never hashed.
@@ -1632,6 +1643,7 @@ impl Sim {
             went_on: BTreeSet::new(),
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
+            kicks: BTreeMap::new(),
             loads: BTreeMap::new(),
             lamps: BTreeMap::new(),
             fired: BTreeMap::new(),
@@ -2615,6 +2627,58 @@ impl Sim {
         }
     }
 
+    /// Starts the reload of the launcher that acts for the character `id` as a magazine's
+    /// (`docs/design/ballistics.md`, *A reload*): a plain `launcher`'s, a `weapons` slot's,
+    /// or a held item's without a magazine well (one with a well takes magazines,
+    /// [`kit`] docs). With rounds left the reload takes `reload_s` and tops the magazine up;
+    /// empty, `reload_empty_s` (else `reload_s`), never less than `rate_s`, as the reload
+    /// after the last round does. Nothing fires until it is done, `sim.state` says how far
+    /// it is ([`carry::Reload`]), and a press changes nothing while one is under way, while
+    /// a switch is, or when the magazine is full (`manual`); a character that is down
+    /// reloads nothing. Rounds come from what the carrier has: without an inventory, as many
+    /// as the magazine takes.
+    fn reload_magazine(&mut self, id: EntityId, manual: bool) {
+        if !self
+            .world
+            .entity(id)
+            .is_some_and(|entity| !entity.is_down())
+        {
+            return;
+        }
+        if self.kit_busy(id)
+            || self
+                .carried(id)
+                .is_some_and(|kept| kept.switching.is_some())
+        {
+            return;
+        }
+        let Some(keeping) = self.acting_slot(id) else {
+            return;
+        };
+        let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) else {
+            return;
+        };
+        // A weapon held as an item with a magazine well is the fed weapons' business.
+        if matches!(keeping, Keeping::Item(weapon) if self.world.entity(weapon).is_some_and(Entity::is_fed))
+        {
+            return;
+        }
+        let Some(mut magazine) = self.magazine_kept(id, keeping) else {
+            return;
+        };
+        if magazine.reloading || (manual && magazine.left >= launcher.magazine) {
+            return;
+        }
+        let seconds = if magazine.left == 0 {
+            combat::empty_reload_s(launcher).max(launcher.rate_s)
+        } else {
+            launcher.reload_s
+        };
+        magazine.reloading = true;
+        magazine.ready_in_s = seconds;
+        self.put_magazine(id, keeping, magazine, false);
+    }
+
     /// Keeps `magazine` for the launcher of `id` that acts; a slot's (`fresh`: as it
     /// started, [`weapons::is_fresh`]) is kept only while it is not.
     fn put_magazine(&mut self, id: EntityId, keeping: Keeping, magazine: Magazine, fresh: bool) {
@@ -3368,6 +3432,8 @@ impl Sim {
         // Before the entity is borrowed: the elevation of its zero is solved and kept.
         let zero = self.zero_in_use(id);
         let elevation_deg = self.cached_elevation(zero);
+        let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
+        let sway = self.sway_mrad(id);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         if kit::is_kit(entity) || (entity.item().is_some() && entity.launcher().is_some()) {
             return Err(SimError::NotReady(format!(
@@ -3421,9 +3487,12 @@ impl Sim {
             )));
         }
         let capacity = launcher.magazine;
+        // The recoil of the shot, read before the shot: a round that leaves kicks the aim.
+        let recoil = launcher.recoil.as_deref().copied();
         let mut magazine = keeping
             .and_then(|keeping| self.magazine_kept(id, keeping))
             .unwrap_or_else(|| Magazine::full(launcher));
+        let number = magazine.shots;
         if !magazine.ready() {
             let what = if magazine.reloading {
                 "it is reloading"
@@ -3453,7 +3522,10 @@ impl Sim {
                 spread: self.spread(id) * self.limbs_of(id).spread_share(),
                 aiming: false,
                 elevation_deg,
+                kick_mrad: kick,
+                sway_mrad: sway,
             },
+            0.0,
         ) {
             Some(Ok(shot)) => shot,
             Some(Err(round)) => return Err(SimError::BadInput(unknown_round(id, &round))),
@@ -3478,6 +3550,16 @@ impl Sim {
             magazine,
             weapons::is_fresh(&magazine, capacity),
         );
+        // A round that left kicked the aim where the launcher has recoil ([`weapon::Kick`]).
+        if fired.fires()
+            && let Some(recoil) = recoil
+        {
+            let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
+            self.kicks
+                .entry(id)
+                .or_default()
+                .kicked(up, side, recoil.recovery_s);
+        }
         let flies = matches!(pulled, combat::Pulled::Projectile(_));
         let blank = matches!(pulled, combat::Pulled::Blank);
         if let combat::Pulled::Projectile(projectile) = pulled {
@@ -3918,6 +4000,12 @@ impl Sim {
                 behaviour,
                 muzzle_velocity_mps: launcher_in(&self.world, self.slot_in_hands(id), id)
                     .map(|l| l.muzzle_velocity_mps),
+                launcher: launcher_in(&self.world, self.slot_in_hands(id), id),
+                mode: self.fire_mode(id),
+                ready_in_s: self
+                    .acting_slot(id)
+                    .and_then(|keeping| self.magazine_kept(id, keeping))
+                    .map_or(0.0, |m| m.ready_in_s),
                 sight_height_m: launcher_in(&self.world, self.slot_in_hands(id), id)
                     .and_then(|l| l.sight_height_m)
                     .unwrap_or(0.0),
@@ -4036,9 +4124,13 @@ impl Sim {
             .collect();
         for id in ids {
             // Before the entity is borrowed: the elevation of its zero is solved and kept
-            // (`None`: a launcher without a zero raises its bore by nothing).
+            // (`None`: a launcher without a zero raises its bore by nothing), and the aim
+            // is where the shots before kicked it and where the sway of the sight line has
+            // it this tick.
             let zero = self.zero_in_use(id);
             let elevation_deg = self.cached_elevation(zero);
+            let kick = self.kick(id).map_or([0.0; 2], |k| [k.up_mrad, k.side_mrad]);
+            let sway = self.sway_mrad(id);
             let Some(keeping) = self.acting_slot(id) else {
                 continue;
             };
@@ -4059,6 +4151,8 @@ impl Sim {
             let synthetic = fed.as_ref().map(|f| f.launcher(launcher));
             let launcher = synthetic.as_ref().unwrap_or(launcher);
             let (capacity, rate_s) = (launcher.magazine, launcher.rate_s);
+            // The recoil of a shot, read before anything of `self` is written.
+            let recoil = launcher.recoil.as_deref().copied();
             let Some(mut magazine) = self
                 .magazine_kept(id, keeping)
                 .or_else(|| Some(Magazine::full(launcher)))
@@ -4079,9 +4173,14 @@ impl Sim {
             // A character with a transfer under way does not reload: the wait of a reload
             // stands still until it is done.
             let transferring = self.world.is_transferring(id);
-            if !(transferring && magazine.reloading) {
-                magazine.wait(DT, launcher);
-            }
+            let overshoot_s = if !(transferring && magazine.reloading) {
+                magazine.wait(DT, launcher)
+            } else {
+                0.0
+            };
+            // The number of the shot this pull fires, if it does: the recoil's draw is
+            // numbered by it, as the dispersion's is.
+            let number = magazine.shots;
             let mut acted: Option<combat::Fired> = None;
             let input = self.inputs.get(&id).cloned();
             let posture = self.posture_or_default(id);
@@ -4163,7 +4262,10 @@ impl Sim {
                         spread,
                         aiming: i.aiming && limbs.may_aim() && !off_hands && !busy && !transferring,
                         elevation_deg,
+                        kick_mrad: kick,
+                        sway_mrad: sway,
                     },
+                    overshoot_s,
                 )
             } else {
                 None
@@ -4209,6 +4311,17 @@ impl Sim {
                     fed_shots.push((id, weapon));
                 }
                 self.record(id, self.tick.saturating_add(1), fired, point, round.clone());
+                // The shot kicked the shooter's aim where its launcher has recoil: the next
+                // leaves along it, and it comes back from now ([`weapon::Kick`]).
+                if fired.fires()
+                    && let Some(recoil) = recoil
+                {
+                    let [up, side] = weapon::kick_of(self.world.seed, id, number, &recoil);
+                    self.kicks
+                        .entry(id)
+                        .or_default()
+                        .kicked(up, side, recoil.recovery_s);
+                }
                 // The held parts move with what it did, and a launcher that throws parts
                 // throws them: once the shooter is no longer borrowed.
                 acted = Some(fired);
@@ -4255,7 +4368,7 @@ impl Sim {
             // ([`kit`] docs), and what a shot left of the wait is the rate.
             let fresh = if fed.is_some() {
                 if acted.is_some() {
-                    magazine.ready_in_s = rate_s;
+                    magazine.ready_in_s = combat::next_wait_s(overshoot_s, rate_s);
                 }
                 magazine.reloading = false;
                 magazine.shots == 0 && magazine.ready_in_s == 0.0
@@ -4461,6 +4574,53 @@ impl Sim {
         self.breaths.get(&id).copied()
     }
 
+    /// The kick the shots of its launcher gave the aim of the character `id`
+    /// ([`weapon::Kick`]): how far up and sideways its aim is off its look, in milliradians;
+    /// `None` while nothing is kicked (no recoil, or fully recovered).
+    pub fn kick(&self, id: EntityId) -> Option<Kick> {
+        self.kicks.get(&id).copied()
+    }
+
+    /// The amplitude of the sway of the sight line of the character `id`, milliradians: its
+    /// `sway` by the stance it is in, times what its load does to its aim and the share of
+    /// its dispersion its breath leaves ([`sway`] docs). 0 for anything that is not a
+    /// character with a body, or with its sway set to nothing.
+    pub fn sway_amplitude_mrad(&self, id: EntityId) -> f64 {
+        let Some(body) = self.bodies.get(&id) else {
+            return 0.0;
+        };
+        let Some(character) = self.world.entity(id).and_then(Entity::character) else {
+            return 0.0;
+        };
+        let sway = character.sway_mrad();
+        let stance = match body.posture.stance() {
+            Stance::Stand => sway.stand_mrad,
+            Stance::Crouch => sway.crouch_mrad,
+            Stance::Prone => sway.prone_mrad,
+        };
+        let load = self.load_factors(id);
+        let amplitude = stance * self.breath_share(id) * load.sway;
+        if amplitude.is_finite() {
+            amplitude.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The offset of the sight line of the character `id` at the simulation's time, in
+    /// milliradians `[pitch, yaw]` ([`sway::offset_mrad`] with [`Sim::sway_amplitude_mrad`]):
+    /// what its shots leave along, and what the window draws. `[0, 0]` for anything that
+    /// does not sway.
+    pub fn sway_mrad(&self, id: EntityId) -> [f64; 2] {
+        self.sway_at(id, self.tick as f64 * DT)
+    }
+
+    /// [`Sim::sway_mrad`] at `time_s` instead of the simulation's time: the window's, between
+    /// two ticks.
+    pub fn sway_at(&self, id: EntityId, time_s: f64) -> [f64; 2] {
+        sway::offset_mrad(self.world.seed, id, time_s, self.sway_amplitude_mrad(id))
+    }
+
     /// Whether the lamp of entity `id` shines while the world plays: the word of the
     /// simulation where the `flashlight` action switched it, else the `light` component's own
     /// `on`; `false` without a light.
@@ -4558,6 +4718,7 @@ impl Sim {
             self.adjust_stances();
             self.adjust_paces();
             self.adjust_zeroes();
+            self.recover_aims();
             self.breathe();
             self.stand_to_jump();
             // The characters that steer give way to the others this tick ([`avoid`]).
@@ -4584,6 +4745,8 @@ impl Sim {
             // The presses of characters with weapon slots: a switch, and a reload.
             let mut kit_asks: Vec<(EntityId, kit::Ask)> = Vec::new();
             let mut kit_reloads: Vec<EntityId> = Vec::new();
+            // The presses of `reload` of the characters without weapon slots: a launcher's.
+            let mut plain_reloads: Vec<EntityId> = Vec::new();
             // The presses of `raise_held`, spent after the loop: a weapon lowered or raised.
             let mut lower_asks: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
@@ -4649,8 +4812,11 @@ impl Sim {
                     state.body.grounded = false;
                     state.body.velocity = [0.0; 3];
                 }
+                // A jump asks for a vault first where the character's `vault` block says so
+                // (`docs/design/vault.md`): an obstacle it may take in reach ahead is taken
+                // instead of the jump; none, and it jumps as it would.
                 if let Some(i) = input.as_ref()
-                    && i.vault
+                    && (i.vault || (i.jump && character.vaults_on_jump()))
                 {
                     // The press is spent on this tick, a vault or none: held on, it does
                     // nothing until it is true again.
@@ -4719,9 +4885,23 @@ impl Sim {
                         }
                         switches.push((id, ask.clone()));
                     }
+                    // A press of `reload` is spent on this tick, a reload or none: the fed
+                    // weapon in the hands takes a magazine ([`kit`] docs), and any other
+                    // launcher in the hands, a plain one's or a slot's, refills with rounds
+                    // left or empty ([`Sim::begin_reload`]).
+                    if i.reload {
+                        if let Some(stored) = self.inputs.get_mut(&id) {
+                            stored.reload = false;
+                        }
+                        if kit::is_kit(entity) {
+                            kit_reloads.push(id);
+                        } else {
+                            plain_reloads.push(id);
+                        }
+                    }
                     if kit::is_kit(entity) {
-                        // The presses are spent on this tick, a switch or a reload or none:
-                        // made after the loop.
+                        // The presses are spent on this tick, a switch or none: made after
+                        // the loop.
                         let ask = match (i.weapon_slot, i.weapon_switch, i.weapon_previous) {
                             (Some(key), _, _) => Some(kit::Ask::Slot(key)),
                             (None, true, _) => Some(kit::Ask::Next),
@@ -4732,12 +4912,8 @@ impl Sim {
                             stored.weapon_slot = None;
                             stored.weapon_switch = false;
                             stored.weapon_previous = false;
-                            stored.reload = false;
                         }
                         kit_asks.extend(ask.map(|ask| (id, ask)));
-                        if i.reload {
-                            kit_reloads.push(id);
-                        }
                     }
                     if i.flashlight && entity.light().is_some() {
                         if let Some(stored) = self.inputs.get_mut(&id) {
@@ -4852,7 +5028,7 @@ impl Sim {
             for (id, ask) in kit_asks {
                 self.kit_switch(id, ask);
             }
-            for id in kit_reloads {
+            for id in kit_reloads.into_iter().chain(plain_reloads) {
                 self.begin_reload(id, true);
             }
             for id in lower_asks {
@@ -5496,6 +5672,17 @@ impl Sim {
     /// it ([`weapon::Breath::step`]): the breath steadies while the character holds it and
     /// aims, and is spent and recovered as its own rule says. A character that is down holds
     /// nothing. A breath back to nothing is not kept.
+    /// Every character whose aim a shot kicked takes one tick of its coming back
+    /// ([`weapon::Kick::step`]): the kick of the latest shot is nothing `recovery_s` after it.
+    /// A kick that is nothing is not kept, so the hash of a world returns to the one of a
+    /// world without recoil.
+    fn recover_aims(&mut self) {
+        for kick in self.kicks.values_mut() {
+            kick.step();
+        }
+        self.kicks.retain(|_, kick| !kick.is_default());
+    }
+
     fn breathe(&mut self) {
         let steps: Vec<(EntityId, bool)> = self
             .inputs
@@ -7354,6 +7541,8 @@ impl Sim {
         self.hash_actions(&mut hasher);
         self.hash_settings(&mut hasher);
         self.hash_breaths(&mut hasher);
+        self.hash_kicks(&mut hasher);
+        self.hash_rhythms(&mut hasher);
         self.hash_lamps(&mut hasher);
         self.hash_weapons(&mut hasher);
         self.hash_kits(&mut hasher);
@@ -7877,6 +8066,54 @@ impl Sim {
             hasher.write_u64(id.0);
             hasher.write_f64(breath.held_s);
             hasher.write_f64(breath.recover_s);
+            // The pause after a release before the limit, only while it eases out: a breath
+            // held to its end or still held hashes as it did before the pause existed.
+            if breath.ease_s > 0.0 {
+                hasher.write_u64(1);
+                hasher.write_f64(breath.ease_s);
+            }
+        }
+    }
+
+    /// When each behaviour that selects its fire mode pressed `fire` last, in id order,
+    /// written only while any keeps a rhythm: a world without rules hashes as it did
+    /// ([`behaviour::Rhythm`]).
+    fn hash_rhythms(&self, hasher: &mut StateHasher) {
+        let rhythms: Vec<(EntityId, Option<u64>)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, brain)| brain.rhythm.map(|rhythm| (*id, rhythm.pressed_tick)))
+            .collect();
+        if rhythms.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_RHYTHM);
+        hasher.write_u64(rhythms.len() as u64);
+        for (id, pressed) in rhythms {
+            hasher.write_u64(id.0);
+            match pressed {
+                Some(tick) => {
+                    hasher.write_u64(1);
+                    hasher.write_u64(tick);
+                }
+                None => hasher.write_u64(0),
+            }
+        }
+    }
+
+    /// The kick the shots of a launcher with recoil gave each character's aim, in id order,
+    /// written only while any is kicked: a world without recoil hashes as it did
+    /// ([`weapon::Kick`]).
+    fn hash_kicks(&self, hasher: &mut StateHasher) {
+        if self.kicks.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_KICK);
+        hasher.write_u64(self.kicks.len() as u64);
+        for (id, kick) in &self.kicks {
+            hasher.write_u64(id.0);
+            hasher.write_f64(kick.up_mrad);
+            hasher.write_f64(kick.side_mrad);
         }
     }
 

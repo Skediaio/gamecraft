@@ -736,7 +736,8 @@ impl Surroundings<'_> {
         if !(dir[0].is_finite() && dir[1].is_finite() && y0.is_finite()) {
             return None;
         }
-        let around = self.around_owned(x0, z0, radius + vault::REACH_M);
+        let (reach_m, max_height_m) = (character.vault_reach_m(), character.vault_max_height_m());
+        let around = self.around_owned(x0, z0, radius + reach_m);
         self.count(around.len());
         // (entry, entity, solid, where the circle meets it, where it leaves it): the nearest
         // entry so far.
@@ -750,7 +751,7 @@ impl Surroundings<'_> {
             };
             let near = enter.max(0.0);
             let wall = top > y0 + STEP_HEIGHT_M && bottom < y0 + character.height_m;
-            if !wall || near > vault::REACH_M {
+            if !wall || near > reach_m {
                 continue;
             }
             if found.as_ref().is_none_or(|(best, ..)| near < *best) {
@@ -760,9 +761,7 @@ impl Surroundings<'_> {
         let (_, owner, solid, d_in, d_out) = found?;
         let top = solid.span().map_or(0.0, |(_, top)| top);
         // A higher wall, and whatever else stands on the approach, refuse.
-        if top > y0 + vault::MAX_HEIGHT_M
-            || !self.clear_along([x0, z0], dir, 0.0, d_in, y0, character)
-        {
+        if top > y0 + max_height_m || !self.clear_along([x0, z0], dir, 0.0, d_in, y0, character) {
             return None;
         }
         let standing = Posture::default();
