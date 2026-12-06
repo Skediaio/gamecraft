@@ -2112,6 +2112,15 @@ const ITEM_FIELDS: &[Field] = &[
         "How long it takes to bring it to the hands and to put it away, each 0 to 30 (default \
          0.5): for items a weapon slot holds. Written only when set.",
     ),
+    field(
+        "starts_folded",
+        "boolean|null",
+        None,
+        "Whether the inventory screen starts with this item's slots folded, when the item is \
+         also a container inside one: one row with a count of what it holds, until a press \
+         unfolds it (ui.act fold). true: folded; false: its slots show from the start. Left out: \
+         true. Written only when set.",
+    ),
 ];
 
 const MAGAZINE_FIELDS: &[Field] = &[

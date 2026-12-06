@@ -58,6 +58,14 @@ fn hash(s: &mut Session) -> Value {
     run(s, "sim.state", json!({"hash": true}))["hash"].clone()
 }
 
+/// A container inside a container starts folded on the screen (2026-12-06, `ui_fold.rs`):
+/// its slots are rows only once a press unfolds it. Unfold `items` as that press does.
+fn unfold(s: &mut Session, items: &[u64]) {
+    for item in items {
+        s.ui_apply(&ScreenOp::Fold { item: *item }).unwrap();
+    }
+}
+
 #[test]
 fn moves_on_the_screen_journal_exactly_what_the_commands_do() {
     let mut screen = looting();
@@ -75,6 +83,9 @@ fn moves_on_the_screen_journal_exactly_what_the_commands_do() {
         "ui.open",
         json!({"screen": "inventory", "for": "Marine", "other": "Insurgent"}),
     );
+    // The body's rig starts folded: what it holds is on the screen once it is unfolded.
+    let rig = item_of(&mut screen, "Insurgent", "rig_b");
+    unfold(&mut screen, &[rig]);
     let to = |container: u64, slot: &str| SlotTarget {
         container,
         slot: slot.into(),
@@ -232,6 +243,10 @@ fn the_own_pane_drops_into_the_first_slot_of_the_pickup_order_wherever_it_is_wor
         "ui.open",
         json!({"screen": "inventory", "for": "Marine", "other": "Insurgent"}),
     );
+    // The body's rig starts folded: the grenade in its pouch is on the screen once it is
+    // unfolded.
+    let rig = item_of(&mut screen, "Insurgent", "rig_b");
+    unfold(&mut screen, &[rig]);
     // `take` on the body's grenade: the pack's `main`, the first name, though it is the
     // pack's slot and not the body's.
     let sent = screen
@@ -428,7 +443,22 @@ fn the_panes_show_the_tree_the_ground_and_a_magazine_by_feel() {
         "ui.open",
         json!({"screen": "inventory", "for": "Marine", "other": "Insurgent"}),
     );
+    // The worn containers start folded, one row each with a count of what they hold.
+    let (vest, pack, rig) = (
+        item_of(&mut s, "Marine", "vest_a"),
+        item_of(&mut s, "Marine", "pack_a"),
+        item_of(&mut s, "Insurgent", "rig_b"),
+    );
     let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(
+        state["folded"],
+        json!([vest, pack, rig]),
+        "{}",
+        state["folded"]
+    );
+    unfold(&mut s, &[vest, pack, rig]);
+    let state = run(&mut s, "ui.state", json!({}));
+    assert_eq!(state["folded"], json!([]), "{}", state["folded"]);
     let own = &state["panes"]["own"];
     assert_eq!(own["title"], json!("Marine"));
     let slots: Vec<(String, u64)> = own["slots"]

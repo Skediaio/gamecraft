@@ -1515,6 +1515,18 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[],
     ),
+    // A container shown inside a container starts folded on the screen, one row with a count
+    // of what it holds; this key, over its row, unfolds it and folds it again (the window's
+    // right button does the same; `ui.act fold`).
+    action(
+        "inventory_fold",
+        "On the inventory screen: unfold the container under the pointer, or fold it again",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
     // The map screen (`docs/design/map.md`): the key opens and closes it, the tool key
     // cycles the tool in the player's hand, the erase key undoes the last line or marker.
     action(
