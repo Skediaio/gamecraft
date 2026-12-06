@@ -35,11 +35,13 @@ fn slope(size: f64, cell: f64) -> Terrain {
             name: "grass".into(),
             color: [0.1, 0.4, 0.1],
             roughness: 0.9,
+            material: None,
         },
         TerrainLayer {
             name: "rock".into(),
             color: [0.4, 0.4, 0.4],
             roughness: 0.8,
+            material: None,
         },
     ]
     .into();

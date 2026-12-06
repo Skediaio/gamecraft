@@ -235,14 +235,17 @@ pub use nav_link::{LinkKind, NavLink, PlacedLink};
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
-    RoadUv, RoadWear, free_road_tier, raycast_roads, retier_roads,
+    RoadRuts, RoadUv, RoadWear, RutBand, free_road_tier, raycast_roads, retier_roads,
 };
 pub use scale::Scale;
 pub use scenario::{
     CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Script, ScriptWhen,
     Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
 };
-pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
+pub use sculpt::{
+    LAYER_MATERIAL_FADE_M, LAYER_MATERIAL_STRENGTH, LAYER_MATERIAL_TILE_M, PaintRule, TerrainEdit,
+    TerrainLayer, TerrainLayerMaterial, is_terrain_layer_name,
+};
 pub use sky::Date;
 pub use sound::{Footsteps, Sound};
 pub use statemachine::{GRAPH_FORMAT, Machine};

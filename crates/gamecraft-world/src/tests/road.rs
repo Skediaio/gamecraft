@@ -1185,3 +1185,263 @@ fn the_texture_coordinates_scale_with_the_tile() {
         Some(RoadUv::new(2.5, Some(5.0)))
     );
 }
+
+// ------------------------------------------------------------- ruts
+
+use crate::RoadRuts;
+
+fn ruts(depth_m: f64, width_m: f64) -> RoadRuts {
+    RoadRuts { depth_m, width_m }
+}
+
+/// The area of `mesh` seen from above (its footprint).
+fn footprint_area(mesh: &crate::RoadMesh) -> f64 {
+    mesh.triangles()
+        .map(|[a, b, c]| {
+            ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])).abs() / 2.0
+        })
+        .sum()
+}
+
+#[test]
+fn ruts_sink_the_wheel_tracks_and_tilt_their_walls() {
+    // A straight road 80 m long and 6 m wide running east on flat ground, with ruts 8 cm deep
+    // and 60 cm wide: the surface is the ground plus the offset, sunk to the depth on the
+    // tracks' centres (a quarter of the width in from either edge) and rising to the tracks'
+    // edges; the footprint is the unrutted road's.
+    let mut road = Road::new(vec![[-40.0, 0.0], [40.0, 0.0]]);
+    road.lift_m = 0.1;
+    road.ruts = Some(ruts(0.08, 0.6));
+    let (world, field, ids) = world_with(flat(), vec![road.clone()]);
+    let (e, r) = road_of(&world, ids[0]);
+    let mesh = r.mesh(e, &field).unwrap();
+    let offset = r.surface_offset_m();
+    let (depth, half) = (0.08, 0.3);
+    // across = 0.5 + z / 6 (the place across grows to the south).
+    let mut centres = 0;
+    let mut walls = 0;
+    let mut flat_normals = 0;
+    for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+        let across = 0.5 + p[2] / 6.0;
+        let sunk = r.ruts.as_ref().unwrap().depth_at(across, 6.0);
+        let above = p[1] - field.height_at(p[0], p[2]).unwrap();
+        assert!(
+            (above - (offset - sunk)).abs() < 1e-9,
+            "{p:?}: {above} against {}",
+            offset - sunk
+        );
+        if sunk >= depth - 1e-9 {
+            centres += 1;
+        }
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        assert!((len - 1.0).abs() < 1e-12, "{n:?}");
+        // Inside a track (a wall of its groove, its centre line included): the normal tilts
+        // along the place across with the wall's slope, away from the centre it descends to.
+        if sunk > 1e-12 {
+            walls += 1;
+            let slope = depth / half;
+            let (x, z) = (n[0] / n[1], n[2] / n[1]);
+            assert!(x.abs() < 1e-9, "{n:?}");
+            assert!((z.abs() - slope).abs() < 1e-9, "{n:?}: {slope}");
+            // Off the centre line the wall is known: the normal leans away from the centre
+            // the surface descends to (at the centre both walls meet, each with its own).
+            if sunk < depth - 1e-9 {
+                let low_wall = across < 0.25 || (across > 0.5 && across < 0.75);
+                assert_eq!(z > 0.0, low_wall, "{n:?} {across}");
+            }
+        } else if *n == [0.0, 1.0, 0.0] {
+            flat_normals += 1;
+        }
+    }
+    assert!(
+        centres >= 2 && walls >= 2 && flat_normals >= 2,
+        "{centres} centres, {walls} walls, {flat_normals} flat"
+    );
+    // The ruts never rise above the unrutted surface, and the footprint is the same.
+    road.ruts = None;
+    let (plain_world, plain_field, plain_ids) = world_with(flat(), vec![road]);
+    let (pe, pr) = road_of(&plain_world, plain_ids[0]);
+    let plain = pr.mesh(pe, &plain_field).unwrap();
+    let (a, b) = (footprint_area(&mesh), footprint_area(&plain));
+    assert!((a - b).abs() < 1e-6 * b, "{a} against {b}");
+    assert!(mesh.triangles().count() > plain.triangles().count());
+    // How the ruts darken the surface: in proportion to the depth, from 10 cm on.
+    assert!((ruts(0.0, 0.6).shade() - 1.0).abs() < 1e-12);
+    assert!((ruts(0.05, 0.6).shade() - 0.775).abs() < 1e-12);
+    assert!((ruts(0.5, 0.6).shade() - 0.55).abs() < 1e-12);
+    // A track wider than half the road takes a quarter of the width each side of its centre.
+    assert_eq!(ruts(0.05, 100.0).track_half_m(6.0), 1.5);
+    assert_eq!(ruts(0.05, 0.6).track_half_m(6.0), 0.3);
+    assert_eq!(ruts(0.05, 0.6).depth_at(0.25, 6.0), 0.05);
+    assert!(ruts(0.05, 0.6).depth_at(0.25 + 0.3 / 6.0, 6.0) < 1e-12);
+    assert_eq!(ruts(0.05, 0.6).depth_at(0.5, 6.0), 0.0);
+    assert_eq!(ruts(0.05, 0.6).depth_at(f64::NAN, 6.0), 0.0);
+}
+
+#[test]
+fn ruts_follow_a_widening_road_its_bends_and_its_round_ends_like_a_ray() {
+    // Every kind of piece: a bendy road that widens (joins both ways, round ends, slices),
+    // with ruts. Every vertex is sunk by what `rut_depth_at` gives there, never more than the
+    // depth, never above the unrutted surface, and every normal stays unit and upward.
+    let mut road = Road::new(vec![
+        [-50.0, -40.0],
+        [-10.0, -35.0],
+        [20.0, 10.0],
+        [45.0, 50.0],
+    ]);
+    road.widths_m = vec![5.0, 7.0, 6.0, 4.0];
+    road.lift_m = 0.1;
+    road.ruts = Some(ruts(0.06, 0.5));
+    for ends in [RoadEnds::Round, RoadEnds::Flat] {
+        road.ends = ends;
+        let (world, field, ids) = world_with(hilly(), vec![road.clone()]);
+        let (e, r) = road_of(&world, ids[0]);
+        let mesh = r.mesh(e, &field).unwrap();
+        assert!(mesh.stats.triangles > 300, "{:?}", mesh.stats);
+        let offset = r.surface_offset_m();
+        let (depth, mut exact, mut total) = (0.06, 0usize, 0usize);
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            total += 1;
+            let visible = r.rut_depth_at(e, p[0], p[2]);
+            let above = p[1] - field.height_at(p[0], p[2]).unwrap();
+            let sunk = offset - above;
+            // Sunk by no more than the depth, never above the unrutted surface, and where the
+            // pieces of the bend overlap (its inner side) by no less than the higher surface
+            // a ray meets there; off the overlap by exactly that.
+            // (A vertex a rounding step off its own piece's edge is asked of its neighbour:
+            // a millimetre at most.)
+            assert!(
+                sunk >= -1e-9 && sunk <= depth + 1e-9 && sunk >= visible - 1e-3,
+                "{p:?}: sunk {sunk}, visible {visible}"
+            );
+            if (sunk - visible).abs() < 1e-3 {
+                exact += 1;
+            }
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-12 && n[1] > 0.9, "{n:?}");
+        }
+        // The overlap of a bend is a small wedge: nearly every vertex is exact.
+        assert!(exact * 20 > total * 19, "{exact} of {total}");
+    }
+    // The same road without ruts keeps the surface it always had.
+    road.ruts = None;
+    let (world, field, ids) = world_with(hilly(), vec![road]);
+    let (e, r) = road_of(&world, ids[0]);
+    let mesh = r.mesh(e, &field).unwrap();
+    let offset = r.surface_offset_m();
+    for p in &mesh.positions {
+        let above = p[1] - field.height_at(p[0], p[2]).unwrap();
+        assert!((above - offset).abs() < 1e-9, "{p:?}: {above}");
+    }
+}
+
+#[test]
+fn a_ray_meets_the_sunk_surface_of_a_rut() {
+    let mut road = Road::new(vec![[-40.0, 0.0], [40.0, 0.0]]);
+    road.lift_m = 0.1;
+    road.ruts = Some(ruts(0.08, 0.6));
+    let (world, field, ids) = world_with(flat(), vec![road]);
+    let (e, r) = road_of(&world, ids[0]);
+    let roads = [(e, r)];
+    let offset = r.surface_offset_m();
+    let down = [0.0, -1.0, 0.0];
+    // Straight down onto a track's centre (a quarter of the width in from the north edge):
+    // the sunk surface. Onto the middle of the road: the surface as it was.
+    let (t, _) = raycast_roads(&field, &roads, [10.0, 20.0, -1.5], down, 100.0).unwrap();
+    assert!((20.0 - t - (offset - 0.08)).abs() < 1e-9, "{}", 20.0 - t);
+    let (t0, _) = raycast_roads(&field, &roads, [10.0, 20.0, 0.0], down, 100.0).unwrap();
+    assert!((20.0 - t0 - offset).abs() < 1e-9, "{}", 20.0 - t0);
+    assert!(t > t0);
+    // A ray at 45 degrees, from 20 m up over a point 20 m north of the track's centre, comes
+    // down onto it: the hit is on the sunk surface, within the depth of the ray's slope.
+    let len = 2f64.sqrt();
+    let dir = [0.0, -1.0 / len, 1.0 / len];
+    let (t, _) = raycast_roads(&field, &roads, [10.0, 20.0, -1.5 - 20.0], dir, 200.0).unwrap();
+    let at = [10.0, 20.0 + dir[1] * t, -1.5 - 20.0 + dir[2] * t];
+    assert!((at[2] - -1.5).abs() < 0.08, "{at:?}");
+    assert!(at[1] < offset && at[1] > offset - 0.08 - 1e-9, "{at:?}");
+}
+
+#[test]
+fn bad_ruts_are_refused_naming_the_field_and_good_ones_round_trip() {
+    let mut base = Road::new(vec![[0.0, 0.0], [10.0, 0.0], [20.0, 5.0]]);
+    base.lift_m = 0.5;
+    let with = |depth_m: f64, width_m: f64| Road {
+        ruts: Some(ruts(depth_m, width_m)),
+        ..base.clone()
+    };
+    let cases = [
+        (with(0.0, 0.6), "road.ruts.depth_m"),
+        (with(0.0009, 0.6), "road.ruts.depth_m"),
+        (with(0.51, 0.6), "road.ruts.depth_m"),
+        (with(f64::NAN, 0.6), "road.ruts.depth_m"),
+        (with(0.05, 0.0), "road.ruts.width_m"),
+        (with(0.05, 0.019), "road.ruts.width_m"),
+        (with(0.05, 101.0), "road.ruts.width_m"),
+        (with(0.05, f64::INFINITY), "road.ruts.width_m"),
+    ];
+    for (road, field) in cases {
+        let mut world = World::new("bad", 1);
+        let err = world
+            .add_entity(EntityDraft {
+                components: vec![Component::Road(road)],
+                ..EntityDraft::default()
+            })
+            .unwrap_err();
+        match &err {
+            WorldError::Invalid { field: f, .. } => assert_eq!(f, field, "{err}"),
+            other => panic!("{other}"),
+        }
+    }
+    // A rut deeper than the road's lift would sink the surface below the ground it is drawn
+    // over: refused, naming the depth.
+    let mut deep = base.clone();
+    deep.lift_m = 0.03;
+    deep.ruts = Some(ruts(0.05, 0.6));
+    let mut world = World::new("bad", 1);
+    let err = world
+        .add_entity(EntityDraft {
+            components: vec![Component::Road(deep)],
+            ..EntityDraft::default()
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&err, WorldError::Invalid { field, .. } if field == "road.ruts.depth_m"),
+        "{err}"
+    );
+    // Ruts only just in range pass.
+    let (world, _, _) = world_with(hilly(), vec![with(0.001, 0.02)]);
+    assert_eq!(world.entities().count(), 1);
+    let (world, _, _) = world_with(hilly(), vec![with(0.5, 100.0)]);
+    assert_eq!(world.entities().count(), 1);
+    // The text of a road without ruts is what it was; with ruts they are written and read back.
+    let plain: Component =
+        serde_json::from_str(r#"{"type": "road", "points": [[0, 0], [10, 0]], "ruts": null}"#)
+            .unwrap();
+    assert_eq!(
+        plain,
+        Component::Road(Road::new(vec![[0.0, 0.0], [10.0, 0.0]]))
+    );
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        r#"{"type":"road","points":[[0.0,0.0],[10.0,0.0]],"width_m":6.0,"widths_m":[],"color":[0.05,0.05,0.055],"lift_m":0.03,"tier":0,"ends":"round"}"#
+    );
+    let text =
+        r#"{"type":"road","points":[[0.0,0.0],[10.0,0.0]],"ruts":{"depth_m":0.05,"width_m":0.6}}"#;
+    let c: Component = serde_json::from_str(text).unwrap();
+    let Component::Road(r) = &c else {
+        panic!("not a road: {c:?}")
+    };
+    assert_eq!(r.ruts, Some(ruts(0.05, 0.6)));
+    assert!(
+        serde_json::to_string(&c)
+            .unwrap()
+            .contains(r#""ruts":{"depth_m":0.05,"width_m":0.6}"#)
+    );
+    // An unknown field is refused.
+    let err = serde_json::from_str::<Component>(
+        r#"{"type": "road", "points": [[0, 0], [10, 0]], "ruts": {"depth": 0.05, "width_m": 0.6}}"#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("depth"), "{err}");
+}
