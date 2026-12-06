@@ -1,0 +1,244 @@
+[
+  [
+    "inventory.spawn",
+    {
+      "prefab": "vest_a",
+      "into": {
+        "container": "Marine",
+        "slot": "armour"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "mag_a",
+      "into": {
+        "container": "Vest A",
+        "slot": "mag_1"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "grenade_a",
+      "into": {
+        "container": "Vest A",
+        "slot": "grenade_l"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "shirt_a",
+      "into": {
+        "container": "Marine",
+        "slot": "uniform"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "pack_a",
+      "into": {
+        "container": "Marine",
+        "slot": "back"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "kit_a",
+      "into": {
+        "container": "Pack A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "canteen_b",
+      "into": {
+        "container": "Pack A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "main"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "side"
+      }
+    }
+  ],
+  [
+    "inventory.spawn",
+    {
+      "prefab": "bandage_a",
+      "into": {
+        "container": "Kit A",
+        "slot": "side"
+      }
+    }
+  ],
+  [
+    "prefab.spawn",
+    {
+      "prefab": "radio_a",
+      "at": [
+        -0.4,
+        0.0
+      ],
+      "name": "Radio"
+    }
+  ],
+  [
+    "prefab.spawn",
+    {
+      "prefab": "radio_a",
+      "at": [
+        0.4,
+        0.0
+      ],
+      "name": "Radio"
+    }
+  ],
+  [
+    "prefab.spawn",
+    {
+      "prefab": "radio_a",
+      "at": [
+        0.0,
+        0.4
+      ],
+      "name": "Radio"
+    }
+  ],
+  [
+    "prefab.spawn",
+    {
+      "prefab": "radio_a",
+      "at": [
+        0.0,
+        -0.4
+      ],
+      "name": "Radio"
+    }
+  ],
+  [
+    "sim.start",
+    {}
+  ],
+  [
+    "sim.step",
+    {
+      "ticks": 1
+    }
+  ],
+  [
+    "ui.open",
+    {
+      "screen": "inventory",
+      "for": "Marine"
+    }
+  ],
+  [
+    "ui.state",
+    {}
+  ],
+  [
+    "view.render",
+    {
+      "width": 1280,
+      "height": 720,
+      "ui": "inventory",
+      "follow": {
+        "entity": "Marine",
+        "view": "first_person"
+      },
+      "path": "folded-layout.png"
+    }
+  ],
+  [
+    "ui.act",
+    {
+      "op": "fold",
+      "item": "Kit A"
+    }
+  ],
+  [
+    "ui.state",
+    {}
+  ],
+  [
+    "view.render",
+    {
+      "width": 1280,
+      "height": 720,
+      "ui": "inventory",
+      "follow": {
+        "entity": "Marine",
+        "view": "first_person"
+      },
+      "path": "unfolded-layout.png"
+    }
+  ]
+]
