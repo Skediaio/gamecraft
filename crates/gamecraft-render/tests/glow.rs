@@ -83,6 +83,7 @@ fn wall() -> Component {
         size: [12.0, 4.0, 0.5],
         color: [0.5, 0.5, 0.5],
         solid: true,
+        ..Shape::default()
     })
 }
 

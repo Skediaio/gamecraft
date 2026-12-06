@@ -127,6 +127,7 @@ fn town(n: usize) -> World {
                     size: [4.0, 3.2 * storeys as f64, 4.0],
                     color: colours[i % colours.len()],
                     solid: true,
+                    ..Shape::default()
                 })],
                 ..EntityDraft::default()
             })

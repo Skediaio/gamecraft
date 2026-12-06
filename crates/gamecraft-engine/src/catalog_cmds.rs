@@ -50,7 +50,11 @@ fn species_spec() -> CommandSpec {
          is where the leaves begin above the base of a mature plant (the top of its trunk; 0 \
          for a bush or grass) and `leaf_density_per_m` how thick they are against a line of \
          sight: the visibility left after `d` metres in the leaves is exp(-leaf_density_per_m \
-         * d), what a character's sight is scaled by (design/ballistics.md, Perception).",
+         * d), what a character's sight is scaled by (design/ballistics.md, Perception), unless \
+         a plant says a density of its own (the plant component's leaf_density_per_m). \
+         `deciduous` says the species drops its leaves in winter (`evergreen` that it keeps \
+         them; a grass is neither: it keeps its blades, and is not thinned): the world's leaf \
+         fraction (environment.set) then thins what its crown hides.",
         vec![
             param(
                 "filter",
@@ -61,7 +65,7 @@ fn species_spec() -> CommandSpec {
             param("limit", T::Integer, "Most species listed, 1 to 1000.").default(json!(100)),
         ],
         "{total, species: [{id, common_name, botanical_name, category, mature_height_m, \
-         mature_width_m, evergreen, crown_base_m, leaf_density_per_m}]}",
+         mature_width_m, evergreen, deciduous, crown_base_m, leaf_density_per_m}]}",
         json!({"filter": "oak", "category": "tree"}),
     )
     .query()
@@ -101,6 +105,7 @@ fn species(_session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "mature_height_m": s.mature_height_m,
                 "mature_width_m": s.mature_width_m,
                 "evergreen": s.evergreen,
+                "deciduous": s.deciduous,
                 "crown_base_m": s.crown_base_m,
                 "leaf_density_per_m": s.leaf_density_per_m,
             })
@@ -145,16 +150,41 @@ struct Kind {
 const SHAPE_FIELDS: &[Field] = &[
     field(
         "kind",
-        "\"box\"|\"sphere\"|\"cylinder\"",
+        "\"box\"|\"sphere\"|\"cylinder\"|\"prism\"",
         None,
-        "Required. A box (turned with the entity), a sphere, or an upright cylinder.",
+        "Required. A box (turned with the entity), a sphere, an upright cylinder, or a prism: an \
+         outline extruded over height_m, upright, a fixed collider never a rigid body.",
     ),
     field(
         "size",
         "[x, y, z]",
         Some("m"),
         "Extent before the entity's scale, 0.001 to 10000 each. A sphere needs all three equal \
-         (its diameter); a cylinder needs x == z (its diameter), y is its height.",
+         (its diameter); a cylinder needs x == z (its diameter), y is its height; a prism reads \
+         none of it (its width is its outline's).",
+    ),
+    field(
+        "height_m",
+        "number",
+        Some("m"),
+        "A prism's height, 0.001 to 10000, before the entity's y scale: it stands on the \
+         entity's position. Only a prism has it.",
+    ),
+    field(
+        "outline",
+        "[[x, z], ...]",
+        Some("m"),
+        "A prism's outline: 3 to 256 points in the entity's own frame, a simple closed ring of \
+         at least 0.01 m2 whose consecutive points are at least 0.01 m apart, running \
+         counter-clockwise as the algebra counts it in (x, z) (one given the other way round is \
+         stored reversed).",
+    ),
+    field(
+        "holes",
+        "[[[x, z], ...], ...]",
+        Some("m"),
+        "A prism's holes (its courtyards), each an outline inside it, clockwise, not touching it \
+         or another hole; at most 16, and 512 points in the outline and the holes together.",
     ),
     field(
         "color",
@@ -195,6 +225,15 @@ const PLANT_FIELDS: &[Field] = &[
         "number",
         None,
         "Growth stage above 0 and at most 1; 1 is mature.",
+    ),
+    field(
+        "leaf_density_per_m",
+        "number",
+        Some("1/m"),
+        "How thick the leaves of this one plant are against a line of sight, 0 to 100, in \
+         place of its species' density (species.list; a hedge clipped thin, a see-through \
+         bush): the visibility left after d metres in its crown is exp(-leaf_density_per_m * \
+         d); 0 hides nothing. Default null (written only when set): the species' own.",
     ),
 ];
 
@@ -1639,7 +1678,7 @@ const KINDS: &[Kind] = &[
                   seed.",
         fields: PLANT_FIELDS,
         minimal: || json!({"type": "plant", "species": EXAMPLE_SPECIES}),
-        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8}),
+        example: || json!({"type": "plant", "species": EXAMPLE_SPECIES, "seed": 3, "growth": 0.8, "leaf_density_per_m": 2.0}),
     },
     Kind {
         kind: "character",
@@ -2024,10 +2063,22 @@ const KINDS: &[Kind] = &[
 type Example = fn() -> Value;
 
 /// More examples of a component, by kind: for one whose fields exclude one another, so
-/// that no single valid example shows them all (a treatment's effect belongs to its kind),
-/// one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
+/// that no single valid example shows them all (a treatment's effect belongs to its kind, a
+/// prism's outline and height to its kind), one of each. Listed by `component.list` as `examples`, after `example`; nothing for a
 /// component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
+    (
+        "shape",
+        &[|| {
+            json!({
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 3,
+                "outline": [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                "holes": [[[2.0, 2.0], [2.0, 4.0], [6.0, 4.0], [6.0, 2.0]]],
+            })
+        }],
+    ),
     (
         "treatment",
         &[

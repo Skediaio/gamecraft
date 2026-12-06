@@ -337,9 +337,11 @@ Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`)
 - **The distances** are a rigid model's too: the `model` component, then the file, then the
   screen-size rule from the model's size (`lod::rule`). The level is chosen per character
   from the distance between the camera and its bounding sphere, scaled by the quality's
-  distance share, with VisionCraft's own choice and hysteresis (`vc::lod::select`, 1 m either
-  way); a rigid item chooses per 8 m cell, a character for itself. Past the last end a
-  character keeps the coarsest level (a skinned item is never culled by distance).
+  distance share and by the view's field (`culling::field_scale`: a lens keeps a body's detail
+  as far as it magnifies, `decisions.md`, 2026-12-06), with VisionCraft's own choice and
+  hysteresis (`vc::lod::select`, 1 m either way); a rigid item chooses per 8 m cell, a
+  character for itself. Past the last end a character keeps the coarsest level (a skinned item
+  is never culled by distance).
 - **A level change is no rebuild.** The items of every level exist from the sync; each
   frame a character's palette goes to the item of its level only. When a character changes
   level, both items get their instance lists again with the palettes

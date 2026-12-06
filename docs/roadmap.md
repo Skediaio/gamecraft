@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-12-04. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-12-06. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -298,7 +298,8 @@ A road that starts or stops flattening, in a running world too, marks the tiles 
 navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
 there is planned over the ground as it is. Geodata (2026-12-05): `geodata.import` and
 `gamecraft-cli project import-geodata` make a project of cells from a digital elevation model
-(a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as boxes,
+(a GeoTIFF in WGS 84 / UTM) and an OpenStreetMap extract, with roads, buildings as prisms
+over their own outline since 2026-12-06 (boxes before, and where an outline is refused),
 water and a record of each source under the licence the user gives; `geodata.to_world`
 projects longitude and latitude into that world (`design/geodata.md`).
 
@@ -482,11 +483,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    the game.~~ Done 2026-12-05: `geodata.import` (a command of the host) and
    `gamecraft-cli project import-geodata` make a new project of cells from a projected GeoTIFF
    in WGS 84 / UTM and an `.osm` extract: the terrain from a window of the DEM, roads by class,
-   buildings as oriented boxes standing on the ground, water at the median height of its shore,
+   buildings standing on the ground (oriented boxes until 2026-12-06, prisms over their own
+   outline with their holes since: item 22), water at the median height of its shore,
    each element named by its `name` tag, and a record of each source beside the licence the user
    gives (`design/geodata.md`, `decisions.md`). `geodata.to_world` projects longitude and
-   latitude into that world. Open: footprints as polygons (no shape carries one; holes are
-   dropped), OSM PBF, other projections.
+   latitude into that world. Open: OSM PBF, other projections.
 6. ~~**A ground-height query while building**, and spans (decks) whose ends snap to the
    ground,~~ done 2026-11-25: `query.ground {points}` gives the ground (height, normal, slope)
    at up to 65 536 points in one call, from the document as it is being built; `at` takes an
@@ -553,7 +554,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     with `visible: false`: a collision helper drawn nowhere; and (2026-11-26, after a game found
     it refused) a model with `visible: false`, by `entity.set {visible}` on an entity whose only
     component is a model, on a running world too. Open: convex parts (a turned mesh
-    gets the box around it), trimesh colliders, a default collider in the file.
+    gets the box around it), trimesh colliders (a prism is one since 2026-12-06, item 22), a
+    default collider in the file.
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
@@ -757,6 +759,38 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     albedo VisionCraft's `set_bounce_albedo` gets, so shade takes the colour of sand instead of
     only the sky's blue (`design/clock.md`, *The bounce*;
     `crates/gamecraft-render/tests/ground_bounce.rs`). Worlds without it draw as before.
+22. ~~**What a lens shows far away, and the eyepiece that stayed over the view**~~ done
+    2026-12-06, from a look through a 4x sight: a character 300 m away was drawn at 78 % of its
+    height because its worn items were culled at a draw distance in metres (trousers at 271 m,
+    a head wrap at 161 m), and a third-person picture after a look through the scope had the
+    scope's black disc over it. A view's field of view now scales every distance of detail as
+    it magnifies, from the rule's reference view of 60 degrees (`culling::field_scale`, told to
+    VisionCraft as its view distance and multiplied into what the renderer chooses itself;
+    `decisions.md`, 2026-12-06): through a 4x lens a character 300 m away wears what it wears
+    75 m away through the aimed eye, and beyond the lens's reach the cap stays. The lens frame
+    belongs to the view that looks through it alone. Checked on the GPU
+    (`crates/gamecraft-render/tests/lens_lod.rs`, pictures `lenslod-*.png`;
+    `apps/gamecraft-cli/tests/sights.rs` through the protocol). Open: the distances of plants
+    (VisionCraft's own rule) do not follow the field.
+23. ~~**Buildings keep their footprint**~~ done 2026-12-06: the `shape` kind `prism`, an
+    outline with holes extruded over `height_m` (`entity.add`, `entity.set`,
+    `entity.set_component`, prefab children; `decisions.md`, *A prism keeps a building's
+    footprint*). The rings are checked with named limits (3 to 256 points a ring, 16 holes, 512
+    points together, 0.01 m between points, 0.01 m2 of area; a ring that crosses, touches or
+    holds another is refused naming its field), read whichever way round they are written and
+    stored the one way round (one given the other way is reversed; `entity.add` says so in
+    `notes`), and a prism stands upright and is never a `body`. Characters are pushed out by its walls and
+    round its inner corners, a ray is cut through its walls, roof and floor (wall by wall, so a
+    courtyard measures the wall it is in), a line of sight and a projectile meet it, the
+    physics holds its surface as a fixed triangle mesh a body rests on, the navigation raster
+    takes its rings as spans, and the renderer draws its walls and flat roof (near: merged per
+    cell and colour; far: into the levels of a cell). `geodata.import` places a building as a
+    prism over its own outline with its courtyards as holes, a box only where the outline is
+    refused. A world without a prism keeps every hash: the kind is the last of the enum, the
+    three fields are written only when set, the far levels write a prism's rings only for a
+    prism, and the physics inserts its collider only for one (`prism-footprint` is the
+    wasmcheck oracle; no hash moved). Open: a prism that is a rigid body, a prism tilted or
+    swept along a slope.
 
 **Done when:** an agent builds a world of at least 4 km from commands alone (edited terrain,
 forests, roads, a town of prefabs), saves it as a project with a mod layered over it, loads it
@@ -1467,8 +1501,12 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   first metre free, so a character in a bush sees out and is seen only near; a moving target is
   seen 1.5 to 2 times as far, a prone one in grass less; a shot shows the shooter for two
   seconds within 300 m. `query.line_of_sight` says `visibility`, `gm.sight` and `gm.overview`
-  say `revealed`. Nothing in the state hash. **Open:** a density per plant, the season (a
-  crown out of leaf), `query.raycast` reporting the leaves along its way.
+  say `revealed`. Nothing in the state hash. The three points left open then are closed
+  2026-12-06: a plant's own `leaf_density_per_m`; the season, as `environment.set`'s
+  `leaf_fraction` (a crown out of leaf keeps a tenth of its density, an evergreen keeps its
+  leaves, a grass is not thinned; `decisions.md`, 2026-12-06); and `query.raycast` with
+  `leaves: true`, which lists the crowns along its way and the visibility left. **Open:** the
+  picture, which draws every plant in full leaf.
 - **Tiled map images** (2026-12-03): a sheet can span multiple textures while keeping
   its calibration, grid and player tools in one pixel space.
 - **Map detail at every zoom** (2026-12-03, `design/map.md`): mipmapped sheet images,

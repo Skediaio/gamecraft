@@ -1023,6 +1023,7 @@ fn town(houses: usize) -> World {
                         size: [10.0, 3.0, 0.2],
                         color: [0.5, 0.4, 0.3],
                         solid: true,
+                        ..Shape::default()
                     })],
                 })
                 .collect(),
@@ -1060,6 +1061,7 @@ fn town(houses: usize) -> World {
                         size: [1.0, 1.0, 1.0],
                         color: [0.3, 0.6, 0.2],
                         solid: true,
+                        ..Shape::default()
                     }),
                     Component::Tags(Tags {
                         tags: vec![format!("crate-{}", i % 4), "\"odd\"".into()],

@@ -22,6 +22,7 @@ mod instance;
 mod joint;
 mod jump;
 mod layer;
+mod leaves;
 mod materials;
 mod mixer;
 mod model;
@@ -30,6 +31,7 @@ mod night;
 mod orientation;
 mod parts;
 mod prefab;
+mod prism;
 mod road;
 mod scale;
 mod scenario;
@@ -177,6 +179,7 @@ pub(crate) fn example_world() -> World {
                 size: [1.0, 1.0, 1.0],
                 color: [0.6, 0.5, 0.4],
                 solid: true,
+                ..crate::Shape::default()
             })],
             layer: None,
         })
@@ -190,6 +193,7 @@ pub(crate) fn example_world() -> World {
                 species: "quercus-robur".into(),
                 seed: 11,
                 growth: 1.0,
+                leaf_density_per_m: None,
             })],
             ..EntityDraft::default()
         })
@@ -216,6 +220,7 @@ pub(crate) fn full_world() -> World {
             size: [2.0, 2.0, 2.0],
             color: [1.0, 0.0, 0.0],
             solid: false,
+            ..crate::Shape::default()
         })],
         ..EntityDraft::default()
     })
@@ -228,6 +233,7 @@ pub(crate) fn full_world() -> World {
             size: [0.5, 3.0, 0.5],
             color: [0.5, 0.5, 0.5],
             solid: true,
+            ..crate::Shape::default()
         })],
         ..EntityDraft::default()
     })

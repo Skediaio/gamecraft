@@ -122,14 +122,41 @@ impl Extract {
         self.way(&nodes, tags);
     }
 
+    /// A multipolygon relation over ways with roles and tags.
+    fn relation(&mut self, ways: &[(i64, &str)], tags: &[(&str, &str)]) -> i64 {
+        let id = self.next;
+        self.next += 1;
+        self.text.push_str(&format!("<relation id=\"{id}\">"));
+        for (way, role) in ways {
+            self.text.push_str(&format!(
+                "<member type=\"way\" ref=\"{way}\" role=\"{role}\"/>"
+            ));
+        }
+        for (key, value) in tags {
+            self.text
+                .push_str(&format!("<tag k=\"{key}\" v=\"{value}\"/>"));
+        }
+        self.text.push_str("</relation>\n");
+        id
+    }
+
+    /// A closed ring through `points` (metres east and south of the origin); its way.
+    fn ring(&mut self, points: &[(f64, f64)], tags: &[(&str, &str)]) -> i64 {
+        let nodes: Vec<i64> = points.iter().map(|(x, z)| self.node(*x, *z)).collect();
+        let mut closed = nodes.clone();
+        closed.push(nodes[0]);
+        self.way(&closed, tags)
+    }
+
     fn finish(self) -> String {
         self.text + "</osm>\n"
     }
 }
 
 /// The extract: a main road across the map with a gentle wave, a road crossing it, a village
-/// of fifteen houses along the main road, a hamlet of three blocks in the valley, a lake in
-/// the valley, a wood and a railway (both skipped).
+/// of fifteen houses along the main road and an L-shaped house at its east end, a hamlet of
+/// three blocks in the valley and a house around a courtyard, a lake in the valley, a wood and
+/// a railway (both skipped).
 fn extract() -> String {
     let mut osm = Extract::new();
     let mut main = Vec::new();
@@ -172,6 +199,51 @@ fn extract() -> String {
     ] {
         osm.block(x, z, width, depth, -12.0, &[("building", "yes"), tag]);
     }
+    // An L-shaped house at the village's east end: 20 m by 20 m without its south-west
+    // quadrant (x 0 to 10 m, z -110 to -100).
+    osm.ring(
+        &[
+            (0.0, -120.0),
+            (20.0, -120.0),
+            (20.0, -100.0),
+            (10.0, -100.0),
+            (10.0, -110.0),
+            (0.0, -110.0),
+        ],
+        &[
+            ("building", "yes"),
+            ("name", "The Wing"),
+            ("building:levels", "2"),
+        ],
+    );
+    // A house around a courtyard, south of the hamlet: a multipolygon with an inner ring.
+    let court_outer = osm.ring(
+        &[
+            (130.0, -280.0),
+            (190.0, -280.0),
+            (190.0, -240.0),
+            (130.0, -240.0),
+        ],
+        &[],
+    );
+    let court_inner = osm.ring(
+        &[
+            (150.0, -268.0),
+            (170.0, -268.0),
+            (170.0, -258.0),
+            (150.0, -258.0),
+        ],
+        &[],
+    );
+    osm.relation(
+        &[(court_outer, "outer"), (court_inner, "inner")],
+        &[
+            ("type", "multipolygon"),
+            ("building", "yes"),
+            ("name", "The Quad"),
+            ("building:levels", "3"),
+        ],
+    );
     // The lake: an ellipse of sixteen points in the valley, south of the road along its
     // north shore.
     let mut lake = Vec::new();
@@ -260,7 +332,7 @@ fn a_dem_and_an_extract_draw_as_a_place() {
     let answer = &ran.json_lines()[0];
     assert_eq!(
         answer["counts"],
-        json!({"roads": 2, "buildings": 18, "water": 1, "entities": 21}),
+        json!({"roads": 2, "buildings": 20, "water": 1, "entities": 23}),
         "{answer}"
     );
     assert_eq!(answer["skipped"], json!({"landuse": 1, "railway": 1}));
@@ -272,7 +344,11 @@ fn a_dem_and_an_extract_draw_as_a_place() {
         answer["other_counts"]
     );
 
-    // Two pictures: the whole place from the south-east, and the village from the road.
+    // Four pictures: the whole place from the south-east, the village from the road, and
+    // (`footprints-above`, `footprints-eye`) what a building's footprint comes to: the
+    // L-shaped house and the house around its courtyard from above, and the L from the
+    // south-west at eye level, standing where the notch opens (it is the house's south-west
+    // quadrant) and looking into its inside corner.
     for (name, camera) in [
         (
             "hill.png",
@@ -281,6 +357,14 @@ fn a_dem_and_an_extract_draw_as_a_place() {
         (
             "village.png",
             r#"{"position": [70, 95, 190], "target": [-220, 35, -60], "fov_y_deg": 60}"#,
+        ),
+        (
+            "footprints-above.png",
+            r#"{"position": [175, 200, -135], "target": [85, 38, -185], "fov_y_deg": 55}"#,
+        ),
+        (
+            "footprints-eye.png",
+            r#"{"position": [-8, 41, -92], "target": [8, 41, -107], "fov_y_deg": 55}"#,
         ),
     ] {
         let r = run_in(

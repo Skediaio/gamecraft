@@ -97,6 +97,7 @@ fn shape(kind: ShapeKind, size: [f64; 3], color: [f32; 3]) -> Component {
         size,
         color,
         solid: true,
+        ..Shape::default()
     })
 }
 
@@ -116,6 +117,7 @@ fn plant(species: &str, seed: u64) -> Component {
         species: species.to_string(),
         seed,
         growth: 1.0,
+        leaf_density_per_m: None,
     })
 }
 

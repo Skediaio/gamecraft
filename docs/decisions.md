@@ -110,6 +110,62 @@ night picture that now glows through its texture, their bytes; the native hash r
 52 scenarios is the baseline's, entry for entry (1829); `cargo xtask ci --no-gpu-tests` and
 `panic_hunt` pass.
 
+### 2026-12-06: A prism keeps a building's footprint: a `shape` kind, a fixed triangle mesh, cut by slabs
+
+Roadmap M3, *Open: found by building a large real-place map*, item 22; the open point of
+2026-12-05 (*a footprint shape*). A building from OpenStreetMap is an L, a U or a ring round a
+courtyard, and the least rectangle around it filled the corner again. Decisions:
+
+- **A prism is a kind of `shape`, not a component of its own.** `kind: "prism"` with
+  `outline`, `holes` and `height_m`: it is a simple solid standing on the entity's position
+  like the box, drawn with the colour, `solid` and `visible` of the shape, scaled by the
+  entity's scale (x and z by their own, the height by y) and placed by every command that
+  places a shape. Chosen over a `polygon` component (one more thing for every reader,
+  command, the far levels and the GM to know) and over a model (a file for what is three
+  numbers). The three fields are written only when set and the kind is the last of the enum,
+  so no file or hash of a world without a prism moved.
+- **The rings are checked once, in `gamecraft-world`, with named limits**: 3 to 256 points a
+  ring, 16 holes, 512 points together, 0.01 m between consecutive points, 0.01 m2 of area,
+  within ±10000 m; no edge crosses or touches another of its own ring, a hole lies inside the
+  outline and touches neither it nor another hole. A fault names its field
+  (`shape.outline[3]`, `shape.holes[1][2]`, `shape.holes`), the value and the nearest valid
+  thing, as every refusal does. A ring written the other way round is not refused
+  (OpenStreetMap has both): it is validated as given, so that an error names the point as
+  written, and then stored the one way round (the outline counter-clockwise as the algebra
+  counts it in (x, z), every hole clockwise), so the document of a prism is the same however
+  it was drawn and diffs and merges; `entity.add` says in `notes` when it reversed a ring. A
+  prism stands upright (a pitch or a roll is refused) and is never a `body`.
+- **It is a fixed triangle mesh in the physics, never a convex decomposition.** Rapier's
+  `trimesh` collider takes the surface (walls, roof, floor) as the renderer draws it; a body
+  rests on the roof, a projectile and a swept shape meet the walls. Chosen over convex
+  decomposition (a solver and a dependency for what Rapier already collides with exactly,
+  and a decomposition is derived data that has to be rebuilt and kept) and over one convex
+  hull (which fills the courtyard and the missing quadrant). A prism with a `body` is refused
+  by the document: a dynamic trimesh is not a shape the engine has a use for yet (open).
+- **The caps are cut into triangles by slabs, not by ear clipping.** The outline and its holes
+  are cut into trapezoids, one slab from each distinct x to the next, the crossings of the
+  rings with the slab's middle paired even-odd, and each trapezoid closed by a sweep over the
+  corners of its two sides. Ear clipping needs a bridge from every hole to the outline, and
+  a bridged ring of two holes that share a bridge corner is weakly simple: it has no valid
+  ear to cut (found with a probe, 2026-12-06), so the cut stalled. The slabs
+  always end, in O(n² log n) at worst for n points, give triangles inside the material only
+  (checked: every triangle's middle lies in the solid, the areas add up to the ring's), and
+  need no library. The surface is derived data, built where it is read (the physics, the
+  renderer), never stored.
+- **Characters are pushed by the walls, rays are cut wall by wall.** A character's circle is
+  pushed off the nearest wall, a push a wall for a corner (at most eight passes); a ray is cut
+  by every wall, the roof and the floor, and its exit is the first surface ahead of its entry,
+  so a ray through a courtyard measures the wall it is in, not the building. The navigation
+  raster takes the rings themselves (a courtyard is walkable), and the index keeps the box
+  around them. The floor is drawn nowhere (it is under the ground); the walls and the roof are
+  merged per cell and colour near, into the far levels of a cell as the other shapes are.
+- **The importer places the outline itself.** The ring is thinned to what the engine takes
+  (Douglas–Peucker to 256 points), the 16 largest holes of a multipolygon are kept, the
+  engine's check decides, and where it refuses the outline the least rectangle is placed as a
+  box, counted by reason (`buildings_as_boxes_crosses`, `..._points`, ...) and said in a
+  warning for that building. Chosen over refusing the building (a map loses a
+  house for a knot in the data) and over always placing a box (the thing this closes).
+
 ### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
 
 Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing
@@ -236,6 +292,8 @@ Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodat
   standing on the lowest ground under its corners. No component carries a polygon today (a
   `shape` is a box, a sphere or a cylinder), and a new component is the developer's to decide.
   Open: a footprint shape; the importer then places it and keeps the holes of a multipolygon.
+  Closed 2026-12-06: the `shape` kind `prism` (*A prism keeps a building's footprint*); the
+  importer places it and keeps the holes, the box only where the outline is refused.
 - **Water is one flat surface at the median height of its shore** (the `water` component is
   flat): robust against one wrong shore sample; a lake on a slope is a step at one side.
 - **The licences are parameters; the importer assumes none.** A record of each source goes
@@ -6100,6 +6158,49 @@ advances the renderer's clock by rendering, a picture a frame.
   twenty hosted jobs are the free plan's: five gate jobs, twelve shards, `build` and
   `export-games`.
 
+### 2026-12-06: A view's field of view scales every distance of detail, and the eyepiece of a lens belongs to the view that looks through it
+
+Found through a magnified lens: a character 300 m away, seen through a 4x sight, was drawn at
+78 % of its height, because its worn items were culled by a draw distance in metres (a pair of
+trousers at 271 m, a head wrap at 161 m), as if the eye looked at them from 300 m, while the
+lens showed them four times as large. Built on `fix/lens-lod`.
+
+- **The distances are the reference view's, and a view's field scales them.** On 2026-11-25
+  (*Models change level per ground cell...*) the rule was made a screen-size rule at a
+  reference view of 1080 pixels and 60 degrees, and distances that follow the picture's size
+  and field were set aside, because the renderer took one distance per level per item. What
+  VisionCraft selects by is now a multiple of them, set per frame and per picture without a
+  rebuild of the scene (`Renderer::set_view_distance`), so the field of the view counts
+  (`gamecraft-render/src/culling.rs`, `field_scale`): the tangent of half the reference field
+  over the tangent of half the view's. A model covers as many pixels of the picture's height
+  at `d` metres in the view as at `d / scale` in the reference view, and changes level and
+  stops drawing there.
+- **What that comes to.** The reference view itself, a third-person camera, keeps every
+  distance: 1.0. A first-person view (70 degrees) 0.82: a model is a fifth shorter there than
+  in the reference view, and its switches are a fifth nearer. A 4x lens over the aimed eye
+  (61.6 degrees narrowed to 16.95) exactly 4.0, as its magnification is defined, so what a
+  lens shows at 300 m is what the eye shows at 75 m; a lens that declares its true field
+  scales by what that field comes to. A framing camera (40 degrees) 1.59. The size of the
+  picture in pixels still does not count: an agent's numbers do not change with the size of
+  its pictures, as before. A plan or an elevation (orthographic) keeps the reference view's
+  distances.
+- **Everywhere a distance chooses.** VisionCraft's rigid items (the view distance), the
+  skinned bodies' levels, the far levels of cells (their take-over, and the cascades they cast
+  into), and the counts of `stats.models` and `count_models`, which follow the rule on the CPU,
+  all have the field multiplied in beside the quality's share. The cap stays: an item is still
+  culled beyond its own draw distance, at `d / scale` metres; only the lens's reach moved.
+- **Clamped** to what VisionCraft takes for a view distance, 0.05 to 20: the narrowest field a
+  camera takes (5 degrees, 13.2) and the widest (150 degrees, 0.15) are inside it.
+- **Not scaled:** the distances of plants, which VisionCraft keeps by their own rule; the
+  shadow distance, which follows what the camera looks at; the terrain's detail.
+- **Why not scale by the lens alone:** the same picture is had from a camera of a narrow field
+  (`camera.fov_y_deg`, a `camera` component, a photo), and the field is the one number every
+  view has. The magnification of a lens is over the aimed eye's field, so the pair "a lens at
+  300 m, the aimed eye at 75 m" is the lens's own definition.
+- **The eyepiece belongs to the view.** `WorldRenderer::place_held` clears the lens frame of
+  the view before it places anything. Before, the frame stayed on the renderer until a
+  view looked through a lens again, so a third-person picture after a look through a scope
+  had the scope's black disc over it, in a still and in the window alike.
 ### 2026-12-06: The sounds of a project are layered as its models are, an ambience layer sounds as its place says, and an export's folder is a pack
 
 Roadmap M8 (`design/sound.md`, *The samples a pack gives*, *Ambience*; `design/projects.md`,
@@ -6433,3 +6534,53 @@ Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents
   hash would move); the pile of 1,000 boxes sleeps by itself at tick 194.
 - **A second worked example in `agent.md`** (the crate yard) reads the counts; its block is
   tagged like the first, and `gamecraft-automation`'s test runs both.
+
+### 2026-12-06: A plant says its own leaf density, the season is a share of leaves, and a bare crown hides a tenth
+
+The task: close the three points the decision of 2026-11-28 left open, a density per plant,
+the season and `query.raycast` reporting the leaves along its way. The model is in
+`design/ballistics.md`, *Cover in vegetation*.
+
+- **A density per plant is a field of the `plant` component**, `leaf_density_per_m`, 0 to 100
+  per metre (`LEAF_DENSITY_MAX_PER_M`), written only when set; null is the species' own. A
+  number rather than a few named kinds, because a hedge clipped thin and a see-through bush are
+  the same species at different densities; 100 per metre (half the visibility gone after 7 mm)
+  is thicker than any leaves the library has (a hedge is 6), and it hides nothing at 0.
+- **The season is a share of leaves, not a named season.** `environment.leaf_fraction`, 0 to 1,
+  null (the default, written only when set): in full leaf. Chosen over `season: "winter"` or a
+  date, because the simulation needs a share, not a name: a world in April can be bare or in
+  leaf, and a game ties the share to its own calendar (`clock.set`) or weather if it wants
+  one. Which plants drop their leaves says the plant library (`species.list`'s `deciduous`:
+  the library's own word, so a grass, which keeps its blades, is not thinned, and an evergreen
+  is not either).
+- **A crown out of leaf keeps a tenth of its density** (`BARE_CROWN_SHARE`), a tenth more of
+  the rest for every tenth of leaves, all of it at 1. The design doc asks that a crown out of
+  leaf take away little. The tenth is an estimate, not measured here (a search for the wood
+  area index of leafless crowns found nothing to quote on the day): it puts a bare shrub at
+  0.4 per metre, under every kind in leaf but a palm (0.5), so a character half a metre
+  inside it is seen at 246 m of a 300 m range instead of 41 m. The constant is the one number
+  to change when a measured one is wanted. At full leaf the density is the plant's or the
+  species' own number, to the bit, so no state hash of a world that says nothing about the
+  season moves.
+- **A share the document refuses is not used as it is**: the simulation counts one outside
+  0 to 1 as its nearest end, and one that is not a number as full leaf.
+- **`query.raycast {leaves: true}`** lists the crowns along the way up to the hit (or
+  `max_m`), in id order: where the ray enters each, the length inside it that is counted, the
+  density it was taken at and the visibility left after it, and `visibility` at the end. It is
+  the sum `query.line_of_sight` makes over the same way, in the same order, so both give the
+  same number to the bit. Opt-in: the answer of a plain raycast is what it was.
+- **The share is a field of the document, so it is in the world's text and its static hash**,
+  as the time of day is; what it does to a line of sight is hashed by nothing of its own
+  (computed from the world each time, as before). So the season changes what characters
+  decide, and a hash moves only because the document did. The `leaves-and-season` scenario of
+  `gamecraft-wasmcheck` runs a guard that engages a character in a bush once the leaves fall,
+  natively and as wasm.
+- **Not yet: the picture**, which draws every plant in full leaf: GameCraft asks VisionCraft's
+  flora for its peak display and hands it no season. Flora's `generate_in_season` takes a
+  calendar month (bare from December to March, 0.55 in April, 1 from May to September, 0.9 in
+  October, 0.3 in November, with autumn tints and flowers in bloom; `SeasonState`, which holds
+  the share, is not public), not a share of leaves: only 0 and 1 have a month, and a month
+  brings colours and bloom the share does not mean. **Open, for the developer:** draw `leaf_fraction`
+  0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
+  autumn share), or pick the month with the nearest share (which tints and blooms), or wait
+  for flora to grow a plant at a share. No flora code is copied here.

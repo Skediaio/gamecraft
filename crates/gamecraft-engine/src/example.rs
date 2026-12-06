@@ -82,6 +82,7 @@ fn build() -> Result<World, WorldError> {
             size: [1.0, 1.0, 1.0],
             color: [0.55, 0.4, 0.25],
             solid: true,
+            ..Shape::default()
         })],
         ..EntityDraft::default()
     })?;
@@ -92,6 +93,7 @@ fn build() -> Result<World, WorldError> {
             species: EXAMPLE_SPECIES.into(),
             seed: 1,
             growth: 1.0,
+            leaf_density_per_m: None,
         })],
         ..EntityDraft::default()
     })?;
@@ -115,6 +117,7 @@ fn build() -> Result<World, WorldError> {
                 size: [0.4, 1.5, 0.4],
                 color: [0.9, 0.8, 0.1],
                 solid: false,
+                ..Shape::default()
             }),
             Component::Tags(Tags {
                 tags: vec!["marker".into()],

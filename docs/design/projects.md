@@ -785,7 +785,12 @@ the store in place*).
   rule from the model's extent across, at a reference view 1080 pixels high at 60 degrees:
   level `k` ends where the extent spans a quarter of the height to the power `k + 1` (3.5, 14,
   55, ... times the extent) and the model is drawn while it spans 4 pixels (234 times: a
-  crate 0.9 m on a side to 364 m, a house 15 m across to 3.5 km). The extent is the finest
+  crate 0.9 m on a side to 364 m, a house 15 m across to 3.5 km). Those are the reference
+  view's metres: a view of another field keeps the detail as far as it magnifies, by the
+  tangent of half the reference field over the tangent of half its own
+  (`gamecraft-render/src/culling.rs`, `field_scale`; `decisions.md`, 2026-12-06), so through
+  a 4x sight a model changes level and stops drawing four times as far away as the eye would
+  draw it, and beyond that the cap stays. The extent is the finest
   level's, over every vertex, strips and fans included; it counts the model's scale and the
   entity's, and the coverage follows it as the rule does. A model mounted as an attachment
   changes level at the switch distances of its root entity's model, and is drawn to its own

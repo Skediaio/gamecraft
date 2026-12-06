@@ -29,23 +29,25 @@ use gamecraft_world::{
 };
 
 /// The species of these tests: a bush 3 m wide and tall whose leaves are 4 per metre, a tuft
-/// of grass 1 m wide and 0.8 m tall (2 per metre), and an oak whose crown starts at 3 m.
+/// of grass 1 m wide and 0.8 m tall (2 per metre), and an oak whose crown starts at 3 m. The
+/// bush and the oak drop their leaves in winter; the grass keeps its blades.
 fn species() -> Arc<BTreeMap<String, PlantSpecies>> {
     let table = [
-        ("bush", [3.0, 3.0], 0.0, 4.0),
-        ("grass", [1.0, 0.8], 0.0, 2.0),
-        ("oak", [10.0, 12.0], 3.0, 1.0),
+        ("bush", [3.0, 3.0], 0.0, 4.0, true),
+        ("grass", [1.0, 0.8], 0.0, 2.0, false),
+        ("oak", [10.0, 12.0], 3.0, 1.0, true),
     ];
     Arc::new(
         table
             .iter()
-            .map(|(id, size_m, crown_base_m, density_per_m)| {
+            .map(|(id, size_m, crown_base_m, density_per_m, deciduous)| {
                 (
                     id.to_string(),
                     PlantSpecies {
                         size_m: *size_m,
                         crown_base_m: *crown_base_m,
                         density_per_m: *density_per_m,
+                        deciduous: *deciduous,
                     },
                 )
             })
@@ -105,6 +107,7 @@ fn plant(world: &mut World, name: &str, position: [f64; 3], species: &str) -> En
             species: species.into(),
             seed: 0,
             growth: 1.0,
+            leaf_density_per_m: None,
         })],
     )
 }
@@ -159,9 +162,26 @@ fn in_a_bush(enemy_x: f64) -> (Sim, EntityId, EntityId) {
 /// ellipsoid 3 m wide and tall, its centre 1.5 m up, 4 per metre) to a character 0.5 m
 /// inside its edge at x = 1: the closed form, for the eye line and the chest line.
 fn left_at(y: f64) -> f64 {
+    left_at_density(y, 4.0)
+}
+
+/// [`left_at`] for leaves of `density` per metre: the plant's own, or its species' thinned by
+/// the season.
+fn left_at_density(y: f64, density: f64) -> f64 {
     let across = ((y - 1.5) / 1.5) * ((y - 1.5) / 1.5);
     let edge = 1.5 * (1.0 - across).sqrt();
-    (-(4.0 * (edge - 1.0))).pexp()
+    (-(density * (edge - 1.0))).pexp()
+}
+
+/// A world with the bush of `in_a_bush` whose leaves are out (`leaf_fraction`), or in full
+/// leaf when `None`.
+fn bush_world(leaf_fraction: Option<f64>) -> World {
+    let mut world = field(300.0);
+    world.environment.leaf_fraction = leaf_fraction;
+    plant(&mut world, "Bush", [0.0; 3], "bush");
+    character_at(&mut world, "Hider", [1.0, 0.0, 0.0], -90.0);
+    character_at(&mut world, "Enemy", [81.0, 0.0, 0.0], 90.0);
+    world
 }
 
 #[test]
@@ -204,6 +224,86 @@ fn a_character_in_a_bush_sees_out_and_is_seen_only_near() {
     assert_eq!(sim.visibility(enemy, hider), Some(1.0));
     assert!(sim.sees(enemy, hider), "outside the bush it is seen");
     let _ = (&mut near_sim, &mut far_sim);
+}
+
+/// A plant with a density of its own and a crown out of leaf hide less
+/// (`docs/design/ballistics.md`, *Cover in vegetation*): the visibility is the closed form with
+/// the plant's density, and with the species' thinned to a tenth once the leaves are gone; the
+/// character in the bush is then seen from where it was hidden.
+#[test]
+fn a_sparse_bush_and_a_bare_bush_hide_less() {
+    // The bush says 1 per metre for itself: a character half a metre inside it is seen at 80 m.
+    let mut world = field(300.0);
+    add(
+        &mut world,
+        "Sparse",
+        [0.0; 3],
+        0.0,
+        vec![Component::Plant(Plant {
+            species: "bush".into(),
+            seed: 0,
+            growth: 1.0,
+            leaf_density_per_m: Some(1.0),
+        })],
+    );
+    let hider = character_at(&mut world, "Hider", [1.0, 0.0, 0.0], -90.0);
+    let enemy = character_at(&mut world, "Enemy", [81.0, 0.0, 0.0], 90.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_plant_species(species());
+    settle(&mut sim);
+    // Half a metre of leaves at its edge, a little less where the crown curves: 0.63.
+    let left = left_at_density(1.65, 1.0).max(left_at_density(1.17, 1.0));
+    assert!((0.62..0.64).contains(&left), "{left}");
+    let v = sim.visibility(enemy, hider).unwrap();
+    assert!((v - left).abs() < 1e-3, "{v} vs {left}");
+    assert!(
+        sim.sees(enemy, hider),
+        "seen at 80 m through the sparse bush"
+    );
+    assert_eq!(
+        sim.visibility(hider, enemy),
+        Some(1.0),
+        "its own sparse bush hides nothing of what it sees outward"
+    );
+    // The species' bush, in leaf: hidden at 80 m. Out of leaf: a tenth of 4 per metre, seen.
+    let mut hidden = Sim::new(bush_world(None)).unwrap();
+    hidden.set_plant_species(species());
+    settle(&mut hidden);
+    let hider = hidden
+        .world()
+        .entities()
+        .find(|e| e.name == "Hider")
+        .map(|e| e.id)
+        .unwrap();
+    let enemy = hidden
+        .world()
+        .entities()
+        .find(|e| e.name == "Enemy")
+        .map(|e| e.id)
+        .unwrap();
+    assert!(!hidden.sees(enemy, hider));
+    for (leaves, density) in [(0.0, 0.4), (0.5, 2.2), (1.0, 4.0)] {
+        let mut sim = Sim::new(bush_world(Some(leaves))).unwrap();
+        sim.set_plant_species(species());
+        settle(&mut sim);
+        let left = left_at_density(1.65, density).max(left_at_density(1.17, density));
+        let v = sim.visibility(enemy, hider).unwrap();
+        assert!((v - left).abs() < 1e-3, "{leaves}: {v} vs {left}");
+        assert_eq!(sim.sees(enemy, hider), leaves < 1.0, "{leaves}");
+    }
+    // The share is a field of the document: the same season plays to the same hash, and a
+    // world in leaf is another document, with another static hash (as at another time of
+    // day). What the share does to a line of sight is hashed by nothing of its own.
+    let mut bare = Sim::new(bush_world(Some(0.0))).unwrap();
+    let mut bare_again = Sim::new(bush_world(Some(0.0))).unwrap();
+    let mut leafed = Sim::new(bush_world(None)).unwrap();
+    for sim in [&mut bare, &mut bare_again, &mut leafed] {
+        sim.set_plant_species(species());
+        settle(sim);
+        sim.step(30);
+    }
+    assert_eq!(bare.state_hash(), bare_again.state_hash());
+    assert_ne!(bare.state_hash(), leafed.state_hash());
 }
 
 #[test]
@@ -326,6 +426,7 @@ fn a_shot_reveals_the_shooter_for_two_seconds_within_the_range() {
             size: [1.0, 4.0, 40.0],
             color: [0.5; 3],
             solid: true,
+            ..Shape::default()
         })],
     );
     sim.replace_world(next).unwrap();

@@ -82,6 +82,20 @@ pub const SCALE_MAX: f64 = 1000.0;
 pub const SHAPE_SIZE_MIN_M: f64 = 0.001;
 /// Largest extent of a shape along an axis, metres.
 pub const SHAPE_SIZE_MAX_M: f64 = 10_000.0;
+/// Fewest points of a prism's outline or of one of its holes (`shape.outline`, `shape.holes`).
+pub const PRISM_POINTS_MIN: usize = 3;
+/// Most points of a prism's outline or of one of its holes.
+pub const PRISM_POINTS_MAX: usize = 256;
+/// Most points of a prism's outline and its holes together.
+pub const PRISM_POINTS_TOTAL_MAX: usize = 512;
+/// Most holes in the outline of one prism.
+pub const PRISM_HOLES_MAX: usize = 16;
+/// Shortest distance between two consecutive points of a prism's ring (the last and the
+/// first included), metres (before the entity's scale): a repeated point has no edge.
+pub const PRISM_POINT_GAP_MIN_M: f64 = 0.01;
+/// Least area of a prism's outline or of one of its holes, square metres (before the entity's
+/// scale).
+pub const PRISM_AREA_MIN_M2: f64 = 0.01;
 
 /// End of the day (exclusive), hours of local solar time.
 pub const TIME_OF_DAY_MAX_H: f64 = 24.0;
@@ -172,6 +186,10 @@ pub const SEA_LEVEL_MAX_M: f64 = 11_000.0;
 /// and a picture's own): 8, the range VisionCraft's `view.render` takes for its
 /// `exposure_offset_ev`.
 pub const EXPOSURE_STOPS_MAX: f64 = 8.0;
+/// Thickest leaves of one plant (`plant.leaf_density_per_m`), per metre of a line of sight:
+/// a wall of leaves, which leaves `exp(-1)` of a line's visibility after a centimetre. The
+/// kinds of the plant library are 0.5 (a palm) to 6 (a hedge).
+pub const LEAF_DENSITY_MAX_PER_M: f64 = 100.0;
 
 /// Fastest muzzle velocity of a `launcher`, metres per second.
 pub const MUZZLE_VELOCITY_MAX_MPS: f64 = 3000.0;

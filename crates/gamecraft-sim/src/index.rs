@@ -135,6 +135,8 @@ fn parts_box(
                     [half[0] / 2.0, half[1] / 2.0, half[2] / 2.0],
                     orientation,
                 ),
+                // The document refuses a tilted prism; its box is taken as if it stood.
+                gamecraft_world::ShapeKind::Prism => prism_box(e, shape),
             }
         } else {
             match shape.kind {
@@ -147,6 +149,7 @@ fn parts_box(
                     px + round / 2.0,
                     pz + round / 2.0,
                 ),
+                gamecraft_world::ShapeKind::Prism => prism_box(e, shape),
             }
         };
         grow(x0, z0, x1, z1);
@@ -205,6 +208,26 @@ fn parts_box(
     }
     let finite = lo.iter().chain(&hi).all(|v| v.is_finite()) && lo[0] <= hi[0] && lo[1] <= hi[1];
     finite.then_some((lo, hi))
+}
+
+/// The smallest box around a prism's outline on the ground, turned by its entity's yaw and
+/// placed at its position.
+fn prism_box(e: &Entity, shape: &gamecraft_world::Shape) -> (f64, f64, f64, f64) {
+    let (mut x0, mut z0, mut x1, mut z1) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let orientation = e.orientation();
+    for point in shape.prism_rings(e.scale).iter().flatten() {
+        let c = orientation.turn([point[0], 0.0, point[1]]);
+        x0 = x0.min(e.position[0] + c[0]);
+        z0 = z0.min(e.position[2] + c[2]);
+        x1 = x1.max(e.position[0] + c[0]);
+        z1 = z1.max(e.position[2] + c[2]);
+    }
+    (x0, z0, x1, z1)
 }
 
 /// The cells a footprint touches: `(cx, cz)` from, inclusive, and to, inclusive.
@@ -718,6 +741,7 @@ mod tests {
                     species: "palm".into(),
                     seed: 0,
                     growth: 0.5,
+                    leaf_density_per_m: None,
                 })],
                 ..EntityDraft::default()
             })
@@ -733,6 +757,7 @@ mod tests {
                 size_m: [8.0, 10.0],
                 crown_base_m: 0.0,
                 density_per_m: 0.0,
+                deciduous: false,
             },
         );
         let plants = Arc::new(plants);
@@ -755,6 +780,7 @@ mod tests {
                     species: "unknown".into(),
                     seed: 0,
                     growth: 1.0,
+                    leaf_density_per_m: None,
                 })],
                 ..EntityDraft::default()
             })

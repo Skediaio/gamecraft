@@ -466,6 +466,7 @@ fn framing_sees_every_corner_of_the_terrain() {
                 size: [2.0, 6.0, 2.0],
                 color: [1.0, 0.0, 0.0],
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })
@@ -1430,6 +1431,7 @@ fn lit_world() -> World {
                 size: [1.0, 3.0, 1.0],
                 color: [0.5; 3],
                 solid: true,
+                ..Shape::default()
             }),
             Component::Light(Light::default()),
         ],
@@ -1455,6 +1457,7 @@ fn lit_world() -> World {
             size: [1.0; 3],
             color: [0.5; 3],
             solid: false,
+            ..Shape::default()
         })],
     );
     world

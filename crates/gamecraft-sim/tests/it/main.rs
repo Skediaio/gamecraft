@@ -46,6 +46,7 @@ mod patrol;
 mod penetration;
 mod physics_work;
 mod plate_wear;
+mod prisms;
 mod projectile_cells;
 mod queries;
 mod revive;

@@ -393,6 +393,7 @@ impl Sim {
         match colliders::fixed(&self.world, entity)? {
             Fixed::Shape { pose, shape, at } => Some(Standing::one(pose, shape, at)),
             Fixed::Boxes(boxes) => Some(Standing::boxes(&boxes)),
+            Fixed::Prism { pose, mesh } => Some(Standing::prism(pose, &mesh)),
         }
     }
 

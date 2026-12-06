@@ -94,6 +94,7 @@ fn round_trip_keeps_awkward_floats_bit_for_bit() {
             size: [0.001, 9999.999, 1.0 / 7.0],
             color: [0.1, 0.2, 1.0 / 3.0],
             solid: false,
+            ..crate::Shape::default()
         })],
         ..EntityDraft::default()
     })
@@ -455,6 +456,7 @@ fn components_are_set_replaced_and_removed() {
         species: "fagus-sylvatica".into(),
         seed: 3,
         growth: 0.5,
+        leaf_density_per_m: None,
     }));
     assert_eq!(e.components.len(), 1);
     assert_eq!(e.plant().unwrap().species, "fagus-sylvatica");

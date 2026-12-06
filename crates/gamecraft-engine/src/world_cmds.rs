@@ -454,10 +454,24 @@ fn environment_set_spec() -> CommandSpec {
                  it. null (the default, written only when set) is a clear day, 2.5. Picture \
                  only, outside the state hash. Works on a running world too.",
             ),
+            param(
+                "leaf_fraction",
+                T::Number,
+                "The share of its leaves a plant that drops them carries, 0 (bare: winter, or \
+                 cut back) to 1 (in full leaf); a species that keeps its leaves (species.list, \
+                 evergreen) is not thinned by it. A line of sight through a crown out of leaf \
+                 loses little: its branches keep a tenth of the leaves' density at 0, a tenth \
+                 more of the rest for every tenth of leaves, all of it at 1; a plant's own \
+                 leaf_density_per_m is thinned the same way. What a character sees follows it \
+                 at once, on a running world too (design/ballistics.md, Cover in vegetation). \
+                 null (the default, written only when set) is full leaf, the world as it always \
+                 was. The picture does not follow it yet: plants are drawn in full leaf.",
+            ),
         ],
         &format!(
             "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
-             utc_offset_h, time_scale, dark_night, ground_albedo, turbidity, wind_direction_deg, wind_speed_mps, \
+             utc_offset_h, time_scale, dark_night, ground_albedo, turbidity, leaf_fraction, \
+             wind_direction_deg, wind_speed_mps, \
              cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}}, sun: \
              {{azimuth_deg, elevation_deg}}, moon: {MOON_DOC}, sidereal_deg}}"
         ),
@@ -507,7 +521,8 @@ pub(crate) fn clock_json(env: &Environment) -> Value {
 }
 
 /// The environment as JSON, every field shown (a file leaves out the defaults that are not
-/// written: the air's, the exposure's, the clock's and the dark night's), the day of the year
+/// written: the air's, the exposure's, the clock's, the dark night's, the haze's and the
+/// season's), the day of the year
 /// as the date gives it when there is one, and the dark night as the world says it (null:
 /// the clock's rule).
 pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError> {
@@ -532,6 +547,7 @@ pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError>
         );
         m.insert("ground_albedo".into(), json!(env.ground_albedo));
         m.insert("turbidity".into(), json!(env.turbidity));
+        m.insert("leaf_fraction".into(), json!(env.leaf_fraction));
     }
     Ok(v)
 }
@@ -601,6 +617,12 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
         env.turbidity = None;
     } else if let Some(v) = p.f64("turbidity")? {
         env.turbidity = Some(v);
+    }
+    // null takes the world's word back: in full leaf.
+    if p.is_null("leaf_fraction") {
+        env.leaf_fraction = None;
+    } else if let Some(v) = p.f64("leaf_fraction")? {
+        env.leaf_fraction = Some(v);
     }
     // The date says the day of the year.
     if let Some(date) = env.date {

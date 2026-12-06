@@ -62,6 +62,7 @@ fn town() -> World {
                         size: [10.0, 3.0, 0.2],
                         color: [0.1 * i as f32, 0.5, 0.9],
                         solid: true,
+                        ..Shape::default()
                     })],
                 })
                 .collect(),
@@ -123,6 +124,7 @@ fn town() -> World {
                         size: [size, size, size],
                         color: [0.3, 0.6, 0.2],
                         solid: i % 5 != 0,
+                        ..Shape::default()
                     }),
                     Component::Tags(Tags {
                         tags: vec![format!("block-{i}"), "\"odd\"".into()],

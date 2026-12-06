@@ -184,6 +184,21 @@ fn cases() -> Vec<(&'static str, Mutation, &'static [&'static str])> {
             &["environment.ground_albedo[0]", "finite"],
         ),
         (
+            "leaf fraction above one",
+            |w| w.environment.leaf_fraction = Some(1.01),
+            &["environment.leaf_fraction", "0 to 1"],
+        ),
+        (
+            "leaf fraction negative",
+            |w| w.environment.leaf_fraction = Some(-0.2),
+            &["environment.leaf_fraction", "0 to 1"],
+        ),
+        (
+            "leaf fraction not a number",
+            |w| w.environment.leaf_fraction = Some(f64::NAN),
+            &["environment.leaf_fraction", "finite"],
+        ),
+        (
             "exposure too many stops",
             |w| w.environment.exposure = -9.0,
             &["environment.exposure", "-8 to 8 stops"],
@@ -285,6 +300,21 @@ fn cases() -> Vec<(&'static str, Mutation, &'static [&'static str])> {
             "growth above one",
             |w| plant(w).growth = 1.5,
             &["entity 2", "plant.growth", "1.5"],
+        ),
+        (
+            "leaf density negative",
+            |w| plant(w).leaf_density_per_m = Some(-0.5),
+            &["entity 2", "plant.leaf_density_per_m", "0", "100"],
+        ),
+        (
+            "leaf density above the thickest",
+            |w| plant(w).leaf_density_per_m = Some(100.5),
+            &["entity 2", "plant.leaf_density_per_m", "100"],
+        ),
+        (
+            "leaf density not a number",
+            |w| plant(w).leaf_density_per_m = Some(f64::NAN),
+            &["entity 2", "plant.leaf_density_per_m", "finite"],
         ),
         (
             "height",

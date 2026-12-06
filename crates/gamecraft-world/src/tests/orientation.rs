@@ -30,6 +30,7 @@ fn tilted(pitch_deg: f64, roll_deg: f64) -> EntityDraft {
             size: [1.0, 4.0, 0.5],
             color: [0.5; 3],
             solid: true,
+            ..crate::Shape::default()
         })],
         ..EntityDraft::default()
     }
@@ -161,6 +162,7 @@ fn rack_prefab() -> Prefab {
                 size: [0.2, 0.2, 2.0],
                 color: [0.5; 3],
                 solid: true,
+                ..crate::Shape::default()
             })],
         }],
     }

@@ -249,6 +249,7 @@ fn world() -> (World, gamecraft_world::HeightField) {
                 size: [4.0, 1.0, 0.2],
                 color: WALL,
                 solid: true,
+                ..Shape::default()
             })],
             ..EntityDraft::default()
         })

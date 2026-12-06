@@ -5782,6 +5782,201 @@ pub fn joints(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A plant with a density of its own, the season and the leaves along a ray
+/// (`docs/design/ballistics.md`, *Cover in vegetation*): a dogwood of its species' density, one
+/// that says 1 per metre for itself and an evergreen yew. `query.line_of_sight` through the
+/// dogwoods and through the yew, and `query.raycast {leaves: true}` past the dogwoods, their
+/// answers hashed as their JSON text in leaf, out of leaf (`environment.set {leaf_fraction:
+/// 0}`) and at half. Then a guard 80 m east of a blue character half a metre inside a dogwood,
+/// eight seconds of play hashed every 30 ticks: in leaf for the first four, bare for the rest;
+/// the guard's state at tick 120 (guard: the character is hidden, or the scenario stops) and at
+/// tick 180 (engage: seen through the bare bush, or it stops), its state at the end and what
+/// `gm.sight` says of the character then. The season enters the simulation's decisions here, so
+/// it must be the same bits natively and in the browser.
+pub fn leaves_and_season(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("leaves", 27));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"time_of_day_h": 12, "wind_speed_mps": 0, "mist": 0, "rain": 0}),
+    )?;
+    for (name, at, plant) in [
+        (
+            "Bush",
+            json!([0, 0]),
+            json!({"type": "plant", "species": "cornus-alba"}),
+        ),
+        (
+            "Sparse",
+            json!([40, 0]),
+            json!({"type": "plant", "species": "cornus-alba", "leaf_density_per_m": 1}),
+        ),
+        (
+            "Yew",
+            json!([80, 0]),
+            json!({"type": "plant", "species": "taxus-baccata"}),
+        ),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [plant]}),
+        )?;
+    }
+    // The height of the middle of the yew's crown, as the library gives it.
+    let listed = run(
+        &mut session,
+        "species.list",
+        &json!({"filter": "taxus-baccata"}),
+    )?;
+    let yew = listed
+        .pointer("/species/0")
+        .ok_or_else(|| "the library has no yew".to_owned())?;
+    if yew.get("evergreen") != Some(&Value::Bool(true)) {
+        return Err("the yew is not evergreen in the library".to_owned());
+    }
+    let number = |key: &str| -> Result<f64, String> {
+        yew.get(key)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("species.list says no {key} of the yew"))
+    };
+    let base = number("crown_base_m")?;
+    let mid = base + (number("mature_height_m")? - base) / 2.0;
+    let answers =
+        |session: &mut Session, season: &str, hashes: &mut Hashes| -> Result<(), String> {
+            let sight = run(
+                session,
+                "query.line_of_sight",
+                &json!({"from": [-10.0, 1.25, 0.0], "to": [50.0, 1.25, 0.0]}),
+            )?;
+            hashes.push((
+                format!("{season}: through the dogwoods"),
+                hash_text(&sight.to_string()),
+            ));
+            let sight = run(
+                session,
+                "query.line_of_sight",
+                &json!({"from": [70.0, mid, 0.0], "to": [90.0, mid, 0.0]}),
+            )?;
+            hashes.push((
+                format!("{season}: through the yew"),
+                hash_text(&sight.to_string()),
+            ));
+            let ray = run(
+                session,
+                "query.raycast",
+                &json!({"origin": [-10.0, 1.25, 0.0], "direction": [1.0, 0.0, 0.0], "max_m": 60,
+                    "leaves": true}),
+            )?;
+            hashes.push((
+                format!("{season}: the ray's leaves"),
+                hash_text(&ray.to_string()),
+            ));
+            Ok(())
+        };
+    answers(&mut session, "in leaf", hashes)?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"leaf_fraction": 0}),
+    )?;
+    answers(&mut session, "bare", hashes)?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"leaf_fraction": 0.5}),
+    )?;
+    answers(&mut session, "half", hashes)?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"leaf_fraction": null}),
+    )?;
+    // The play: a blue character half a metre inside a dogwood, a red guard 80 m east of it,
+    // on a line of their own, away from the plants of the queries.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Hider", "at": [0.75, 20], "components": [
+            {"type": "character"}, {"type": "launcher"},
+            {"type": "tags", "tags": ["team:blue"]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Cover", "at": [0, 20], "components": [
+            {"type": "plant", "species": "cornus-alba"}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [80.75, 20], "rotation_y_deg": 90, "components": [
+            {"type": "character"}, {"type": "health"},
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5},
+            {"type": "tags", "tags": ["team:red"]}]}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let state = |play: &mut Session| -> Result<String, String> {
+        let overview = run(play, "gm.overview", &json!({}))?;
+        overview
+            .get("characters")
+            .and_then(Value::as_array)
+            .and_then(|list| {
+                list.iter()
+                    .find(|c| c.get("name") == Some(&Value::String("Guard".to_string())))
+            })
+            .and_then(|guard| guard.get("state"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "gm.overview says no state of the Guard".to_owned())
+    };
+    for _ in 0..4 {
+        run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        checkpoint(&play, hashes)?;
+    }
+    let at_120 = state(&mut play)?;
+    hashes.push(("guard at tick 120".to_owned(), at_120.clone()));
+    if at_120 != "guard" {
+        return Err(format!(
+            "at tick 120 the guard is {at_120}, not guarding a hidden character"
+        ));
+    }
+    // The leaves fall while the world plays: two seconds on, the guard has engaged.
+    run(&mut play, "environment.set", &json!({"leaf_fraction": 0}))?;
+    for _ in 0..12 {
+        run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        checkpoint(&play, hashes)?;
+        let tick = play
+            .live()
+            .map(|sim| sim.tick())
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+        if tick == 180 {
+            let at_180 = state(&mut play)?;
+            hashes.push(("guard at tick 180".to_owned(), at_180.clone()));
+            if at_180 != "engage" {
+                return Err(format!(
+                    "at tick 180 the guard is {at_180}, not engaging the character seen through \
+                     the bare bush"
+                ));
+            }
+        }
+    }
+    hashes.push(("guard at tick 480".to_owned(), state(&mut play)?));
+    let sight = run(&mut play, "gm.sight", &json!({"from": "Guard"}))?;
+    hashes.push((
+        "the guard's sight at tick 480".to_owned(),
+        hash_text(&sight.to_string()),
+    ));
+    Ok(())
+}
+
 /// Concealment as cover and a patrol's alertness (`docs/design/ai.md`, *Concealment* and *A
 /// patrol and its alertness*): a red patrol 100 m east and 120 m north of the origin walking
 /// north and south (behind every blue soldier's back), a gun on a post that fires east at tick
@@ -7317,5 +7512,137 @@ pub fn vehicle_slope(hashes: &mut Hashes) -> Result<(), String> {
             ));
         }
     }
+    Ok(())
+}
+
+/// A prism keeps its footprint (`prism-footprint`): an L 3 m high with two characters walking
+/// into it, one over its missing quadrant up to the wall of its long arm and one along that
+/// wall that ends in its inner corner, a radius from each; a square with a courtyard, one
+/// character kept out of it and one kept in; a ray into a wall and one through the missing
+/// quadrant. The hash every second for ten seconds; where each one stopped, the rays, checked
+/// against what the outlines say, and hashed.
+pub fn prism_footprint(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("prism", 43));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Wing",
+            "position": [0, 0, 0],
+            "components": [{
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 3,
+                "outline": [[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]],
+            }],
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Quad",
+            "position": [10, 0, 0],
+            "components": [{
+                "type": "shape",
+                "kind": "prism",
+                "height_m": 3,
+                "outline": [[0, 0], [6, 0], [6, 6], [0, 6]],
+                "holes": [[[2, 2], [4, 2], [4, 4], [2, 4]]],
+            }],
+        }),
+    )?;
+    // Who walks, from where, along which yaw, and where the walls leave them: a default
+    // character's circle has a radius of 0.3 m.
+    let walkers = [
+        ("North", [3.0, 0.0, 5.0], 0.0, [3.0, 0.0, 2.3]),
+        ("West", [3.5, 0.0, 2.1], 90.0, [2.3, 0.0, 2.3]),
+        ("Caller", [13.0, 0.0, 8.0], 0.0, [13.0, 0.0, 6.3]),
+        ("Guest", [13.0, 0.0, 3.0], 0.0, [13.0, 0.0, 2.3]),
+    ];
+    for (name, position, _, _) in walkers {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": position, "components": [{"type": "character"}]}),
+        )?;
+    }
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    for (name, _, yaw, _) in walkers {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": name, "forward": 1, "yaw_deg": yaw}),
+        )?;
+    }
+    play.step(10 * CHECKPOINT_TICKS)?;
+    let mut stopped = Vec::new();
+    for (name, _, _, expected) in walkers {
+        let entity = run(&mut play.session, "entity.get", &json!({"id": name}))?;
+        let position = entity
+            .get("position")
+            .cloned()
+            .ok_or_else(|| format!("{name} has no position"))?;
+        let at: Vec<f64> =
+            serde_json::from_value(position).map_err(|_| format!("{name} has no position"))?;
+        if at.iter().zip(expected).any(|(a, e)| (a - e).abs() > 1e-6) {
+            return Err(format!(
+                "{name} ended at {at:?}, not at {expected:?}: the prism did not keep its \
+                 footprint"
+            ));
+        }
+        stopped.push(json!([name, at]));
+    }
+    // Three rays, over the walkers' heads (a character is 1.8 m tall, the prisms 3 m): one
+    // east into the long arm's west wall, one north over the missing quadrant up to the long
+    // arm's north wall, and one north from the courtyard onto its own north wall (the hole's,
+    // facing south into the courtyard). Each says where it met and which way the wall faces.
+    let mut rays = Vec::new();
+    for (origin, direction, distance, normal) in [
+        ([-5.0, 2.5, 1.0], [1.0, 0.0, 0.0], 5.0, [-1.0, 0.0, 0.0]),
+        ([3.0, 2.5, 10.0], [0.0, 0.0, -1.0], 8.0, [0.0, 0.0, 1.0]),
+        ([13.0, 2.5, 3.0], [0.0, 0.0, -1.0], 1.0, [0.0, 0.0, 1.0]),
+    ] {
+        let hit = run(
+            &mut play.session,
+            "query.raycast",
+            &json!({"origin": origin, "direction": direction, "max_m": 20}),
+        )?;
+        let found = (
+            hit.get("name").and_then(Value::as_str).map(str::to_owned),
+            hit.get("distance_m").and_then(Value::as_f64),
+            hit.get("normal")
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()),
+        );
+        // The third ray starts in the courtyard; the first two meet the L.
+        let wanted = if origin[0] > 5.0 { "Quad" } else { "Wing" };
+        let (at, distance_found, normal_found) = found;
+        let normal_good = normal_found
+            .as_ref()
+            .is_some_and(|n| n.iter().zip(normal).all(|(a, e)| (a - e).abs() <= 1e-9));
+        if at.as_deref() != Some(wanted)
+            || distance_found.is_none_or(|d| (d - distance).abs() > 1e-9)
+            || !normal_good
+        {
+            return Err(format!(
+                "the ray from {origin:?} along {direction:?} met {hit}, not {wanted} at \
+                 {distance} m facing {normal:?}"
+            ));
+        }
+        rays.push(json!([at, distance_found, normal_found]));
+    }
+    // The play is over before its hashes are pushed: it held the list while it ran.
+    drop(play);
+    hashes.push((
+        "where they stopped".to_owned(),
+        hash_text(&json!(stopped).to_string()),
+    ));
+    hashes.push(("the rays".to_owned(), hash_text(&json!(rays).to_string())));
     Ok(())
 }
