@@ -277,7 +277,8 @@ smaller to stay whole, down to three quarters of the capitals (`KEYS_SHRINK_MIN`
 still wider (most keys at 200 %) is cut between characters. The words of
 each row are the placed ones (`gamecraft_render::menu::PlacedRow::text`, a `RowText` with its
 label, its lines and its keys' lines): the picture draws them, and a window hit-tests the rows
-they make. A
+they make.
+
 **A text item wraps** (2026-12-05): its line is laid out by the same fonts at its column's
 width, at a word, and takes as many lines as it needs (a row is as tall as its lines); it is
 never cut. **A button's label wraps the same way** (2026-12-06), from where its words start
@@ -288,8 +289,11 @@ the rows under a wrapped one start below it. When the wrapped lines of a text it
 above the foot the row ends at the foot and **its last line says how many more there are**
 (`menu.more_lines`: `+6 more lines`, 2026-12-06; never a silent cut), and the picture's
 `problems` name the menu, the screen, the item, how many lines it takes and how many pixels
-were left at which text size ("shorten the line, or widen the column"). A word wider than its
-column (which cannot wrap) is a problem of the picture too, by name. Up to 150 %, in a window
+were left at which text size, and what to do: scroll when the scroll reaches what is below,
+else "shorten the line, or widen the column". A text item the scroll reaches but does not
+draw (nothing was left above the foot) is said to be not drawn, the same way. Every sentence
+of a picture is reported (before 2026-12-06 the renderer kept the first). A word wider than
+its column (which cannot wrap) is a problem of the picture too, by name. Up to 150 %, in a window
 of 16:9 or 16:10, every menu of the three example games draws every item with no problem, in
 English and in Flemish Dutch; a line of 200 characters and a button's long label in a column
 keep every glyph inside it at 1280 x 720, at 100 % and at 150 % (a test counts the glyphs).
