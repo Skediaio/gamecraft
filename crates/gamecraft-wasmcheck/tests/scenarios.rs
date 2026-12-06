@@ -1261,55 +1261,59 @@ fn the_joints_scene_hashes_are_pinned_and_each_joint_did_what_it_says() {
 /// The vehicles scene's checkpoints, every 60 ticks for twelve seconds and after each command.
 /// They move only when the Rapier version moves (the root `Cargo.toml`) or when vehicles, the
 /// tick or the commands change on purpose: re-pin them then, natively and in CI's `wasm-hash`
-/// job. Last re-pinned 2026-12-05 for the wheel model of step 1 (`docs/design/vehicle-dynamics.md`):
-/// the ray-cast controller was retired and a car at rest holds still.
+/// job. Last re-pinned 2026-12-04 for the tyre forces of step 2 (`docs/design/vehicle-dynamics.md`):
+/// the library's grip was retired for forces from each tyre's slip, the wheels keep a spin and
+/// a stored slip, and a car gains its wheels' spin as it speeds up (7.0 m/s after three
+/// seconds where the closed form without that spin says 7.3).
 const VEHICLES_HASHES: [&str; 18] = [
-    "e7c6913f7383102b",
-    "5de5c128bf1df7db",
-    "2aba04a278e7ee1f",
-    "36f84e4b065f1e3b",
-    "120c4efef52dd2c1",
-    "170f202e968c3845",
-    "c7d779af931c54f9",
-    "2ca9cfa2d5f14d6a",
-    "a423cb1cc533a2f4",
-    "cbd249401d7e390b",
-    "efeba792e1f7af87",
-    "61e4ee3bc0406afc",
-    "8385777d573bd2aa",
-    "a1e1bc6d041dbf1d",
-    "1c4a0afd31c37b91",
-    "19e2a4838dd6c6e5",
-    "bc8dc88e002be767",
-    "c3a981d161c9d519",
+    "b4b8fd7e49f1d0ab",
+    "a0a85dc77cd0405b",
+    "7558de60eb28079f",
+    "ed229f7d95ef3d61",
+    "30ec4ba9c9b7cf86",
+    "370672068ed4aada",
+    "6588b8cbd4f71e8e",
+    "a9e403535d076aba",
+    "b86049bc0f0a2c40",
+    "94ab95e75fb4592c",
+    "9a4885a865307790",
+    "a7ecd0864fecacb6",
+    "d6f9d4b65bc9e4a8",
+    "2e7491f471666754",
+    "d137ec8574a4a1cd",
+    "4aa6a154ed86a1a4",
+    "ac6ae2d46e69e623",
+    "e821fdd218505d12",
 ];
 
 /// The seats scene's checkpoints: tick 0 and tick 60, the commands, every 60 until the order
-/// arrives (tick 660), the exit, and two seconds more.
+/// arrives (tick 720), the exit, and two seconds more.
 /// They move only when the Rapier version moves (the root `Cargo.toml`) or when seats, the
 /// order that drives, the tick or the commands change on purpose: re-pin them then, natively
-/// and in CI's `wasm-hash` job. Last re-pinned 2026-12-05 with the wheel model of step 1: the
-/// order drives a vehicle, whose wheels are the wheel model's now.
-const SEATS_HASHES: [&str; 19] = [
-    "6dda04bc2072a955",
-    "2bd4690dcd2762fd",
-    "96ad353c00c90853",
-    "d3683da14a3b2b7a",
-    "614f9eb220443069",
-    "9f522a04ecc5a5f5",
-    "fa92a7ec58d703e7",
-    "0b8d6dc3bbed4a33",
-    "6aca36d7f2365574",
-    "7cac567db3079d8c",
-    "007a9730a71f4bcd",
-    "ce6fd71bb0e91a56",
-    "ad576d98fd4b8104",
-    "0c21f105ffc98211",
-    "063d33da2fc39db0",
-    "05ff6d4ce01f92d2",
-    "de13d1ed7f0561e4",
-    "fd85295cd383a118",
-    "e6c995c24791e5b2",
+/// and in CI's `wasm-hash` job. Last re-pinned 2026-12-04 with the tyre forces of step 2: the
+/// order's car gains its wheels' spin as it speeds up, a twentieth of its acceleration, and
+/// arrives a checkpoint later.
+const SEATS_HASHES: [&str; 20] = [
+    "2af6f1eae3da28d5",
+    "6ec6e5569f715e7d",
+    "7b0800222d7b69d3",
+    "786534f0da16eefa",
+    "c096a09bc8374c69",
+    "78abbdc31d8bf673",
+    "c3767343b5b130a8",
+    "a5ce3811152d55e8",
+    "c6fae5c1957857d3",
+    "7bac0381002a3197",
+    "ba933d42e119d9cf",
+    "01378209d498bb0e",
+    "04d89794611b1c42",
+    "d232707210ebe9ef",
+    "ed4457ef4a2d5f6e",
+    "6c7a19569f2ed141",
+    "93a7061765e375eb",
+    "b63df51d8b8473cb",
+    "e88ccc3d49579913",
+    "cbecf43dcf466027",
 ];
 
 #[test]
@@ -1349,9 +1353,10 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
             "tick 540",
             "tick 600",
             "tick 660",
-            "driver out",
             "tick 720",
-            "tick 780"
+            "driver out",
+            "tick 780",
+            "tick 840"
         ],
         "{labels:?} (tick labels {tick_labels:?})"
     );
@@ -1361,7 +1366,7 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
         .collect();
     assert_eq!(got, SEATS_HASHES, "golden hash changed");
     let straight: i64 = o.hashes[SEATS_HASHES.len()].1.parse().unwrap();
-    assert!((7_000..=7_700).contains(&straight), "{straight}");
+    assert!((6_600..=7_400).contains(&straight), "{straight}");
     let driven: i64 = o.hashes[SEATS_HASHES.len() + 1].1.parse().unwrap();
     assert!((8_000..=14_000).contains(&driven), "{driven}");
     let left: i64 = o.hashes[SEATS_HASHES.len() + 3].1.parse().unwrap();
@@ -1373,29 +1378,31 @@ fn the_seats_scene_hashes_are_pinned_and_the_order_did_what_it_says() {
 /// The suspension scene's checkpoints: tick 0 and every 60 for fourteen seconds, and after each
 /// command. They move only when the Rapier version moves (the root `Cargo.toml`) or when the
 /// wheel model, the tick or the commands change on purpose: re-pin them then, natively and in
-/// CI's `wasm-hash` job.
+/// CI's `wasm-hash` job. Last re-pinned 2026-12-04 for the tyre forces of step 2: its car's
+/// tyres grip from their slip now (the library's grip is retired), and it reaches 6.9 m/s in
+/// three seconds where 7.3 was the closed form without the wheels' spin.
 const SUSPENSION_HASHES: [&str; 21] = [
-    "939c803f578a3bfd",
-    "1ca43c930822b56e",
-    "51a392f53fc0b650",
-    "9035a185e210c3b4",
-    "2a15d8afbc5a58d3",
-    "58f129a9c1189c70",
-    "a21ab4eb918f4345",
-    "c453d86f0a53e493",
-    "9cb751e6ec28ffeb",
-    "64348e4f8eb911f5",
-    "5e7430d6626375e0",
-    "baefc363783eca5e",
-    "5d58a04cd5920e65",
-    "716e5fab04192eb0",
-    "0e1a28d98e386e46",
-    "41d1a2dda73be491",
-    "928cc7b8f38975ad",
-    "9067ca178ea1ef19",
-    "1ed352c31524c2e5",
-    "a33d467a5259bffe",
-    "d19eb38f962b1855",
+    "3e9676477599b77d",
+    "0fc9c376fb5a2c8a",
+    "d7225ddb2a425403",
+    "85dc49b95804c96f",
+    "f113a510c1ee41f4",
+    "eb8a3a41e5a996a7",
+    "348d5dc19a5d817d",
+    "982fd32a383fa330",
+    "687310a36ce0db8b",
+    "7caf3d1d3e7bf7fe",
+    "1045dcb77fe360f8",
+    "31e588c2ae5cba2c",
+    "9ed1ddf028624d3b",
+    "7cf9b1bce520948a",
+    "4f0c77b7ff4e0434",
+    "f66a6ff7d3d646d9",
+    "04386f2d10bf4645",
+    "cb91aed31e7a36a5",
+    "131307e456baba39",
+    "56baa616253da537",
+    "01256c4f4ee17e98",
 ];
 
 #[test]
@@ -1466,8 +1473,9 @@ fn the_suspension_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     assert_eq!(o.hashes[26].1, "0", "{:?}", o.hashes[26]);
     let back: i64 = o.hashes[27].1.parse().unwrap();
     assert!((back - compression).abs() <= 3, "{back} vs {compression}");
-    // Less than the closed form's 7.3 m/s: over the strip the car is airborne twice for half
-    // a second, without the engine's thrust and under a drag of 40 N per (m/s)^2.
+    // Less than the closed form's 7.0 m/s (7.3 without the spin its wheels gain): over the
+    // strip the car is airborne twice for half a second, without the engine's thrust and
+    // under a drag of 40 N per (m/s)^2.
     let speed: i64 = o.hashes[28].1.parse().unwrap();
     assert!((6_600..=7_100).contains(&speed), "{speed}");
     let up: i64 = o.hashes[29].1.parse().unwrap();
@@ -1523,10 +1531,11 @@ fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
     );
     let got: Vec<&str> = o.hashes[..18].iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(got, VEHICLES_HASHES, "golden hash changed");
-    // The closed form after three seconds, a left turn, half the narrowed lock, a standstill,
-    // the body on its collider, and nothing gone wrong.
+    // The closed form after three seconds (7.0 m/s with the wheels' spin, within a tenth), a
+    // left turn, half the narrowed lock, a standstill, the body on its collider, and nothing
+    // gone wrong.
     let straight: i64 = o.hashes[18].1.parse().unwrap();
-    assert!((7_000..=7_700).contains(&straight), "{straight}");
+    assert!((6_600..=7_400).contains(&straight), "{straight}");
     let turned: i64 = o.hashes[19].1.parse().unwrap();
     assert!((20_000..=80_000).contains(&turned), "{turned}");
     let steer: i64 = o.hashes[20].1.parse().unwrap();
@@ -1543,42 +1552,40 @@ fn the_vehicles_scene_hashes_are_pinned_and_the_car_did_what_it_says() {
 /// version moves (the root `Cargo.toml`) or when vehicles, the terrain's height field, the
 /// tick or the commands change on purpose: re-pin them then, natively and in CI's
 /// `wasm-hash` job. Re-pinned on 2026-12-05, when the scene came onto the wheel model of
-/// step 1 (`feat/vd1-suspension`, merged onto `integration/s57`): its car is stepped by the
-/// wheel model instead of the ray-cast controller. The closed form is the same (the model
-/// keeps the controller's grip, the halved forward impulse and all, and the engine's force
-/// is the limit either way: 18.95 degrees), and the car still climbs the 12-degree ramp
-/// and stands on the 25-degree one.
+/// step 1, and on 2026-12-04 for the tyre forces of step 2: its car's tyres grip from their
+/// slip (a peak of about the friction over their load: no limit here, the engine's force is,
+/// at 18.95 degrees), and it still climbs the 12-degree ramp and stands on the 25-degree one.
 const SLOPE_HASHES: [&str; 30] = [
-    "099a47c18e58a734",
-    "c22a22ea167b67bf",
-    "72298ba932ea10ff",
-    "8aff94be87efa5c4",
-    "dfef708a7dea6f16",
-    "fa27f7060c1ad8e6",
-    "3d2941de89f2e3ec",
-    "e06701f9c25081c6",
-    "ac124ff2d81f8d48",
-    "ba04da7baab332d1",
-    "d8d13ea48cc693e8",
-    "b6d4ad3929ce46c2",
-    "1c5bffd78bc2e72d",
-    "a4d782cf0d6571d8",
-    "b85449167421b3f9",
-    "aa848522aab1e042",
-    "cb082cf194691420",
-    "17f44aafc206b160",
-    "a11bba4eb4a9d943",
-    "939d759f0764af21",
-    "285be8de237ccf21",
-    "a6399ff1085210b5",
-    "f9cd6363ea216995",
-    "76385922f39f4b5e",
-    "4cc980c0b53dade5",
-    "a57834d46ab6b326",
-    "3cbee99477cb1716",
-    "2972ff8bda8adf5a",
-    "36c768a2af88ac1c",
-    "fc25eeea879a8607",
+    "a1d7da827f897534",
+    "668c9dcc2040d07d",
+    "406b2100590e2fbd",
+    "0cdd55f590a47e56",
+    "db683770005ab7a1",
+    "14ff57799cad40bc",
+    "9e167820859c50d6",
+    "a192bc5c27148aa1",
+    "df9d38a4e61b4baa",
+    "ee2a577b437bf1c0",
+    "6adde6a61d674a7e",
+    "70a4417878820bfe",
+    "9123416c8ac9c189",
+    "af3d7ef6e8e39cee",
+    "e47c88ad147ee4a8",
+    "078cdd598de94342",
+    "f2272112651ae506",
+    "7dd64ab248fc7e46",
+    "b11e762f06340a0d",
+    "313359f3addafc47",
+    "daf8d90b3e205f2f",
+    "e4d7433f2f56d937",
+    "3bed2fec3c3333d7",
+    "d7b040008b9963fd",
+    "2e8403d8089b7abe",
+    "6a1c2e1b21e5ebcc",
+    "e66ab75f3daebc0b",
+    "a12b6607f7616928",
+    "1a953e182f4b2d32",
+    "a7da46b353cb52bb",
 ];
 
 /// The slope scene (`vehicle-slope`) hashes each car's settle, the throttle and twelve
@@ -1639,9 +1646,10 @@ fn the_slope_scene_hashes_are_pinned_and_the_car_climbed_the_one_and_not_the_oth
         .collect();
     assert_eq!(got, SLOPE_HASHES, "golden hash changed: {got:#?}");
     // The limit in closed form: the engine's 4000 N against 1200 kg, g, the rolling
-    // resistance 0.015 and the grip 10.5, which is no limit here (18.95 degrees: `sin
-    // theta` = 4000 / (1200 x 9.81) - 0.015 = 0.32479); the two ramps are 12 and 25
-    // degrees.
+    // resistance 0.015 and a grip that holds it, which is no limit here (18.95 degrees: `sin
+    // theta` = 4000 / (1200 x 9.81) - 0.015 = 0.32479; a driven tyre holds its peak, the
+    // friction over the rear axle's load, well over the engine's share); the two ramps are
+    // 12 and 25 degrees.
     let limit = gamecraft_wasmcheck::slope_limit_deg();
     assert!((18.9..=19.0).contains(&limit), "{limit}");
     let climb: i64 = o.hashes[30].1.parse().unwrap();
