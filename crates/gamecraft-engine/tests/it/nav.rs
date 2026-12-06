@@ -177,17 +177,41 @@ fn an_edit_rebuilds_only_the_tiles_it_touches() {
         "a 6 m crater touches the four tiles round it"
     );
     s.run("nav.build", &json!({})).unwrap();
-    // Removing an entity cannot be followed entity by entity: every tile is stale, and only
-    // what is asked for is built again.
+    // Removing an entity is followed like any edit: one that was no obstacle marks nothing,
+    // and every tile stays as it is.
+    let done = s.run("nav.info", &json!({})).unwrap()["built_tiles"]
+        .as_u64()
+        .unwrap();
     s.run("entity.remove", &json!({"id": "Lamp"})).unwrap();
-    let stale = s.run("nav.info", &json!({})).unwrap();
-    assert_eq!(stale["tiles"], 64, "kept, but stale");
+    assert!(dirty(&mut s).is_empty());
+    let kept = s.run("nav.info", &json!({})).unwrap();
+    assert_eq!(kept["tiles"], 64);
     let by_cells = s
         .run("nav.build", &json!({"cells": [[0, 0]], "cell_size_m": 16}))
         .unwrap();
-    assert_eq!(by_cells["tiles"], 1, "{by_cells}");
-    assert_eq!(by_cells["built"], 1);
+    assert_eq!(
+        (by_cells["tiles"].as_u64(), by_cells["built"].as_u64()),
+        (Some(1), Some(0)),
+        "{by_cells}"
+    );
     assert_eq!(by_cells["cells"], 1);
+    // The wall that went marks the tiles where it stood, and only those: at x = 20, z from
+    // -10 to 20 (x 14.5 to 25.5 with the margin, z -15 to 25): two by three tiles.
+    s.run("entity.remove", &json!({"id": "Wall"})).unwrap();
+    let gone: Vec<[i64; 2]> = [0, 1]
+        .into_iter()
+        .flat_map(|tx| [-1, 0, 1].into_iter().map(move |tz| [tx, tz]))
+        .collect();
+    assert_eq!(dirty(&mut s), gone);
+    let after = s.run("nav.build", &json!({})).unwrap();
+    assert_eq!(
+        (after["built"].as_u64(), after["kept"].as_u64()),
+        (Some(6), Some(58)),
+        "{after}"
+    );
+    let info = s.run("nav.info", &json!({})).unwrap();
+    // The work, counted: six tiles more than before the wall went.
+    assert_eq!(info["built_tiles"].as_u64(), Some(done + 6), "{info}");
     // Another tile size drops every tile.
     let resized = s.run("nav.build", &json!({"tile_m": 32})).unwrap();
     assert_eq!(
@@ -201,8 +225,49 @@ fn an_edit_rebuilds_only_the_tiles_it_touches() {
         list["vertices"].as_u64(),
         Some(list["polygons"].as_u64().unwrap() * 4)
     );
-    // The tiles round the moved wall are cut by it: more than one polygon each.
-    assert!(list["polygons"].as_u64().unwrap() > 16, "{list}");
+    // The wall is gone: no tile is cut by it, each is one plain polygon.
+    assert_eq!(list["polygons"], 16, "{list}");
+}
+
+#[test]
+fn a_removed_block_opens_the_way_through_the_gap() {
+    let mut s = flat(128.0);
+    // A wall along z at x = 0, from z = -30 to 30: twenty blocks 3 m long.
+    for i in 0..20 {
+        let z = -30.0 + 1.5 + 3.0 * f64::from(i);
+        wall(&mut s, &format!("Block {i:02}"), 0.0, z, [2.0, 3.0, 3.0]);
+    }
+    let round = s
+        .run("nav.path", &json!({"from": [-10, 0, 0], "to": [10, 0, 0]}))
+        .unwrap();
+    assert_eq!(round["ok"], true, "{round}");
+    // Round an end of the wall: more than 60 m for 20 m as the crow flies.
+    assert!(round["length_m"].as_f64().unwrap() > 60.0, "{round}");
+    s.run("nav.build", &json!({"tile_m": 16})).unwrap();
+    let done = s.run("nav.info", &json!({})).unwrap()["built_tiles"]
+        .as_u64()
+        .unwrap();
+    // The middle block goes (it stood at z 0 to 3): the tiles of where it was, x -6 to 6
+    // and z -5 to 8 with the margin, and only those.
+    s.run("entity.remove", &json!({"id": "Block 10"})).unwrap();
+    assert_eq!(dirty(&mut s), vec![[-1, -1], [-1, 0], [0, -1], [0, 0]]);
+    let built = s.run("nav.build", &json!({})).unwrap();
+    assert_eq!(built["built"], 4, "{built}");
+    let info = s.run("nav.info", &json!({})).unwrap();
+    assert_eq!(info["built_tiles"].as_u64(), Some(done + 4), "{info}");
+    assert_eq!(info["ways"], 1, "the way planned round the wall, {info}");
+    let through = s
+        .run("nav.path", &json!({"from": [-10, 0, 0], "to": [10, 0, 0]}))
+        .unwrap();
+    assert_eq!(through["ok"], true, "{through}");
+    // Through the gap: every corner within a block's length of the middle block's line.
+    let length_m = through["length_m"].as_f64().unwrap();
+    assert!(length_m < 30.0, "{through}");
+    for p in points(&through) {
+        assert!((p[2] - 1.5).abs() < 3.0, "{through}");
+    }
+    let info = s.run("nav.info", &json!({})).unwrap();
+    assert_eq!(info["ways"], 2, "{info}");
 }
 
 #[test]

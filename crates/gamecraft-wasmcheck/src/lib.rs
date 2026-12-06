@@ -3,9 +3,10 @@
 //!
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
 //! world played for 600 ticks with scripted input, the Lantern, Skirmish and Hollow Bell prototypes,
-//! the Courier, Tumble, Stackfall and Skyllop examples played
-//! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
-//! scatter, a road that levels the ground under it, the navigation mesh of a built world and
+//! the Courier, Tumble, Stackfall, Skyllop and Burrow Keeper
+//! examples played through to the end, `query.aim` solutions, a 4 km noise terrain's height
+//! field, a scatter, a road that levels the ground under it, the navigation mesh of a built
+//! world and
 //! characters walking it and steering towards what moves on it, a burst through walls and off
 //! a plate (materials, penetration and ricochet), soldiers with hit zones, plates and a round
 //! through one into the next, a launcher's sight and zero (the elevation it is solved to, bit
@@ -148,6 +149,14 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "skyllop-playthrough",
         run: scenarios::skyllop,
+    },
+    Scenario {
+        name: "burrow-keeper-playthrough",
+        run: scenarios::burrow_keeper,
+    },
+    Scenario {
+        name: "burrow-keeper-lost",
+        run: scenarios::burrow_keeper_lost,
     },
     Scenario {
         name: "query-aim",

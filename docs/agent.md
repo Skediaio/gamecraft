@@ -130,9 +130,10 @@ true}` makes it the document, as one undo step.
   grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
 - **What a tick did.** `sim.state` also answers `work`: `{solid_tests, character_tests,
-  physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
+  task_looks, physics: {awake_bodies, sleeping_bodies, contact_pairs, touching_pairs, joints,
   wheel_casts}}`, the counts of the last tick: the pushes the characters' steps needed against
-  solids and against other characters' capsules, the rigid bodies the physics stepped and
+  solids and against other characters' capsules, the tasks the workers looked at to find
+  work (`design/tasks.md`, *Choosing at scale*), the rigid bodies the physics stepped and
   those it left asleep, the pairs of colliders it kept and those of them that touch, the
   joints, and the wheels it cast down (four for a car). The same ticks give the same counts
   on every machine. They say what a world costs: a tick is as long as what is awake, a
@@ -714,6 +715,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   moves from cover to cover for `bound_s` while the other holds and fires, and they swap.
   `team.set` changes a team, `team.remove` ends it, `team.inspect` shows who leads now, every
   member and the overwatch (`design/ai.md`, *Teams*).
+- **Workers do tasks** (`design/tasks.md`): `task.add` marks work at a place (a kind of work, how
+  long one work takes, whether it repeats, how many may do it at once), `worker.set` gives a
+  character the kinds of work it takes, and the simulation brings each worker to the nearest open
+  task and keeps it there for the duration; what a kind of work *does* is yours: triggers and
+  scripts on `task_started` and `task_done` (`$who` the worker, `$target` the task's entity).
+  `task.set` changes a task (open again), `task.remove` ends it, `task.inspect` says who holds
+  what and whether a task is used up or stalled.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
   `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
   a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
@@ -840,8 +848,8 @@ What happens:
 - Line 5 reads the state before the first tick: every count of `work` is 0.
 - Line 6 steps one tick. Line 7's `work.physics` says the physics stepped 362 bodies, all
   awake (`awake_bodies: 362`, `sleeping_bodies: 0`), each already in contact with the ground
-  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests` and `character_tests` are 0, as
-  nobody walks.
+  (`contact_pairs: 362`, `touching_pairs: 362`); `solid_tests`, `character_tests` and
+  `task_looks` are 0, as nobody walks or looks for work.
 - Line 8 steps two seconds (120 ticks). Line 9's `work.physics` says `awake_bodies: 0,
   sleeping_bodies: 362`: the crates lie still and sleep, each still in contact with the
   ground, and a tick of this world now costs almost nothing. A `body.impulse` on one of them

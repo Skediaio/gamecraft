@@ -681,6 +681,27 @@ pub enum EventKind {
         /// The refusal as a sentence.
         message: String,
     },
+    /// The worker `who` began the work of the task on the entity `target`, of the kind
+    /// `kind` (`crate::tasks`): it stands within its reach and faces it.
+    TaskStarted {
+        /// The character that works.
+        who: EntityId,
+        /// The entity carrying the `task` component.
+        target: EntityId,
+        /// The kind of the task, as its component names it.
+        kind: String,
+    },
+    /// The worker `who` finished one work of the task on the entity `target`, of the kind
+    /// `kind` (`crate::tasks`). What that work does is the pack's: a trigger or a script
+    /// that runs on this event.
+    TaskDone {
+        /// The character that worked.
+        who: EntityId,
+        /// The entity carrying the `task` component.
+        target: EntityId,
+        /// The kind of the task, as its component names it.
+        kind: String,
+    },
     /// A character that was down and alive died ([`crate::incapacitation`]): the clock of its
     /// `incapacitation` ran out (`cause: clock`), or a hit on it while down hurt more than its
     /// `die_above_damage` (`cause: damage`). `who` fired the round that finished it, or the
@@ -767,6 +788,8 @@ impl EventKind {
             EventKind::DoorClosed { .. } => "door_closed",
             EventKind::DoorLockedRefused { .. } => "door_locked_refused",
             EventKind::DoorUnlocked { .. } => "door_unlocked",
+            EventKind::TaskStarted { .. } => "task_started",
+            EventKind::TaskDone { .. } => "task_done",
             EventKind::Time { .. } => "time",
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
@@ -844,6 +867,7 @@ impl EventKind {
             | EventKind::DoorClosed { who, .. }
             | EventKind::DoorLockedRefused { who, .. } => *who,
             EventKind::DoorUnlocked { who, .. } => *who,
+            EventKind::TaskStarted { who, .. } | EventKind::TaskDone { who, .. } => Some(*who),
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. }
@@ -885,6 +909,9 @@ impl EventKind {
             | EventKind::DoorClosed { target, .. }
             | EventKind::DoorLockedRefused { target, .. } => Some(*target),
             EventKind::DoorUnlocked { target, .. } => Some(*target),
+            EventKind::TaskStarted { target, .. } | EventKind::TaskDone { target, .. } => {
+                Some(*target)
+            }
             EventKind::ItemMoved { item, .. }
             | EventKind::ItemPicked { item, .. }
             | EventKind::ItemDropped { item, .. }

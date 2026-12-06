@@ -1887,6 +1887,52 @@ const DOOR_FIELDS: &[Field] = &[
     ),
 ];
 
+const TASK_FIELDS: &[Field] = &[
+    field(
+        "kind",
+        "text",
+        None,
+        "Required. What work it is: a word of the pack's, 1 to 32 of a-z, 0-9 and _ (dig, \
+         haul, rest). A worker takes the task when the kind is among its `jobs`.",
+    ),
+    field(
+        "duration_s",
+        "number",
+        Some("s"),
+        "How long one work takes, 0 to 3600. Default 1.",
+    ),
+    field(
+        "repeat",
+        "boolean",
+        None,
+        "Whether there is work again once one is done. Default false: a worker that finishes \
+         the task uses it up until this component changes.",
+    ),
+    field(
+        "slots",
+        "number",
+        None,
+        "How many workers may hold the task at once, 1 to 32. Default 1.",
+    ),
+];
+
+const WORKER_FIELDS: &[Field] = &[
+    field(
+        "jobs",
+        "[text, ...]",
+        None,
+        "The kinds of work it takes, each 1 to 32 of a-z, 0-9 and _, at most 16: a worker \
+         takes the nearest task whose `kind` is among them that has a slot free. Default [] \
+         (it takes none; give them with `worker.set`).",
+    ),
+    field(
+        "reach_m",
+        "number",
+        Some("m"),
+        "How far from a task's position it works from, 0.5 to 5. Default 2.",
+    ),
+];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -2306,6 +2352,32 @@ const KINDS: &[Kind] = &[
         fields: EFFECT_FIELDS,
         minimal: || json!({"type": "effect"}),
         example: || json!({"type": "effect", "preset": "dust", "per_s": 12, "duration_s": 30, "offset_m": [0, 0.5, 0], "direction": [0, 1, 0], "shape": "cone", "radius_m": 0.3, "box_m": [1, 0.2, 1], "angle_deg": 50, "lifetime_s": [0.8, 1.8], "speed_mps": [1.5, 4.5], "spread_deg": 60, "gravity": -0.12, "drag": 2.2, "wind": 1.0, "size_m": [0.12, 0.7], "color": [[0.6, 0.5, 0.36, 0.55], [1.0, 1.0, 1.0, 0.0]], "spin_degps": 45, "blend": "additive", "sprite": "dot", "lit": false, "seed": 7}),
+    },
+    Kind {
+        kind: "task",
+        summary: "Work to do at this entity's place, in its general form (`design/tasks.md`): a \
+                  `kind` (a word of the pack's), how long one work takes (`duration_s`), whether \
+                  there is work again once one is done (`repeat`) and how many workers may work \
+                  on it at once (`slots`). A character with a `worker` component goes to the \
+                  nearest task whose kind is among its jobs, and works there; what the work does \
+                  is the pack's: scripts on `task_started` and `task_done`. While a simulation \
+                  runs, a task that does not repeat is used up once a worker finished it, until \
+                  this component changes. It collides with nothing and is drawn nowhere.",
+        fields: TASK_FIELDS,
+        minimal: || json!({"type": "task", "kind": "dig"}),
+        example: || json!({"type": "task", "kind": "dig", "duration_s": 4, "repeat": true, "slots": 2}),
+    },
+    Kind {
+        kind: "worker",
+        summary: "A character that does tasks (`design/tasks.md`): each tick it takes the nearest \
+                  open task whose `kind` is among its `jobs`, goes there over the navigation mesh \
+                  when its behaviour asks for it (straight otherwise), and works within `reach_m` \
+                  for the task's duration. Its behaviour's own states do not run while it is a \
+                  worker. `task.add` adds a task; `worker.set` makes a character a worker. \
+                  Only on a character.",
+        fields: WORKER_FIELDS,
+        minimal: || json!({"type": "worker"}),
+        example: || json!({"type": "worker", "jobs": ["dig", "haul"], "reach_m": 2.5}),
     },
 ];
 

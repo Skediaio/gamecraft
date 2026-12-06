@@ -174,6 +174,7 @@ fn plan(
     };
     src.key = Some(key);
     let world = src.world;
+    src.slot.ways = src.slot.ways.wrapping_add(1);
     Some(
         match path::find_path_opening(src, key, from, to, DEFAULT_SNAP_M, &|door| {
             crate::nav_cmds::opens(world, Some(who), door)

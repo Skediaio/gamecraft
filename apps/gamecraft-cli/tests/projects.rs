@@ -240,7 +240,9 @@ fn the_courier_project_is_the_committed_world_and_plays_the_same() {
         "--seconds",
         "290",
     ]);
-    assert_eq!(played["hash"], json!("6daf4f5883b45b5e"), "{played}");
+    // Moved on 2026-12-06 with the navigation's exact marking of a removed entity
+    // (`tests/prototypes.rs`, `COURIER_HASH`).
+    assert_eq!(played["hash"], json!("ddff0abaa08c3a3b"), "{played}");
     assert_eq!(
         played["objectives"], lone["objectives"],
         "the same game: {played}"

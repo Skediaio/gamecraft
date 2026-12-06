@@ -838,6 +838,7 @@ fn sim_state_lists_the_work_of_the_last_tick() {
     let nothing = json!({
         "solid_tests": 0,
         "character_tests": 0,
+        "task_looks": 0,
         "physics": {
             "awake_bodies": 0,
             "sleeping_bodies": 0,
