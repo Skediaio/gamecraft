@@ -43,7 +43,7 @@ What is left, per milestone (the details are in each section):
 |---|---|---|
 | M0 Foundation | done 2026-11-18 | |
 | M1 Walk | almost done | a real native window tried by a person |
-| M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05) | |
+| M2 Direct | done 2026-11-28; save and resume a running game with quick save and load (2026-12-05), saves by slot from a data menu with the list of the saved games, and one save root for slots and relative paths (2026-12-06) | |
 | M3 World | in progress | the open lists of the showcase block and of the large map |
 | M4 Physics | steps 1 to 7 done (step 7, joints, 2026-12-05); step 8, vehicles: the component, the input, the commands and the oracles on flat ground, seats with getting in and out, a camera per seat and `ai.drive`, a slope (`vehicle-slope`, the limit 18.95 degrees in closed form), a vehicle model's glTF conventions checked at import, wheels drawn where the simulation has them; vehicle dynamics step 1, suspension and tyres that hold air (2026-12-05), step 2, tyre forces from slip and grip per surface (2026-12-06) and step 3, the drivetrain and the brakes as a torque with a bias (2026-12-06); a character picks up, charges and throws a body (2026-12-05); step 9, performance and limits: the counts of a tick in `sim.state`'s `work`, the budget measured, the caps (2026-12-06); step 10, the documents (2026-12-06) | vehicle dynamics (`design/vehicle-dynamics.md`) from step 4: soft ground with ruts, and the self-aligning moment of step 2; the rest of step 8 as the example games ask for it |
 | M5 Gameplay and scripts | expressions, event scripts (step 2), inventories, ballistics, treatment and healing (2026-12-05) done | rules a pack writes as scripts (reviving a character that is down done 2026-12-05) |
@@ -51,7 +51,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05), a peek long enough to fire from cover, cover that hides the eyes too, guards that keep their posts and leaders without a behaviour (2026-12-06) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05); a pack's sound files through the layered catalog, an export carrying every pack's sounds, and an ambience layer's volume and low-pass per environment (2026-12-06) done | |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done | |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done; a column that does not fit scrolls by blocks, a button's label wraps, a text cut at the foot says how many lines are left, and a menu's `saves` item with Save and Load buttons as data (2026-12-06) done |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -61,7 +61,12 @@ found these gaps, now part of the milestones named:
 - **Save and resume a running game** (M2): today a kept world drops what only the simulation
   holds (velocities, timers, what is in flight), and a journal replays only from the start. A
   save of the running state, loaded to the same state hash as the run it came from, and a
-  journal that replays from such a save.
+  journal that replays from such a save (**done 2026-12-05**). **One root for a save (done
+  2026-12-06):** every save of the running game, by slot as by relative `path` (`sim.save`,
+  `sim.load`, `sim.saves`), lies in one folder for every host, the open project's
+  `saves/<world>/`, else one of the user's data for the open world, an exported game's under
+  its pack's id and never in its bundle; the window's quick save is the slot `quick` there
+  (`design/save.md`, *The save root*; `decisions.md`).
 - **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
   `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
   stays required for every asset. `asset.credits` keeps its credit lines and lists every other
@@ -1177,6 +1182,32 @@ on a slope and on a step, before and after, are the evidence.
 through draws its own body without its head and neck, back faces culled, posed by the weapon
 the held view drew, both hands on it at the hip and aimed; a helmet, skinned or rigid, draws
 nothing in its own view. The third person's pictures are byte-identical to the commit before.
+
+**Checked 2026-12-06: a rigid item worn on a bone socket follows its joint** (a report of a
+helmet floating over a head that aims low, and a second of the player's helmet over its
+walking head in a third-person picture of a headless session). Its frame is the joint's row of
+the palette over the socket's rest frame, the one a vertex of the head bound to the joint
+gets, in the frame that drew the picture and in the picture itself: `gamecraft-render`'s
+`gear_worn` asks it of a soldier bare, the weapon at the hip, aimed and crouched, looked 45
+degrees down, level and up, of a squad of four sharing one item, and of one walking under
+gear whose own file carries a rig; the CLI's `gpu` tests ask it through the protocol
+(`sim.input`, `sim.step`, `attachment.posed`, `view.render`), through an aim and a look, and
+of a walking player seen by a third-person `follow` and by a camera at its place. Neither
+reported picture came out of this code on the integration branch, nor of the release the
+sandbox game pins with its own project walked, in first-person frames and out of them; what
+was ruled out is in the reports of that day.
+
+**Fixed 2026-12-06: a first person is right wherever its character stands** (the sandbox
+game's request 85: a `view.render` through a character beside a bridge, aimed, drew the
+weapon back across the view or left of it, the eye inside the receiver). The weapon the held
+view drew was handed to the body's pose in the world's axes while the pose works in the
+model's, so away from the origin or turned the arms reached for a weapon as far off again,
+and the weapon was then drawn once more at the hand the arm ended on. The pose now gets the
+weapon in the body's own axes and the viewer's weapon is drawn by the held view only
+(`design/held-weapon.md`, *The body in the first person*). Red before green: 160 m off,
+22.9 % of the picture differed from the same player at the origin, and the hands missed the
+weapon by 1.9 m on a box 2.5 m up; now at most 890 of 921 600 pixels (0.097 %), and 0.0000 m
+at five places, standing, walking and turned.
 
 **Done 2026-12-04: the cheek weld** (the sandbox game's request 60; `design/characters.md`,
 *The weapon pose*, *The cheek weld*): aimed, the right shoulder shrugs and the head rolls 40

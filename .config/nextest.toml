@@ -23,6 +23,7 @@ binary_id(=gamecraft-render::far_items) |
 binary_id(=gamecraft-render::far_shadows) |
 binary_id(=gamecraft-render::flashlight) |
 binary_id(=gamecraft-render::first_person_body) |
+binary_id(=gamecraft-render::first_person_place) |
 binary_id(=gamecraft-render::first_person_stills) |
 binary_id(=gamecraft-render::first_person_view) |
 binary_id(=gamecraft-render::fp_loose) |

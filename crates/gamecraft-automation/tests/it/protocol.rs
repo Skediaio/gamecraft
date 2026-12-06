@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 36] = [
+const HOST_COMMANDS: [&str; 37] = [
     "anim.check",
     "anim.get",
     "anim.import",
@@ -51,6 +51,7 @@ const HOST_COMMANDS: [&str; 36] = [
     "project.open",
     "project.query",
     "project.save",
+    "sim.saves",
     "terrain.import",
     "view.render",
     "view.screenshot",

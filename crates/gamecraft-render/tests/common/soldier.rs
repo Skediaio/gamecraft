@@ -311,7 +311,7 @@ fn vest() -> Vec<u8> {
 
 /// A rigid helmet: a dark box over the crown of the head, its origin the crown (where the
 /// body's `socket_head` is), to mount on `socket_head`.
-fn helmet() -> Vec<u8> {
+pub fn helmet() -> Vec<u8> {
     let mut bin = Vec::new();
     let mut doc = json!({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [], "meshes": [], "materials": [], "bufferViews": [], "accessors": []});
     let mesh = box_mesh(

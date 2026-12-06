@@ -2257,6 +2257,10 @@ pub struct WorldRenderer {
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
     /// everything was.
     held_view_problem: Option<String>,
+    /// What the interface of the last frame or picture left out or could not draw, one
+    /// sentence each (a menu's, the HUD's, a layer that was not painted); its first is
+    /// `held_view_problem` when nothing else was.
+    ui_problems: Vec<String>,
     /// What to draw of the map screen over every live frame and picture
     /// ([`WorldRenderer::set_map`]).
     map: Option<MapFrame>,
@@ -2973,6 +2977,7 @@ impl WorldRenderer {
             theme: crate::theme::Theme::default(),
             texts: Arc::new(gamecraft_project::locale::CatalogTexts::default()),
             held_view_problem: None,
+            ui_problems: Vec::new(),
             map: None,
             map_problems: Vec::new(),
             renderer,
@@ -3249,7 +3254,14 @@ impl WorldRenderer {
     /// The problems of the last sync, the lights', the held view's and the map's included.
     fn problems(&self) -> Vec<String> {
         let mut problems = self.problems.clone();
-        problems.extend(self.held_view_problem.iter().cloned());
+        if let Some(first) = &self.held_view_problem
+            && !self.ui_problems.contains(first)
+        {
+            // A problem of the interface is among its sentences below, all of them; any
+            // other first problem (the held view's, a layer that was not painted) is this one.
+            problems.push(first.clone());
+        }
+        problems.extend(self.ui_problems.iter().cloned());
         problems.extend(self.map_problems.iter().cloned());
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
@@ -3643,13 +3655,17 @@ impl WorldRenderer {
         self.sprites
             .record(&self.device, encoder, target, format, &draws);
         let mut problems = problems;
+        self.ui_problems.clear();
         if let Some((built, ui_problems)) = self.ui_frame_on(width, height) {
-            problems.extend(ui_problems);
+            problems.extend(ui_problems.iter().cloned());
+            self.ui_problems.extend(ui_problems);
             if let Err(why) =
                 self.ui
                     .paint(&self.device, &self.queue, encoder, target, format, built)
             {
-                problems.push(format!("The HUD was not drawn: {why}."));
+                let sentence = format!("The HUD was not drawn: {why}.");
+                problems.push(sentence.clone());
+                self.ui_problems.push(sentence);
             }
         }
         self.held_view_problem = problems.into_iter().next();
@@ -3663,8 +3679,10 @@ impl WorldRenderer {
         let mut problems = problems;
         let ui = self.ui_frame_on(width, height);
         let mut built = None;
+        self.ui_problems.clear();
         if let Some((frame, ui_problems)) = ui {
-            problems.extend(ui_problems);
+            problems.extend(ui_problems.iter().cloned());
+            self.ui_problems.extend(ui_problems);
             built = Some(frame);
         }
         let problem = if quads.is_empty() && built.is_none() {
@@ -5188,14 +5206,13 @@ impl WorldRenderer {
                     }
                     let report = if *hidden == Some(*id) {
                         held_frame.zip(held).and_then(|(frame, held)| {
-                            let weapon = (drawn.fit.as_dmat4().inverse() * frame).as_mat4();
-                            // The camera, in the model's frame.
-                            let viewer = Some(
-                                character_pose(e, group.body)
-                                    .as_dmat4()
-                                    .inverse()
-                                    .transform_point3(view_eye),
-                            );
+                            // The weapon's frame and the camera, in the model's frame: the
+                            // world undone by the entity's frame and by the fit (the entity
+                            // as well: a body away from the origin, or turned, would else pose
+                            // for a weapon as far off again).
+                            let own = character_pose(e, group.body).as_dmat4();
+                            let weapon = ((own * drawn.fit.as_dmat4()).inverse() * frame).as_mat4();
+                            let viewer = Some(own.inverse().transform_point3(view_eye));
                             // Down as its view drew the weapon (lowered on a toggle, or by a
                             // run): the body is off the sights, its hands on that weapon. A
                             // reload as the simulation says it (the weapon is tilted where its
@@ -5471,18 +5488,25 @@ impl WorldRenderer {
                 {
                     // The viewer's own weapon is drawn by the held view
                     // ([`Self::place_held`], at `held_frame`): the pose it gave the body is
-                    // reported with it, the eye as the body is drawn.
+                    // reported with it, the eye as the body is drawn. The fit is the wearer's,
+                    // from the group that posed it (this row poses nothing: a weapon's group
+                    // has no skinned item).
                     if let (Some(report), Some(frame)) = (held_now.get(id), held_frame)
                         && let Some(e) = world.and_then(|w| w.entity(*id))
-                        && let Some(fit) = bodies_posed
+                        && let Some((body, fit)) = bodies_posed
                             .get(id)
                             .and_then(|&wi| characters.get(wi))
-                            .and_then(|g| g.ids.iter().position(|&w| w == *id))
-                            .and_then(|own_at| group.posed.get(own_at))
-                            .and_then(|p| p.as_ref())
-                            .map(|p| p.0)
+                            .and_then(|wearer| {
+                                wearer
+                                    .ids
+                                    .iter()
+                                    .position(|&w| w == *id)
+                                    .and_then(|own_at| wearer.posed.get(own_at))
+                                    .and_then(|p| p.as_ref())
+                                    .map(|p| (wearer.body, p.0))
+                            })
                     {
-                        let own = character_pose(e, group.body);
+                        let own = character_pose(e, body);
                         holds_now.insert(
                             *id,
                             HeldPose {
@@ -5494,6 +5518,10 @@ impl WorldRenderer {
                             },
                         );
                     }
+                    // Its place is the held view's, whatever pose the body is in: at the hand
+                    // it would be wherever the arm reached (a stride, a turn), off the sight
+                    // line.
+                    continue;
                 }
                 let Some(e) = world.and_then(|w| w.entity(*id)) else {
                     continue;

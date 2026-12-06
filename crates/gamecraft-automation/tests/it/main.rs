@@ -49,6 +49,7 @@ mod projects;
 mod protocol;
 mod reimport;
 mod render;
+mod saves;
 mod sounds;
 mod sprites;
 mod terrain;

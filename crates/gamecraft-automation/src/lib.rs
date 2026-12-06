@@ -66,6 +66,11 @@ mod terrain_cache;
 pub use assets::SoundFiles;
 #[cfg(not(target_arch = "wasm32"))]
 pub use controls::{config_dir, user_controls_file};
+/// A game's saves: the save root every save lies in and the slots a host keeps
+/// (`docs/design/save.md`).
+pub mod saves;
+#[cfg(not(target_arch = "wasm32"))]
+pub use saves::{data_dir, key as save_key};
 mod settings;
 pub use docs::{CommandDoc, ParamDoc};
 #[cfg(not(target_arch = "wasm32"))]

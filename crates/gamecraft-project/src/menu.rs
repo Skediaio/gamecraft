@@ -7,7 +7,9 @@
 //! refusal. An item is a `button` (its operation is the `ui.act` it sends: resume, quit, open
 //! another menu, any command with its params), a `choice` (a setting: a HUD profile, the
 //! language, the text size, the palette, reduced motion), a `slider` (the player's own volume
-//! of a bus), `bindings` (the key bindings of the controls) or `text` (a key with arguments).
+//! of a bus), `bindings` (the key bindings of the controls), `text` (a key with arguments) or
+//! `saves` (a row per saved game of the host's slots, each a click that loads it: `sim.load`
+//! with its slot, as a button's `command` sends `sim.save`; `docs/design/save.md`, 2026-12-06).
 //! Every word is by key (`docs/design/locale.md`). The engine ships `start`, `pause` and
 //! `settings` ([`Catalog::engine`]); a pack's file of the same id replaces the engine's, as a
 //! HUD profile does.
@@ -204,6 +206,18 @@ pub enum Kind {
         /// Its words.
         text: Words,
     },
+    /// The saved games of the host's slots, a row each (the newest first), a click loading
+    /// it: `sim.load` with its slot. With no saved game, one row that says so and does nothing.
+    Saves {
+        /// The words of a row, by key, with the arguments `slot`, `when` (when it was
+        /// written), `tick` and `time_s` (how far the game had come); `None`: the engine's
+        /// `menu.save_row`.
+        text: Option<Words>,
+        /// The rows shown at most, however much room there is; `None`: five.
+        max_rows: Option<usize>,
+        /// The fewest rows it shows with; `None`: one.
+        min_rows: Option<usize>,
+    },
 }
 
 impl Kind {
@@ -215,14 +229,15 @@ impl Kind {
             Kind::Slider { .. } => "slider",
             Kind::Bindings { .. } => "bindings",
             Kind::Text { .. } => "text",
+            Kind::Saves { .. } => "saves",
         }
     }
 
     /// Whether the item is a list whose rows the layout divides the room between: the
-    /// bindings, or a choice with a row per profile or language.
+    /// bindings, the saved games, or a choice with a row per profile or language.
     pub fn is_list(&self) -> bool {
         match self {
-            Kind::Bindings { .. } => true,
+            Kind::Bindings { .. } | Kind::Saves { .. } => true,
             Kind::Choice { setting, .. } => setting.is_list(),
             Kind::Button { .. } | Kind::Slider { .. } | Kind::Text { .. } => false,
         }
@@ -266,6 +281,21 @@ impl Item {
             }
             Kind::Text { text } => {
                 map.insert("text".into(), text.to_value());
+            }
+            Kind::Saves {
+                text,
+                max_rows,
+                min_rows,
+            } => {
+                if let Some(text) = text {
+                    map.insert("text".into(), text.to_value());
+                }
+                if let Some(n) = max_rows {
+                    map.insert("max_rows".into(), json!(n));
+                }
+                if let Some(n) = min_rows {
+                    map.insert("min_rows".into(), json!(n));
+                }
             }
         }
         if let Some(heading) = &self.heading {
@@ -553,7 +583,11 @@ impl Menu {
                     } => add(text),
                     Kind::Choice { .. }
                     | Kind::Bindings { .. }
+                    | Kind::Saves { text: None, .. }
                     | Kind::Slider { text: None, .. } => {}
+                    Kind::Saves {
+                        text: Some(text), ..
+                    } => add(text),
                 }
             }
         }
@@ -640,7 +674,7 @@ impl Menu {
                 column
                     .items
                     .iter()
-                    .map(|item| self.element(item, values, actions, &resolve, texts))
+                    .map(|item| self.element(item, values, actions, &resolve, &variable, texts))
                     .collect(),
             );
         }
@@ -648,7 +682,7 @@ impl Menu {
             .foot
             .items
             .iter()
-            .map(|item| self.element(item, values, actions, &resolve, texts))
+            .map(|item| self.element(item, values, actions, &resolve, &variable, texts))
             .collect();
         MenuView {
             menu: self.id.clone(),
@@ -682,6 +716,7 @@ impl Menu {
         values: &Values,
         actions: Option<&[ActionRow]>,
         resolve: &dyn Fn(&Words) -> String,
+        variable: &dyn Fn(&str) -> Value,
         texts: &dyn Translate,
     ) -> Element {
         let heading = item.heading.as_ref().map(resolve);
@@ -722,6 +757,33 @@ impl Menu {
                     chosen: false,
                     act: None,
                 }];
+            }
+            Kind::Saves {
+                text,
+                max_rows,
+                min_rows,
+            } => {
+                // A row per saved game, the click of which is `sim.load` with its slot, as a
+                // button's `command` sends it; the engine's words say when none is saved.
+                element.kind = ElementKind::Saves;
+                element.max_rows = max_rows.unwrap_or(SAVES_MOST).min(MAX_LIST_ROWS);
+                element.min_rows = min_rows.unwrap_or(1).min(element.max_rows).max(1);
+                element.rows = if values.saves.is_empty() {
+                    element.text = texts.text("menu.no_saves", &[]);
+                    vec![ElementRow {
+                        id: "none".into(),
+                        text: element.text.clone(),
+                        keys: Vec::new(),
+                        chosen: false,
+                        act: None,
+                    }]
+                } else {
+                    values
+                        .saves
+                        .iter()
+                        .map(|save| save_row(save, text, variable, texts))
+                        .collect()
+                };
             }
             Kind::Slider { bus, text } => {
                 element.kind = ElementKind::Slider;
@@ -859,6 +921,91 @@ fn choice_rows(setting: &Setting, values: &Values, texts: &dyn Translate) -> Vec
             act: Some(json!({"op": "reduce_motion", "on": !settings.reduce_motion})),
         }],
     }
+}
+
+/// The rows a `saves` item shows at most and at least when its file says neither.
+const SAVES_MOST: usize = 5;
+
+/// A saved game as a menu lists it: what `sim.saves` answers for a slot, and what its row
+/// says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SaveRow {
+    /// The slot's name (`1`, `quick`), as `sim.save` and `sim.load` take it.
+    pub slot: String,
+    /// The tick the game was saved at.
+    pub tick: u64,
+    /// How far the game had come, seconds of play.
+    pub time_s: f64,
+    /// The state hash at the save.
+    pub hash: String,
+    /// When the save was written, seconds since the Unix epoch (the file's time); `None`
+    /// when the host cannot tell.
+    pub saved_at: Option<i64>,
+}
+
+/// A saved game's row: its words in the language in use (`text`, else the engine's
+/// `menu.save_row`, or `menu.save_row_tick` when the time it was written is not known), with
+/// the slot, the time and the game's progress as its arguments; the click sends `sim.load`
+/// with the slot, as a button's `command` does.
+fn save_row(
+    save: &SaveRow,
+    text: &Option<Words>,
+    variable: &dyn Fn(&str) -> Value,
+    texts: &dyn Translate,
+) -> ElementRow {
+    // When it was written, as a person reads it; empty when the host cannot tell.
+    let when = save.saved_at.map(civil_utc).unwrap_or_default();
+    let mut args: BTreeMap<String, Arg> = BTreeMap::new();
+    args.insert("slot".into(), Arg::Literal(json!(save.slot)));
+    args.insert("tick".into(), Arg::Literal(json!(save.tick)));
+    args.insert("time_s".into(), Arg::Literal(json!(save.time_s)));
+    args.insert("when".into(), Arg::Literal(Value::String(when)));
+    let key = match (text, save.saved_at.is_some()) {
+        (Some(Words::Key { key, .. }), _) => key.clone(),
+        (_, true) => "menu.save_row".into(),
+        (_, false) => "menu.save_row_tick".into(),
+    };
+    if let Some(Words::Key { args: given, .. }) = text {
+        for (name, arg) in given {
+            args.insert(name.clone(), arg.clone());
+        }
+    }
+    let words = Words::Key { key, args };
+    ElementRow {
+        id: save.slot.clone(),
+        text: words.resolve(&Value::Null, variable, texts),
+        keys: Vec::new(),
+        chosen: false,
+        act: Some(json!({
+            "op": "command",
+            "command": "sim.load",
+            "params": {"slot": save.slot}
+        })),
+    }
+}
+
+/// The moment `unix_s` seconds since the epoch as a person reads it, in UTC to the minute:
+/// `2026-12-06 09:41`. A time outside the years 1 to 9999 is shown by its year only.
+pub fn civil_utc(unix_s: i64) -> String {
+    const DAY: i64 = 24 * 60 * 60;
+    // Howard Hinnant's `civil_from_days` (public domain): the days since 1970-01-01 to a date.
+    let days = unix_s.div_euclid(DAY);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    if !(1..=9999).contains(&year) {
+        return format!("{year}");
+    }
+    let secs = unix_s.rem_euclid(DAY);
+    let (hh, mm) = (secs / 3600, (secs % 3600) / 60);
+    format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
 }
 
 /// The menus of a project and which are the engine's: a pack's menu of the same id replaces
@@ -1257,6 +1404,9 @@ fn parse_item(
         "slider" => &["id", "kind", "bus", "text", "heading", "space"],
         "bindings" => &["id", "kind", "heading", "space", "bound_only"],
         "text" => &["id", "kind", "text", "heading", "space"],
+        "saves" => &[
+            "id", "kind", "heading", "space", "text", "max_rows", "min_rows",
+        ],
         other => {
             return Err(at.fail(
                 &format!("{path}.kind"),
@@ -1429,6 +1579,60 @@ fn parse_item(
             let text = menu_words(at, &format!("{path}.text"), need("text")?)?;
             item.kind = Kind::Text { text };
         }
+        "saves" => {
+            // A row's words are by key, with the slot and the times as their arguments.
+            let text = match map.get("text") {
+                None => None,
+                Some(v) => {
+                    let words = menu_words(at, &format!("{path}.text"), v)?;
+                    if words.key().is_none() {
+                        return Err(at.fail(
+                            &format!("{path}.text"),
+                            format!(
+                                "is {}; the words of a saved game's row are by key, {{\"key\": \
+                                 \"game.save_row\", \"args\": {{...}}}}, with the arguments slot, when, \
+                                 tick and time_s",
+                                shown(v)
+                            ),
+                        ));
+                    }
+                    Some(words)
+                }
+            };
+            let rows = |field: &str| -> Result<Option<usize>, ProjectError> {
+                match map.get(field) {
+                    None => Ok(None),
+                    Some(v) => {
+                        let n = crate::hud::number(
+                            at,
+                            &format!("{path}.{field}"),
+                            v,
+                            1.0,
+                            MAX_LIST_ROWS as f64,
+                        )?;
+                        Ok(Some(n as usize))
+                    }
+                }
+            };
+            let max_rows = rows("max_rows")?;
+            let min_rows = rows("min_rows")?;
+            if let (Some(max), Some(min)) = (max_rows, min_rows)
+                && min > max
+            {
+                return Err(at.fail(
+                    &format!("{path}.min_rows"),
+                    format!(
+                        "{min} is above max_rows {max}; a list shows with fewer rows than it \
+                         may have, never more"
+                    ),
+                ));
+            }
+            item.kind = Kind::Saves {
+                text,
+                max_rows,
+                min_rows,
+            };
+        }
         _ => {}
     }
     Ok(item)
@@ -1480,7 +1684,8 @@ pub struct Values {
     pub rebinding: Option<String>,
     /// Why the last change was refused, until one goes through.
     pub refusal: Option<String>,
-    /// How far the bindings list is scrolled down, in rows.
+    /// How far the menu is scrolled down, in rows: the bindings list's first row, and the
+    /// blocks of a column that does not fit whole (`docs/design/ui.md`, *One layout*).
     pub scroll: u32,
     /// Quit was asked and not yet taken.
     pub quit: bool,
@@ -1488,6 +1693,9 @@ pub struct Values {
     pub restart: bool,
     /// The world's variables, as JSON: what a menu's words may show (`{"bind": "var.score"}`).
     pub vars: BTreeMap<String, Value>,
+    /// The saved games of the host's slots, newest first: what a `saves` item lists. A host's
+    /// (`Host::menu_view` hands them over); empty from the engine alone.
+    pub saves: Vec<SaveRow>,
 }
 
 impl Values {
@@ -1599,6 +1807,8 @@ pub enum ElementKind {
     Bindings,
     /// A line of words.
     Text,
+    /// The saved games, a row each that loads it.
+    Saves,
 }
 
 /// One row of an element as a menu shows it.
@@ -1683,7 +1893,8 @@ pub struct MenuView {
     pub rebinding: Option<String>,
     /// Why the last change was refused, until one goes through.
     pub refusal: Option<String>,
-    /// How far the bindings list is scrolled down, in rows.
+    /// How far the menu is scrolled down, in rows: the bindings list's first row, and the
+    /// blocks of a column that does not fit whole (`docs/design/ui.md`, *One layout*).
     pub scroll: u32,
     /// Quit was asked and not yet taken.
     pub quit: bool,
@@ -1705,7 +1916,7 @@ impl Element {
     /// bindings, or a choice with a row per profile or language.
     pub fn is_list(&self) -> bool {
         match self.kind {
-            ElementKind::Bindings => true,
+            ElementKind::Bindings | ElementKind::Saves => true,
             ElementKind::Choice => self.setting.is_some_and(Setting::is_list),
             ElementKind::Button | ElementKind::Slider | ElementKind::Text => false,
         }
@@ -2164,6 +2375,7 @@ mod tests {
             quit: false,
             restart: false,
             vars: BTreeMap::new(),
+            saves: Vec::new(),
         }
     }
 
@@ -2706,6 +2918,177 @@ mod tests {
             view.text("menu.quit"),
             "menu.quit",
             "the caller fills the words"
+        );
+    }
+
+    #[test]
+    fn a_saves_item_reads_as_the_other_lists_and_names_what_is_wrong() {
+        let item =
+            |v: Value| json!({"id": "x", "screens": [{"title": "t", "columns": [{"items": [v]}]}]});
+        let menu = parse(item(json!({"kind": "saves", "heading": "Saved games"}))).unwrap();
+        let Kind::Saves {
+            text,
+            max_rows,
+            min_rows,
+        } = &menu.screens[0].columns[0].items[0].kind
+        else {
+            panic!("{:?}", menu.screens[0].columns[0].items[0].kind);
+        };
+        assert_eq!((text.clone(), *max_rows, *min_rows), (None, None, None));
+        let menu = parse(item(
+            json!({"kind": "saves", "max_rows": 3, "min_rows": 2, "text": {"key": "game.save_row"}}),
+        ))
+        .unwrap();
+        let Kind::Saves {
+            text,
+            max_rows,
+            min_rows,
+        } = &menu.screens[0].columns[0].items[0].kind
+        else {
+            panic!("a saves item");
+        };
+        assert_eq!(*max_rows, Some(3));
+        assert_eq!(*min_rows, Some(2));
+        assert_eq!(text.as_ref().and_then(Words::key), Some("game.save_row"));
+        // What is wrong is named by its path, as for every item.
+        let cases = [
+            (
+                item(json!({"kind": "saves", "text": "not by key"})),
+                "screens[0].columns[0].items[0].text: is \"not by key\"; the words of a saved \
+                 game's row are by key",
+            ),
+            (
+                item(json!({"kind": "saves", "max_rows": 0})),
+                "screens[0].columns[0].items[0].max_rows:",
+            ),
+            (
+                item(json!({"kind": "saves", "min_rows": 4, "max_rows": 3})),
+                "screens[0].columns[0].items[0].min_rows: 4 is above max_rows 3",
+            ),
+            (
+                item(json!({"kind": "saves", "chosen": "1"})),
+                "screens[0].columns[0].items[0].chosen: is not a field of a saves",
+            ),
+        ];
+        for (v, expected) in cases {
+            let why = parse(v).unwrap_err();
+            assert!(why.contains(expected), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_saves_item_lists_the_saved_games_newest_first_and_says_so_when_there_is_none() {
+        // A pack's menu: a Save button (a `command` with its slot) over the list of the
+        // saves, the words of a row the pack's own.
+        let menu = parse(json!({
+            "id": "load",
+            "screens": [{
+                "title": "Load",
+                "columns": [{"items": [
+                    {"kind": "button", "text": "Save in 1", "act": {"op": "command", "command": "sim.save", "params": {"slot": "1"}}},
+                    {"kind": "saves", "id": "saves", "heading": "Saved games",
+                     "text": {"key": "game.save_row", "args": {"slot": "1"}}}
+                ]}]
+            }]
+        }))
+        .unwrap();
+        let screen = menu.screen(None).unwrap();
+        let mut v = values();
+        let view = menu.view(screen, &v, None, &Words_);
+        let saves = view.element("saves").unwrap();
+        assert_eq!(saves.kind, ElementKind::Saves);
+        assert_eq!(saves.heading.as_deref(), Some("Saved games"));
+        assert_eq!(saves.max_rows, SAVES_MOST);
+        assert_eq!(saves.min_rows, 1);
+        assert_eq!(saves.rows.len(), 1, "no saved game: the words that say so");
+        assert_eq!(saves.rows[0].text, Words_.text("menu.no_saves", &[]));
+        assert_eq!(saves.rows[0].act, None, "the words send nothing");
+        assert_eq!(saves.text, saves.rows[0].text);
+        // Two saves, newest first as the host lists them; the rows keep the order.
+        v.saves = vec![
+            SaveRow {
+                slot: "quick".into(),
+                tick: 900,
+                time_s: 631.0,
+                hash: "bb".into(),
+                saved_at: Some(1_796_550_060),
+            },
+            SaveRow {
+                slot: "1".into(),
+                tick: 120,
+                time_s: 65.0,
+                hash: "aa".into(),
+                saved_at: None,
+            },
+        ];
+        // The pack's words: its key, the argument it fixes (the slot: always "1" here) over
+        // the engine's, the others filled in; without a time the tick stands in for it.
+        struct Pack;
+        impl Translate for Pack {
+            fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+                if key != "game.save_row" {
+                    return Words_.text(key, args);
+                }
+                let arg = |name: &str| {
+                    args.iter()
+                        .find(|(n, _)| *n == name)
+                        .map_or(String::new(), |(_, v)| v.to_string())
+                };
+                format!("{} (tick {}) at {}", arg("slot"), arg("tick"), arg("when"))
+            }
+        }
+        let view = menu.view(screen, &v, None, &Pack);
+        let saves = view.element("saves").unwrap();
+        let ids: Vec<&str> = saves.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["quick", "1"]);
+        assert_eq!(
+            saves.rows[0].text,
+            "\"1\" (tick 900) at \"2026-12-06 09:41\""
+        );
+        assert_eq!(saves.rows[1].text, "\"1\" (tick 120) at \"\"");
+        assert_eq!(
+            saves.rows[0].act,
+            Some(json!({"op": "command", "command": "sim.load", "params": {"slot": "quick"}}))
+        );
+        assert_eq!(saves.act, None, "a list's act is each row's");
+        // A row's words resolve the variables of the screen as any words do; the argument
+        // the pack fixes wins over a variable of the same name.
+        v.vars.insert("slot".into(), json!("from-vars"));
+        v.vars.insert("tick".into(), json!("from-vars"));
+        let view = menu.view(screen, &v, None, &Pack);
+        let saves = view.element("saves").unwrap();
+        assert_eq!(
+            saves.rows[0].text,
+            "\"1\" (tick 900) at \"2026-12-06 09:41\""
+        );
+        // The engine's words, without the pack's: the slot, when it was written, or its tick.
+        let text = json!({"id": "load", "screens": [{
+            "title": "Load", "columns": [{"items": [{"kind": "saves", "id": "saves"}]}]
+        }]});
+        let menu = parse(text).unwrap();
+        let view = menu.view(menu.screen(None).unwrap(), &v, None, &Words_);
+        let saves = view.element("saves").unwrap();
+        assert_eq!(saves.rows[0].text, "quick — 2026-12-06 09:41");
+        assert_eq!(saves.rows[1].text, "1 — tick 120");
+        // The words of the date: UTC to the minute.
+        assert_eq!(civil_utc(0), "1970-01-01 00:00");
+        assert_eq!(civil_utc(1_767_225_600), "2026-01-01 00:00");
+        assert_eq!(civil_utc(951_782_400), "2000-02-29 00:00");
+        let menu = parse(json!({
+            "id": "load",
+            "screens": [{
+                "title": "Load",
+                "columns": [{"items": [{"kind": "saves", "id": "saves", "max_rows": 1}]}]
+            }]
+        }))
+        .unwrap();
+        let view = menu.view(menu.screen(None).unwrap(), &v, None, &Words_);
+        let saves = view.element("saves").unwrap();
+        assert_eq!(saves.max_rows, 1);
+        assert_eq!(
+            saves.rows.len(),
+            2,
+            "what is drawn of the rows is the layout's"
         );
     }
 
