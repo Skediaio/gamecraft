@@ -11,7 +11,8 @@ developer as a recommendation.
 ### 2026-12-06: A room behind a `glow` is drawn with VisionCraft's interior surface over an atlas the engine makes from the seed; there are 64 rooms
 
 The drawing half of *A room behind a `glow`* (2026-12-05), on VisionCraft's `Surface::Interior`
-(pinned, 2026-12-06, at the commit its release v0.2.7 is tagged from). Decisions:
+(pinned, 2026-12-06, at main's commit `43cf448`, *chore(release): v0.2.7*; the tag itself is not
+pushed yet). Decisions:
 
 - **The pane's frame is the room's.** `mesh::glow_quad` gets texture coordinates that span the
   quad once: `u` to the viewer's right seen from the front, `v` down from its top. So the
@@ -32,6 +33,12 @@ The drawing half of *A room behind a `glow`* (2026-12-05), on VisionCraft's `Sur
   MB at most) and the picture is a function of the world, never of the order a host first drew
   its rooms in. An upload is kept for the renderer's life: a rebuild, or a window's seed
   changed and changed back, uploads nothing again.
+- **Known at the pin.** With VisionCraft at `43cf448` a side wall, the floor and the ceiling of
+  a room each show the far edge of its cell, flat: its `room_hit` starts every hit's depth at
+  the back wall, where its own CPU cast starts it at the pane. The atlas has each face's light
+  gradient; the fix is one line in VisionCraft's shader, with a GPU regression test there. The
+  pin moves to a release that has it; until then the gate measures what a room shows straight
+  on and loses from the side, which is not the wall's gradient.
 - **A room is of the glow's key.** Glows that share a colour, a strength, their sides, a depth
   (as an `f32`, the renderer's) and a room are one item with an instance each: a street of
   windows that glow alike and show one room is still one draw, and 13 rooms are 13 items. The
