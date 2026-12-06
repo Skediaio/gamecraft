@@ -747,9 +747,11 @@ const GLOW_FIELDS: &[Field] = &[
          `seed` which room, any whole number from 0 on (the walls' tint, a lit or a dark room, the \
          lamp's brightness; the same seed is the same room; Default 0); the glow's own `color` and \
          `strength` are the room's light. No room is modelled and nothing collides with it. Left \
-         out: no room; written only when set, its fields only when they are not the defaults. The \
-         renderer of this build draws no room yet: the pane is drawn as a plain glow and the \
-         picture's problems say so (`decisions.md`, *A room behind a `glow`*).",
+         out: no room; written only when set, its fields only when they are not the defaults. \
+         Drawn as a room behind glass: the engine makes the room's picture from the seed (one \
+         of 64 rooms; seeds that differ by a multiple of 64 are the same room) and the pane \
+         shows it, lit by the glow's own color and strength (`decisions.md`, *A room behind a \
+         `glow`*).",
     ),
 ];
 

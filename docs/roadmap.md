@@ -381,15 +381,14 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
-- **Emissive windows** and a cheap interior suggestion for dusk. Partly done 2026-11-27:
-  `emissive` on the `model` component makes one placed model glow with a colour and strength,
-  in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the glow stays
-  through a model's levels of detail and in the merged mesh of its far cell, and a `glow`
-  component is an emissive quad of its own (no collider, never read by the simulation).
-  2026-12-06: `glow.interior {depth_m, seed}` as data (interior mapping); until VisionCraft draws
-  an interior surface it is drawn as the plain glow, and every picture says so. Open: the
-  VisionCraft surface (`vc-interior`), then the atlas per seed and the quad's texture
-  coordinates in GameCraft.
+- ~~**Emissive windows** and a cheap interior suggestion for dusk~~: done 2026-12-06.
+  2026-11-27: `emissive` on the `model` component makes one placed model glow with a colour and
+  strength, in place of its asset's (`docs/design/projects.md`, *Emissive*). 2026-12-05: the
+  glow stays through a model's levels of detail and in the merged mesh of its far cell, and a
+  `glow` component is an emissive quad of its own (no collider, never read by the simulation).
+  2026-12-06: `glow.interior {depth_m, seed}` is drawn as a room behind glass with VisionCraft's
+  interior surface, over an atlas the engine makes from the seed
+  (`docs/decisions.md`, 2026-12-06; its gate is `gamecraft-render/tests/glow.rs`).
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. 2026-11-27: `with_assets` copies the
