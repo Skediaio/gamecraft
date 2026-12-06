@@ -15,7 +15,7 @@
 use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
-use gamecraft_project::features::{self, UvTransform};
+use gamecraft_project::features::{self, Tangents, UvTransform};
 use gamecraft_project::model_check::{self, ModelReport};
 use gamecraft_project::rig_check::Verdict;
 use serde_json::{Value, json};
@@ -805,10 +805,11 @@ fn a_texture_transform_that_is_not_well_formed_is_left_out_and_said() {
     );
 }
 
-/// An emissive texture is not read (the renderer's material has no emissive map): said, while
-/// the emissive factor and the strength are read.
+/// An emissive texture is read (it multiplies the emissive factor and strength, since
+/// 2026-12-06): nothing is left out, the verdict is `ok`, and the material's `emissive` texture
+/// is reported.
 #[test]
-fn an_emissive_texture_is_left_out_and_said() {
+fn an_emissive_texture_is_read_and_nothing_is_left_out() {
     let mut m = material(
         "lamp",
         &[
@@ -829,17 +830,55 @@ fn an_emissive_texture_is_left_out_and_said() {
     g.doc["extensionsUsed"] = json!(["KHR_materials_emissive_strength"]);
     let bytes = g.bytes();
     let r = check(&bytes);
-    assert_eq!(r.verdict, Verdict::DrawnWithProblems, "{r:?}");
+    assert_eq!(r.verdict, Verdict::Ok, "{r:?}");
     assert_eq!(r.extensions.read, ["KHR_materials_emissive_strength"]);
+    assert!(r.problems.is_empty() && r.notes.is_empty(), "{r:?}");
+    assert_eq!(r.materials[0].textures["emissive"], "image 0");
+    // Nor does `asset.list` warn.
+    let summary = gamecraft_project::inspect(&bytes, &|_: &str| None).unwrap();
+    assert!(summary.warnings().is_empty(), "{:?}", summary.warnings());
+    // A factor of black (glTF's default where a file leaves it out) shows none of the texture:
+    // said, as information, so nobody waits for a glow that cannot come.
+    let mut m = material("lamp", &[("emissive", json!({"index": 0}))]);
+    let g = model(
+        "Body",
+        "Box",
+        m.clone(),
+        json!({}),
+        None,
+        json!({"mimeType": "image/png"}),
+    );
+    let r = check(&g.bytes());
+    assert_eq!(r.verdict, Verdict::Ok, "{r:?}");
     assert_eq!(
-        r.problems,
+        r.notes,
         [format!(
-            "{FILE}: material `lamp` has an emissive texture, which the engine does not read: \
-             it glows with its emissive factor and strength alone"
+            "{FILE}: material `lamp` has an emissive texture and an emissive factor of black \
+             (glTF's default where the file leaves it out): nothing glows; set an emissive \
+             factor of 1 to show the texture"
         )],
         "{r:?}"
     );
-    assert_eq!(r.materials[0].textures["emissive"], "image 0");
+    // Glass still takes one tint and does not glow: its emissive texture is left out, said.
+    m["name"] = json!("lamp_glass");
+    let g = model(
+        "Body",
+        "Box",
+        m,
+        json!({}),
+        None,
+        json!({"mimeType": "image/png"}),
+    );
+    let r = check(&g.bytes());
+    assert_eq!(r.verdict, Verdict::DrawnWithProblems, "{r:?}");
+    assert!(
+        problems(&r).contains(
+            "material `lamp_glass` is glass: the renderer's glass takes one tint and does not \
+             glow, so its textures and its glow are left out"
+        ),
+        "{}",
+        problems(&r)
+    );
 }
 
 /// A transmissive material is thin glass of its factor (said), its transmission texture is not
@@ -900,6 +939,25 @@ fn a_transmissive_material_is_thin_glass_and_its_texture_is_left_out() {
     let s = gamecraft_project::inspect(&bytes, &|_: &str| None).unwrap();
     assert_eq!(s.features.transmission, [0.8, 0.0]);
     assert_eq!(s.warnings().len(), 3, "{:?}", s.warnings());
+    // Glass with textures and no glow: one thing left out, its own verb.
+    let mut textured = material("window", &[("base_color", json!({"index": 0}))]);
+    textured["extensions"] = json!({"KHR_materials_transmission": {"transmissionFactor": 0.5}});
+    let r = check(
+        &model(
+            "Body",
+            "Box",
+            textured,
+            json!({}),
+            None,
+            json!({"mimeType": "image/png"}),
+        )
+        .bytes(),
+    );
+    assert!(
+        problems(&r).contains("does not glow, so its textures are left out"),
+        "{}",
+        problems(&r)
+    );
     // A factor of 0 transmits nothing: no glass, nothing said.
     let mut off = material("pane", &[]);
     off["extensions"] = json!({"KHR_materials_transmission": {"transmissionFactor": 0.0}});
@@ -917,12 +975,14 @@ fn a_transmissive_material_is_thin_glass_and_its_texture_is_left_out() {
     assert!(!r.materials[0].glass && r.materials[0].transmission.is_none());
 }
 
-/// The file's tangents are not read (the renderer builds a normal map's frame per pixel): said
-/// once per normal-mapped material, whether the meshes carry `TANGENT` or not.
+/// The file's `TANGENT` is read where a mesh carries a whole set (since 2026-12-06: its normal
+/// map is shaded in the frame it gives) and not where it has none (the frame is built per
+/// pixel): reported per normal-mapped material (`tangents`) and said once in `notes`. A
+/// `TANGENT` the engine cannot read is said with its reason.
 #[test]
-fn the_file_s_tangents_are_not_read_and_it_is_said() {
+fn the_file_s_tangents_are_reported_read_or_left_to_the_shader_s_frame() {
     let m = material("wall", &[("normal", json!({"index": 0}))]);
-    // Without TANGENT.
+    // Without TANGENT: the frame is built per pixel, said.
     let r = check(
         &model(
             "Body",
@@ -939,12 +999,19 @@ fn the_file_s_tangents_are_not_read_and_it_is_said() {
         r.notes,
         [format!(
             "{FILE}: the normal map of material `wall` is shaded in a frame built per pixel \
-             from screen-space derivatives (the renderer takes no tangents); `Body` has no \
-             `TANGENT`, and need none"
+             from screen-space derivatives: `Body` has no `TANGENT`"
         )],
         "{r:?}"
     );
-    // With a well formed TANGENT.
+    assert_eq!(
+        r.materials[0].tangents,
+        Some(Tangents {
+            file: vec![],
+            derivatives: vec!["Body".to_string()]
+        }),
+        "{r:?}"
+    );
+    // With a well formed TANGENT: read, and said.
     let r = check(
         &model(
             "Body",
@@ -957,16 +1024,42 @@ fn the_file_s_tangents_are_not_read_and_it_is_said() {
         .bytes(),
     );
     assert_eq!(r.verdict, Verdict::Ok, "{}", problems(&r));
-    assert!(
-        notes(&r).contains("the `TANGENT` of `Body` is not read"),
+    assert_eq!(
+        r.notes,
+        [format!(
+            "{FILE}: the normal map of material `wall` is shaded in the frame of the file's \
+             `TANGENT` (`Body`)"
+        )],
         "{r:?}"
     );
-    // One the engine cannot read (empty): said with the reason.
+    assert_eq!(
+        r.materials[0].tangents,
+        Some(Tangents {
+            file: vec!["Body".to_string()],
+            derivatives: vec![]
+        }),
+        "{r:?}"
+    );
+    // A material without a normal map reports no tangents: they would shade nothing.
+    let plain = check(
+        &model(
+            "Body",
+            "Box",
+            material("plain", &[("base_color", json!({"index": 0}))]),
+            json!({}),
+            Some(36),
+            json!({"mimeType": "image/png"}),
+        )
+        .bytes(),
+    );
+    assert_eq!(plain.materials[0].tangents, None, "{plain:?}");
+    assert!(plain.notes.is_empty(), "{plain:?}");
+    // One the engine cannot read (empty): said with the reason, as a frame built per pixel.
     let r = check(
         &model(
             "Body",
             "Box",
-            m,
+            m.clone(),
             json!({}),
             Some(0),
             json!({"mimeType": "image/png"}),
@@ -976,7 +1069,35 @@ fn the_file_s_tangents_are_not_read_and_it_is_said() {
     assert_eq!(r.verdict, Verdict::Ok, "{r:?}");
     assert!(
         notes(&r).contains(
-            "mesh `Body`: the TANGENT accessor 3 is empty; the `TANGENT` is not read either"
+            "mesh `Body`: the TANGENT accessor 3 is empty; the `TANGENT` is not read, and its \
+             normal map is shaded in a frame built per pixel from screen-space derivatives"
+        ),
+        "{r:?}"
+    );
+    assert_eq!(
+        r.materials[0].tangents,
+        Some(Tangents {
+            file: vec![],
+            derivatives: vec!["Body".to_string()]
+        }),
+        "{r:?}"
+    );
+    // Too short for the primitive's vertices: not read either, said with its counts.
+    let r = check(
+        &model(
+            "Body",
+            "Box",
+            m,
+            json!({}),
+            Some(4),
+            json!({"mimeType": "image/png"}),
+        )
+        .bytes(),
+    );
+    assert!(
+        notes(&r).contains(
+            "mesh `Body`: the TANGENT accessor 3 has 4 values for 36 vertices; the `TANGENT` \
+             is not read"
         ),
         "{r:?}"
     );
@@ -1069,11 +1190,12 @@ fn extensions_left_out_are_named_with_what_they_lose() {
 }
 
 /// What the engine does with a model's glTF features is among `asset.list`'s `warnings`
-/// ([`gamecraft_project::ModelSummary::warnings`]).
+/// ([`gamecraft_project::ModelSummary::warnings`]): a transmission texture, which is not read.
 #[test]
 fn the_summary_s_warnings_hold_what_is_left_out() {
-    let mut m = plain();
-    m["emissiveTexture"] = json!({"index": 0});
+    let mut m = material("wall", &[]);
+    m["extensions"] = json!({"KHR_materials_transmission": {
+        "transmissionFactor": 0.5, "transmissionTexture": {"index": 0}}});
     let bytes = model(
         "Body",
         "Box",
@@ -1087,8 +1209,8 @@ fn the_summary_s_warnings_hold_what_is_left_out() {
     assert_eq!(
         s.warnings(),
         [
-            "material `wall` has an emissive texture, which the engine does not read: it glows \
-          with its emissive factor and strength alone"
+            "material `wall` has a transmission texture, which the engine does not read: the \
+          whole material is glass of its transmission factor (0.5)"
                 .to_string()
         ]
     );

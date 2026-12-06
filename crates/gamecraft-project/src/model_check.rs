@@ -15,7 +15,7 @@
 //! problem. Every hostile file is a sentence, never a panic: the readers it calls check every
 //! accessor first ([`crate::model::inspect`], [`crate::skin::read`]).
 
-use crate::features::{self, UvTransform};
+use crate::features::{self, Tangents, UvTransform};
 use crate::lod;
 use crate::model::{self, ModelSummary, decode_uri, open, split_glb};
 use crate::rig_check::{self, RigCheck, Verdict};
@@ -110,6 +110,12 @@ pub struct MaterialEntry {
     pub transmission: Option<f32>,
     /// The renderer's thin glass: transmissive, or named like glass.
     pub glass: bool,
+    /// The file's `TANGENT` of the meshes that draw with the material, for a normal-mapped
+    /// one: those it is read for (`file`) and those whose normal map is shaded in a frame built
+    /// per pixel (`derivatives`); `None` for a material without a normal map, left out of the
+    /// JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tangents: Option<Tangents>,
 }
 
 /// The extensions of the file.
@@ -693,6 +699,14 @@ fn details(
                 glass: transmission > 0.0 || features::is_glass(&name),
                 texture_transform: summary.features.uv_transforms.get(i).copied().flatten(),
                 transmission: (transmission > 0.0).then_some(transmission),
+                tangents: m.normal_texture().is_some().then(|| {
+                    summary
+                        .features
+                        .tangents
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_default()
+                }),
                 name,
                 textures,
                 alpha: match m.alpha_mode() {

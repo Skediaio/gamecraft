@@ -8,6 +8,60 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-06: VisionCraft's emissive map and tangents are pinned: a glTF material's emissive texture and a primitive's `TANGENT` go through the adapter
+
+Both `visioncraft-*` entries of the root `Cargo.toml` move from the tag `v0.2.6` to the commit
+`f173fb0` of VisionCraft's main (five commits on v0.2.6: `Material::emissive_map` and
+`Mesh::tangents`, with VisionCraft's decision of 5 December 2026). A commit, not a tag: the
+branch waits for VisionCraft's release, and what is merged into `main` pins the tag
+(2026-11-29). The last two pieces of the M6 import guarantees follow.
+
+- **What broke:** nothing. `vc::Mesh` gained `tangents` (`None` by default; the three literals
+  of `gamecraft-render` name it) and `vc::Material` gained `emissive_map` (`None` by default;
+  every literal spreads `Default`). Besides the two crates the lock moved four Windows-only
+  `windows-sys` edges (errno, rustix, tempfile and winapi-util to 0.59.0): a relabel by
+  `cargo update`, as at the earlier moves, not a bump (561 packages before and after).
+- **An emissive texture is the material's emissive map** (`Role::Emissive`: sRGB, its
+  sampler's repeat as every texture, uploaded once and shared as they are): the surface emits
+  `emissiveFactor * emissiveStrength * texel`, in cd/m2 as the factor alone did. glTF's default
+  factor is black, so a texture over no factor shows nothing: a note of `model.check`, never a
+  problem. An entity's `emissive` override replaces the colour and the strength and **keeps
+  the file's map**, so the entity glows with the override's colour where the file glows; chosen
+  over dropping the map, which would turn a model of lit windows into a block that glows
+  everywhere under an override. Glass takes no glow, as before: its emissive texture is left
+  out with its glow, a problem.
+- **A primitive's `TANGENT` is the frame of its normal map** where the set is whole: an
+  accessor with a vertex each and finite values. `xyz` goes through the node's matrix as a
+  position difference does (a tangent lies on the surface, where a normal takes the inverse
+  transpose), `w` is turned where the node mirrors (as the winding is), and a skinned primitive
+  keeps them in bind space as the file has them. A list of triangles keeps its tangents only
+  where every triangle of it came with a whole set, the rule VisionCraft's own loader follows;
+  a set that is not whole counts as none and is said, and the file still loads (chosen over
+  refusing it: without the file's frame a normal map is drawn as every normal map was until
+  today). No MikkTSpace tangents are generated where a file has none: the frame the renderer
+  builds per pixel from screen-space derivatives is that frame.
+- **`model.check` reports both as read**: the material's `emissive` texture (listed since
+  2026-12-05, drawn since today) and, for a normal-mapped material, `tangents: {file,
+  derivatives}`, the meshes whose `TANGENT` it reads and those it leaves to the frame built per
+  pixel. The sentences that called them left out are gone; `asset.list` and a picture's
+  `problems` agree, as they share the pass.
+- **Known, and left:** beyond an entity's own draw distances the merged far level of its cell
+  shades a normal-mapped model in the frame built per pixel (the merged meshes carry no
+  tangents), as an impostor does in VisionCraft: at that size nothing of it shows.
+
+**Checked** (the branch `feat/emissive-tangents`, 2026-12-06): on a GPU (the laptop's Intel
+Iris Xe, Mesa) and on llvmpipe, `gamecraft-render`'s `import` tests read their pictures: at
+midnight a cube with an emissive texture shows its white stripe as bright as the same factor
+alone and its black as dark as a cube without a glow; a normal-mapped quad with the file's
+`TANGENT` gives the picture it gives without them (byte-identical on the GPU, one level apart
+at most on llvmpipe), while the frame turned, mirrored or reversed moves its leaned half by 22
+to 53 levels of 255 and leaves the flat half within 0.7. Before the change the same tests
+failed: the texture "not read", every frame the same picture. The other picture tests (`gpu`,
+`offscreen`, `glow`, `emissive`, the CLI's `gpu`) keep their counts and, but for the lamp's
+night picture that now glows through its texture, their bytes; the native hash report of the
+52 scenarios is the baseline's, entry for entry (1829); `cargo xtask ci --no-gpu-tests` and
+`panic_hunt` pass.
+
 ### 2026-12-04: A door closes by itself on its own time, a behaviour closes it behind itself on its own habit, and a key holder is planned through its locked door
 
 Roadmap M7, *doors that close* (`design/navigation.md`, *Closing by itself* and *Closing

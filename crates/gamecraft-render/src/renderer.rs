@@ -8313,7 +8313,6 @@ fn mesh_of<'a>(
         None
     };
     Ok(vc::Mesh {
-        tangents: None,
         positions: &prim.positions,
         normals: &prim.normals,
         indices: &prim.indices,
@@ -8321,12 +8320,13 @@ fn mesh_of<'a>(
         uvs: Some(&prim.uvs),
         wind: None,
         skin,
+        // The file's `TANGENT` when the whole list came with one: the normal map's frame.
+        tangents: (!prim.tangents.is_empty()).then_some(prim.tangents.as_slice()),
     })
 }
 
 fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String> {
     r.add_mesh(&vc::Mesh {
-        tangents: None,
         positions: &m.positions,
         normals: &m.normals,
         indices: &m.indices,
@@ -8334,6 +8334,9 @@ fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String>
         uvs: m.uvs.as_deref(),
         wind: None,
         skin: None,
+        // No file's tangents here: the mesh's normal map (if any) is shaded in a frame built
+        // per pixel from screen-space derivatives.
+        tangents: None,
     })
 }
 
@@ -8350,6 +8353,8 @@ enum Role {
     Orm,
     /// Occlusion in red: linear.
     Occlusion,
+    /// Emissive map (glTF's `emissiveTexture`): sRGB.
+    Emissive,
 }
 
 /// The textures of the models on the GPU, each uploaded once: the same encoded image, used
@@ -8411,7 +8416,7 @@ impl TextureCache {
             width: img.width,
             height: img.height,
             rgba8: &img.pixels,
-            color_space: if role == Role::Base {
+            color_space: if matches!(role, Role::Base | Role::Emissive) {
                 vc::ColorSpace::Srgb
             } else {
                 vc::ColorSpace::Linear
@@ -8729,6 +8734,7 @@ fn upload_model(
             } else {
                 texture(r, &mut out, m.occlusion_image, Role::Occlusion)
             },
+            emissive: texture(r, &mut out, m.emissive_image, Role::Emissive),
         };
         let made = model_material(m, maps);
         out.cpu_materials.push(made);
@@ -8846,6 +8852,7 @@ struct MaterialMaps {
     normal: Option<vc::TextureId>,
     orm: Option<vc::TextureId>,
     occlusion: Option<vc::TextureId>,
+    emissive: Option<vc::TextureId>,
 }
 
 /// The renderer material of a glTF material. Ported from `model_material` of VisionCraft's
@@ -8899,6 +8906,8 @@ fn model_material(m: &ModelMaterial, maps: MaterialMaps) -> vc::Material {
     out.occlusion_strength = m.occlusion_strength;
     out.emissive = m.emissive;
     out.emissive_strength = m.emissive_strength * GLTF_EMISSIVE_CD_M2;
+    // The file's `emissiveTexture`: the surface emits `emissive * strength * texel` (sRGB).
+    out.emissive_map = maps.emissive;
     match m.alpha {
         Alpha::Opaque => {}
         Alpha::Mask(t) => {
@@ -10321,7 +10330,6 @@ impl Scene<'_> {
                     }
                 };
                 let uploaded = self.r.add_mesh(&vc::Mesh {
-                    tangents: None,
                     positions: &part.positions,
                     normals: &part.normals,
                     indices: &part.indices,
@@ -10329,6 +10337,7 @@ impl Scene<'_> {
                     uvs: Some(&part.uvs),
                     wind: Some(&part.wind),
                     skin: None,
+                    tangents: None,
                 });
                 match uploaded {
                     Ok(id) => {
@@ -11590,6 +11599,7 @@ mod tests {
             normal: None,
             orm: None,
             occlusion: None,
+            emissive: None,
         };
         let mut m = ModelMaterial {
             base_color: [0.6, 0.9, 0.8, 1.0],
