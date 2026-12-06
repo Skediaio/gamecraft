@@ -45,7 +45,8 @@ fn the_walk_retargets_with_its_speed_its_facing_and_its_contacts() {
     );
     assert!((report.source_leg_m - walk::SOURCE_LEG_M).abs() < 1e-9);
     assert!((report.skeleton_leg_m - leg).abs() < 1e-9);
-    // The root travels 120 cm a cycle of 1 s: 1.1773 m/s on the mannequin's legs.
+    // The root travels 120 cm a cycle of 1 s, and the rig's legs are the skeleton's length,
+    // so the scale is 1 and the clip keeps the capture's 1.2 m/s.
     assert!(
         (report.speed_mps - walk::SPEED_MPS).abs() < 0.02,
         "{:?}",
