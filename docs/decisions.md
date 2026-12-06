@@ -6426,3 +6426,48 @@ Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents
   hash would move); the pile of 1,000 boxes sleeps by itself at tick 194.
 - **A second worked example in `agent.md`** (the crate yard) reads the counts; its block is
   tagged like the first, and `gamecraft-automation`'s test runs both.
+
+### 2026-12-06: Road markings are data of the road, the paint is derived, and it is drawn blended a lift above the road
+
+M3's open item, "markings by id". A road carries its markings as data: a list of kinds by id
+with a place across the road (`offset_m`) and a stretch along it (`from_m`, `to_m`), in the
+`road` component, written only when the list is not empty. A kind is data too: what the paint
+looks like (a solid or dashed line of a width and a colour, or an image of the pack tinted by a
+colour; wear) and where it runs by default (its offset from the centre line or an edge, how far
+it stops before a road lying on top). The engine ships five general kinds (`centre`,
+`centre-dashed`, `lane-dashed`, `edge-left`, `edge-right`); a game's own kinds belong in a pack's
+`markings.json` (rule 16), which adds kinds and replaces an engine kind of the same id. A host
+hands a project's catalog to the session (`Session::set_marking_catalog`): it is data of the
+pack, outside the document, the state hash and the journal, like the ammunition catalog.
+
+- **The paint is derived, never stored** (rule 2). `Road::drape_markings` builds it on the
+  terrain from the road's centre line and the kinds: strips along the road's mitred path, sliced
+  per terrain cell, wedges on the outer side of every bend so a line leaves no gap there, each
+  piece clipped to the road's own footprint (the paint never leaves its road), a dashed kind
+  counted from the road's first point in closed form, wear as a fixed hash that leaves a share of
+  patches out (the same on every run). A marking stops where a road of a higher tier lies on top
+  (bisected to a tenth of a millimetre), `stop_m` before it when the kind says so. The work is
+  capped (`MARKING_PIECES_MAX`, `ROAD_DRAPE_WORK_MAX`): a road that would take more is an error
+  naming `road.markings`, never a slow picture.
+- **It is drawn through the road-mesh path, not the decal path.** A decal is a quad with a lift
+  that follows the camera; a marking is hundreds of small polygons that follow the ground and the
+  road's bends, so it is a mesh of its own per terrain chunk and look (`roads::marking_meshes`),
+  drawn with one material per look. No VisionCraft feature was needed (rule 13).
+- **The lift is 4 mm** (`MARKING_LIFT_M`), above the road's own surface (its `lift_m` and tier)
+  and under the 1 cm tier step, so that at a junction the upper road hides the lower road's
+  paint. The depth buffer tells two surfaces apart by about 2^-24 of their distance (VisionCraft's
+  reversed-Z, v0.2.4), so a 4 mm lift stops resolving at some 60 m.
+- **So the paint is a blended material, with alpha 1 for flat paint.** The transparent pass tests
+  depth with greater-or-equal: the nearer paint wins every tie with its road, where opaque paint
+  in the forward pass (a strict test) would speckle from that distance on. A blended material
+  casts no shadow, which paint this thin should not. An image marking is blended as decals are
+  (soft edges), with the mesh's texture coordinates: 0 to 1 across the line, along it every
+  `length_m` of an unbroken line or once over a dash.
+- **Where two of the road's pieces overlap, at a bend, the paint is handed twice**, as the road's
+  own surface is: harmless for a flat colour, a darker edge for an image with alpha in a sliver
+  at a sharp bend. Not worth a union clip.
+- **A kind the world does not know paints nothing** and is no error in a document (the pack that
+  has it may not be open); `road.add` and `road.set` refuse one, naming the entry and the nearest
+  kind. A station beyond the road's length is refused with the length as the nearest valid value.
+- **A road without markings is the file and the mesh it always was**; no pinned state hash or
+  mesh digest moved (`tests/roads.rs`), and the journal and the simulation do not see markings.

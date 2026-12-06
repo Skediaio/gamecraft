@@ -112,7 +112,7 @@ fn list_spec() -> CommandSpec {
          an image of the pack's assets; wear) and where it runs by default (its offset from the \\
          centre line or an edge, how far it stops before a road lying on top). The paint is \\
          derived on the road: `road.add` and `road.set` name kinds by id, nothing of the paint \\
-         is stored (design/roads.md).",
+         is stored (design/projects.md, *Road markings*).",
         vec![],
         FIELDS_RESULT,
         json!({}),

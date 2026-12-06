@@ -88,6 +88,7 @@ as an unknown field.
 | Inventory layout | `ui/inventory.json` | `"gamecraft_inventory": 1` (`LAYOUT_VERSION`), on `LAYOUT_FORMAT`; may be absent | The same | The same | Refused, naming the field |
 | Map notes | a player's notes of a sheet | `"gamecraft_map_notes": 1`, on `NOTES_FORMAT`; may be absent | The same | The same | Refused, naming the field |
 | Ammunition catalog | `ammo.json` | `"gamecraft_ammo": 1` (`AMMO_VERSION`), on `AMMO_FORMAT`; may be absent | An engine of before: `unknown field gamecraft_ammo` | The same; read typed, round by round | Refused: `unknown field …` |
+| Marking catalog | `markings.json` | `"gamecraft_markings": 1` (`MARKINGS_VERSION`), on `MARKINGS_FORMAT`; may be absent | An engine of before: `unknown field gamecraft_markings` | The same; read typed | Refused: `unknown field …` |
 | Vector map file | the file a sheet's `vector` names in `pack.json` | `"gamecraft_map_vector": 1`, on `VECTOR_FORMAT`; may be absent | An engine of before: `` vector.gamecraft_map_vector is not a known field `` | The same | Refused: `` <field> is not a known field `` |
 | Joint map | `<model>.joints.json` | `"gamecraft_joint_map": 1`, on `JOINT_MAP_FORMAT`; may be absent. The key sits beside the entries | An engine of before reads the key as an entry, says so and leaves it out | The same | The file is a map of names: every key but this one is an entry |
 | A sheet of the manifest | `maps[i]` of `pack.json` | The manifest's: a sheet has no key of its own | The manifest's refusal | The same | Refused: `` maps[0].<field> is not a known field `` |

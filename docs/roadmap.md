@@ -348,8 +348,12 @@ the project's `ENGINE-WISHLIST.md`):
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
-  is images of the pack in tiles*). Open: markings by id, and terrain layers are colour plus
-  roughness, with no detail texture or ruts in lanes.
+  is images of the pack in tiles*). Markings by id are done (2026-12-06): a road's `markings`
+  name kinds of road marking (`marking.list`; the engine's centre line, dashed centre line,
+  lane divider and edge lines, a pack's `markings.json` adds and replaces), the paint is derived
+  on the road and drawn a lift above its surface, cut where a road lies on top
+  (`decisions.md`, *Road markings are data of the road, the paint is derived*). Open: terrain
+  layers are colour plus roughness, with no detail texture or ruts in lanes.
 - **Ambient occlusion** (SSAO or baked per-vertex): facade recesses, lane corners and the ground
   under cars and gates read flat.
 - ~~**Shared textures between model assets**~~: done 2026-11-25. `asset.import` moves a model's
