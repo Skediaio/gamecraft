@@ -66,6 +66,44 @@ built (`docs/design/projects.md`, *Emissive* and *A `glow` component*).
   nothing (that is a `light`), so it casts none. It is one item with an instance per glow
   because a hundred windows of a street are one draw.
 
+### 2026-12-05: A room behind a `glow` is a field of the glow; its data is complete and its drawing waits for the renderer
+
+The roadmap's "cheap interior suggestion for dusk" (`docs/roadmap.md`, M3, *Emissive windows*):
+a lit window reads as a room behind glass and not as a flat bright pane, with no room modelled.
+The technique is interior mapping (Joost van Dongen, *Interior Mapping: A New Technique for
+Rendering Realistic Buildings*, 2008: per fragment the eye's ray is cast into a virtual box of
+rooms behind the facade, and the pixel takes the colour of the wall, floor or ceiling it
+meets), worked from the paper and public descriptions only.
+
+- **The room is a field of the `glow`, not a component of its own.** `interior: {depth_m,
+  seed}` (`GLOW_INTERIOR_*` in `gamecraft-world/src/limits.rs`: the depth 0.1 to 100 metres,
+  default 4; any seed, default 0), written only when it is set, its fields only when they are
+  not the defaults. A room behind a pane means nothing without the pane: it is how the pane is
+  drawn. The pane's own `color` and `strength` are the room's light, so they are not repeated;
+  one entity, one component, no pair to validate (a room without a pane) and no new kind in the
+  catalog, the queries and the protocol. A world without the field keeps its text and every
+  hash (`wasm-hash`); the simulation never reads it.
+- **The drawing waits for VisionCraft, and every picture says so.** The pinned VisionCraft
+  (v0.2.6) offers no way to draw a room behind a surface from an item: its `Material` has no
+  custom fragment path and no emissive map (an emissive is one colour and one strength per
+  material, so a textured pane cannot be lit), its parallax occlusion runs on upward-facing
+  triplanar surfaces only (a relief of the ground; `Mesh` carries no tangents), and there is no
+  projective texturing. So a `glow` with an `interior` is drawn as the plain glow of its colour
+  and strength, at every distance (a glow is its own item to the far plane, never a merged
+  mesh), and every picture carries one problem line that names those glows and says why
+  (`gamecraft-render/src/glow.rs`, `room_not_drawn`). The picture's gate, the parallax oracle
+  (the halves of an interior window differ more between a front view and a side view than a
+  plain pane's halves do), is written and ignored in `gamecraft-render/tests/glow.rs`, to be
+  taken off the ignore when the room is drawn. Chosen over drawing nothing (a window that
+  vanishes is worse than a flat pane) and over a geometric room (that is modelling rooms, and
+  it needs a hole in every facade).
+- **What the renderer must offer** is written under *Open* in `docs/design/projects.md`: a
+  surface model in the spirit of `Glass` and `Water` that casts the eye's ray into a box behind
+  the quad and lets the hit pick the room's colours from a map, emitted as light. A custom
+  fragment hook would do as well, but it puts shader code in this repository (rule 13); a
+  surface model keeps the renderer's. GameCraft's side is then data: texture coordinates on the
+  quad, an atlas per seed, and the two numbers.
+
 ### 2026-12-05: The geodata importer reads WGS 84 / UTM only, its rules are a table in data, and a building is a box until a shape carries a footprint
 
 Roadmap *Open: found by building a large real-place map*, item 5 (`design/geodata.md`):

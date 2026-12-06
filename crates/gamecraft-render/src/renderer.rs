@@ -10481,11 +10481,17 @@ impl Scene<'_> {
     /// drawn until [`FAR_M`] (the far plane ends the view before) and casting no shadow: a lit
     /// pane is no wall. The instances are set here; a glow of an entity that walks is placed
     /// again at every sync ([`WorldRenderer::move_glows`]). A glow that cannot be placed is a
-    /// problem line.
+    /// problem line. A glow with a room behind it ([`Glow::interior`]) is drawn as the plain
+    /// glow of its colour and strength, at every distance, and the rooms this build cannot draw
+    /// are one problem line ([`glow::room_not_drawn`]).
     fn glows(&mut self, world: &World) {
         let mut groups: BTreeMap<glow::Key, (Glow, Vec<(PlacedGlow, Mat4)>)> = BTreeMap::new();
+        let mut rooms: Vec<String> = Vec::new();
         for e in world.entities() {
             let Some(g) = e.glow() else { continue };
+            if g.interior.is_some() {
+                rooms.push(format!("{} (\"{}\")", e.id, e.name));
+            }
             match glow::matrix(e, g) {
                 Some(at) => groups
                     .entry(glow::Key::of(g))
@@ -10504,6 +10510,9 @@ impl Scene<'_> {
                     e.id, e.name
                 )),
             }
+        }
+        if !rooms.is_empty() {
+            self.problems.push(glow::room_not_drawn(&rooms));
         }
         if groups.is_empty() {
             return;

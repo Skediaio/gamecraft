@@ -404,6 +404,18 @@ pub const GLOW_STRENGTH_DEFAULT: f64 = 3.0;
 /// The colour of a `glow` when it says not, linear RGB: the warm white of a light's default
 /// ([`crate::Light`]'s), a lamp behind glass.
 pub const GLOW_COLOR_DEFAULT: [f32; 3] = [1.0, 0.85, 0.6];
+/// Shallowest room behind a `glow` whose `interior` is set, metres: a display niche, a
+/// window box.
+pub const GLOW_INTERIOR_DEPTH_MIN_M: f64 = 0.1;
+/// Deepest room behind a `glow` whose `interior` is set, metres: a hall, seen through a
+/// shopfront.
+pub const GLOW_INTERIOR_DEPTH_MAX_M: f64 = 100.0;
+/// How deep the room behind a `glow` is when its `interior` says not, metres: a room of a
+/// house, a few times a window's width.
+pub const GLOW_INTERIOR_DEPTH_DEFAULT_M: f64 = 4.0;
+/// The seed of the room behind a `glow` when its `interior` says not: every window that names
+/// no other shows the same room.
+pub const GLOW_INTERIOR_SEED_DEFAULT: u64 = 0;
 /// Longest `nav_link` (the distance between its two points, before its entity's scale),
 /// metres: a ladder, a fence, not a way across the world.
 pub const NAV_LINK_LENGTH_MAX_M: f64 = 64.0;

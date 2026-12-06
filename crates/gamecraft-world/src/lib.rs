@@ -188,7 +188,7 @@ pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosi
 pub use error::WorldError;
 pub use flatten::{FlattenStats, Flattener};
 pub use format::ENGINE_VERSION;
-pub use glow::Glow;
+pub use glow::{Glow, Interior};
 pub use grid_heights::GridHeights;
 pub use ground::Ground;
 pub use heightmap::{
