@@ -14,7 +14,7 @@ use crate::common;
 
 use common::{example, playing, refuse};
 use gamecraft_engine::Session;
-use gamecraft_world::{EntityId, Road, RoadEnds, RoadMaterial, RoadWear};
+use gamecraft_world::{EntityId, Road, RoadEnds, RoadMaterial, RoadRuts, RoadWear};
 use serde_json::{Value, json};
 
 fn road(s: &Session, id: u64) -> Road {
@@ -538,4 +538,120 @@ fn a_material_is_set_on_a_running_world_without_moving_the_document() {
         Some("roads/asphalt.png".into())
     );
     assert_eq!(s.document().to_json().unwrap(), before);
+}
+
+#[test]
+fn a_road_takes_ruts_and_a_ray_meets_the_sunk_surface() {
+    let mut s = example();
+    let id = s
+        .run(
+            "road.add",
+            &json!({"name": "Dirt lane", "points": [[-40, -30], [40, -30]], "width_m": 6,
+                    "lift_m": 0.1, "ruts": {"depth_m": 0.08, "width_m": 0.6}}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        road(&s, id).ruts,
+        Some(RoadRuts {
+            depth_m: 0.08,
+            width_m: 0.6,
+        })
+    );
+    // The file text carries them.
+    let text = s.document().to_json().unwrap();
+    assert!(text.contains("\"ruts\""), "{text}");
+    // A ray straight down onto a track's centre (a quarter of the width in from the north
+    // edge, z = -31.5) meets the sunk surface; one onto the middle of the road the rest.
+    let offset = road(&s, id).surface_offset_m();
+    fn hit(s: &mut Session, x: f64, z: f64) -> f64 {
+        s.run(
+            "query.raycast",
+            &json!({"origin": [x, 80, z], "direction": [0, -1, 0]}),
+        )
+        .unwrap()["point"][1]
+            .as_f64()
+            .unwrap()
+    }
+    let y = hit(&mut s, 10.0, -31.5);
+    assert!(
+        (y - (ground(&s, 10.0, -31.5) + offset - 0.08)).abs() < 1e-9,
+        "{y} against {} + {offset} - 0.08; {:?}",
+        ground(&s, 10.0, -31.5),
+        s.run(
+            "query.raycast",
+            &json!({"origin": [10.0, 80, -31.5], "direction": [0, -1, 0]}),
+        )
+    );
+    let y = hit(&mut s, 10.0, -30.0);
+    assert!((y - (ground(&s, 10.0, -30.0) + offset)).abs() < 1e-9, "{y}");
+    // road.set changes and removes them; the rest of the road stays.
+    s.run(
+        "road.set",
+        &json!({"id": id, "ruts": {"depth_m": 0.03, "width_m": 1.0}}),
+    )
+    .unwrap();
+    assert_eq!(
+        road(&s, id).ruts,
+        Some(RoadRuts {
+            depth_m: 0.03,
+            width_m: 1.0,
+        })
+    );
+    let y = hit(&mut s, 10.0, -31.5);
+    assert!(
+        (y - (ground(&s, 10.0, -31.5) + offset - 0.03)).abs() < 1e-9,
+        "{y}"
+    );
+    s.run(
+        "road.set",
+        &json!({"id": id, "ruts": Value::Null, "width_m": 7}),
+    )
+    .unwrap();
+    assert_eq!(road(&s, id).ruts, None);
+    assert_eq!(road(&s, id).width_m, 7.0);
+    let y = hit(&mut s, 10.0, -31.5);
+    assert!((y - (ground(&s, 10.0, -31.5) + offset)).abs() < 1e-9, "{y}");
+    assert!(!s.document().to_json().unwrap().contains("\"ruts\""));
+    // Bad ones name the field and change nothing.
+    for (ruts, needles) in [
+        (json!({"depth_m": 0, "width_m": 0.6}), vec!["ruts.depth_m"]),
+        (
+            json!({"depth_m": 0.6, "width_m": 0.6}),
+            vec!["ruts.depth_m"],
+        ),
+        // Deeper than the road's lift: the ground would show through it.
+        (
+            json!({"depth_m": 0.2, "width_m": 0.6}),
+            vec!["ruts.depth_m", "lift_m"],
+        ),
+        (
+            json!({"depth_m": 0.05, "width_m": 0.01}),
+            vec!["ruts.width_m"],
+        ),
+        (json!({"depth_m": 0.05}), vec!["`ruts`", "width_m"]),
+        (
+            json!({"depth": 0.05, "width_m": 0.6}),
+            vec!["`ruts`", "depth"],
+        ),
+        (
+            json!({"depth_m": 0.05, "width_m": "wide"}),
+            vec!["`ruts`", "width_m"],
+        ),
+        (json!(0.05), vec!["`ruts`"]),
+        (json!([0.05, 0.6]), vec!["`ruts`"]),
+    ] {
+        let mut params = json!({"id": id});
+        params["ruts"] = ruts;
+        refuse(&mut s, "road.set", params, &needles);
+    }
+    let n = s.document().entities().count();
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": [[-30, 20], [24, 36]], "ruts": {"depth_m": 0.05, "width_m": 500}}),
+        &["ruts.width_m"],
+    );
+    assert_eq!(s.document().entities().count(), n);
 }
