@@ -8313,6 +8313,7 @@ fn mesh_of<'a>(
         None
     };
     Ok(vc::Mesh {
+        tangents: None,
         positions: &prim.positions,
         normals: &prim.normals,
         indices: &prim.indices,
@@ -8325,6 +8326,7 @@ fn mesh_of<'a>(
 
 fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String> {
     r.add_mesh(&vc::Mesh {
+        tangents: None,
         positions: &m.positions,
         normals: &m.normals,
         indices: &m.indices,
@@ -10319,6 +10321,7 @@ impl Scene<'_> {
                     }
                 };
                 let uploaded = self.r.add_mesh(&vc::Mesh {
+                    tangents: None,
                     positions: &part.positions,
                     normals: &part.normals,
                     indices: &part.indices,
