@@ -254,8 +254,8 @@ fn read_joint(
                 .map_or("End", |j| j.name.as_str())
         )
     } else {
-        t.word()
-            .ok_or("the file ends where the name of a joint was expected")?
+        t.name()
+            .ok_or("the file ends, or holds a brace, where the name of a joint was expected")?
             .chars()
             .take(MAX_NAME_CHARS)
             .collect()
@@ -301,9 +301,9 @@ fn read_joint(
                 ));
             }
             for _ in 0..n {
-                let word = t.word().ok_or_else(|| {
+                let word = t.name().ok_or_else(|| {
                     format!(
-                        "`{}`: the file ends where a channel was expected",
+                        "`{}`: the file ends, or holds a brace, where a channel was expected",
                         said(joints)
                     )
                 })?;
@@ -420,6 +420,12 @@ impl<'a> Tokens<'a> {
         })
     }
 
+    /// The next word as a name: `None` at the end of the file and for a brace or a colon.
+    fn name(&mut self) -> Option<&'a str> {
+        let found = self.word()?;
+        (!found.starts_with(['{', '}', ':'])).then_some(found)
+    }
+
     /// The next word as a finite number within [`MAX_NUMBER`]; `None` otherwise, and the word
     /// is left where it was.
     fn number(&mut self) -> Option<f64> {
@@ -475,13 +481,19 @@ mod tests {
 
     #[test]
     fn broken_files_are_refused_in_words() {
-        let cases: [(&str, &str); 12] = [
+        let cases: [(&str, &str); 13] = [
             ("", "HIERARCHY"),
             ("ROOT Hips {}", "HIERARCHY"),
             ("HIERARCHY JOINT a", "ROOT"),
             (
-                "HIERARCHY ROOT Hips { CHANNELS 3 Xrotation } MOTION Frames: 1 Frame Time: 0.1 0",
+                "HIERARCHY ROOT Hips { CHANNELS 3 Zrotation Yrotation Xrotation } MOTION \
+                 Frames: 1 Frame Time: 0.1 0",
                 "OFFSET",
+            ),
+            (
+                "HIERARCHY ROOT Hips { OFFSET 0 0 0 CHANNELS 3 Xrotation } MOTION \
+                 Frames: 1 Frame Time: 0.1 0",
+                "brace",
             ),
             (
                 "HIERARCHY ROOT Hips { OFFSET 0 0 0 CHANNELS 2 Xrotation Xrotation } MOTION \
