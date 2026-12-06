@@ -53,13 +53,17 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// a timer, and playing or stopping the music (not simulation state: a game master starts the
 /// alarm music, AGENTS.md rule 6); and what seats a character in a vehicle, takes it out
 /// again, or orders a driver to drive (simulation state, as a world command is).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 9] = [
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 13] = [
     "message.show",
     "timer.start",
     "timer.stop",
     "music.play",
     "music.stop",
     "sound.emit",
+    "effect.emit",
+    "effect.burst",
+    "effect.stop",
+    "effect.clear",
     "vehicle.enter",
     "vehicle.exit",
     "ai.drive",
@@ -222,6 +226,10 @@ impl Report {
 /// What the scenario keeps while playing, outside the world.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PlayLog {
+    /// The effects playing ([`crate::effects`]).
+    pub(crate) effects: crate::effects::EffectRing,
+    /// Whether the running world changed since the standing emitters were last read.
+    pub(crate) standing_dirty: bool,
     /// Messages showing.
     pub(crate) messages: Vec<Message>,
     /// The tick and operations spent by scripts in that tick.
@@ -244,6 +252,16 @@ pub(crate) struct PlayLog {
     /// What the HUD's bindings remember of the last seconds: shots, hits, checks. Never
     /// hashed.
     pub(crate) hud: crate::hud_cmds::Memory,
+}
+
+impl PlayLog {
+    /// A log nothing played in yet: the standing emitters of the world are not read.
+    pub(crate) fn new() -> Self {
+        Self {
+            standing_dirty: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Something triggers wait for.
