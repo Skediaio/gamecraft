@@ -85,6 +85,31 @@ a trigger's commands, `tag:<tag>` filters either. The event carries no `kind` fi
 that hears several kinds with one trigger gives each kind its own tag on the task's entity
 and filters `target` by it, or hears them with a script.
 
+## Choosing at scale
+
+A worker looking for work looks only at the tasks that may have a place: the list of tasks
+not used up and not stalled, in id order, with where they are, built over the tasks once a
+tick at the first look and again as soon as one is used up or stalled; the places still free
+are read as each worker looks, since they change with every task taken and let go. How many
+tasks the workers looked at is counted as the tick's work (`sim.state`, `work.task_looks`),
+as the pushes against solids are.
+
+Measured on 2026-12-06 (a debug build, 240 workers on a flat field of 200 m,
+`examples/burrow-keeper/tools/measure.py`): before the list, 240 idle workers over 240 used-up
+tasks stepped 84 ticks a second, each worker looking at every task each tick (57,600 pairs),
+with three map lookups a pair; after it they look at nothing and the same world steps 135
+ticks a second, which is what its 240 standing characters cost the physics. A mixed world, 240 workers with
+188 tasks (120 done once, 60 that repeat with four places, eight nests), steps 242 ticks a
+second over 20 000 ticks: 4.1 ms a tick for 240 walking and working characters, of which the
+choosing is 112 looks a tick. The same world saved at tick 10 000 and loaded again ends on
+the hash of the run that was never interrupted.
+
+What the measurement showed and did not change: in a crowd round one task the stand points
+of the workers that come from the same side lie close together, so walkers block each other,
+stall after ten seconds and ask for a way again (10 111 ways in 20 000 ticks), and about half
+of a crowd of 240 is on its way or stalled rather than working. A nest of six in a game of six
+workers never meets it; a pack that crowds a task gives it fewer places.
+
 ## Limits
 
 | Constant | Value | Why |
@@ -101,7 +126,8 @@ and filters `target` by it, or hears them with a script.
 
 `gamecraft-world`: reading and writing the components, every refusal naming its field, a
 worker only on a character. `gamecraft-sim`: the walk, the work and the events in whole
-ticks; a worker without the job stands; the hash follows the workers. `gamecraft-engine`
+ticks; a worker without the job stands; the hash follows the workers; idle workers look only
+at what can be taken, counted. `gamecraft-engine`
 (`tests/it/task_cmds.rs`): the commands on the document and what they refuse; one `task_done`
 for a task that does not repeat, the same hash and events on a second run; repeat and
 `slots`; a changed task open again and a trigger on `task_done`; through a gate over the

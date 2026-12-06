@@ -119,3 +119,53 @@ fn a_worker_without_the_job_stands_and_the_hash_follows_the_workers() {
     sim.step(600);
     assert_ne!(sim.state_hash(), with_worker);
 }
+
+/// Workers looking for work look only at what can be taken (`tasks::OpenTasks`, counted by
+/// `Sim::tick_work`): 144 workers each on a task of its own, used up after a second. From
+/// then on they look at nothing; with one task left to take far off, each looks at that one
+/// a tick, and at no other. Before the open list (2026-12-06) each idle worker looked at
+/// every task each tick, with three map lookups a pair.
+#[test]
+fn idle_workers_look_only_at_what_can_be_taken() {
+    const SIDE: usize = 12;
+    const WORKERS: usize = SIDE * SIDE;
+
+    fn colony(far_heap: bool) -> Sim {
+        let mut w = flat("looks", 7, 400.0);
+        for k in 0..WORKERS {
+            let at = [(k % SIDE) as f64 * 3.0, (k / SIDE) as f64 * 3.0];
+            worker(
+                &mut w,
+                &format!("Worker {k}"),
+                at,
+                &["dig", "haul"],
+                WalkStyle::Straight,
+            );
+            task(&mut w, &format!("Dig {k}"), at, "dig", 1.0);
+        }
+        if far_heap {
+            task(&mut w, "Far heap", [300.0, 300.0], "haul", 2.0);
+        }
+        Sim::new(w).unwrap()
+    }
+
+    // The first tick: every worker looks over every task there is, and takes its own.
+    let mut sim = colony(true);
+    sim.step(1);
+    assert_eq!(
+        sim.tick_work().task_looks,
+        (WORKERS * (WORKERS + 1)) as u64,
+        "the first tick looks at every task"
+    );
+    // All the digging is done: only the heap far off may still be taken, by one of them.
+    sim.step(3 * TICK_HZ);
+    let looks = sim.tick_work().task_looks;
+    assert!(
+        looks == WORKERS as u64 || looks == (WORKERS - 1) as u64,
+        "one look each, not {looks}"
+    );
+    // Nothing left that any of them may take: no look at all.
+    let mut sim = colony(false);
+    sim.step(3 * TICK_HZ);
+    assert_eq!(sim.tick_work().task_looks, 0, "nothing to look at");
+}

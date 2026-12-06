@@ -1820,6 +1820,7 @@ pub(crate) fn work_json(sim: &Sim) -> Value {
     json!({
         "solid_tests": work.solid_tests,
         "character_tests": work.character_tests,
+        "task_looks": work.task_looks,
         "physics": {
             "awake_bodies": work.physics.awake_bodies,
             "sleeping_bodies": work.physics.sleeping_bodies,

@@ -1065,6 +1065,9 @@ pub struct TickWork {
     /// the joints and the wheel casts ([`physics::Work`]). Nothing in a tick the physics did
     /// not step (a world without a dynamic body).
     pub physics: physics::Work,
+    /// How many tasks the workers looked at to find work in the tick ([`tasks`]): the work
+    /// of choosing. Nothing in a world without a worker looking.
+    pub task_looks: u64,
 }
 
 impl TickWork {
@@ -1073,6 +1076,7 @@ impl TickWork {
         solid_tests: 0,
         character_tests: 0,
         physics: physics::Work::ZERO,
+        task_looks: 0,
     };
 }
 
@@ -1259,6 +1263,11 @@ pub struct Sim {
     workers: Vec<EntityId>,
     /// The entities of the running world with a `task` component, in id order ([`tasks`]).
     task_entities: Vec<EntityId>,
+    /// The tasks that may have a place as the tick stands ([`tasks::OpenTasks`]): kept
+    /// between the looks of one tick, never hashed.
+    tasks_open: tasks::OpenTasks,
+    /// How many tasks the workers have looked at to find work so far ([`Sim::tick_work`]).
+    task_looks: u64,
     /// The route of corners over the navigation mesh of every character handed one
     /// ([`walk`]).
     walks: BTreeMap<EntityId, Walk>,
@@ -1615,6 +1624,8 @@ impl Sim {
             tasks_stalled: BTreeMap::new(),
             workers: Vec::new(),
             task_entities: Vec::new(),
+            tasks_open: tasks::OpenTasks::default(),
+            task_looks: 0,
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
@@ -3870,6 +3881,8 @@ impl Sim {
                     stalled: &mut self.tasks_stalled,
                     claims: &mut claims,
                     entities: &self.task_entities,
+                    open: &mut self.tasks_open,
+                    looks: &mut self.task_looks,
                 }
                 .work(&mind, worker, &mut steer, &mut raised)
             } else if let Some(next) = next.as_mut() {
@@ -4439,6 +4452,7 @@ impl Sim {
             // What this tick does is counted as it goes ([`Sim::tick_work`]): what the counters
             // stood at when it began.
             let (solids_before, characters_before) = (self.solid_tests, self.character_tests);
+            let looks_before = self.task_looks;
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
@@ -4871,6 +4885,7 @@ impl Sim {
                 solid_tests: self.solid_tests.saturating_sub(solids_before),
                 character_tests: self.character_tests.saturating_sub(characters_before),
                 physics: self.physics.last_work(),
+                task_looks: self.task_looks.saturating_sub(looks_before),
             };
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
         }

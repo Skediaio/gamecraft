@@ -171,6 +171,35 @@ pub(crate) struct Tasks<'a> {
     pub claims: &'a mut BTreeMap<EntityId, u32>,
     /// The entities of the running world with a `task`, in id order.
     pub entities: &'a [EntityId],
+    /// The tasks that may have a place, as the tick stands ([`OpenTasks`]).
+    pub open: &'a mut OpenTasks,
+    /// How many tasks the workers looked at to find work in this tick, as it goes
+    /// ([`super::TickWork::task_looks`]).
+    pub looks: &'a mut u64,
+}
+
+/// The tasks that may have a place as the tick stands: not used up and not stalled, with
+/// where they are, in id order. A worker looking for work looks these over and no others,
+/// so a world of used-up tasks costs an idle worker nothing (2026-12-06: 240 idle workers
+/// over 240 used-up tasks stepped 84 ticks a second in a debug build while each looked at
+/// every task each tick, with three map lookups a pair). Built over the tasks once a tick at
+/// the first look, and again as soon as one is used up or stalled; the places still free
+/// are read as each worker looks, since they change with every task taken and let go.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OpenTasks {
+    /// An open task: its entity, where it is, and the task.
+    list: Vec<(EntityId, [f64; 3], Task)>,
+    /// The tick `list` was built for.
+    tick: u64,
+    /// Whether nothing that closes a task changed since it was built.
+    fresh: bool,
+}
+
+impl OpenTasks {
+    /// A task was used up or stalled: the list is built again before the next look.
+    pub(crate) fn invalidate(&mut self) {
+        self.fresh = false;
+    }
 }
 
 impl Tasks<'_> {
@@ -225,38 +254,55 @@ impl Tasks<'_> {
     }
 
     /// The nearest task the worker has a job for, with a slot free, not used up and not
-    /// stalled: by distance, the lowest id first at equal distance.
-    fn nearest(&self, mind: &Mind<'_>, worker: &Worker) -> Option<(EntityId, Task, [f64; 3])> {
-        let mut best: Option<(f64, EntityId, Task, [f64; 3])> = None;
+    /// stalled: by distance, the lowest id first at equal distance. Only the tasks that
+    /// may have a place are looked at ([`OpenTasks`]).
+    fn nearest(&mut self, mind: &Mind<'_>, worker: &Worker) -> Option<(EntityId, Task, [f64; 3])> {
+        if !self.open.fresh || self.open.tick != mind.tick {
+            self.reopen(mind.world, mind.tick);
+        }
         let me = mind.me;
+        let mut best: Option<(f64, usize)> = None;
+        for (k, (id, at, task)) in self.open.list.iter().enumerate() {
+            *self.looks += 1;
+            if self
+                .claims
+                .get(id)
+                .is_some_and(|claimed| *claimed >= task.slots)
+                || !task.wanted_by(&worker.jobs)
+            {
+                continue;
+            }
+            let d = distance(me.position, *at);
+            if d.is_finite() && best.is_none_or(|(nearest, _)| d < nearest) {
+                best = Some((d, k));
+            }
+        }
+        best.and_then(|(_, k)| {
+            self.open
+                .list
+                .get(k)
+                .map(|(id, at, task)| (*id, task.clone(), *at))
+        })
+    }
+
+    /// The tasks with a place to take, as the tick stands: not used up and not stalled.
+    fn reopen(&mut self, world: &World, tick: u64) {
+        self.open.list.clear();
         for &id in self.entities {
-            let Some(entity) = mind.world.entity(id) else {
+            let Some(entity) = world.entity(id) else {
                 continue;
             };
             let Some(task) = entity.task() else {
                 continue;
             };
-            if self.is_taken(id, task, mind.tick) || !task.wanted_by(&worker.jobs) {
-                continue;
-            }
-            let d = distance(me.position, entity.position);
-            let nearer = match &best {
-                Some((b, ..)) => d < *b,
-                None => true,
-            };
-            if d.is_finite() && nearer {
-                best = Some((d, id, task.clone(), entity.position));
+            let used_up = !task.repeat && self.done.get(&id) == Some(task);
+            let stalled = self.stalled.get(&id).is_some_and(|until| *until > tick);
+            if !used_up && !stalled {
+                self.open.list.push((id, entity.position, task.clone()));
             }
         }
-        best.map(|(_, id, task, at)| (id, task, at))
-    }
-
-    /// Whether nobody is to take the task now: its slots are taken, it is used up, or it is
-    /// stalled.
-    fn is_taken(&self, id: EntityId, task: &Task, tick: u64) -> bool {
-        self.claims.get(&id).is_some_and(|c| *c >= task.slots)
-            || (!task.repeat && self.done.get(&id) == Some(task))
-            || self.stalled.get(&id).is_some_and(|until| *until > tick)
+        self.open.tick = tick;
+        self.open.fresh = true;
     }
 
     /// On its way: towards the stand point, over the mesh or straight. A blocked way, or ten
@@ -282,6 +328,7 @@ impl Tasks<'_> {
             // Nothing comes of it now: left alone for a while by everybody.
             self.stalled
                 .insert(held.target, tick.saturating_add(STALL_TICKS));
+            self.open.invalidate();
             self.let_go(me.id, steer);
             return mind.still();
         }
@@ -336,6 +383,7 @@ impl Tasks<'_> {
             });
             if !held.task.repeat {
                 self.done.insert(held.target, held.task.clone());
+                self.open.invalidate();
             }
             self.let_go(me.id, steer);
         } else {
