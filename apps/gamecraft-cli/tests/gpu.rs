@@ -979,6 +979,120 @@ fn a_scrolled_inventory_screen_shows_the_later_rows_of_its_list() {
 }
 
 #[test]
+fn a_folded_kit_on_the_inventory_screen_is_one_row_until_it_is_unfolded() {
+    let dir = Temp::new("inventory-fold");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start("serve", &["--automation-write-root", &root], &dir.0);
+    s.ok("file.new", json!({"name": "K"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    for prefab in [
+        json!({"id": "bandage", "name": "Bandage", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.2, "tags": ["bandage"]}]}),
+        // The pack shows its slot from the start (`starts_folded: false`); the kit inside it
+        // starts folded, as a container inside a container does.
+        json!({"id": "pack_a", "name": "Pack A", "components": [
+            {"type": "item", "mass_kg": 1.0, "volume_l": 30.0, "tags": ["worn", "worn.back"],
+             "starts_folded": false},
+            {"type": "container", "slots": [{"name": "main", "max_count": 4}]}]}),
+        json!({"id": "kit_a", "name": "Kit A", "components": [
+            {"type": "item", "mass_kg": 0.8, "volume_l": 6.0, "tags": ["kit"]},
+            {"type": "container", "slots": [{"name": "main", "max_count": 8}]}]}),
+        json!({"id": "radio_a", "name": "Radio A", "components": [
+            {"type": "item", "mass_kg": 1.2, "volume_l": 2.0, "tags": ["radio"]}]}),
+    ] {
+        s.ok("prefab.add", prefab);
+    }
+    s.ok(
+        "entity.add",
+        json!({"name": "Marine", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "slots": [
+                {"name": "back", "worn": true, "accepts": {"any": ["worn.back"]}, "max_count": 1},
+                {"name": "hands", "max_count": 1}]}]}),
+    );
+    let id = |reply: &Value| -> u64 {
+        assert_eq!(reply["ok"], json!(true), "{reply}");
+        reply["result"]["id"].as_u64().unwrap()
+    };
+    let pack = id(&s.reply(
+        "inventory.spawn",
+        json!({"prefab": "pack_a", "into": {"container": "Marine", "slot": "back"}}),
+    ));
+    let kit = id(&s.reply(
+        "inventory.spawn",
+        json!({"prefab": "kit_a", "into": {"container": pack, "slot": "main"}}),
+    ));
+    for _ in 0..7 {
+        s.ok(
+            "inventory.spawn",
+            json!({"prefab": "bandage", "into": {"container": kit, "slot": "main"}}),
+        );
+    }
+    // Six radios within reach on the ground: the other pane's list.
+    for at in [
+        [-0.3, 0.0],
+        [0.3, 0.0],
+        [0.0, -0.3],
+        [0.0, 0.3],
+        [-0.5, 0.3],
+        [0.5, -0.3],
+    ] {
+        s.ok(
+            "prefab.spawn",
+            json!({"prefab": "radio_a", "at": at, "name": "Radio"}),
+        );
+    }
+    s.ok("sim.start", json!({}));
+    s.ok("sim.step", json!({"ticks": 1}));
+    s.ok("ui.open", json!({"screen": "inventory", "for": "Marine"}));
+    let params = |file: &str| {
+        json!({"width": 1280, "height": 720, "path": file, "ui": "inventory",
+               "follow": {"entity": "Marine", "view": "first_person"}})
+    };
+    // Folded: the pack's row, the kit's row (one row, with its count) and the six radios.
+    let folded = s.reply("view.render", params("folded.png"));
+    if folded["ok"] != true && !has_gpu(folded["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(folded["ok"], json!(true), "{folded}");
+    assert_eq!(folded["result"]["problems"], json!([]), "{folded}");
+    assert_eq!(folded["result"]["ui"]["drawn"], json!(8), "{folded}");
+    let state = s.ok("ui.state", json!({}));
+    assert_eq!(state["folded"], json!([kit]), "{state}");
+    // A press: the kit's slot and its seven bandages are rows under it.
+    let acted = s.ok("ui.act", json!({"op": "fold", "item": kit}));
+    assert_eq!(acted["sent"], json!([]), "{acted}");
+    assert_eq!(acted["folded"], json!([]), "{acted}");
+    let unfolded = s.reply("view.render", params("unfolded.png"));
+    assert_eq!(unfolded["ok"], json!(true), "{unfolded}");
+    assert_eq!(unfolded["result"]["problems"], json!([]), "{unfolded}");
+    assert_eq!(unfolded["result"]["ui"]["drawn"], json!(15), "{unfolded}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (a, b) = (pic("folded.png"), pic("unfolded.png"));
+    // The own pane's list changed under the kit's row; the ground pane did not.
+    let own = differing(&a, &b, (40, 150, 620, 570));
+    assert!(own > 500, "{own} pixels of the own pane differ");
+    assert_eq!(
+        differing(&a, &b, (660, 70, 1230, 570)),
+        0,
+        "the ground pane is the same"
+    );
+    assert!(s.finish());
+    // The stills, for a person to look at: in `GAMECRAFT_OUT_DIR`, else the work's evidence
+    // folder next to the checkout (outside git).
+    let out = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/inv-fold-evidence"),
+        PathBuf::from,
+    );
+    if std::fs::create_dir_all(&out).is_ok() {
+        let _ = std::fs::copy(dir.path("folded.png"), out.join("inv-fold-folded.png"));
+        let _ = std::fs::copy(dir.path("unfolded.png"), out.join("inv-fold-unfolded.png"));
+    }
+}
+
+#[test]
 fn view_render_uses_the_world_camera_and_an_override() {
     let dir = Temp::new("camera-override");
     let root = dir.0.to_str().unwrap();

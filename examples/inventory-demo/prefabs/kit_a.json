@@ -1,0 +1,42 @@
+{
+  "gamecraft_prefab": 1,
+  "id": "kit_a",
+  "name": "Kit A",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 0.9,
+      "volume_l": 6.0,
+      "tags": [
+        "kit"
+      ],
+      "icon": "ui/inventory/kit.png"
+    },
+    {
+      "type": "container",
+      "slots": [
+        {
+          "name": "main",
+          "accepts": {
+            "none": [
+              "weapon.long",
+              "worn"
+            ]
+          },
+          "max_count": 6
+        },
+        {
+          "name": "side",
+          "accepts": {
+            "none": [
+              "weapon.long",
+              "worn"
+            ]
+          },
+          "max_count": 2,
+          "access_s": 0.5
+        }
+      ]
+    }
+  ]
+}

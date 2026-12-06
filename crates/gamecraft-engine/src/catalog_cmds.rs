@@ -1926,7 +1926,7 @@ const KINDS: &[Kind] = &[
                   inventory.move and inventory.get work with items.",
         fields: ITEM_FIELDS,
         minimal: || json!({"type": "item"}),
-        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}}),
+        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}, "starts_folded": true}),
     },
     Kind {
         kind: "magazine",
@@ -2174,6 +2174,15 @@ const ITEM_FIELDS: &[Field] = &[
         Some("s"),
         "How long it takes to bring it to the hands and to put it away, each 0 to 30 (default \
          0.5): for items a weapon slot holds. Written only when set.",
+    ),
+    field(
+        "starts_folded",
+        "boolean|null",
+        None,
+        "Whether the inventory screen starts with this item's slots folded, when the item is \
+         also a container inside one: one row with a count of what it holds, until a press \
+         unfolds it (ui.act fold). true: folded; false: its slots show from the start. Left out: \
+         true. Written only when set.",
     ),
 ];
 

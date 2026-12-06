@@ -11,7 +11,8 @@
         "worn",
         "worn.back"
       ],
-      "icon": "ui/inventory/pack.png"
+      "icon": "ui/inventory/pack.png",
+      "starts_folded": false
     },
     {
       "type": "container",

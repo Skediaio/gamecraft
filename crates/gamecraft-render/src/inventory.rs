@@ -795,8 +795,9 @@ fn item_state(item: &ItemView) -> Option<String> {
     }
 }
 
-/// The name an item's row says: its count of a stack, its name, and whether it is in the hands,
-/// in the language `texts` gives.
+/// The name an item's row says: its count of a stack, its name and whether it is in the hands,
+/// in the language `texts` gives. A container shown folded says how much it holds beside it
+/// ([`holds_text`]), not in its name.
 pub fn item_label(item: &ItemView, texts: &dyn Translate) -> String {
     let mut out = String::new();
     if item.count > 1 {
@@ -810,6 +811,31 @@ pub fn item_label(item: &ItemView, texts: &dyn Translate) -> String {
         out.push_str(&texts.text("inventory.in_hands", &[]));
     }
     out
+}
+
+/// What a folded container's row says of what it holds: `7 items`, or `empty` (the plural
+/// subset has no case for zero).
+fn holds_text(holds: u32, texts: &dyn Translate) -> String {
+    if holds == 0 {
+        return texts.text("inventory.slot_empty", &[]);
+    }
+    texts.text(
+        "inventory.holds",
+        &[("count", serde_json::Value::from(holds))],
+    )
+}
+
+/// The mark of a container that folds, at the left of its row: a small triangle that points
+/// right while it is folded and down while its slots show under it. Centre `at`, half `size`.
+fn fold_mark(painter: &egui::Painter, at: [f32; 2], size: f32, folded: bool, color: Color32) {
+    let rect = Rect::from_center_size(Pos2::new(at[0], at[1]), Vec2::splat(size * 2.0));
+    // Down is the triangle's own; right is a quarter turn clockwise.
+    let rotation = if folded {
+        -std::f32::consts::TAU / 4.0
+    } else {
+        0.0
+    };
+    painter.add(egui::Shape::rotated_triangle(rect, rotation, color));
 }
 
 fn find_item(view: &ScreenView, id: u64) -> Option<&ItemView> {
@@ -1029,6 +1055,20 @@ pub fn paint(
                     );
                 }
                 let side = (row.area.h * 0.8).min(row_h * 0.8);
+                // A container that folds says which way at the left of its row, and its icon
+                // stands clear of the mark.
+                let x = if let Some(folded) = shown.folded {
+                    fold_mark(
+                        painter,
+                        [x + caps * 0.55, mid],
+                        caps * 0.42,
+                        folded,
+                        if over || dragged { highlight } else { dim },
+                    );
+                    x + caps * 1.2
+                } else {
+                    x
+                };
                 let icon = Rect::from_min_size(Pos2::new(x, mid - side * 0.5), Vec2::splat(side));
                 draw_icon(
                     painter,
@@ -1042,27 +1082,38 @@ pub fn paint(
                 // The name keeps at least half the row: a long detail drops the mass, then
                 // keeps only the mass.
                 let room = (right - name_x - caps) * 0.5;
+                let color = if dragged { dim } else { text };
                 let fits = |t: &str| {
                     galley_capped(painter, t, caps * 0.8, dim, MAX_CHARS)
                         .size()
                         .x
                         <= room
                 };
-                let detail = [
-                    item_detail(shown, texts),
-                    item_state(shown).unwrap_or_default(),
-                    mass_text(shown.mass_kg, texts),
-                ]
-                .into_iter()
-                .find(|t| !t.is_empty() && fits(t))
-                .unwrap_or_default();
+                // A container shown folded says how much it holds before its mass, as a
+                // magazine says its rounds; a row too narrow for both keeps the count.
+                let detail = if shown.folded == Some(true) {
+                    let holds = holds_text(shown.holds.unwrap_or(0), texts);
+                    [format!("{holds}   {}", item_detail(shown, texts)), holds]
+                        .into_iter()
+                        .find(|t| fits(t))
+                        .unwrap_or_default()
+                } else {
+                    [
+                        item_detail(shown, texts),
+                        item_state(shown).unwrap_or_default(),
+                        mass_text(shown.mass_kg, texts),
+                    ]
+                    .into_iter()
+                    .find(|t| !t.is_empty() && fits(t))
+                    .unwrap_or_default()
+                };
                 let used = text_right(painter, &detail, (right, mid), caps * 0.8, dim);
                 text_at(
                     painter,
                     &item_label(shown, texts),
                     (name_x, mid),
                     caps,
-                    if dragged { dim } else { text },
+                    color,
                     (right - used - caps - name_x).max(0.0),
                 );
             }
@@ -1507,5 +1558,268 @@ mod tests {
     fn a_picture_without_size_places_nothing() {
         let placed = place(&view(), None, [0.0, f32::NAN], &Theme::default());
         assert!(placed.panes.is_empty() && placed.rows.is_empty());
+    }
+
+    /// A screen whose own pane holds `plain` empty slots and, in its `kit` slot, a kit that
+    /// holds seven items in one slot: folded (one row) or unfolded (its slot and items listed).
+    fn kit_view(folded: Option<bool>, plain: usize) -> ScreenView {
+        let empty = |container, name: String| SlotView {
+            container,
+            slot: name,
+            depth: 0,
+            items: vec![],
+            ..SlotView::default()
+        };
+        let mut slots: Vec<SlotView> = (0..plain).map(|i| empty(1, format!("s{i}"))).collect();
+        let mut kit = item(30, "Kit A");
+        kit.folded = folded;
+        kit.holds = Some(7);
+        slots.push(SlotView {
+            container: 1,
+            slot: "kit".into(),
+            depth: 0,
+            items: vec![kit],
+            ..SlotView::default()
+        });
+        if folded == Some(false) {
+            slots.push(SlotView {
+                container: 30,
+                slot: "main".into(),
+                depth: 1,
+                of: Some("Kit A".into()),
+                items: (0..7).map(|i| item(40 + i, "Bandage")).collect(),
+                ..SlotView::default()
+            });
+        }
+        let mut v = view();
+        v.own.slots = slots;
+        v.other.ground = (0..6).map(|i| item(20 + i, "Thing")).collect();
+        v
+    }
+
+    #[test]
+    fn a_folded_kit_is_one_row_and_an_unfolded_one_shows_its_seven_items() {
+        // Folded: the kit's row only, and the layout's row budget counts it as one row.
+        let v = kit_view(Some(true), 3);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        let list = placed.list(Pane::Own).unwrap();
+        assert_eq!(list.total, 5, "4 slots and the kit: {list:?}");
+        assert!(placed.item_area(30).is_some());
+        assert!(
+            placed.item_area(40).is_none() && placed.slot_area(30, "main").is_none(),
+            "nothing of what it holds is drawn"
+        );
+        assert!(
+            placed
+                .rows
+                .iter()
+                .all(|r| !matches!(r.kind, RowKind::More(_)))
+        );
+        // Unfolded: its slot and the seven items are rows, whole on screen at 1280 x 720.
+        let v = kit_view(Some(false), 3);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.list(Pane::Own).unwrap().total, 13);
+        let content = placed.pane_area(Pane::Own).unwrap();
+        for i in 0..7 {
+            let row = placed
+                .item_area(40 + i)
+                .unwrap_or_else(|| panic!("item {i}"));
+            assert!(row.y >= content.y && row.y + row.h <= content.y + content.h + 0.5);
+        }
+        assert!(placed.slot_area(30, "main").is_some());
+        // A kit that is no container (nothing to fold) is listed without `folded`.
+        let placed = place(&kit_view(None, 3), None, [1280.0, 720.0], &Theme::default());
+        assert_eq!(placed.list(Pane::Own).unwrap().total, 5);
+    }
+
+    #[test]
+    fn a_full_list_still_ends_in_a_count_with_a_folded_kit_and_scrolls_to_its_items() {
+        // Seventeen slots and the kit: folded, 19 rows, the last one drawn whole at every
+        // size (a row is a share of the picture's height).
+        let v = kit_view(Some(true), 17);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        let list = placed.list(Pane::Own).unwrap();
+        assert_eq!((list.total, list.fits), (19, 19), "{list:?}");
+        assert!(
+            placed
+                .rows
+                .iter()
+                .all(|r| !matches!(r.kind, RowKind::More(_)))
+        );
+        // Unfolded it has 27 rows: the screen is really full, and the last row says so.
+        let mut v = kit_view(Some(false), 17);
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        let list = placed.list(Pane::Own).unwrap();
+        assert_eq!((list.total, list.fits), (27, 19), "{list:?}");
+        let own: Vec<&Row> = placed.rows.iter().filter(|r| r.pane == Pane::Own).collect();
+        assert!(
+            // The last row drawn counts what is below it, itself included.
+            matches!(own.last().unwrap().kind, RowKind::More(9)),
+            "{own:?}"
+        );
+        assert!(placed.item_area(40).is_none(), "below what fits");
+        // The wheel brings the seven items into view; the scroll counts the unfolded rows.
+        v.scroll.own = 8;
+        let placed = place(&v, None, [1280.0, 720.0], &Theme::default());
+        let list = placed.list(Pane::Own).unwrap();
+        assert_eq!(list.max_scroll(), 8);
+        for i in 0..7 {
+            assert!(placed.item_area(40 + i).is_some(), "item {i}");
+        }
+        assert!(
+            placed
+                .rows
+                .iter()
+                .all(|r| !matches!(r.kind, RowKind::More(_)))
+        );
+    }
+
+    #[test]
+    fn a_folded_kit_says_how_much_it_holds_and_marks_which_way() {
+        let frame = |folded: Option<bool>| {
+            let v = kit_view(folded, 3);
+            InventoryFrame {
+                view: Arc::new(v),
+                layout: None,
+                pointer: None,
+                dragging: None,
+            }
+        };
+        let said =
+            |texts: &[(String, f32, f32)], t: &str| texts.iter().filter(|(s, _, _)| s == t).count();
+        let texts = painted_texts(&frame(Some(true)), [1280.0, 720.0]);
+        assert_eq!(
+            (said(&texts, "Kit A"), said(&texts, "7 items   1.00 kg")),
+            (1, 1),
+            "the name, and the count before its mass: {texts:?}"
+        );
+        assert!(
+            texts.iter().all(|(t, _, _)| !t.contains('(')),
+            "nothing is put into the name: {texts:?}"
+        );
+        let texts = painted_texts(&frame(Some(false)), [1280.0, 720.0]);
+        assert_eq!(said(&texts, "Kit A"), 1, "{texts:?}");
+        assert!(
+            texts.iter().all(|(t, _, _)| !t.contains("items")),
+            "unfolded, the count gives way to the rows: {texts:?}"
+        );
+        // Nothing to fold: no count, and the name is where any item's is.
+        let texts = painted_texts(&frame(None), [1280.0, 720.0]);
+        assert_eq!(said(&texts, "Kit A"), 1, "{texts:?}");
+        assert!(texts.iter().all(|(t, _, _)| !t.contains("items")));
+        // A tall, narrow picture makes the row too narrow for the count and the mass together:
+        // the count stays, as any row keeps its detail, and the mass gives way.
+        let mut dropped = 0;
+        let mut first = Vec::new();
+        for size in [
+            [240.0, 400.0],
+            [200.0, 400.0],
+            [160.0, 400.0],
+            [120.0, 400.0],
+        ] {
+            let texts = painted_texts(&frame(Some(true)), size);
+            if first.is_empty() {
+                first = texts.clone();
+            }
+            if said(&texts, "7 items") == 1 && said(&texts, "7 items   1.00 kg") == 0 {
+                dropped += 1;
+                assert_eq!(said(&texts, "Kit A"), 1, "{size:?}: {texts:?}");
+                // The six rows of the ground list and the title of its pane.
+                assert_eq!(said(&texts, "1.00 kg"), 7, "{size:?}: {texts:?}");
+            }
+        }
+        assert!(
+            dropped > 0,
+            "no size drops the mass and keeps the count: {first:?}"
+        );
+        // An empty container says so where the count goes.
+        let mut empty = kit_view(Some(true), 3);
+        if let Some(kit_slot) = empty.own.slots.last_mut() {
+            kit_slot.items[0].holds = Some(0);
+        }
+        let empty_kit = InventoryFrame {
+            view: Arc::new(empty),
+            layout: None,
+            pointer: None,
+            dragging: None,
+        };
+        let texts = painted_texts(&empty_kit, [1280.0, 720.0]);
+        assert_eq!(
+            said(&texts, "empty   1.00 kg"),
+            1,
+            "the kit's row: {texts:?}"
+        );
+        assert_eq!(said(&texts, "empty"), 3, "the three empty slots: {texts:?}");
+        // The mark: a triangle at the row's left, pointing right when folded, down when not.
+        let triangles = |frame: &InventoryFrame| {
+            let ctx = crate::ui::engine_context();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let painter = ui.painter().clone();
+                let _ = paint(
+                    &painter,
+                    frame,
+                    [1280.0, 720.0],
+                    &mut |_| None,
+                    &Theme::default(),
+                    &gamecraft_project::locale::CatalogTexts::default(),
+                );
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Path(path) => {
+                        (path.points.len() == 3).then(|| path.points.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<Vec<Pos2>>>()
+        };
+        let kit_row = |frame: &InventoryFrame| {
+            place(&frame.view, None, [1280.0, 720.0], &Theme::default())
+                .item_area(30)
+                .unwrap()
+        };
+        let (f, u, n) = (frame(Some(true)), frame(Some(false)), frame(None));
+        let (tf, tu, tn) = (triangles(&f), triangles(&u), triangles(&n));
+        assert_eq!((tf.len(), tu.len(), tn.len()), (1, 1, 0), "{tf:?} {tu:?}");
+        // Two points on one vertical edge and the apex to its right: folded. Two on one
+        // horizontal edge and the apex below: unfolded.
+        let pointing = |t: &[Pos2]| {
+            let x: Vec<f32> = t.iter().map(|p| p.x).collect();
+            let y: Vec<f32> = t.iter().map(|p| p.y).collect();
+            let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+            // A vertical edge at the left and the apex at the right: folded.
+            if (same(x[0], x[1]) || same(x[1], x[2]) || same(x[0], x[2]))
+                && x.iter().sum::<f32>() / 3.0 > x.iter().cloned().fold(f32::MAX, f32::min) + 0.1
+            {
+                "right"
+            } else {
+                assert!(
+                    same(y[0], y[1]) || same(y[1], y[2]) || same(y[0], y[2]),
+                    "{t:?}"
+                );
+                assert!(
+                    y.iter().sum::<f32>() / 3.0 > y.iter().cloned().fold(f32::MAX, f32::min) + 0.1,
+                    "the apex is below: {t:?}"
+                );
+                "down"
+            }
+        };
+        assert_eq!(pointing(&tf[0]), "right", "{tf:?}");
+        assert_eq!(pointing(&tu[0]), "down", "{tu:?}");
+        // The mark is at the left of the kit's own row, inside it.
+        let row = kit_row(&f);
+        let cx = tf[0].iter().map(|p| p.x).sum::<f32>() / 3.0;
+        let cy = tf[0].iter().map(|p| p.y).sum::<f32>() / 3.0;
+        assert!(
+            cx > row.x && cx < row.x + row.w * 0.2 && cy > row.y && cy < row.y + row.h,
+            "{tf:?} in {row:?}"
+        );
     }
 }

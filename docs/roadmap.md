@@ -51,7 +51,7 @@ What is left, per milestone (the details are in each section):
 | M7 Navigation and AI | mesh, paths, steering, avoidance, the AI numbers, off-mesh links and avoidance for patrols, teams that act together (2026-12-05), concealment as cover and patrols that follow their alertness (2026-12-05), behaviours on the state-machine format (state machines step 2, 2026-12-05), swimming, doors that open, close by themselves or behind a behaviour, and a key holder that unlocks (2026-12-05) built | |
 | M8 Audio | five steps built (step 5 2026-12-05: flyby, step surfaces, ambience, arrival times), the echo of a commanded sound (`sound.emit`, 2026-12-05) | (headless ambience done 2026-12-05) |
 | M9 Many players | designed (2026-12-05, `design/networking.md`) | the seven forks in `decisions.md`, then the six steps of the design |
-| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done | |
+| M10 Interface | HUD and inventory screen done; localisation and accessibility done; menus as data with key bindings and the interface from scripts (variables on the HUD, notices, 2026-12-05) done; the controls' labels and key lists whole at every text size up to 150 % (2026-12-05), a menu's text wrapped and a line that cannot fit a problem of the picture, every menu of the example games whole at 100 % and 150 % in both languages (2026-12-05) done; pack fonts, the body's and the titles', checked whole with per-glyph fallback (2026-12-06) done; a container inside a container folded on the inventory screen, unfolded on a press (2026-12-06) done | |
 | M11 Mods and distribution | format versions of every reader and every listed example exported in the release (2026-12-05), a game's own assets, the engine's AppImage and `cargo xtask export` (web, linux, windows) done; a Windows build on a runner with its linker in the release workflow (2026-12-06; untested until a release ran it) | the browser place |
 ### Found by comparing with other engines (2026-12-04)
 
@@ -1453,6 +1453,16 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
   **Open:** scrolling a long slot (the rest is counted, "+N more"), egui-winit (the window feeds
   the screen through its own pointer path, `design/ui.md`), a split of a stack on the screen.
+- ~~**Folded containers on the inventory screen**~~: done 2026-12-06 (`design/ui.md`,
+  `decisions.md`, 2026-12-06). An item that holds items and sits in a slot is one row, with a
+  mark, its name and a count of what it holds, until a press unfolds it in place (the key bound
+  to `inventory_fold`, the right mouse button on its row, or `ui.act {op: "fold", item}`) and
+  folds it again; the layout's row budget counts it as one row, so a kit of seven items no
+  longer pushes the containers around it behind `+N more`. The fold is the window's state, per
+  item id: in `ui.state` (`folded`, `holds`, `folded`), never in the world, the hash or the
+  journal. A container starts folded unless its item kind says `starts_folded: false`. The
+  example pack's kit (`examples/inventory-demo`, `evidence-fold.json`). **Open:** unfolding
+  near the bottom of a full list does not scroll its rows into view.
 - ~~**Pack fonts**~~: done 2026-12-05 (`design/ui.md`, *Fonts*; `decisions.md`, 2026-12-05). A
   pack names two fonts by id in `pack.json` (`fonts: {body, title?}`), TrueType or OpenType
   files under `assets/fonts/` with their licence records (CC0 or CC-BY in this repository), and

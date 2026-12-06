@@ -6656,3 +6656,37 @@ the season and `query.raycast` reporting the leaves along its way. The model is 
   0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
   autumn share), or pick the month with the nearest share (which tints and blooms), or wait
   for flora to grow a plant at a share. No flora code is copied here.
+
+### 2026-12-06: A container inside a container is folded on the inventory screen, and the fold is the window's
+
+The orchestrator's decision (a roadmap item of the same day): an item that holds items and sits
+in a slot (a kit, a pouch, a box) is drawn as **one row** on the inventory screen, with a count
+of what it holds, until a press unfolds it in place; a press folds it again. Before, every item
+it held was a row of its own, so a kit of seven items pushed the containers around it and the
+ground list behind `+N more` at 1280 x 720.
+
+- **The fold is the window's state, per item id**, as the scroll is: how a person looks, not
+  what the world is. It is in neither the document, the state hash nor the journal, is
+  forgotten when the screen closes, and says itself in `ui.state` (each item's `folded` and
+  `holds`, and `folded`, the ids shown folded). Why not a command of the `inventory.*` family:
+  those change the world and are journaled; the screen's own operations go through `ui.act`,
+  which is not journaled, as its scroll does. `ui.act {op: "fold", item}` toggles; the engine
+  action `inventory_fold` (no default binding: a key, a mouse button or a pad button, as the
+  screen's other keys) and the window's right button do the same on the row under the pointer.
+- **What is inside a folded container is not on the screen**: `ui.state` lists no slot of it, a
+  picture draws none, and a screen operation on an item inside is refused naming `item`. Why:
+  the renderer draws exactly what `ui.state` says (rule 4), and a person cannot act on what is
+  not drawn either. `entity.get` and `inventory.get` still say where the item is, and an
+  agent's own `inventory.move` reaches it as before.
+- **Whether a container starts folded is data.** The engine's default is folded, and an item
+  kind says otherwise with `starts_folded: false` on its `item` component (written only when
+  set; nothing in the state hash). Why there: it is a property of the thing as shown, like its
+  `icon`, set per kind by the pack, not per instance and not per screen. A pack lays out a
+  vest or a rig with a few pouches to start unfolded, where seeing the pouches is the point;
+  a kit starts folded. The engine names no item: it folds whatever has a non-hidden slot.
+- **The layout's row budget counts a folded container as one row**, so `+N more` comes only
+  when the screen is really full, and a scroll after an unfold counts the rows it added.
+- A container whose slots are all hidden (a weapon's well) has nothing to fold; one on the
+  ground is a plain row, as the ground list never showed slots.
+- **Open:** unfolding a container near the bottom of a full list does not scroll to show its
+  rows (the wheel does); a pack may not set the default for a whole screen, only per kind.

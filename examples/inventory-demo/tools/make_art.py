@@ -188,6 +188,27 @@ def shirt():
     return c
 
 
+def kit():
+    """A box with a handle and a buckle: something that holds smaller things."""
+    c = icon()
+    c.rect(8, 22, 56, 56)
+    c.rect(24, 12, 40, 22, (0, 0, 0, 0))
+    c.rect(26, 14, 38, 20, (0, 0, 0, 0))
+    c.rect(28, 16, 36, 20)
+    c.rect(8, 34, 56, 38, (160, 156, 140, 255))
+    c.rect(28, 30, 36, 42, (160, 156, 140, 255))
+    return c
+
+
+def bandage():
+    """A rolled bandage seen from the side."""
+    c = icon()
+    c.ellipse(32, 32, 20, 20)
+    c.ellipse(32, 32, 8, 8, (0, 0, 0, 0))
+    c.rect(50, 26, 62, 38)
+    return c
+
+
 ART = {
     "figure": ("Standing figure", figure),
     "magazine_a": ("Magazine, straight", magazine),
@@ -200,6 +221,8 @@ ART = {
     "radio": ("Radio", radio),
     "canteen": ("Canteen", canteen),
     "shirt": ("Shirt", shirt),
+    "kit": ("Kit", kit),
+    "bandage": ("Bandage", bandage),
 }
 
 

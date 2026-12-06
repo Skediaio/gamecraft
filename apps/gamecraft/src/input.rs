@@ -299,6 +299,8 @@ pub enum Action {
     InventoryTakeAll,
     /// On the inventory screen: drop the item under the pointer.
     InventoryDrop,
+    /// On the inventory screen: unfold the container under the pointer, or fold it again.
+    InventoryFold,
 }
 
 impl Action {
@@ -321,6 +323,7 @@ impl Action {
             "inventory_take" => Action::InventoryTake,
             "inventory_take_all" => Action::InventoryTakeAll,
             "inventory_drop" => Action::InventoryDrop,
+            "inventory_fold" => Action::InventoryFold,
             _ => return None,
         })
     }
