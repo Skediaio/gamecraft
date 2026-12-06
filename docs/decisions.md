@@ -6426,3 +6426,53 @@ Step 9 of M4 (`design/physics.md`, *Performance and limits*), with the documents
   hash would move); the pile of 1,000 boxes sleeps by itself at tick 194.
 - **A second worked example in `agent.md`** (the crate yard) reads the counts; its block is
   tagged like the first, and `gamecraft-automation`'s test runs both.
+
+### 2026-12-06: A plant says its own leaf density, the season is a share of leaves, and a bare crown hides a tenth
+
+The task: close the three points the decision of 2026-11-28 left open, a density per plant,
+the season and `query.raycast` reporting the leaves along its way. The model is in
+`design/ballistics.md`, *Cover in vegetation*.
+
+- **A density per plant is a field of the `plant` component**, `leaf_density_per_m`, 0 to 100
+  per metre (`LEAF_DENSITY_MAX_PER_M`), written only when set; null is the species' own. A
+  number rather than a few named kinds, because a hedge clipped thin and a see-through bush are
+  the same species at different densities; 100 per metre (half the visibility gone after 7 mm)
+  is thicker than any leaves the library has (a hedge is 6), and it hides nothing at 0.
+- **The season is a share of leaves, not a named season.** `environment.leaf_fraction`, 0 to 1,
+  null (the default, written only when set): in full leaf. Chosen over `season: "winter"` or a
+  date, because the simulation needs a share, not a name: a world in April can be bare or in
+  leaf, and a game ties the share to its own calendar (`clock.set`) or weather if it wants
+  one. Which plants drop their leaves says the plant library (`species.list`'s `deciduous`:
+  the library's own word, so a grass, which keeps its blades, is not thinned, and an evergreen
+  is not either).
+- **A crown out of leaf keeps a tenth of its density** (`BARE_CROWN_SHARE`), a tenth more of
+  the rest for every tenth of leaves, all of it at 1. The design doc asks that a crown out of
+  leaf take away little. The tenth is an estimate, not measured here (a search for the wood
+  area index of leafless crowns found nothing to quote on the day): it puts a bare shrub at
+  0.4 per metre, under every kind in leaf but a palm (0.5), so a character half a metre
+  inside it is seen at 246 m of a 300 m range instead of 41 m. The constant is the one number
+  to change when a measured one is wanted. At full leaf the density is the plant's or the
+  species' own number, to the bit, so no state hash of a world that says nothing about the
+  season moves.
+- **A share the document refuses is not used as it is**: the simulation counts one outside
+  0 to 1 as its nearest end, and one that is not a number as full leaf.
+- **`query.raycast {leaves: true}`** lists the crowns along the way up to the hit (or
+  `max_m`), in id order: where the ray enters each, the length inside it that is counted, the
+  density it was taken at and the visibility left after it, and `visibility` at the end. It is
+  the sum `query.line_of_sight` makes over the same way, in the same order, so both give the
+  same number to the bit. Opt-in: the answer of a plain raycast is what it was.
+- **The share is a field of the document, so it is in the world's text and its static hash**,
+  as the time of day is; what it does to a line of sight is hashed by nothing of its own
+  (computed from the world each time, as before). So the season changes what characters
+  decide, and a hash moves only because the document did. The `leaves-and-season` scenario of
+  `gamecraft-wasmcheck` runs a guard that engages a character in a bush once the leaves fall,
+  natively and as wasm.
+- **Not yet: the picture**, which draws every plant in full leaf: GameCraft asks VisionCraft's
+  flora for its peak display and hands it no season. Flora's `generate_in_season` takes a
+  calendar month (bare from December to March, 0.55 in April, 1 from May to September, 0.9 in
+  October, 0.3 in November, with autumn tints and flowers in bloom; `SeasonState`, which holds
+  the share, is not public), not a share of leaves: only 0 and 1 have a month, and a month
+  brings colours and bloom the share does not mean. **Open, for the developer:** draw `leaf_fraction`
+  0 as a bare January and the rest as the peak (honest for winter, blind to a spring or an
+  autumn share), or pick the month with the nearest share (which tints and blooms), or wait
+  for flora to grow a plant at a share. No flora code is copied here.

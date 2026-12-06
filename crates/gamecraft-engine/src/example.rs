@@ -92,6 +92,7 @@ fn build() -> Result<World, WorldError> {
             species: EXAMPLE_SPECIES.into(),
             seed: 1,
             growth: 1.0,
+            leaf_density_per_m: None,
         })],
         ..EntityDraft::default()
     })?;

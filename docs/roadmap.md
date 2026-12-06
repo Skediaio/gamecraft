@@ -1471,8 +1471,12 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   first metre free, so a character in a bush sees out and is seen only near; a moving target is
   seen 1.5 to 2 times as far, a prone one in grass less; a shot shows the shooter for two
   seconds within 300 m. `query.line_of_sight` says `visibility`, `gm.sight` and `gm.overview`
-  say `revealed`. Nothing in the state hash. **Open:** a density per plant, the season (a
-  crown out of leaf), `query.raycast` reporting the leaves along its way.
+  say `revealed`. Nothing in the state hash. The three points left open then are closed
+  2026-12-06: a plant's own `leaf_density_per_m`; the season, as `environment.set`'s
+  `leaf_fraction` (a crown out of leaf keeps a tenth of its density, an evergreen keeps its
+  leaves, a grass is not thinned; `decisions.md`, 2026-12-06); and `query.raycast` with
+  `leaves: true`, which lists the crowns along its way and the visibility left. **Open:** the
+  picture, which draws every plant in full leaf.
 - **Tiled map images** (2026-12-03): a sheet can span multiple textures while keeping
   its calibration, grid and player tools in one pixel space.
 - **Map detail at every zoom** (2026-12-03, `design/map.md`): mipmapped sheet images,

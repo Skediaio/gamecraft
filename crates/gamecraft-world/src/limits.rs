@@ -172,6 +172,10 @@ pub const SEA_LEVEL_MAX_M: f64 = 11_000.0;
 /// and a picture's own): 8, the range VisionCraft's `view.render` takes for its
 /// `exposure_offset_ev`.
 pub const EXPOSURE_STOPS_MAX: f64 = 8.0;
+/// Thickest leaves of one plant (`plant.leaf_density_per_m`), per metre of a line of sight:
+/// a wall of leaves, which leaves `exp(-1)` of a line's visibility after a centimetre. The
+/// kinds of the plant library are 0.5 (a palm) to 6 (a hedge).
+pub const LEAF_DENSITY_MAX_PER_M: f64 = 100.0;
 
 /// Fastest muzzle velocity of a `launcher`, metres per second.
 pub const MUZZLE_VELOCITY_MAX_MPS: f64 = 3000.0;

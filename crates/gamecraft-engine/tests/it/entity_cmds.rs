@@ -318,7 +318,8 @@ fn set_component_adds_or_replaces() {
         Some(&Plant {
             species: "quercus-robur".into(),
             seed: 0,
-            growth: 1.0
+            growth: 1.0,
+            leaf_density_per_m: None,
         })
     );
     assert_eq!(e.components.len(), 2);
@@ -350,6 +351,19 @@ fn set_component_refuses_bad_components() {
         "entity.set_component",
         json!({"id": 1, "component": {"type": "plant", "species": "quercus-robur", "growth": 0}}),
         &["plant.growth"],
+    );
+    // A density of the plant's own: 0 to 100 per metre.
+    refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": 1, "component": {"type": "plant", "species": "quercus-robur", "leaf_density_per_m": -1}}),
+        &["plant.leaf_density_per_m", "0 to 100"],
+    );
+    refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": 1, "component": {"type": "plant", "species": "quercus-robur", "leaf_density_per_m": "thick"}}),
+        &["leaf_density_per_m"],
     );
     refuse(
         &mut s,

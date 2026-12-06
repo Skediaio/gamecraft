@@ -112,6 +112,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "treat-wounds",
             "ai-teams",
             "ai-vegetation",
+            "leaves-and-season",
             "revive-downed",
             "behaviour-graph",
             "save-resume",
@@ -180,6 +181,46 @@ fn the_ai_vegetation_scenario_hashes_each_thirty_ticks_the_patrol_the_cover_and_
         "the tick blue reacted to the exposed guard".to_owned(),
     ]);
     assert_eq!(labels(&outcome("ai-vegetation")), expected);
+}
+
+/// The leaves and the season (`leaves-and-season`): the answers of a line of sight and of a ray
+/// through a bush of its species' density, one of its own and an evergreen yew, in leaf, bare
+/// and at half; then every 30 ticks of eight seconds in which the leaves fall after four, the
+/// guard's state at tick 120 (guard) and at tick 180 (engage), its state and its sight at the
+/// end.
+#[test]
+fn the_leaves_and_season_scenario_hashes_the_answers_the_ticks_and_the_guard() {
+    let o = outcome("leaves-and-season");
+    let mut expected: Vec<String> = ["in leaf", "bare", "half"]
+        .iter()
+        .flat_map(|season| {
+            [
+                format!("{season}: through the dogwoods"),
+                format!("{season}: through the yew"),
+                format!("{season}: the ray's leaves"),
+            ]
+        })
+        .collect();
+    expected.extend((0..=4).map(|i| format!("tick {}", i * 30)));
+    expected.push("guard at tick 120".to_owned());
+    expected.extend((5..=6).map(|i| format!("tick {}", i * 30)));
+    expected.push("guard at tick 180".to_owned());
+    expected.extend((7..=16).map(|i| format!("tick {}", i * 30)));
+    expected.extend([
+        "guard at tick 480".to_owned(),
+        "the guard's sight at tick 480".to_owned(),
+    ]);
+    assert_eq!(labels(&o), expected, "{o:?}");
+    // In leaf the character in the bush is hidden; once the leaves are gone the guard engages.
+    let at = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_default()
+    };
+    assert_eq!(at("guard at tick 120"), "guard", "{o:?}");
+    assert_eq!(at("guard at tick 180"), "engage", "{o:?}");
 }
 
 /// The skilled and the unskilled team (`ai-skill`) hash every 10 ticks for ten seconds, what

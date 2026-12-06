@@ -13,6 +13,7 @@ use crate::glow::Glow;
 use crate::inventory::{Container, Item, Magazine};
 use crate::joint::Joint;
 use crate::layers::Collision;
+use crate::limits::LEAF_DENSITY_MAX_PER_M;
 use crate::limits::{
     INTERACT_REACH_MAX_M, LIGHT_FLUX_MAX_LM, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M,
     MAX_DROP_MAX_M, MAX_DROP_MIN_M, MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS,
@@ -456,6 +457,13 @@ pub struct Plant {
     /// Growth stage in (0, 1]; 1 is mature. Default 1.
     #[serde(default = "default_growth")]
     pub growth: f64,
+    /// How thick the leaves of this one plant are against a line of sight, per metre inside
+    /// its crown, in place of its species' density (a sparse hedge, a bush clipped thin): the
+    /// share of a line's visibility left after `d` metres in it is `exp(-leaf_density_per_m *
+    /// d)`; 0 hides nothing. Default None (the species' own, as `species.list` says).
+    /// Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_density_per_m: Option<f64>,
 }
 
 impl Plant {
@@ -474,6 +482,15 @@ impl Plant {
                 self.growth,
                 "it must be above 0 and at most 1 (1 is mature)",
             ));
+        }
+        if let Some(d) = self.leaf_density_per_m {
+            ctx.range(
+                "plant.leaf_density_per_m",
+                d,
+                0.0,
+                LEAF_DENSITY_MAX_PER_M,
+                " per metre",
+            )?;
         }
         Ok(())
     }
