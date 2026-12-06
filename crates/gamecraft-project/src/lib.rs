@@ -45,6 +45,7 @@
 pub mod ammo;
 pub mod assets;
 pub mod bake;
+pub mod bvh;
 pub mod canonical;
 pub mod cells;
 mod error;
@@ -71,6 +72,9 @@ pub mod palette;
 mod paths;
 mod project;
 mod resolve;
+/// Retargeting a captured motion (a BVH file, a glTF animation) onto a skeleton by name,
+/// and the clip files and clip lists a model keeps beside it.
+pub mod retarget;
 pub mod reticle;
 pub mod rig_check;
 pub mod settings;

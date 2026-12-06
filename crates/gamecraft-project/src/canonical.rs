@@ -1,8 +1,9 @@
 //! The canonical humanoid skeleton as data (`docs/design/skeleton.md`, *The joints*): the 74
-//! joints in palette order, parents first, each with its parent. What the rig check at import
-//! ([`crate::rig_check`]) matches a skin against, by name. The table is
-//! `tools/characters/canonical-humanoid.json`'s names and parents; a test holds the two
-//! together.
+//! joints in palette order, parents first, each with its parent and where it stands in the
+//! rest pose. What the rig check at import ([`crate::rig_check`]) matches a skin against, by
+//! name, and what a motion clip is retargeted onto when no model is named
+//! ([`crate::retarget`]). The table is `tools/characters/canonical-humanoid.json`'s names,
+//! parents and rest positions; a test holds the two together.
 
 /// The canonical joints in palette order: the name and the index of the parent (`None` for
 /// the root).
@@ -106,6 +107,125 @@ pub fn is_canonical(name: &str) -> bool {
     index_of(name).is_some()
 }
 
+/// Where each canonical joint stands in the rest pose, metres, model space (Y up, the body
+/// facing -Z, the soles on y = 0): the table's `rest`, in palette order, the mannequin's own.
+/// A motion clip is scaled to it by the legs and put on it when no model is named.
+pub const REST: [[f64; 3]; 74] = [
+    [0.0, 0.0, 0.0],
+    [0.0, 0.96057, 0.0],
+    [0.0, 0.96057, 0.0],
+    [0.0, 1.052149, 0.031717],
+    [0.0, 1.128112, 0.022589],
+    [0.0, 1.198505, 0.032162],
+    [0.0, 1.325627, 0.05682],
+    [0.0, 1.54337, -0.010507],
+    [-0.00019, 1.564747, -0.014559],
+    [-0.002968, 1.60632, -0.029707],
+    [0.0, 1.643682, -0.045637],
+    [0.0, 1.686361, -0.13001],
+    [-0.023141, 1.465845, -0.020455],
+    [-0.197611, 1.436654, -0.016328],
+    [-0.244136, 1.372872, -0.018668],
+    [-0.381334, 1.226298, -0.018738],
+    [-0.450269, 1.164048, -0.117086],
+    [-0.519328, 1.093411, -0.213307],
+    [-0.520601, 1.086121, -0.264715],
+    [-0.496889, 1.077261, -0.289121],
+    [-0.482692, 1.062758, -0.325676],
+    [-0.531615, 1.075954, -0.244795],
+    [-0.550725, 1.050804, -0.323955],
+    [-0.554538, 1.034545, -0.348443],
+    [-0.553984, 1.016647, -0.368108],
+    [-0.531615, 1.075954, -0.244795],
+    [-0.56929, 1.037184, -0.304392],
+    [-0.577722, 1.008642, -0.329006],
+    [-0.580848, 0.985122, -0.349498],
+    [-0.544923, 1.058038, -0.233647],
+    [-0.578118, 1.027813, -0.284948],
+    [-0.588873, 1.000602, -0.302224],
+    [-0.593901, 0.97735, -0.317789],
+    [-0.544923, 1.058038, -0.233647],
+    [-0.579868, 1.017004, -0.26297],
+    [-0.586708, 0.995627, -0.272655],
+    [-0.588682, 0.979458, -0.279857],
+    [0.023141, 1.465845, -0.020455],
+    [0.197611, 1.436654, -0.016328],
+    [0.244136, 1.372872, -0.018668],
+    [0.381334, 1.226298, -0.018738],
+    [0.450269, 1.164048, -0.117086],
+    [0.519328, 1.093411, -0.213307],
+    [0.520601, 1.086121, -0.264715],
+    [0.496889, 1.077261, -0.289121],
+    [0.482692, 1.062758, -0.325676],
+    [0.531615, 1.075954, -0.244795],
+    [0.550725, 1.050804, -0.323955],
+    [0.554538, 1.034545, -0.348443],
+    [0.553984, 1.016647, -0.368108],
+    [0.531615, 1.075954, -0.244795],
+    [0.56929, 1.037184, -0.304392],
+    [0.577722, 1.008642, -0.329006],
+    [0.580848, 0.985122, -0.349498],
+    [0.544923, 1.058038, -0.233647],
+    [0.578118, 1.027813, -0.284948],
+    [0.588873, 1.000602, -0.302224],
+    [0.593901, 0.97735, -0.317789],
+    [0.544923, 1.058038, -0.233647],
+    [0.579868, 1.017004, -0.26297],
+    [0.586708, 0.995627, -0.272655],
+    [0.588682, 0.979458, -0.279857],
+    [-0.119728, 0.956143, 0.010965],
+    [-0.126638, 0.859361, -0.014498],
+    [-0.154801, 0.532865, -0.024428],
+    [-0.181072, 0.303798, -0.01605],
+    [-0.208214, 0.079088, -0.004216],
+    [-0.220846, 0.029993, -0.15592],
+    [0.119728, 0.956143, 0.010965],
+    [0.126638, 0.859361, -0.014498],
+    [0.154801, 0.532865, -0.024428],
+    [0.181072, 0.303798, -0.01605],
+    [0.208214, 0.079088, -0.004216],
+    [0.220846, 0.029993, -0.15592],
+];
+
+/// The joint a canonical bone runs to: the child its direction is measured along when a
+/// clip's rest pose is aligned to the body's ([`crate::retarget`]). A chain's own child: the
+/// spine upwards, a limb to its next joint, a foot to its ball. `None` for a joint that ends
+/// a chain (the hands, the head, the balls, the twist joints, the root and the eyes).
+pub fn tip_of(name: &str) -> Option<&'static str> {
+    TIPS.iter()
+        .find(|(from, _)| *from == name)
+        .map(|(_, to)| *to)
+}
+
+const TIPS: &[(&str, &str)] = &[
+    ("pelvis", "spine_01"),
+    ("spine_01", "spine_02"),
+    ("spine_02", "spine_03"),
+    ("spine_03", "spine_04"),
+    ("spine_04", "spine_05"),
+    ("spine_05", "neck_01"),
+    ("neck_01", "neck_02"),
+    ("neck_02", "neck_03"),
+    ("neck_03", "head"),
+    ("clavicle_l", "upperarm_l"),
+    ("upperarm_l", "lowerarm_l"),
+    ("lowerarm_l", "hand_l"),
+    ("clavicle_r", "upperarm_r"),
+    ("upperarm_r", "lowerarm_r"),
+    ("lowerarm_r", "hand_r"),
+    ("thigh_l", "calf_l"),
+    ("calf_l", "foot_l"),
+    ("foot_l", "ball_l"),
+    ("thigh_r", "calf_r"),
+    ("calf_r", "foot_r"),
+    ("foot_r", "ball_r"),
+];
+
+/// The thigh and the shin of the canonical body, metres: the leg a clip is scaled by
+/// ([`crate::retarget`]).
+pub const THIGH_M: f64 = 0.426;
+pub const SHIN_M: f64 = 0.457;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +250,51 @@ mod tests {
         assert_eq!(parent_of("calf_l"), Some("thigh_l"));
         assert_eq!(parent_of(ROOT), None);
         assert!(is_canonical(HIPS) && !is_canonical("Hips"));
+    }
+
+    /// The rest positions are the JSON file's, to a micrometre, and every tip is a child of
+    /// its joint in the table.
+    #[test]
+    fn the_rest_pose_is_the_json_file_s() {
+        #[allow(clippy::disallowed_methods)]
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools/characters/canonical-humanoid.json"),
+        )
+        .expect("the canonical skeleton's JSON is in the repository");
+        let root: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+        for (row, rest) in root["joints"]
+            .as_array()
+            .expect("it has joints")
+            .iter()
+            .zip(REST)
+        {
+            let said: Vec<f64> = row["rest"]
+                .as_array()
+                .expect("a rest position")
+                .iter()
+                .map(|v| v.as_f64().expect("a number"))
+                .collect();
+            assert!(
+                said.iter().zip(rest).all(|(a, b)| (a - b).abs() < 1e-6),
+                "{}: {said:?} against {rest:?}",
+                row["name"]
+            );
+        }
+        for (from, to) in TIPS {
+            assert_eq!(parent_of(to), Some(*from), "{from} -> {to}");
+        }
+        assert_eq!(tip_of("head"), None);
+        assert_eq!(tip_of("foot_l"), Some("ball_l"));
+        let apart = |a: usize, b: usize| {
+            let d = [
+                REST[a][0] - REST[b][0],
+                REST[a][1] - REST[b][1],
+                REST[a][2] - REST[b][2],
+            ];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        };
+        assert!((apart(62, 64) - THIGH_M).abs() < 1e-3, "{}", apart(62, 64));
+        assert!((apart(64, 66) - SHIN_M).abs() < 1e-3, "{}", apart(64, 66));
     }
 }

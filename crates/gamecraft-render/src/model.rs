@@ -678,6 +678,26 @@ pub fn parse_with_graphs(
     joint_map: Option<&[u8]>,
     graphs: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<ModelData, String> {
+    parse_with_clips(bytes, resource, hidden, parts, joint_map, None, graphs)
+}
+
+/// [`parse_with_graphs`] with the bytes of the clip list beside the model, when there is one
+/// ([`gamecraft_project::retarget::LIST_SUFFIX`]): each of its recipes is built onto the
+/// model's own skeleton (a motion file beside the model, read through `resource`), and the
+/// clips come in front of the file's own, so a clip of the same name is played in its place
+/// and another supplements them ([`CharacterRig::of`]). What could not be built is a sentence
+/// in [`ModelData::warnings`]: the file's own clip of that name plays then. The list needs
+/// the file's own animation, as the rig does.
+#[allow(clippy::too_many_arguments)] // what the host hands over, each by name
+pub fn parse_with_clips(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    hidden: &[String],
+    parts: &[String],
+    joint_map: Option<&[u8]>,
+    clip_list: Option<&[u8]>,
+    graphs: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<ModelData, String> {
     use gltf::accessor::{DataType as D, Dimensions as V};
     let (doc, blob) = open(bytes)?;
     // What the file uses beyond the core, read as every reader reads it: a file the engine
@@ -777,7 +797,7 @@ pub fn parse_with_graphs(
         .map(|declared| declared.reticles)
         .unwrap_or_default();
     let nodes: Vec<gltf::Node> = doc.nodes().collect();
-    let animation =
+    let mut animation =
         read_animation(&doc, data, &mut warnings, !parts.is_empty()).map(|mut animation| {
             // A coarser level stands in the place of its group's finest node: it is drawn under it.
             animation.drawn_under = animation.rig.parents.clone();
@@ -1164,7 +1184,14 @@ pub fn parse_with_graphs(
     // humanoid's ([`CharacterRig::of`]) and the file has its stance clips; what the file says
     // of its clips is in the JSON. A skinned model without one is drawn in its bind pose, said.
     if let Some(skin) = out.skins.first() {
-        let made = match animation.as_ref() {
+        if animation.is_none() && clip_list.is_some() {
+            warnings.push(
+                "the clip list beside it is not applied: the file has no animation of its \
+                 own, and a rig is read from its nodes"
+                    .to_string(),
+            );
+        }
+        let made = match animation.as_mut() {
             None => Err(
                 "the file has no animation, so no stance clips; it is drawn in its bind pose, \
                  whatever the simulation has its body do"
@@ -1172,9 +1199,13 @@ pub fn parse_with_graphs(
             ),
             Some(animation) => {
                 let names = rig_names(json, skin.index, &checks);
-                let info: Vec<(String, ClipInfo)> = skin::clip_extras(json)
-                    .into_iter()
-                    .map(|(name, said)| {
+                // The clips the list beside the model gives, in front of the file's own.
+                let (captured, said) = clips_from_list(clip_list, &doc, skin, &names, resource);
+                warnings.extend(said);
+                let info: Vec<(String, ClipInfo)> = captured
+                    .iter()
+                    .map(|(clip, said)| (clip.name.clone(), *said))
+                    .chain(skin::clip_extras(json).into_iter().map(|(name, said)| {
                         (
                             name,
                             ClipInfo {
@@ -1182,7 +1213,7 @@ pub fn parse_with_graphs(
                                 looped: said.looped,
                             },
                         )
-                    })
+                    }))
                     .collect();
                 // The state machine the model names (`asset.extras.gamecraft.locomotion_graph`):
                 // a pack's graph the host handed over, read again here; the engine's own when
@@ -1202,10 +1233,18 @@ pub fn parse_with_graphs(
                     }
                     (Some(id), false, _) => LocomotionGraph::Missing(id.as_str()),
                 };
+                let clips: Vec<keyframes::Clip> = captured
+                    .iter()
+                    .map(|(clip, _)| clip.clone())
+                    .chain(animation.clips.iter().cloned())
+                    .collect();
+                // The list's clips in front of the file's own, here too: what a host plays by
+                // name is the first of a name ([`Animation::clip`]), as it is for the rig.
+                animation.clips = clips.clone();
                 CharacterRig::of(
                     skin,
                     &animation.rig,
-                    &animation.clips,
+                    &clips,
                     &names,
                     *max.get(1).unwrap_or(&0.0) as f32,
                     &info,
@@ -1226,6 +1265,146 @@ pub fn parse_with_graphs(
     out.reticles = reticles;
     out.warnings = warnings;
     Ok(out)
+}
+
+/// The clips the clip list beside the model gives, retargeted onto the model's own skeleton
+/// and keyed by the file's nodes: each with what it says of itself, in the list's order; and
+/// a sentence for what was not built. The skeleton is the file's nodes with the names the
+/// rig is read by (`names`: a canonical name and the file's own), the other way round.
+fn clips_from_list(
+    list: Option<&[u8]>,
+    doc: &gltf::Document,
+    skin: &SkinData,
+    names: &BTreeMap<String, String>,
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> (Vec<(keyframes::Clip, ClipInfo)>, Vec<String>) {
+    let Some(list) = list else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut said = Vec::new();
+    let own_to_canonical: BTreeMap<String, String> = names
+        .iter()
+        .map(|(canonical, own)| (own.clone(), canonical.clone()))
+        .collect();
+    let target = match gamecraft_project::retarget::Target::of_gltf(doc, Some(&own_to_canonical)) {
+        Ok(target) => target,
+        Err(why) => {
+            said.push(format!("the clip list beside it is not applied: {why}"));
+            return (Vec::new(), said);
+        }
+    };
+    let built = match gamecraft_project::retarget::build_all(list, &target, &mut |path| {
+        resource(path).ok_or_else(|| {
+            format!(
+                "`{path}` was not handed to the renderer (the host reads the files a clip \
+                 list names from the pack the model belongs to)"
+            )
+        })
+    }) {
+        Ok(built) => built,
+        Err(why) => {
+            said.push(format!("the clip list beside it is not applied: {why}"));
+            return (Vec::new(), said);
+        }
+    };
+    let mut out = Vec::new();
+    for (recipe, built) in built {
+        match built {
+            Ok((clip, report)) => {
+                for note in &report.notes {
+                    said.push(format!("clip `{}`: {note}", clip.name));
+                }
+                let (keyed, dropped) = keyed_clip(&clip, skin, names);
+                if dropped > 0 {
+                    said.push(format!(
+                        "clip `{}`: {dropped} of its tracks name no joint of the skin and are \
+                         left out",
+                        clip.name
+                    ));
+                }
+                out.push((
+                    keyed,
+                    ClipInfo {
+                        speed_mps: Some(clip.speed_mps as f32),
+                        looped: Some(clip.loop_),
+                    },
+                ));
+            }
+            Err(why) => said.push(format!(
+                "the clip list beside it: {why}; the file's own clip of that name plays, if it \
+                 has one (clip `{}` from {})",
+                recipe.name,
+                recipe
+                    .source
+                    .as_deref()
+                    .or(recipe.clip.as_deref())
+                    .unwrap_or("nothing")
+            )),
+        }
+    }
+    (out, said)
+}
+
+/// A retargeted clip as the file's own clips are: a channel per track, keyed by the node of
+/// the skin's joint of that name (the file's own name through `names`), linear between its
+/// keys. A track naming no joint of the skin is left out; how many says the second.
+fn keyed_clip(
+    clip: &gamecraft_project::retarget::Clip,
+    skin: &SkinData,
+    names: &BTreeMap<String, String>,
+) -> (keyframes::Clip, usize) {
+    let mut channels = Vec::new();
+    let mut dropped = 0;
+    for track in &clip.tracks {
+        let own = names
+            .get(&track.joint)
+            .cloned()
+            .unwrap_or_else(|| track.joint.clone());
+        let node = skin
+            .names
+            .iter()
+            .position(|name| *name == own)
+            .and_then(|at| skin.joints.get(at).copied());
+        let Some(node) = node else {
+            dropped += 1;
+            continue;
+        };
+        if !track.rotation.is_empty() {
+            channels.push(keyframes::Channel {
+                node,
+                path: keyframes::Path::Rotation,
+                interpolation: keyframes::Interpolation::Linear,
+                times: clip.times.clone(),
+                values: track
+                    .rotation
+                    .iter()
+                    .flat_map(|q| q.iter().copied())
+                    .collect(),
+            });
+        }
+        if !track.translation.is_empty() {
+            channels.push(keyframes::Channel {
+                node,
+                path: keyframes::Path::Translation,
+                interpolation: keyframes::Interpolation::Linear,
+                times: clip.times.clone(),
+                values: track
+                    .translation
+                    .iter()
+                    .flat_map(|p| p.iter().copied())
+                    .collect(),
+            });
+        }
+    }
+    let duration = clip.times.last().copied().unwrap_or(0.0);
+    (
+        keyframes::Clip {
+            name: clip.name.clone(),
+            duration,
+            channels,
+        },
+        dropped,
+    )
 }
 
 /// The graph `id` the host handed over (`graphs/<id>.json`), read; `None`, with a sentence

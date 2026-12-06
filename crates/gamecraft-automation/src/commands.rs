@@ -342,6 +342,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         specs.extend(crate::reimport::specs());
         specs.extend(crate::map::specs());
         specs.extend(crate::model_check::specs());
+        specs.extend(crate::anim::specs());
         specs.extend(crate::geodata::specs());
         specs.push(crate::heightmap::spec());
         specs
@@ -769,6 +770,14 @@ impl Host {
             "asset.list" => self.asset_list(),
             #[cfg(not(target_arch = "wasm32"))]
             "model.check" => self.model_check(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "anim.import" => self.anim_import(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "anim.list" => self.anim_list(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "anim.get" => self.anim_get(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "anim.check" => self.anim_check(p),
             #[cfg(not(target_arch = "wasm32"))]
             "map.list" => self.map_list(),
             #[cfg(not(target_arch = "wasm32"))]

@@ -8850,7 +8850,15 @@ fn read_model(
     if joint_map.is_some() {
         used.borrow_mut().push(map_path);
     }
-    let data = model::parse_with_graphs(
+    // The clip list beside the model (`gamecraft_project::retarget`): the motion files its
+    // recipes name are read through the `resource` below, so they are files the model was
+    // read from too.
+    let list_path = format!("{path}{}", gamecraft_project::retarget::LIST_SUFFIX);
+    let clip_list = files.get(&list_path);
+    if clip_list.is_some() {
+        used.borrow_mut().push(list_path);
+    }
+    let data = model::parse_with_clips(
         bytes,
         &|f: &str| {
             // A URI is against the model's folder; a texture of the store is `../textures/...`.
@@ -8875,6 +8883,7 @@ fn read_model(
         hidden,
         parts,
         joint_map.map(Vec::as_slice),
+        clip_list.map(Vec::as_slice),
         // A state machine graph the model names (`asset.extras.gamecraft.locomotion_graph`),
         // handed over by its path in a pack: one the model is read from, so a new version of
         // it reads the model again. Not handed is no error here: the parse says it.

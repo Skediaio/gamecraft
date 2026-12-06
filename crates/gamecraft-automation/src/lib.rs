@@ -29,6 +29,8 @@
 //! index is native only), and `view.render` cannot write a file.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod anim;
+#[cfg(not(target_arch = "wasm32"))]
 mod assets;
 mod commands;
 pub mod controls;

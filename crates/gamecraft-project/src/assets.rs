@@ -425,6 +425,35 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
             covered.insert(joint_map.clone());
             list.push((joint_map, "joint_map", 0));
         }
+        // A clip list beside the model (`docs/design/mocap.md`, *A clip list beside a model*)
+        // belongs to it: handed over with it, without a record of its own. The motion files
+        // and clip files its recipes name are assets of their own with a record (a capture
+        // has a licence, an author and a source), handed over with the model too.
+        let clip_list = format!("{asset}{}", crate::retarget::LIST_SUFFIX);
+        if plain.contains_key(&clip_list) {
+            let text = source
+                .files
+                .get(&format!("{prefix}{clip_list}"))
+                .ok_or_else(|| {
+                    ProjectError::in_file(
+                        &file(&format!("{prefix}{clip_list}")),
+                        "was not read; the host reads a model's clip list with its documents",
+                    )
+                })?;
+            let sources = crate::retarget::referred(asset, text.as_bytes())
+                .map_err(|e| ProjectError::in_file(&file(&format!("{prefix}{clip_list}")), e))?;
+            covered.insert(clip_list.clone());
+            list.push((clip_list.clone(), "clip_list", 0));
+            for source in sources {
+                if !plain.contains_key(&source) {
+                    return Err(ProjectError::in_file(
+                        &file(&format!("{prefix}{clip_list}")),
+                        format!("names `{source}`, which does not exist in the pack"),
+                    ));
+                }
+                list.push((source, "source", 0));
+            }
+        }
         parts.insert(asset.clone(), list);
     }
     for (asset, record_file) in &records {

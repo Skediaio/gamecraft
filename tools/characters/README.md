@@ -145,7 +145,9 @@ What the script does, with no Blender:
 8. Writes a glTF binary: one skin, 16 skinned mesh nodes sharing it, one plain skin-coloured
    material, the UVs of the MakeHuman mesh, no texture.
 
-What the procedural gait lacks, until retargeted mocap (CMU, 100STYLE) replaces it: no
+What the procedural gait lacks, until a capture the engine may ship (rule 15: CC0 or CC-BY)
+replaces it through the retargeting of `docs/design/mocap.md` (the CMU database may not be
+shipped, so the scheme that reads it serves a game's own copies, not the default clips): no
 directional variants (`walk_left`, `walk_back`, ...), no turns in place, jumps or landings, no
 arm twist, no shoulder and hip detail, a run whose feet slide (the stance sweep is shorter than
 the body's travel at 5 m/s), and nothing above a walk's personality.
