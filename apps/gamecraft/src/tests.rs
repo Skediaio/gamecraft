@@ -5548,6 +5548,148 @@ fn the_wheel_scrolls_the_list_of_the_pane_under_the_pointer_and_no_further_than_
     assert_eq!(acted["sent"], json!([]), "{acted}");
 }
 
+/// The window's player with a kit of seven bandages in a pack that shows its slot, the key
+/// `inventory` bound to KeyI and `inventory_fold` to KeyF: `(game, marine, kit, bandages)`.
+fn kit_game() -> (Game, EntityId, u64, Vec<u64>) {
+    let mut world = World::new("kit", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut game = Game::new(world);
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"inventory": ["KeyI"], "inventory_fold": ["KeyF"]}}"#
+            .to_string(),
+    ));
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "bandage", "name": "Bandage", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.2, "tags": ["bandage"]}]}),
+    );
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "kit_a", "name": "Kit A", "components": [
+            {"type": "item", "mass_kg": 0.8, "volume_l": 6.0, "tags": ["kit"]},
+            {"type": "container", "slots": [{"name": "main", "max_count": 8}]}]}),
+    );
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "pack_a", "name": "Pack A", "components": [
+            {"type": "item", "mass_kg": 1.0, "volume_l": 30.0, "tags": ["worn", "worn.back"],
+             "starts_folded": false},
+            {"type": "container", "slots": [{"name": "main", "max_count": 4}]}]}),
+    );
+    let marine = execute(
+        &mut game,
+        "entity.add",
+        json!({"name": "Marine", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "slots": [
+                {"name": "back", "worn": true, "accepts": {"any": ["worn.back"]}, "max_count": 1},
+                {"name": "hands", "max_count": 1}]}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let put = |game: &mut Game, prefab: &str, container: Value, slot: &str| -> u64 {
+        execute(
+            game,
+            "inventory.spawn",
+            json!({"prefab": prefab, "into": {"container": container, "slot": slot}}),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let pack = put(&mut game, "pack_a", json!("Marine"), "back");
+    let kit = put(&mut game, "kit_a", json!(pack), "main");
+    let bandages: Vec<u64> = (0..7)
+        .map(|_| put(&mut game, "bandage", json!(kit), "main"))
+        .collect();
+    game.frame(DT);
+    (game, EntityId(marine), kit, bandages)
+}
+
+#[test]
+fn a_folded_kit_is_one_row_until_the_fold_key_or_the_right_button_unfolds_it() {
+    let (mut game, marine, kit, bandages) = kit_game();
+    // The inventory key opens the screen: the kit is one row, the pack's slot shows.
+    assert_eq!(game.input(Input::KeyI, true), Some(Action::Release));
+    game.input(Input::KeyI, false);
+    assert!(game.inventory_open());
+    let _ = game.inventory_frame(1280, 720);
+    let placed = game.inventory_placed().unwrap();
+    assert!(placed.item_area(kit).is_some());
+    assert!(
+        bandages.iter().all(|b| placed.item_area(*b).is_none()),
+        "what the kit holds is not drawn"
+    );
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["folded"], json!([kit]), "{state}");
+    let journal = game.session().journal().unwrap().entries.len();
+
+    // The pointer over the kit's row (the window is twice the picture), the fold key: its
+    // seven bandages are rows under it.
+    let row = placed.item_area(kit).unwrap().centre();
+    game.cursor(
+        f64::from(row[0]) / 2.0,
+        f64::from(row[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    assert_eq!(game.input(Input::KeyF, true), None);
+    game.input(Input::KeyF, false);
+    let placed = game.inventory_placed().unwrap();
+    for b in &bandages {
+        assert!(placed.item_area(*b).is_some(), "bandage {b}");
+    }
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["folded"], json!([]), "{state}");
+
+    // The right button on the row folds it again; the key unfolds; nothing reached the
+    // world, the journal or the simulation's input.
+    game.input(Input::MouseRight, true);
+    game.input(Input::MouseRight, false);
+    let placed = game.inventory_placed().unwrap();
+    assert!(
+        bandages.iter().all(|b| placed.item_area(*b).is_none()),
+        "folded again"
+    );
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["folded"], json!([kit]), "{state}");
+    game.input(Input::KeyF, true);
+    game.input(Input::KeyF, false);
+    let placed = game.inventory_placed().unwrap();
+    assert!(placed.item_area(bandages[0]).is_some());
+    assert_eq!(game.session().journal().unwrap().entries.len(), journal);
+    assert_eq!(stored_input(&mut game)["fire"], json!(false));
+    assert_eq!(stored_input(&mut game)["aiming"], json!(false));
+
+    // Over a plain item (a bandage) the key does nothing: there is nothing to fold.
+    let row = placed.item_area(bandages[0]).unwrap().centre();
+    game.cursor(
+        f64::from(row[0]) / 2.0,
+        f64::from(row[1]) / 2.0,
+        640.0,
+        360.0,
+    );
+    game.input(Input::KeyF, true);
+    game.input(Input::KeyF, false);
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["folded"], json!([]), "{state}");
+    assert!(
+        game.take_notices().iter().all(|n| !n.contains("inventory")),
+        "nothing is told"
+    );
+    // The key closes the screen as before; the fold is forgotten with it.
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(!game.inventory_open());
+    assert_eq!(game.player(), Some(marine));
+}
+
 #[test]
 fn a_fixed_camera_draws_without_a_player() {
     let mut game = Game::new(World::new("camera", 0));

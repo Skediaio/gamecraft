@@ -1770,6 +1770,7 @@ impl Game {
                 self.inventory_key(inventory::InventoryKey::TakeAll);
             }
             Some(Action::InventoryDrop) => self.inventory_key(inventory::InventoryKey::Drop),
+            Some(Action::InventoryFold) => self.inventory_key(inventory::InventoryKey::Fold),
             // Esc also calls off what the game master was placing, and closes the map and the
             // inventory screen.
             Some(Action::Release) => {

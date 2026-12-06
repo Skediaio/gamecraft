@@ -9,14 +9,17 @@
 //! container opens it with that container; Escape closes it. While it is open the pointer is
 //! free, the character stands still and does not fire (the window sends no movement), and the
 //! simulation runs on. `inventory_take`, `inventory_take_all` and `inventory_drop` act on the
-//! item under the pointer.
+//! item under the pointer; `inventory_fold`, and the right button, unfold the container under
+//! the pointer or fold it again (a container inside a container starts folded: one row with a
+//! count of what it holds).
 //!
 //! **The mouse.** A drag of the left button takes an item: let go on a slot (its name, its box
 //! or an item in it) it moves there, on the other pane anywhere else into the first slot that
-//! takes it, outside both panes onto the ground. A double click sends it to the other pane.
-//! The wheel scrolls the list of the pane under the pointer, three rows a notch, and no
-//! further than its last row. Every one of these is a [`ScreenOp`], which the engine turns into
-//! the commands an agent would send: the screen has no other door.
+//! takes it, outside both panes onto the ground. A double click sends it to the other pane. The
+//! right button on a container that folds unfolds it, or folds it again. The wheel scrolls the
+//! list of the pane under the pointer, three rows a notch, and no further than its last row.
+//! Every one of these is a [`ScreenOp`], which the engine turns into the commands an agent
+//! would send: the screen has no other door.
 
 use super::Game;
 use gamecraft_engine::controls::Input;
@@ -140,9 +143,22 @@ impl Game {
         }
     }
 
-    /// A mouse button while the screen is open: whether the screen took it.
+    /// A mouse button while the screen is open: whether the screen took it. The left button
+    /// takes an item; the right button, pressed on a container that folds, unfolds it or folds
+    /// it again.
     pub(super) fn inventory_button(&mut self, input: Input, pressed: bool) -> bool {
-        if !self.inventory_open() || input != Input::MouseLeft {
+        if !self.inventory_open() {
+            return false;
+        }
+        if input == Input::MouseRight {
+            // The screen's while it is the one on top: the map and the game master's camera
+            // have the right button of their own when either is up.
+            if pressed && !self.map_open() && self.gm_camera().is_none() {
+                self.inventory_fold_under_pointer();
+            }
+            return true;
+        }
+        if input != Input::MouseLeft {
             return false;
         }
         let (Some(placed), Some(at)) = (self.inventory_placed(), cursor_px(&self.inventory)) else {
@@ -197,9 +213,14 @@ impl Game {
         self.inventory.drag = None;
     }
 
-    /// The keys of the screen: take or drop the item under the pointer, take everything.
+    /// The keys of the screen: take or drop the item under the pointer, take everything, or
+    /// unfold the container under the pointer (fold it again).
     pub(super) fn inventory_key(&mut self, op: InventoryKey) {
         if !self.inventory_open() {
+            return;
+        }
+        if op == InventoryKey::Fold {
+            self.inventory_fold_under_pointer();
             return;
         }
         let under = self
@@ -208,11 +229,34 @@ impl Game {
             .and_then(|(placed, at)| placed.hit([at[0] as f32, at[1] as f32]).item);
         let op = match (op, under) {
             (InventoryKey::TakeAll, _) => ScreenOp::TakeAll,
+            // Handled above.
+            (InventoryKey::Fold, _) => return,
             (InventoryKey::Take, Some(item)) => ScreenOp::Take { item },
             (InventoryKey::Drop, Some(item)) => ScreenOp::Drop { item },
             (_, None) => return,
         };
         self.inventory_op(&op);
+    }
+
+    /// Unfolds the container under the pointer, or folds it again: only when the pointer is on
+    /// an item the screen shows with something to fold (an engine error would say as much;
+    /// here nothing happens, as for the other keys without an item under the pointer).
+    fn inventory_fold_under_pointer(&mut self) {
+        let Some(item) = self
+            .inventory_placed()
+            .zip(cursor_px(&self.inventory))
+            .and_then(|(placed, at)| placed.hit([at[0] as f32, at[1] as f32]).item)
+        else {
+            return;
+        };
+        let folds = self
+            .session()
+            .ui_view()
+            .and_then(|v| v.shown_item(item).map(|(_, shown)| shown.folded.is_some()))
+            .unwrap_or(false);
+        if folds {
+            self.inventory_op(&ScreenOp::Fold { item });
+        }
     }
 
     /// Does `op` on the open screen: the engine sends the commands. A refusal is shown on the
@@ -296,6 +340,7 @@ pub(super) enum InventoryKey {
     Take,
     TakeAll,
     Drop,
+    Fold,
 }
 
 /// The cursor in pixels of the picture.
