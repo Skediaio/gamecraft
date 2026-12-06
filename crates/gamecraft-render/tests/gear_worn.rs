@@ -570,3 +570,112 @@ fn each_helmet_of_a_squad_is_on_its_own_soldier_s_head() {
         );
     }
 }
+
+/// The base body (`examples/characters/base-body.glb`): the canonical skeleton under a
+/// generated body, with the stance clips and no walk. Worn on the skeleton it is gear like any
+/// other, whatever rig its own file carries. The groups are posed in the order of the assets'
+/// names, and a wearer is in each group of a model it shows: the body is
+/// `characters/mannequin.glb`, so the gear is named once before it and once after it.
+const POSED_GEAR: [(&str, &str); 2] = [
+    ("before the body", "characters/base-body.glb"),
+    ("after the body", "gear/posed-body.glb"),
+];
+
+/// A soldier at the origin wearing `wears`, with `extra` as an asset the pack provides and
+/// whose sockets the world knows ([`common::soldier::dressed`] with one model more).
+fn dressed_with(
+    wears: Vec<Worn>,
+    extra: (&str, &[u8]),
+) -> (World, gamecraft_world::HeightField, EntityId) {
+    let (mut world, hf) = flat();
+    world.set_model_sockets(sockets_of(&[
+        (BODY, &read("examples/characters/mannequin.glb")),
+        (HELMET, &helmet()),
+        extra,
+    ]));
+    let mut model = Model::of(BODY);
+    model.wears = wears;
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Dressed".into(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(model),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf, id)
+}
+
+/// A character has one pose, its body's, and everything it wears follows it, whatever rig the
+/// worn model's own file carries and whatever place its row has among the groups. The base
+/// body is worn on the skeleton under a rigid helmet, before the body's row and after it. The
+/// soldier walks: the helmet's origin is the head's joint row of the body's palette over the
+/// socket's frame, within 2 cm, at six phases of the step, and so is the socket the last
+/// picture drew (`socket_frame_of`).
+#[test]
+fn gear_with_a_rig_of_its_own_follows_the_wearer_s_pose() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let (head, in_model, rest) = head_oracle();
+    let bytes = read("examples/characters/base-body.glb");
+    for (order, asset) in POSED_GEAR {
+        let mut r = gear_renderer(&adapter);
+        r.provide_asset(asset, bytes.clone());
+        let mut under = Worn::of(asset);
+        under.id = "skin".into();
+        under.layer = 10;
+        let (world, hf, id) = dressed_with(vec![under, helmet_item()], (asset, &bytes));
+        let mut motion = body(1.0, false, 0.0);
+        motion.velocity = [0.0, 0.0, -f64::from(common::WALK_SPEED)];
+        let problems = r.sync(&world, Some(&hf));
+        println!("gear with a rig of its own, its row {order}: {problems:?}");
+        assert_eq!(r.skinned_items(), 2, "the body's item and the gear's");
+        r.set_bodies(BTreeMap::from([(id, motion)]));
+        let (_, mut t) = settle(&mut r, wide(), T0);
+        let mut stills = Vec::new();
+        let mut worst = 0.0f32;
+        let mut moved = 0.0f32;
+        for _ in 0..6 {
+            let _ = picture(&mut r, wide(), t);
+            let frame = r.worn_frame_of(id, 1).expect("the helmet is drawn");
+            let palette = r.character_palette(id).expect("the body is posed");
+            let row = palette.get(head).expect("the head's row");
+            let expected = row * in_model;
+            let at = frame.w_axis.truncate();
+            let want = expected.w_axis.truncate();
+            let socket = r
+                .socket_frame_of(id, "head")
+                .expect("the socket is posed")
+                .w_axis
+                .truncate();
+            let off = (at - want).length();
+            let socket_off = (socket - want).length();
+            moved = moved.max((want - rest).length());
+            worst = worst.max(off).max(socket_off);
+            println!(
+                "{order}, walking at {t:.2} s: the helmet at {at:?}, the head's socket {want:?} \
+                 (rest {rest:?}): {off:.3} m off, the socket as drawn {socket_off:.3} m off"
+            );
+            stills.push(picture(&mut r, head_views(want)[0].1, t));
+            t += 0.15;
+        }
+        for (k, still) in stills.iter().enumerate() {
+            save(
+                &format!("helmet-walking-over-rigged-gear-{k}-{order}.png"),
+                still,
+            );
+        }
+        assert!(
+            moved > 0.03,
+            "{order}: the step moves the head from its rest place: at most {moved:.3} m"
+        );
+        assert!(
+            worst < 0.02,
+            "{order}: the helmet and its socket are {worst:.3} m from the walking head: they \
+             follow another pose than the wearer's"
+        );
+    }
+}

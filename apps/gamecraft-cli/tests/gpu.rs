@@ -1701,6 +1701,177 @@ fn a_worn_helmet_stays_on_the_head_through_an_aim_and_a_look() {
     }
 }
 
+/// One walk as the soldier was put through it: where `attachment.posed` says its `head` socket
+/// is (posed, and at rest), how fast it goes, and its pictures with the cameras they were taken
+/// by, written as `<prefix>-<view>.png`.
+type Walked = ([f64; 3], [f64; 3], f64, Vec<String>, Vec<Shot>);
+
+/// The soldier walks ([`Walked`]): a second of play with a small picture every sixth, as the
+/// window draws frames, one more step, then where `attachment.posed` says its `head` socket
+/// is, and two pictures a camera that is not its eye takes: a third-person `follow` three
+/// metres behind it, and one by its place, from its front right.
+fn walked(s: &mut Server, dir: &Temp, prefix: &str) -> Walked {
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Gunner", "forward": 1}));
+    for _ in 0..6 {
+        s.ok("sim.step", json!({"ticks": 10}));
+        s.ok(
+            "view.render",
+            json!({"width": 64, "height": 64, "path": "settle.png"}),
+        );
+    }
+    s.ok("sim.step", json!({"ticks": 10}));
+    let state = s.ok("sim.state", json!({"for": "Gunner"}));
+    let character = &state["characters"][0];
+    let (vx, vz) = (
+        character["velocity"][0].as_f64().unwrap_or(0.0),
+        character["velocity"][2].as_f64().unwrap_or(0.0),
+    );
+    let speed = (vx * vx + vz * vz).sqrt();
+    let posed = s.ok(
+        "attachment.posed",
+        json!({"entity": "Gunner", "sockets": ["head"]}),
+    );
+    let socket = &posed["sockets"]["head"];
+    let place = |which: &str| {
+        let v = &socket[which]["position"];
+        [
+            v[0].as_f64().unwrap(),
+            v[1].as_f64().unwrap(),
+            v[2].as_f64().unwrap(),
+        ]
+    };
+    let (now, rest) = (place("posed"), place("rest"));
+    let by_place = json!({
+        "position": [now[0] + 1.6, now[1] - 0.08 + 0.25, now[2] - 0.014 - 1.6],
+        "target": [now[0], now[1] - 0.08, now[2] - 0.014],
+        "fov_y_deg": 38.0,
+    });
+    let follow = json!({"entity": "Gunner", "view": "third_person", "distance_m": 3});
+    let mut shots = Vec::new();
+    let mut files = Vec::new();
+    for (view, camera) in [("follow", &follow), ("front34", &by_place)] {
+        let name = format!("{prefix}-{view}.png");
+        let mut params = json!({"width": SHOT.0, "height": SHOT.1, "path": name.clone()});
+        if view == "follow" {
+            params["follow"] = camera.clone();
+        } else {
+            params["camera"] = camera.clone();
+        }
+        let picture = s.reply("view.render", params);
+        assert_eq!(picture["ok"], true, "{picture}");
+        let camera = picture["result"]["camera"].clone();
+        assert!(
+            camera["position"].is_array() && camera["fov_y_deg"].is_number(),
+            "the picture says its camera: {picture}"
+        );
+        let rgba = decode_rgba(&std::fs::read(dir.path(&name)).unwrap());
+        shots.push((camera, rgba));
+        files.push(name);
+    }
+    println!("walking {speed:.2} m/s: socket_head posed at {now:?} (rest {rest:?})",);
+    (now, rest, speed, files, shots)
+}
+
+/// How many pixels of `a` differ from `b` by more than a little inside the square of
+/// half-width `half` round (`cx`, `cy`), how many the square has, and where they are, summed
+/// (their centre is the sums over the count).
+fn changed_centre(
+    a: &(u32, u32, Vec<u8>),
+    b: &(u32, u32, Vec<u8>),
+    cx: f64,
+    cy: f64,
+    half: f64,
+) -> (usize, usize, f64, f64) {
+    let (w, h) = (a.0 as i64, a.1 as i64);
+    let side = half.round() as i64;
+    let (cx, cy) = (cx as i64, cy as i64);
+    let (mut found, mut window) = (0, 0);
+    let (mut sum_x, mut sum_y) = (0.0, 0.0);
+    for y in (cy - side).max(0)..=(cy + side).min(h - 1) {
+        for x in (cx - side).max(0)..=(cx + side).min(w - 1) {
+            let i = ((y * w + x) * 4) as usize;
+            window += 1;
+            if a.2[i..i + 4]
+                .iter()
+                .zip(&b.2[i..i + 4])
+                .any(|(p, q)| p.abs_diff(*q) > 8)
+            {
+                found += 1;
+                sum_x += x as f64;
+                sum_y += y as f64;
+            }
+        }
+    }
+    (found, window, sum_x, sum_y)
+}
+
+/// A player that walks with a helmet worn through `model.wears`, seen by a camera that is not
+/// its eye: a third-person `follow` behind it and a camera by its place. The helmet is on the
+/// head the picture draws: what it changes in the picture has its centre where
+/// `attachment.posed` puts `socket_head` on the walking head, the middle of the box 5 cm over
+/// it, within 25 pixels, and at least twice as near that as the place where the head at rest
+/// has the socket (a helmet that stayed there is 50 or more pixels off in the picture by its
+/// place). A report came in of a helmet over the head of the player only, in a third-person
+/// picture of a headless session; it was not reproduced here (2026-12-06), and this is the
+/// oracle for it. The pictures are kept as `out/helmet-evidence/cli-walk*.png` at the
+/// workspace root.
+#[test]
+fn a_walking_player_wears_its_helmet_in_a_third_person_picture() {
+    let Some((dir, mut with)) = dressed_server(
+        "walk-helmet",
+        json!([{"mesh": "helmet.glb", "id": "helmet", "slot": "helmet", "mount": "socket_head"}]),
+    ) else {
+        return;
+    };
+    let (now, rest, speed, files, shots) = walked(&mut with, &dir, "cli-walk");
+    assert!(with.finish());
+    assert!(speed > 1.0, "the soldier walks: {speed:.2} m/s");
+    let Some((bare_dir, mut without)) = dressed_server("walk-bare", json!([])) else {
+        return;
+    };
+    let (bare_now, _, _, bare_files, bare_shots) = walked(&mut without, &bare_dir, "cli-walk-bare");
+    assert!(without.finish());
+    for k in 0..3 {
+        assert!(
+            (now[k] - bare_now[k]).abs() < 0.01,
+            "the helmet moves the pose: {now:?} against {bare_now:?}"
+        );
+    }
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/helmet-evidence");
+    std::fs::create_dir_all(&out).unwrap();
+    for ((camera, still), (_, plain)) in shots.iter().zip(&bare_shots) {
+        let centre = |at: [f64; 3]| [at[0], at[1] + 0.05, at[2]];
+        let (ex, ey, z) = pixel(camera, centre(now));
+        let (rx, ry, _) = pixel(camera, centre(rest));
+        let (found, window, sum_x, sum_y) = changed_centre(still, plain, ex, ey, half_px(0.45, z));
+        let (cx, cy) = (sum_x / found.max(1) as f64, sum_y / found.max(1) as f64);
+        let (dx, dy) = (cx - ex, cy - ey);
+        let off = (dx * dx + dy * dy).sqrt();
+        let (dx, dy) = (cx - rx, cy - ry);
+        let rest_off = (dx * dx + dy * dy).sqrt();
+        println!(
+            "walking, {speed:.2} m/s: the helmet changes {found} of {window} pixels; their \
+             centre ({cx:.0}, {cy:.0}) is {off:.0} pixels from the posed head's socket and \
+             {rest_off:.0} from the resting head's"
+        );
+        assert!(
+            found * 40 > window,
+            "only {found} of {window} pixels round the head changed with the helmet"
+        );
+        assert!(
+            off < 25.0 && off * 2.0 < rest_off,
+            "the helmet's pixels have their centre {off:.0} pixels from where the walking \
+             head has its socket ({ex:.0}, {ey:.0}) and {rest_off:.0} from where the head at \
+             rest has it: ({cx:.0}, {cy:.0})"
+        );
+    }
+    for (file, bare_file) in files.iter().zip(&bare_files) {
+        let _ = std::fs::copy(dir.path(file), out.join(file));
+        let _ = std::fs::copy(bare_dir.path(bare_file), out.join(bare_file));
+    }
+}
+
 /// Copies a folder tree.
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
