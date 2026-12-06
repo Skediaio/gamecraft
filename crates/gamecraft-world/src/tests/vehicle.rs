@@ -767,3 +767,130 @@ fn a_bar_with_an_unknown_field_or_a_wrong_shape_is_refused() {
         assert!(!e.to_string().is_empty(), "{bad}");
     }
 }
+
+/// A wheel with every field of the tyre's grip of step 2.
+fn gripped() -> Wheel {
+    Wheel {
+        peak_friction: Some(1.2),
+        load_sensitivity: Some(0.05),
+        reference_load_n: Some(3500.0),
+        cornering_stiffness_n_per_rad: Some(50_000.0),
+        slip_stiffness: Some(18.0),
+        relaxation_length_m: Some(0.3),
+        lateral_shape: Some(1.4),
+        lateral_curvature: Some(-1.0),
+        longitudinal_shape: Some(1.5),
+        longitudinal_curvature: Some(0.5),
+        ..tyred()
+    }
+}
+
+#[test]
+fn the_grip_fields_are_written_only_when_given_and_checked_by_name_with_the_nearest_valid_value() {
+    // A wheel of a file written before step 2: no field of the grip, the text as it was.
+    let json = serde_json::to_string(&Component::Vehicle(car())).unwrap();
+    for field in [
+        "peak_friction",
+        "load_sensitivity",
+        "reference_load_n",
+        "cornering_stiffness_n_per_rad",
+        "slip_stiffness",
+        "relaxation_length_m",
+        "lateral_shape",
+        "lateral_curvature",
+        "longitudinal_shape",
+        "longitudinal_curvature",
+    ] {
+        assert!(!json.contains(field), "{field}: {json}");
+    }
+    // Each given: written in a stable order after the tyre's, and read back the same.
+    let component = Component::Vehicle(Vehicle {
+        wheels: vec![gripped()],
+        ..Vehicle::default()
+    });
+    let text = serde_json::to_string(&component).unwrap();
+    assert!(
+        text.ends_with(
+            r#""tyre_damping_n_s_per_m":200.0,"peak_friction":1.2,"load_sensitivity":0.05,"reference_load_n":3500.0,"cornering_stiffness_n_per_rad":50000.0,"slip_stiffness":18.0,"relaxation_length_m":0.3,"lateral_shape":1.4,"lateral_curvature":-1.0,"longitudinal_shape":1.5,"longitudinal_curvature":0.5}]}"#
+        ),
+        "{text}"
+    );
+    let back: Component = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, component);
+    // Out of range: by name, with the range.
+    let (w, car_id, _) = world_with_car();
+    let changes: [(WheelChange, &str, &str); 10] = [
+        (
+            |wheel| wheel.peak_friction = Some(0.0),
+            "peak_friction",
+            "from 0.01 to 5",
+        ),
+        (
+            |wheel| wheel.load_sensitivity = Some(2.0),
+            "load_sensitivity",
+            "from 0 to 1",
+        ),
+        (
+            |wheel| wheel.reference_load_n = Some(50.0),
+            "reference_load_n",
+            "from 100 to",
+        ),
+        (
+            |wheel| wheel.cornering_stiffness_n_per_rad = Some(f64::NAN),
+            "cornering_stiffness_n_per_rad",
+            "finite",
+        ),
+        (
+            |wheel| wheel.slip_stiffness = Some(600.0),
+            "slip_stiffness",
+            "500",
+        ),
+        (
+            |wheel| wheel.relaxation_length_m = Some(0.0),
+            "relaxation_length_m",
+            "from 0.01 to 5",
+        ),
+        (
+            |wheel| wheel.lateral_shape = Some(2.5),
+            "lateral_shape",
+            "from 1 to 2",
+        ),
+        (
+            |wheel| wheel.longitudinal_shape = Some(0.5),
+            "longitudinal_shape",
+            "from 1 to 2",
+        ),
+        (
+            |wheel| wheel.lateral_curvature = Some(1.0),
+            "lateral_curvature",
+            "from -5 to 0.9",
+        ),
+        (
+            |wheel| wheel.longitudinal_curvature = Some(f64::INFINITY),
+            "longitudinal_curvature",
+            "finite",
+        ),
+    ];
+    for (change, needle, expected) in changes {
+        let mut vehicle = car();
+        change(&mut vehicle.wheels[1]);
+        let mut w = w.clone();
+        w.entity_mut(car_id)
+            .unwrap()
+            .set_component(Component::Vehicle(vehicle));
+        let e = w.validate().unwrap_err().to_string();
+        assert!(
+            e.contains(&format!("vehicle.wheels[1].{needle}")) && e.contains(expected),
+            "{needle}: {e}"
+        );
+    }
+    // In range on a wheel without a tyre too: the grip is any wheel's.
+    let mut vehicle = car();
+    vehicle.wheels[0].peak_friction = Some(0.8);
+    vehicle.wheels[0].slip_stiffness = Some(0.1);
+    let mut w = w.clone();
+    w.entity_mut(car_id)
+        .unwrap()
+        .set_component(Component::Vehicle(vehicle));
+    w.validate().unwrap();
+}

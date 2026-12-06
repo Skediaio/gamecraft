@@ -6372,9 +6372,11 @@ pub fn vehicles(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("problems".to_owned(), problems.join(" | ")));
     // What the scene promises, or the hashes say nothing: the closed forms of its engine
-    // force, drag and rolling resistance (7.3 m/s after three seconds), a turn to the left,
-    // the narrowed lock, a standstill, and the body resting on its collider.
-    if !(7.0..=7.7).contains(&straight_mps) {
+    // force, drag and rolling resistance (7.0 m/s after three seconds, the spin its four
+    // wheels gain included: `v inf tanh(drag v inf t / (m + 112 kg))`; 7.3 without it), a
+    // turn to the left, the narrowed lock, a standstill, and the body resting on its
+    // collider.
+    if !(6.6..=7.4).contains(&straight_mps) {
         return Err(format!(
             "the car did not reach the speed its forces predict: {straight_mps}"
         ));
@@ -6675,7 +6677,7 @@ pub fn suspension(hashes: &mut Hashes) -> Result<(), String> {
             "the spring's travel did not survive the pressure coming back: {settled_compression_m} to {back_compression_m}"
         ));
     }
-    if !(6.5..=8.0).contains(&straight_mps) {
+    if !(6.4..=7.8).contains(&straight_mps) {
         return Err(format!(
             "the car did not reach the speed its forces predict: {straight_mps}"
         ));
@@ -6943,10 +6945,11 @@ pub fn vehicle_seats(hashes: &mut Hashes) -> Result<(), String> {
     ));
     hashes.push(("problems".to_owned(), problems.join(" | ")));
     // What the scene promises, or the hashes say nothing: the closed form of the car's engine
-    // force, drag and rolling resistance (7.3 m/s after three seconds, as when the vehicle
-    // itself is asked), between 8 and 14 m in that time, an arrival within the order's
-    // tolerance, the driver on its exit point on the ground, and nothing gone wrong.
-    if !(7.0..=7.7).contains(&straight_mps) {
+    // force, drag and rolling resistance (7.0 m/s after three seconds, the wheels' spin
+    // included, as when the vehicle itself is asked), between 8 and 14 m in that time, an
+    // arrival within the order's tolerance, the driver on its exit point on the ground, and
+    // nothing gone wrong.
+    if !(6.6..=7.4).contains(&straight_mps) {
         return Err(format!(
             "the car did not reach the speed its forces predict: {straight_mps}"
         ));

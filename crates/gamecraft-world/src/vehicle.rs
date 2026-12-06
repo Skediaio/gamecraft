@@ -15,17 +15,23 @@ use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     ANTI_ROLL_MAX_N_PER_M, MAX_COORDINATE_M, MAX_TEXT_CHARS, SEAT_ROLE_DEFAULT,
-    SEAT_ROLE_MAX_CHARS, TYRE_DAMPING_MAX_N_S_PER_M, TYRE_PRESSURE_MAX_KPA, TYRE_SIDEWALL_MAX_M,
-    TYRE_SIDEWALL_MIN_M, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M, VEHICLE_BRAKE_FORCE_DEFAULT_N,
-    VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX, VEHICLE_ENGINE_FORCE_DEFAULT_N,
-    VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M, VEHICLE_ENTER_REACH_MAX_M,
-    VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG, VEHICLE_MAX_STEER_LIMIT_DEG,
-    VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX, VEHICLE_WHEEL_SUBSTEPS_DEFAULT,
-    VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX, WHEEL_DAMPER_MAX_N_S_PER_M,
-    WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX, WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX,
-    WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG, WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M,
-    WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M, WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX,
-    WHEEL_SUSPENSION_DEFAULT_M, WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
+    SEAT_ROLE_MAX_CHARS, TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
+    TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD, TYRE_CURVATURE_MAX, TYRE_CURVATURE_MIN,
+    TYRE_DAMPING_MAX_N_S_PER_M, TYRE_LOAD_SENSITIVITY_MAX, TYRE_PEAK_FRICTION_MAX,
+    TYRE_PEAK_FRICTION_MIN, TYRE_PRESSURE_MAX_KPA, TYRE_REFERENCE_LOAD_MAX_N,
+    TYRE_REFERENCE_LOAD_MIN_N, TYRE_RELAXATION_LENGTH_MAX_M, TYRE_RELAXATION_LENGTH_MIN_M,
+    TYRE_SHAPE_MAX, TYRE_SHAPE_MIN, TYRE_SIDEWALL_MAX_M, TYRE_SIDEWALL_MIN_M,
+    TYRE_SLIP_STIFFNESS_MAX, TYRE_SLIP_STIFFNESS_MIN, TYRE_WIDTH_MAX_M, TYRE_WIDTH_MIN_M,
+    VEHICLE_BRAKE_FORCE_DEFAULT_N, VEHICLE_DRAG_DEFAULT, VEHICLE_DRAG_MAX,
+    VEHICLE_ENGINE_FORCE_DEFAULT_N, VEHICLE_ENTER_PROMPT_DEFAULT, VEHICLE_ENTER_REACH_DEFAULT_M,
+    VEHICLE_ENTER_REACH_MAX_M, VEHICLE_FORCE_MAX_N, VEHICLE_MAX_STEER_DEFAULT_DEG,
+    VEHICLE_MAX_STEER_LIMIT_DEG, VEHICLE_ROLLING_RESISTANCE_DEFAULT, VEHICLE_SEATS_MAX,
+    VEHICLE_WHEEL_SUBSTEPS_DEFAULT, VEHICLE_WHEEL_SUBSTEPS_MAX, VEHICLE_WHEELS_MAX,
+    WHEEL_DAMPER_MAX_N_S_PER_M, WHEEL_DAMPING_DEFAULT, WHEEL_DAMPING_MAX,
+    WHEEL_FRICTION_SLIP_DEFAULT, WHEEL_FRICTION_SLIP_MAX, WHEEL_MASS_MAX_KG, WHEEL_MASS_MIN_KG,
+    WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M,
+    WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
+    WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M,
 };
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
 use serde::{Deserialize, Serialize};
@@ -72,10 +78,11 @@ pub struct Wheel {
         skip_serializing_if = "is_default_damping"
     )]
     pub damping: f64,
-    /// The tyre's grip in the library's model: the most friction impulse (forward or
-    /// sideways) the wheel may take for each unit of suspension impulse it gives, so 1 is a
-    /// tyre that holds a force equal to what it carries and more is a wider slip circle.
-    /// Above 0 and at most [`WHEEL_FRICTION_SLIP_MAX`]. Left out:
+    /// The tyre's grip as it was before step 2 of `docs/design/vehicle-dynamics.md`: the most
+    /// friction impulse (forward or sideways) the wheel could take for each unit of suspension
+    /// impulse it gave. No longer read: the tyre's grip comes from its slip and its
+    /// `peak_friction` since step 2 (*Step 2*). Kept so that a world written before still
+    /// reads and keeps its text. Above 0 and at most [`WHEEL_FRICTION_SLIP_MAX`]. Left out:
     /// [`WHEEL_FRICTION_SLIP_DEFAULT`]. Written only when not the default.
     #[serde(
         default = "default_friction_slip",
@@ -145,6 +152,64 @@ pub struct Wheel {
     /// [`crate::limits::TYRE_DAMPING_DEFAULT_N_S_PER_M`]. Written only when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tyre_damping_n_s_per_m: Option<f64>,
+    /// The peak of the tyre's friction against the ground, in either direction, as a share
+    /// of its load at `reference_load_n` ([`TYRE_PEAK_FRICTION_MIN`] to
+    /// [`TYRE_PEAK_FRICTION_MAX`]): 1 is a road tyre on dry asphalt, 0.1 one on ice. It falls
+    /// as the load grows, by `load_sensitivity`. Left out:
+    /// [`crate::limits::TYRE_PEAK_FRICTION_DEFAULT`]. Written only when given.
+    /// (`docs/design/vehicle-dynamics.md`, *Step 2*.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_friction: Option<f64>,
+    /// How much the tyre's friction falls as its load grows: the share of its peak lost for
+    /// each unit of load over `reference_load_n`, 0 to [`TYRE_LOAD_SENSITIVITY_MAX`] (twice
+    /// the load, a tenth less grip). Left out:
+    /// [`crate::limits::TYRE_LOAD_SENSITIVITY_DEFAULT`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_sensitivity: Option<f64>,
+    /// The load the tyre's grip numbers are given at, newtons,
+    /// [`TYRE_REFERENCE_LOAD_MIN_N`] to [`TYRE_REFERENCE_LOAD_MAX_N`]: its cornering
+    /// stiffness is greatest there. Left out:
+    /// [`crate::limits::TYRE_REFERENCE_LOAD_DEFAULT_N`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_load_n: Option<f64>,
+    /// How hard the tyre resists slipping sideways at small slip angles: its sideways force
+    /// per radian of slip angle at `reference_load_n`,
+    /// [`TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD`] to [`TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD`]
+    /// (a fifth of the load for each degree). Left out:
+    /// [`crate::limits::TYRE_CORNERING_STIFFNESS_DEFAULT_N_PER_RAD`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cornering_stiffness_n_per_rad: Option<f64>,
+    /// How hard the tyre resists slipping lengthways at small slip ratios: its force for each
+    /// unit of slip ratio and each newton of its load, [`TYRE_SLIP_STIFFNESS_MIN`] to
+    /// [`TYRE_SLIP_STIFFNESS_MAX`]. Left out: [`crate::limits::TYRE_SLIP_STIFFNESS_DEFAULT`].
+    /// Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slip_stiffness: Option<f64>,
+    /// How far the tyre rolls before its sideways force follows a new slip, metres,
+    /// [`TYRE_RELAXATION_LENGTH_MIN_M`] to [`TYRE_RELAXATION_LENGTH_MAX_M`]: of the order of
+    /// the wheel's radius. Left out:
+    /// [`crate::limits::TYRE_RELAXATION_LENGTH_DEFAULT_M`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaxation_length_m: Option<f64>,
+    /// The shape of the tyre's sideways force curve (the `C` of the Magic Formula),
+    /// [`TYRE_SHAPE_MIN`] to [`TYRE_SHAPE_MAX`]: how far the force has fallen once the tyre
+    /// slides sideways. Left out: [`crate::limits::TYRE_LATERAL_SHAPE_DEFAULT`]. Written only
+    /// when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lateral_shape: Option<f64>,
+    /// The curvature of the sideways force curve near its peak (the `E` of the Magic
+    /// Formula), [`TYRE_CURVATURE_MIN`] to [`TYRE_CURVATURE_MAX`]. Left out:
+    /// [`crate::limits::TYRE_CURVATURE_DEFAULT`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lateral_curvature: Option<f64>,
+    /// The shape of the lengthways force curve, the same way. Left out:
+    /// [`crate::limits::TYRE_LONGITUDINAL_SHAPE_DEFAULT`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitudinal_shape: Option<f64>,
+    /// The curvature of the lengthways force curve near its peak, the same way. Left out:
+    /// [`crate::limits::TYRE_CURVATURE_DEFAULT`]. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitudinal_curvature: Option<f64>,
 }
 
 /// An anti-roll bar of a vehicle: a torsion spring between the two wheels of an axle. When
@@ -375,6 +440,90 @@ impl Wheel {
                 " newtons per metre per second",
             )?;
         }
+        // The grip of step 2 (docs/design/vehicle-dynamics.md): any wheel's, with a tyre or
+        // without.
+        if let Some(v) = self.peak_friction {
+            ctx.range(
+                || at("peak_friction"),
+                v,
+                TYRE_PEAK_FRICTION_MIN,
+                TYRE_PEAK_FRICTION_MAX,
+                " (a tyre with less grip slides over everything)",
+            )?;
+        }
+        if let Some(v) = self.load_sensitivity {
+            ctx.range(
+                || at("load_sensitivity"),
+                v,
+                0.0,
+                TYRE_LOAD_SENSITIVITY_MAX,
+                " a share of the peak for each unit of relative load",
+            )?;
+        }
+        if let Some(v) = self.reference_load_n {
+            ctx.range(
+                || at("reference_load_n"),
+                v,
+                TYRE_REFERENCE_LOAD_MIN_N,
+                TYRE_REFERENCE_LOAD_MAX_N,
+                " newtons",
+            )?;
+        }
+        if let Some(v) = self.cornering_stiffness_n_per_rad {
+            ctx.range(
+                || at("cornering_stiffness_n_per_rad"),
+                v,
+                TYRE_CORNERING_STIFFNESS_MIN_N_PER_RAD,
+                TYRE_CORNERING_STIFFNESS_MAX_N_PER_RAD,
+                " newtons per radian",
+            )?;
+        }
+        if let Some(v) = self.slip_stiffness {
+            ctx.range(
+                || at("slip_stiffness"),
+                v,
+                TYRE_SLIP_STIFFNESS_MIN,
+                TYRE_SLIP_STIFFNESS_MAX,
+                " for each unit of slip and each newton of load",
+            )?;
+        }
+        if let Some(v) = self.relaxation_length_m {
+            ctx.range(
+                || at("relaxation_length_m"),
+                v,
+                TYRE_RELAXATION_LENGTH_MIN_M,
+                TYRE_RELAXATION_LENGTH_MAX_M,
+                " metres (a tyre answers over the distance it rolls)",
+            )?;
+        }
+        for (field, given) in [
+            ("lateral_shape", self.lateral_shape),
+            ("longitudinal_shape", self.longitudinal_shape),
+        ] {
+            if let Some(v) = given {
+                ctx.range(
+                    || at(field),
+                    v,
+                    TYRE_SHAPE_MIN,
+                    TYRE_SHAPE_MAX,
+                    " (below 1 a force curve has no peak to pass)",
+                )?;
+            }
+        }
+        for (field, given) in [
+            ("lateral_curvature", self.lateral_curvature),
+            ("longitudinal_curvature", self.longitudinal_curvature),
+        ] {
+            if let Some(v) = given {
+                ctx.range(
+                    || at(field),
+                    v,
+                    TYRE_CURVATURE_MIN,
+                    TYRE_CURVATURE_MAX,
+                    " (above 1 the curve gets a second bend past its peak)",
+                )?;
+            }
+        }
         Ok(())
     }
 }
@@ -401,6 +550,16 @@ impl Default for Wheel {
             tyre_width_m: None,
             tyre_sidewall_m: None,
             tyre_damping_n_s_per_m: None,
+            peak_friction: None,
+            load_sensitivity: None,
+            reference_load_n: None,
+            cornering_stiffness_n_per_rad: None,
+            slip_stiffness: None,
+            relaxation_length_m: None,
+            lateral_shape: None,
+            lateral_curvature: None,
+            longitudinal_shape: None,
+            longitudinal_curvature: None,
         }
     }
 }

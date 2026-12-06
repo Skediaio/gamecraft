@@ -113,7 +113,15 @@ pub(crate) fn drive_ask(
     } else {
         (DRIVE_TURN_MPS2 / curvature.abs()).sqrt()
     };
-    let remaining = (distance - DRIVE_STOP_SHORT_M).max(0.0);
+    // Past its point and within reach of it, a standstill is the arrival: it stops there
+    // instead of speeding up again for the way back, which left it circling its point at a
+    // metre a second or more whenever it rolled a little past the tolerance of the stop.
+    let stop_now = distance <= DRIVE_ARRIVE_M && along <= 0.0;
+    let remaining = if stop_now {
+        0.0
+    } else {
+        (distance - DRIVE_STOP_SHORT_M).max(0.0)
+    };
     let by_stop = (2.0 * DRIVE_BRAKE_MPS2 * remaining).sqrt();
     let wanted = speed_mps.min(by_turn).min(by_stop);
     let error = wanted - goes_mps;
@@ -328,5 +336,52 @@ impl Sim {
             hasher.write_f64(drive.best_m);
             hasher.write_u64(drive.best_tick);
         }
+    }
+}
+
+/// The controller on its own.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn past_its_point_within_reach_it_stops_and_further_back_it_turns_round() {
+        let wheelbase_m = 2.6;
+        let max_steer_rad = deg_to_rad(45.0);
+        // Facing -z from 0.9 m short of the point: the stop's curve wants 1.26 m/s, so a
+        // car that goes 0.65 m/s is let to roll on.
+        let short = drive_ask(
+            [0.0, 0.0, 0.9],
+            0.0,
+            0.65,
+            DRIVE_SPEED_DEFAULT_MPS,
+            [0.0, 0.0],
+            wheelbase_m,
+            max_steer_rad,
+        );
+        assert!(short.throttle > 0.0 && short.brake == 0.0, "{short:?}");
+        // 0.9 m past it, within the 2 m of the arrival: the same car brakes to a standstill.
+        let past = drive_ask(
+            [0.0, 0.0, -0.9],
+            0.0,
+            0.65,
+            DRIVE_SPEED_DEFAULT_MPS,
+            [0.0, 0.0],
+            wheelbase_m,
+            max_steer_rad,
+        );
+        assert!(past.throttle == 0.0 && past.brake > 0.1, "{past:?}");
+        // Out of the arrival's reach, 3 m past it: it turns round and comes back.
+        let far = drive_ask(
+            [0.0, 0.0, -3.0],
+            0.0,
+            0.65,
+            DRIVE_SPEED_DEFAULT_MPS,
+            [0.0, 0.0],
+            wheelbase_m,
+            max_steer_rad,
+        );
+        assert!(far.throttle > 0.0 && far.brake == 0.0, "{far:?}");
+        assert!(far.steer > 0.5, "{far:?}");
     }
 }

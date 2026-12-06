@@ -6203,7 +6203,7 @@ impl Sim {
             merged = self.merged_vehicle_inputs(&drivers);
             &merged
         };
-        self.physics.step_vehicles(inputs);
+        self.physics.step_vehicles(inputs, &self.world);
         // The bodies in the hands go back in front of their holders, where they are written.
         self.place_holdings();
         self.settle_rigids();
@@ -8347,6 +8347,16 @@ fn vehicle_spec(vehicle: &gamecraft_world::Vehicle) -> VehicleSpec {
                 tyre_width_m: wheel.tyre_width_m,
                 tyre_sidewall_m: wheel.tyre_sidewall_m,
                 tyre_damping_n_s_per_m: wheel.tyre_damping_n_s_per_m,
+                peak_friction: wheel.peak_friction,
+                load_sensitivity: wheel.load_sensitivity,
+                reference_load_n: wheel.reference_load_n,
+                cornering_stiffness_n_per_rad: wheel.cornering_stiffness_n_per_rad,
+                slip_stiffness: wheel.slip_stiffness,
+                relaxation_length_m: wheel.relaxation_length_m,
+                lateral_shape: wheel.lateral_shape,
+                lateral_curvature: wheel.lateral_curvature,
+                longitudinal_shape: wheel.longitudinal_shape,
+                longitudinal_curvature: wheel.longitudinal_curvature,
             })
             .collect(),
         substeps: vehicle.wheel_substeps,

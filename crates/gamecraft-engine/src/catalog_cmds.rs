@@ -1430,15 +1430,18 @@ const VEHICLE_FIELDS: &[Field] = &[
         "[{position, radius_m, suspension_m, stiffness, damping, friction_slip, drive, steer, \
         spring_n_per_m, bump_n_s_per_m, rebound_n_s_per_m, travel_m, bump_stop_m, \
         wheel_mass_kg, tyre_pressure_kpa, tyre_width_m, tyre_sidewall_m, \
-        tyre_damping_n_s_per_m}]",
+        tyre_damping_n_s_per_m, peak_friction, load_sensitivity, reference_load_n, \
+        cornering_stiffness_n_per_rad, slip_stiffness, relaxation_length_m, lateral_shape, \
+        lateral_curvature, longitudinal_shape, longitudinal_curvature}]",
         None,
         "Required, 1 to 32. The wheels in the entity's own frame: `position` [x, y, z] from \
          its base (required); `radius_m` 0.01 to 50 (left out 0.35); `suspension_m` the \
          spring's rest length, 0.01 to 50 (0.3): the wheel hangs that far and its radius below \
          its position, and the spring travels as far each way; `stiffness` above 0 to 10000, \
          newtons per kilogram of body per metre of compression (30); `damping` 0 to 500 per \
-         metre per second (5); `friction_slip` above 0 to 100, how hard the tyre grips for its \
-         load (10.5); `drive` the engine turns it (false); `steer` it steers (false). A wheel \
+         metre per second (5); `friction_slip` above 0 to 100 (10.5), no longer read: a tyre's \
+         grip follows from its slip since step 2; `drive` the engine turns it (false); `steer` \
+         it steers (false). A wheel \
          is a ray and a spring until it is given a tyre: `wheel_mass_kg` 1 to 2000 (35), \
          `tyre_pressure_kpa` 0 to 1500 (220), `tyre_width_m` 0.05 to 2 (0.205), \
          `tyre_sidewall_m` 0.02 to 1, below the radius (0.123) and `tyre_damping_n_s_per_m` 0 \
@@ -1446,8 +1449,17 @@ const VEHICLE_FIELDS: &[Field] = &[
          above 0 to 1e8 (the stiffness for each kilogram of the body), `bump_n_s_per_m` and \
          `rebound_n_s_per_m` 0 to 1e6 (the damping for each kilogram), `travel_m` above 0 to \
          50 (the rest length) and `bump_stop_m` above 0 and below the travel (0.05): over that \
-         distance before full compression the spring stiffens up to twenty times. A wheel \
-         rolls towards the entity's -z, its facing.",
+         distance before full compression the spring stiffens up to twenty times. The tyre's \
+         grip is on any wheel: `peak_friction` 0.01 to 5 (1.0), the friction's peak at the \
+         reference load `reference_load_n` 100 to 1e6 newtons (4000), less `load_sensitivity` 0 \
+         to 1 (0.1) for each unit of load over it; `cornering_stiffness_n_per_rad` 100 to 1e7 \
+         (46000) the sideways force per radian of slip angle there, `slip_stiffness` 0.1 to \
+         500 (20) the lengthways force per unit of slip ratio and newton of load, \
+         `relaxation_length_m` 0.01 to 5 m (0.2) how far it rolls before its sideways force \
+         follows a new slip, and `lateral_shape`, `longitudinal_shape` 1 to 2 (1.3, 1.65) and \
+         `lateral_curvature`, `longitudinal_curvature` -5 to 0.9 (0), the shape of its two \
+         force curves (`design/vehicle-dynamics.md`, *Step 2*). A wheel rolls towards the \
+         entity's -z, its facing.",
     ),
     field(
         "max_steer_deg",

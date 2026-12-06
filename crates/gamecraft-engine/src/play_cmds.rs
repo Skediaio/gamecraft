@@ -112,8 +112,8 @@ const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump,
 
 /// The notation of a vehicle in `sim.state`, as `vehicle.inspect` shows one.
 const VEHICLE_DOC: &str = "{entity, speed_mps, yaw_rate_dps, sleeping, input, wheels: [{index, \
-    position, contact, on, point, normal, suspension_m, steer_deg, force_n, slip_mps, \
-    spin_deg, forward_impulse_ns, side_impulse_ns}]}";
+    position, contact, on, point, normal, suspension_m, steer_deg, force_n, spin_rad_s, \
+    slip_ratio, slip_angle_deg, longitudinal_force_n, lateral_force_n, surface, grip}]}";
 
 /// The notation of a door in `sim.state`, as `door.inspect` shows one.
 const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key, on_the_way, \
