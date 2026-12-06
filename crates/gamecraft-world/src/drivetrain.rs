@@ -13,12 +13,13 @@
 
 use crate::error::Ctx;
 use crate::limits::{
-    AXLES_MAX, BRAKE_BIAS_DEFAULT, BRAKE_BIAS_MAX, BRAKE_BIAS_MIN, BRAKE_TORQUE_DEFAULT_NM,
-    BRAKE_TORQUE_MAX_NM, BRAKE_TORQUE_MIN_NM, CLUTCH_TORQUE_DEFAULT_NM, CLUTCH_TORQUE_MAX_NM,
-    CLUTCH_TORQUE_MIN_NM, DIFF_BIAS_RATIO_DEFAULT, DIFF_BIAS_RATIO_MAX, ENGINE_BRAKING_MAX_NM,
-    ENGINE_CURVE_POINTS_MAX, ENGINE_INERTIA_MAX_KG_M2, ENGINE_INERTIA_MIN_KG_M2, ENGINE_RPM_MAX,
-    ENGINE_RPM_MIN, ENGINE_TORQUE_MAX_NM, FINAL_DRIVE_DEFAULT, GEAR_RATIO_MAX, GEAR_RATIO_MIN,
-    GEAR_RATIOS_DEFAULT, GEARS_MAX, SHIFT_TIME_DEFAULT_S, SHIFT_TIME_MAX_S, SHIFT_TIME_MIN_S,
+    AXLES_MAX, BRAKE_BIAS_DEFAULT, BRAKE_BIAS_MAX, BRAKE_BIAS_MIN, BRAKE_HANDBRAKE_SHARE,
+    BRAKE_TORQUE_DEFAULT_NM, BRAKE_TORQUE_MAX_NM, BRAKE_TORQUE_MIN_NM, CLUTCH_TORQUE_DEFAULT_NM,
+    CLUTCH_TORQUE_MAX_NM, CLUTCH_TORQUE_MIN_NM, DIFF_BIAS_RATIO_DEFAULT, DIFF_BIAS_RATIO_MAX,
+    ENGINE_BRAKING_MAX_NM, ENGINE_CURVE_POINTS_MAX, ENGINE_INERTIA_MAX_KG_M2,
+    ENGINE_INERTIA_MIN_KG_M2, ENGINE_RPM_MAX, ENGINE_RPM_MIN, ENGINE_TORQUE_MAX_NM,
+    FINAL_DRIVE_DEFAULT, GEAR_RATIO_MAX, GEAR_RATIO_MIN, GEAR_RATIOS_DEFAULT, GEARS_MAX,
+    SHIFT_TIME_DEFAULT_S, SHIFT_TIME_MAX_S, SHIFT_TIME_MIN_S,
 };
 use crate::{Wheel, WorldError};
 use serde::{Deserialize, Serialize};
@@ -760,7 +761,8 @@ pub struct Brakes {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub handbrake_wheels: Vec<usize>,
     /// The handbrake's torque on each of its wheels at `handbrake` 1, newton-metres, 0 to
-    /// [`BRAKE_TORQUE_MAX_NM`]. Left out: the brake's `torque_nm`. Written only when given.
+    /// [`BRAKE_TORQUE_MAX_NM`]. Left out: twice the brake's `torque_nm`, enough to lock the
+    /// rear tyres on dry ground. Written only when given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handbrake_torque_nm: Option<f64>,
 }
@@ -779,7 +781,7 @@ impl Brakes {
     /// The handbrake's torque on each of its wheels at full handbrake, newton-metres.
     pub fn handbrake_torque_nm_or_default(&self) -> f64 {
         self.handbrake_torque_nm
-            .unwrap_or_else(|| self.torque_nm_or_default())
+            .unwrap_or_else(|| BRAKE_HANDBRAKE_SHARE * self.torque_nm_or_default())
     }
 
     /// The brake torque of wheel `index` at `brake` 1, newton-metres: a front wheel's is

@@ -480,10 +480,10 @@ fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
         handbrake_wheels: vec![2, 3],
         ..Brakes::default()
     };
-    assert!((biased.torque_at(0, 4) - 1500.0).abs() < 1.0e-9);
-    assert!((biased.torque_at(2, 4) - 1500.0 * 0.35 / 0.65).abs() < 1.0e-9);
-    assert!((biased.torque_at(3, 4) - 1500.0 * 0.35 / 0.65).abs() < 1.0e-9);
-    assert_eq!(biased.handbrake_torque_nm_or_default(), 1500.0);
+    assert!((biased.torque_at(0, 4) - 900.0).abs() < 1.0e-9);
+    assert!((biased.torque_at(2, 4) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
+    assert!((biased.torque_at(3, 4) - 900.0 * 0.35 / 0.65).abs() < 1.0e-9);
+    assert_eq!(biased.handbrake_torque_nm_or_default(), 1800.0);
     let mut with = car();
     with.brakes = Some(biased);
     world_with(with.clone()).unwrap().validate().unwrap();
@@ -556,7 +556,7 @@ fn the_brakes_split_their_torque_by_the_bias_and_are_checked_by_name() {
         ..car()
     });
     assert!(e.contains("vehicle.brakes.handbrake_torque_nm"), "{e}");
-    // A handbrake without a torque of its own has the brake's, and zero is allowed.
+    // A handbrake without a torque of its own has twice the brake's, and zero is allowed.
     let quiet = Brakes {
         handbrake_torque_nm: Some(0.0),
         ..Brakes::default()

@@ -807,17 +807,25 @@ pub const AXLES_MAX: usize = 16;
 pub const DIFF_BIAS_RATIO_DEFAULT: f64 = 2.0;
 /// Largest bias ratio of a limited-slip differential.
 pub const DIFF_BIAS_RATIO_MAX: f64 = 20.0;
-/// The brake torque of a front wheel at full brake, newton-metres, when a vehicle's brakes
-/// give none: with the default tyre it stops a car of 1200 kg at the limit of its front
-/// tyres on dry asphalt.
-pub const BRAKE_TORQUE_DEFAULT_NM: f64 = 1500.0;
+/// The brake torque of a front wheel at `brake` 1 when the component gives none,
+/// newton-metres: on a wheel of the default car's radius 0.35 m it is 2571 newtons at the
+/// contact, about the share the default `brake_force_n` gives each of four wheels, so an
+/// even split locks the default car's rear under a full stop as that does. With the default
+/// bias a small car stops from 100 km/h in 0.7 g with its front tyres short of locking and
+/// its rear rolling, in gear or out.
+pub const BRAKE_TORQUE_DEFAULT_NM: f64 = 900.0;
 /// Least brake torque of a wheel, newton-metres.
 pub const BRAKE_TORQUE_MIN_NM: f64 = 1.0;
 /// Largest brake torque of a wheel, newton-metres.
 pub const BRAKE_TORQUE_MAX_NM: f64 = 1.0e5;
 /// The share of the brakes' torque the front wheels take when a vehicle's brakes give no
-/// bias: even, as `brake_force_n` splits it.
-pub const BRAKE_BIAS_DEFAULT: f64 = 0.5;
+/// bias: 0.65, a small car's. Under a stop the rear axle unloads, so an even split, as
+/// `brake_force_n` gives it, locks its tyres first.
+pub const BRAKE_BIAS_DEFAULT: f64 = 0.65;
+/// The handbrake's torque on each of its wheels as a share of the brakes' `torque_nm` when
+/// the component gives none: twice it, enough to lock the rear tyres of a car on dry ground
+/// however its rear axle is loaded in a turn, which a handbrake turn needs.
+pub const BRAKE_HANDBRAKE_SHARE: f64 = 2.0;
 /// Least front share of the brakes' torque: a rear-biased brake would lock its rear first.
 pub const BRAKE_BIAS_MIN: f64 = 0.1;
 /// Largest front share of the brakes' torque.
